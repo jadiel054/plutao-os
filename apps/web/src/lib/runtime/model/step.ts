@@ -22,13 +22,15 @@ import { saveCheckpoint } from "@/lib/runtime/checkpoint";
 import { RECOVERABLE, type ExecutionStatus } from "@/lib/runtime/types";
 import { dispatchTool } from "@/lib/runtime/tools/dispatcher";
 import { ModelProviderFactory, setModelProviderMode } from "./provider";
-import { resolveUserCloudModelConfig } from "./resolveUserConfig";
+import { resolveUserBotCloudModelConfig } from "./resolveUserConfig";
 import { buildSystemPrompt } from "./missionPrompt";
 import { callModelWithRetry, classifyModelError, type ModelProviderLike } from "./modelCall";
 import { loadConnectorRuntime } from "@/lib/chat/connectorRuntime";
 import { sanitizeText } from "@/lib/security/sanitize";
 import { loadAgentIdentity } from "@/lib/agente/identity";
 import { resolveSpecialistPolicy } from "@/lib/missions/specialistProfiles";
+import { buildDurableBotPrompt, parseBotMissionContext, runtimeToolsForBot } from "@/lib/bots/runtime";
+import type { ToolName } from "@/lib/runtime/tools/types";
 import type { ModelConfig, ModelMessage, ModelStepResult } from "./types";
 import type { ModelMode } from "@plutao/domain";
 
@@ -128,6 +130,9 @@ export async function runModelStep(
     .limit(1);
   const mission = missionRows[0];
   if (!mission) return { error: "NOT_FOUND" as const };
+  const botMissionContext = parseBotMissionContext(mission.context);
+  const durableBot = botMissionContext.bot;
+  const botAllowedTools = durableBot ? runtimeToolsForBot(durableBot.tools) : null;
 
   // Identidade canônica compartilhada com chat/MCP; falha de DB cai em Nix default.
   const agent = await loadAgentIdentity(userId);
@@ -135,14 +140,22 @@ export async function runModelStep(
   // Resolve o mesmo contrato efetivo usado pelo enqueue e pelo worker.
   let cloudConfig: ModelConfig | undefined;
   try {
-    const resolved = await resolveUserCloudModelConfig(userId);
+    const resolved = await resolveUserBotCloudModelConfig(userId, durableBot?.model);
     if (resolved.ok) {
       cloudConfig = resolved.config;
+    } else if (resolved.code) {
+      return { error: "BOT_MODEL_UNAVAILABLE", code: resolved.code, detail: resolved.error };
     } else if (effectiveMode !== "offline") {
+      if (durableBot?.model) {
+        return { error: "BOT_MODEL_UNAVAILABLE", code: "BOT_MODEL_NOT_CONFIGURED", detail: resolved.error };
+      }
       console.warn("[runModelStep] configuração cloud inválida:", resolved.error);
     }
   } catch (e) {
     console.error("[runModelStep] falha ao resolver modelo efetivo:", e);
+    if (durableBot?.model) {
+      return { error: "BOT_MODEL_UNAVAILABLE", code: "BOT_MODEL_RESOLUTION_FAILED" };
+    }
   }
 
   const provider = await getModelProvider(effectiveMode, cloudConfig);
@@ -227,6 +240,9 @@ export async function runModelStep(
 
   const userPrompt = [
     `Mission objective: ${mission.objective}`,
+    botMissionContext.missionContext
+      ? `User-provided mission context:\n${botMissionContext.missionContext}`
+      : null,
     (() => {
       if (!activeNode) return null;
       return [
@@ -250,7 +266,18 @@ export async function runModelStep(
     .join("\n");
 
   const messages: ModelMessage[] = [
-    { role: "system", content: buildSystemPrompt(agent, connectorBlock, execution.missionId, specialist) },
+    {
+      role: "system",
+      content: buildSystemPrompt(
+        agent,
+        connectorBlock,
+        execution.missionId,
+        specialist,
+        durableBot
+          ? { name: durableBot.name, context: buildDurableBotPrompt(durableBot), allowedTools: botAllowedTools ?? [] }
+          : null
+      ),
+    },
     { role: "user", content: userPrompt },
     ...additionalMessages,
   ];
@@ -366,13 +393,21 @@ export async function runModelStep(
 
   let toolDispatch: unknown = null;
   if (modelResult.toolProposal) {
-    toolDispatch = await dispatchTool({
-      executionId,
-      userId,
-      name: modelResult.toolProposal.name,
-      input: modelResult.toolProposal.input,
-      taskId: execution.currentTaskId,
-    });
+    const proposedTool = modelResult.toolProposal.name;
+    if (botAllowedTools && !botAllowedTools.includes(proposedTool as ToolName)) {
+      toolDispatch = {
+        ok: false,
+        result: { ok: false, error: `BOT_TOOL_NOT_ALLOWED: ${proposedTool}` },
+      };
+    } else {
+      toolDispatch = await dispatchTool({
+        executionId,
+        userId,
+        name: proposedTool,
+        input: modelResult.toolProposal.input,
+        taskId: execution.currentTaskId,
+      });
+    }
 
     if (toolDispatch && typeof toolDispatch === "object" && "ok" in toolDispatch) {
       const toolDispatchResult = toolDispatch as { ok: boolean; evidenceId?: string };
