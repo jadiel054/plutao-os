@@ -43,7 +43,7 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <section className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+    <section className="panel space-y-3 p-4 sm:p-5">
       <div>
         <h2 className="text-xs font-mono uppercase tracking-[0.16em] text-[var(--selo)]">{title}</h2>
         {hint ? <p className="mt-1 text-[11px] text-[var(--text-muted)]">{hint}</p> : null}
@@ -247,46 +247,46 @@ export default function BotEditorPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--base)] pb-24 text-[var(--text-primary)]">
+    <div className="min-h-dvh pb-24 text-[var(--text-primary)] sm:pb-8">
       <Header />
-      <main className="mx-auto max-w-5xl space-y-5 px-4 py-8 sm:px-8">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <BotAvatar name={bot.name} avatar={bot.avatar} size={52} />
+      <main className="mx-auto w-full max-w-5xl space-y-5 px-4 py-7 sm:px-6 lg:px-8">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex items-start gap-3.5">
+            <BotAvatar name={bot.name} avatar={bot.avatar} size={56} />
             <div>
-              <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">EDITOR DE BOT</p>
-              <h1 className="text-2xl font-black tracking-tight sm:text-3xl">{bot.name || "Bot sem nome"}</h1>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
+              <p className="eyebrow text-[var(--selo)]">Editor de bot</p>
+              <h1 className="headline mt-1.5 text-[26px] sm:text-[32px]">{bot.name || "Bot sem nome"}</h1>
+              <p className="mt-1.5 text-[12.5px] text-[var(--v2-text-2)]">
                 {bot.isArchived ? "Arquivado — restaure para usar no Chat." : "Disponível no seletor de bot do Chat."}
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap gap-1.5 text-xs">
+          <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
               onClick={() => router.push("/bots")}
-              className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="btn btn-ghost btn-sm"
             >
               ← Bots
             </button>
             <button
               type="button"
               onClick={() => router.push(`/chat?bot=${encodeURIComponent(bot.id)}`)}
-              className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="btn btn-secondary btn-sm"
             >
               Abrir no Chat
             </button>
             <button
               type="button"
               onClick={() => void duplicate()}
-              className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="btn btn-secondary btn-sm"
             >
               Duplicar
             </button>
             <button
               type="button"
               onClick={() => void toggleArchive()}
-              className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-rose-300 hover:text-rose-200 cursor-pointer"
+              className="btn btn-ghost btn-sm text-rose-300 hover:text-rose-200"
             >
               {bot.isArchived ? "Restaurar" : "Arquivar"}
             </button>
@@ -294,7 +294,7 @@ export default function BotEditorPage() {
               type="button"
               onClick={() => void save()}
               disabled={saving}
-              className="rounded-xl bg-[var(--selo)] px-4 py-1.5 font-semibold text-[var(--base)] disabled:opacity-40 cursor-pointer"
+              className="btn btn-primary btn-sm"
             >
               {saving ? "Salvando…" : "Salvar"}
             </button>

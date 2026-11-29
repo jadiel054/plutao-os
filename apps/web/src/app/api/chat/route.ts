@@ -8,6 +8,7 @@ import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { incrementGuestMessageCount, GuestRateLimitError } from "@/lib/auth/guest";
 import { loadConnectorRuntime, runConnectedConnectorTools, type ConnectorRuntimeSnapshot } from "@/lib/chat/connectorRuntime";
 import { detectSuggestedConnectors } from "@/lib/chat/suggestConnectors";
+import { isExplicitMissionRequest } from "@/lib/chat/missionRequest";
 import { buildFollowUps } from "@/lib/chat/buildFollowUps";
 import { getModelConfig } from "@/lib/runtime/model/config";
 import { isTransientCloudFailure, pickFallbackConfig, resolveCloudModelConfig } from "@/lib/runtime/model/resolveConfig";
@@ -93,7 +94,7 @@ function safeTraceOutput(output: string): string {
  * `botId` só é gravado na CRIAÇÃO; conversas existentes mantêm o bot que
  * já conduz o histórico (a conversa é a fonte de verdade do bot).
  */
-export async function getOrCreateConversation(
+async function getOrCreateConversation(
   db: ReturnType<typeof getDb>,
   userId: string,
   providedConversationId?: string | null,
@@ -142,11 +143,6 @@ export async function getOrCreateConversation(
   }
 }
 
-export function isExplicitMissionRequest(userText: string): boolean {
-  if (!userText) return false;
-  const t = userText.toLowerCase();
-  return /\b(miss[aã]o|execut[aa]|implement[aa]|cockpit)\b/i.test(t);
-}
 
 async function persistMessagePair(
   db: ReturnType<typeof getDb>,
@@ -601,6 +597,8 @@ export async function POST(req: NextRequest) {
             history: history.slice(-6),
             modelConfig: buildModelConfig,
             connectorBlock: connectorSnap.systemBlock,
+            botId: activeBot?.id ?? null,
+            botContext: activeBot ? buildBotContextBlock(activeBot) : undefined,
           });
           if (outcome.mode === "queued") {
             buildResult = {

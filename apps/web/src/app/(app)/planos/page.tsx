@@ -4,6 +4,9 @@ import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PLANS } from "@plutao/domain";
+import { Header } from "@/components/Header";
+import { MobileNav } from "@/components/MobileNav";
+import { Badge } from "@/components/ui";
 
 type CheckoutSlug = "founder_19" | "founder_29" | "founder_39";
 
@@ -88,17 +91,17 @@ export default function PlanosPage() {
     currentPlan === "free" || currentPlan === "orbita_livre";
 
   return (
-    <div className="min-h-screen bg-[var(--base)] text-[var(--text-primary)] p-4 sm:p-8 max-w-6xl mx-auto space-y-10 animate-in fade-in duration-300">
-      <div className="text-center space-y-3 pt-6">
-        <span className="text-xs font-mono text-[var(--selo)] uppercase tracking-wider px-3 py-1 rounded-full border border-[var(--selo)]/30 bg-[var(--selo)]/10 font-semibold">
-          ÓRBITA DE OPERAÇÃO
-        </span>
-        <h1 className="text-3xl sm:text-5xl font-black tracking-tight">
+    <div className="min-h-dvh pb-24 text-[var(--text-primary)] sm:pb-8">
+      <Header />
+      <main className="mx-auto w-full max-w-6xl space-y-9 px-4 py-8 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-2xl space-y-3 text-center">
+        <Badge tone="accent" className="uppercase tracking-[0.16em]">Órbita de operação</Badge>
+        <h1 className="headline text-[32px] leading-[1.05] sm:text-[46px]">
           Até onde sua sonda pode ir?
         </h1>
-        <p className="text-sm sm:text-base text-[var(--text-muted)] max-w-2xl mx-auto leading-relaxed">
+        <p className="mx-auto max-w-2xl text-[13.5px] leading-relaxed text-[var(--v2-text-2)]">
           Escolha o nível de capacidade para operar o Plutão. O modo local/offline com WebGPU no seu dispositivo é{" "}
-          <strong className="text-emerald-400 font-bold">100% gratuito e ilimitado para sempre</strong>.
+          <strong className="font-semibold text-emerald-300">100% gratuito e ilimitado para sempre</strong>.
         </p>
       </div>
 
@@ -116,7 +119,7 @@ export default function PlanosPage() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {/* 1. Órbita Livre */}
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 flex flex-col justify-between gap-6 hover:border-[var(--text-muted)]/40 transition-all">
+        <div className="panel flex flex-col justify-between gap-6 p-6">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-[var(--base)] border border-[var(--border)] text-[var(--text-muted)] uppercase">
@@ -164,7 +167,7 @@ export default function PlanosPage() {
         </div>
 
         {/* 2. Caronte — checkout fundador */}
-        <div className="rounded-2xl border-2 border-[var(--selo)] bg-[var(--surface)] p-6 flex flex-col justify-between gap-6 relative shadow-lg shadow-[var(--selo)]/10 ring-1 ring-[var(--selo)]/30">
+        <div className="panel panel-glow relative flex flex-col justify-between gap-6 border-[var(--selo)]/40 p-6">
           <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-0.5 rounded-full bg-[var(--selo)] text-[var(--base)] text-[10px] font-mono font-black uppercase tracking-wider shadow-md">
             Mais popular
           </div>
@@ -248,7 +251,7 @@ export default function PlanosPage() {
         </div>
 
         {/* 3. Constelação */}
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 flex flex-col justify-between gap-6 hover:border-[var(--text-muted)]/40 transition-all">
+        <div className="panel flex flex-col justify-between gap-6 p-6">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-[var(--base)] border border-[var(--border)] text-[var(--text-muted)] uppercase">
@@ -287,7 +290,7 @@ export default function PlanosPage() {
         </div>
 
         {/* 4. Sistema Plutão */}
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 flex flex-col justify-between gap-6 hover:border-[var(--text-muted)]/40 transition-all">
+        <div className="panel flex flex-col justify-between gap-6 p-6">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-[var(--base)] border border-[var(--border)] text-[var(--text-muted)] uppercase">
@@ -324,6 +327,8 @@ export default function PlanosPage() {
           </a>
         </div>
       </div>
+      </main>
+      <MobileNav />
     </div>
   );
 }

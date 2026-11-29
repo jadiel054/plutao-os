@@ -18,7 +18,7 @@ export const runtime = "nodejs";
 
 export async function GET(
   req: NextRequest,
-  context: { params: Promise<{ provider: string }> | { provider: string } }
+  context: { params: Promise<{ provider: string }> }
 ) {
   const resolvedParams = await context.params;
   const provider = resolvedParams.provider as ConnectorProviderId;

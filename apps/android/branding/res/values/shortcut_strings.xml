@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_chat_short">Novo chat</string>
+    <string name="shortcut_chat_long">Conversar com o Nix</string>
+    <string name="shortcut_cockpit_short">Cockpit</string>
+    <string name="shortcut_cockpit_long">Abrir o Cockpit de missões</string>
+    <string name="shortcut_bots_short">Bots</string>
+    <string name="shortcut_bots_long">Abrir o hub de bots</string>
+</resources>

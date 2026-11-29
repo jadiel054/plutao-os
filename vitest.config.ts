@@ -2,6 +2,10 @@ import { defineConfig } from "vitest/config";
 import path from "node:path";
 
 export default defineConfig({
+  // Garante o runtime automático do JSX nos testes, sem depender de React global.
+  esbuild: {
+    jsx: "automatic",
+  },
   oxc: {
     jsx: {
       runtime: "automatic",

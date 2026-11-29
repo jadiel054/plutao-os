@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { eventArtifacts } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
-import { checkConversationOwnership } from "@/app/api/conversations/[id]/route";
+import { checkConversationOwnership } from "@/lib/conversations/ownership";
 
 export const runtime = "nodejs";
 

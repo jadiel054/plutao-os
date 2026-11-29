@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { Plug } from "lucide-react";
 import type { ConnectorManifest } from "@/lib/connectors/manifests/types";
+import { PageHeader } from "@/components/ui";
 import {
   CONNECTOR_DISPLAY_STATES,
   CONNECTOR_STATUS_LABEL,
@@ -311,31 +313,26 @@ export function ConnectorsExperience({
 
   return (
     <section className="space-y-6">
-      <header className="space-y-2">
-        <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">
-          Catálogo oficial · estado real
-        </p>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-xl font-bold text-[var(--text-primary)]">Conectores</h1>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)] max-w-2xl">
-              O Executor só usa o que estiver conectado. Tokens ficam cifrados no servidor e nunca
-              aparecem no chat. Ferramentas marcadas como <strong>requer configuração</strong> ainda
-              não executam — nada é simulado.
-            </p>
-          </div>
-          <div className="flex flex-col items-end gap-1 text-[11px] font-mono text-[var(--text-muted)]">
-            <span>
+      <PageHeader
+        eyebrow="Catálogo oficial · estado real"
+        icon={<Plug size={13} />}
+        title="Conectores"
+        description="O Executor só usa o que estiver conectado. Tokens ficam cifrados no servidor e nunca aparecem no chat. Ferramentas marcadas como requer configuração ainda não executam — nada é simulado."
+        actions={
+          <div className="flex flex-col items-start gap-1 rounded-xl border border-[var(--v2-line)] bg-white/[0.02] px-3 py-2 text-[11px] sm:items-end">
+            <span className="font-mono text-[var(--v2-text-2)]">
               {connectedCount}
-              {planMax !== null ? ` de ${planMax}` : ""} conectado{connectedCount === 1 ? "" : "s"}
-              {userPlan ? ` · plano ${userPlan.label}` : ""}
+              {planMax !== null ? ` / ${planMax}` : ""} conectado{connectedCount === 1 ? "" : "s"}
+            </span>
+            <span className="text-[10px] text-[var(--v2-text-3)]">
+              {userPlan ? `Plano ${userPlan.label}` : "Estado do catálogo"}
             </span>
             {tokenEncryptionReady === false ? (
-              <span className="text-amber-400">Cifra de tokens sem chave configurada</span>
+              <span className="text-amber-300">Cifra de tokens sem chave configurada</span>
             ) : null}
           </div>
-        </div>
-      </header>
+        }
+      />
 
       {inlineError ? (
         <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200 space-y-1">
@@ -392,7 +389,7 @@ export function ConnectorsExperience({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar por provedor, ferramenta ou escopo…"
-            className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--selo)]"
+            className="field"
           />
           <label className="sr-only" htmlFor="connector-category">
             Filtrar por categoria
@@ -401,7 +398,7 @@ export function ConnectorsExperience({
             id="connector-category"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
+            className="field sm:max-w-[220px]"
           >
             <option value="todas">Todas as categorias</option>
             {categories.map((cat) => (
@@ -417,10 +414,11 @@ export function ConnectorsExperience({
             type="button"
             onClick={() => setStateFilter("todos")}
             aria-pressed={stateFilter === "todos"}
-            className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors ${
+            data-active={stateFilter === "todos"}
+            className={`chip cursor-pointer px-3 py-1 text-[11px] font-semibold transition-colors ${
               stateFilter === "todos"
-                ? "border-[var(--selo)] bg-[var(--selo)]/10 text-[var(--selo)]"
-                : "border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                ? "border-[var(--selo)]/40 bg-[var(--selo)]/10 text-[var(--selo)]"
+                : "border-[var(--border)] text-[var(--text-secondary)] hover:bg-white/[0.04]"
             }`}
           >
             Todos · {entries.length}
@@ -431,10 +429,11 @@ export function ConnectorsExperience({
               type="button"
               onClick={() => setStateFilter((prev) => (prev === state ? "todos" : state))}
               aria-pressed={stateFilter === state}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors ${
+              data-active={stateFilter === state}
+              className={`chip cursor-pointer px-3 py-1 text-[11px] font-semibold transition-colors ${
                 stateFilter === state
                   ? STATE_STYLE[state].badge
-                  : "border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                  : "border-[var(--border)] text-[var(--text-secondary)] hover:bg-white/[0.04]"
               }`}
             >
               <span className={`h-1.5 w-1.5 rounded-full ${STATE_STYLE[state].dot}`} />
@@ -508,13 +507,16 @@ export function ConnectorsExperience({
             return (
               <li
                 key={entry.provider}
-                className={`rounded-2xl border p-4 space-y-4 ${
+                className={`panel panel-interactive space-y-4 p-5 ${
                   entry.displayState === "attention" || entry.displayState === "expired"
-                    ? "border-amber-500/40 bg-[var(--surface)]"
-                    : "border-[var(--border)] bg-[var(--surface)]"
+                    ? "border-amber-500/30"
+                    : ""
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--selo)]/20 bg-[var(--selo)]/[0.08] text-[13px] font-bold uppercase text-[var(--selo)]">
+                    {entry.displayName.slice(0, 1)}
+                  </span>
                   <div className="min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold text-[var(--text-primary)]">

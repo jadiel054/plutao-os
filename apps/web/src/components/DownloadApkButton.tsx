@@ -2,6 +2,7 @@
 
 import { Capacitor } from "@capacitor/core";
 import { Browser } from "@capacitor/browser";
+import { Download, Loader2 } from "lucide-react";
 import { useState } from "react";
 
 export function DownloadApkButton({ url }: { url: string }) {
@@ -30,12 +31,12 @@ export function DownloadApkButton({ url }: { url: string }) {
   }
 
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-3">
-      <button type="button" onClick={() => void openDownload()} disabled={opening} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[var(--selo)] px-4 py-2.5 text-sm font-semibold text-[var(--base)] transition hover:bg-[var(--nucleo)] disabled:cursor-wait disabled:opacity-60">
-        <span aria-hidden>{opening ? "…" : "↓"}</span>
+    <div className="flex flex-wrap items-center gap-3">
+      <button type="button" onClick={() => void openDownload()} disabled={opening} className="btn btn-primary">
+        {opening ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
         {opening ? "Abrindo download…" : "Baixar APK"}
       </button>
-      <span className="text-[10px] text-[var(--text-muted)]" role="status" aria-live="polite">
+      <span className="text-[11px] text-[var(--v2-text-3)]" role="status" aria-live="polite">
         {error ? "Não foi possível abrir. Tente novamente." : opened ? "Download aberto. Confira a notificação do Android." : "Instalação manual e segura"}
       </span>
     </div>

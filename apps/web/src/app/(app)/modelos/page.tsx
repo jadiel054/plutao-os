@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Trash2 } from "lucide-react";
 import { Header } from "@/components/Header";
 import { MobileNav } from "@/components/MobileNav";
 import { filterCuratedModels } from "@/lib/models/curatedCatalog";
@@ -98,7 +99,6 @@ function ModelCard({
   onDelete: (id: string) => void;
   onUseInChat: (id: string) => void;
 }) {
-  const router = useRouter();
   const [expanded, setExpanded] = useState(false);
   const [riskState, setRiskState] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
@@ -135,7 +135,7 @@ function ModelCard({
   };
 
   return (
-    <article className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 flex flex-col gap-4 shadow-sm">
+    <article className="panel panel-interactive flex flex-col gap-4 p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)] truncate">
@@ -401,12 +401,12 @@ export default function ModelosPage() {
   );
 
   return (
-    <div className="min-h-screen bg-[var(--base)] text-[var(--text-primary)] pb-20">
+    <div className="min-h-dvh pb-24 text-[var(--text-primary)] sm:pb-8">
       <Header />
-      <main className="mx-auto max-w-6xl space-y-7 px-4 py-8 sm:px-8">
+      <main className="mx-auto w-full max-w-6xl space-y-7 px-4 py-7 sm:px-6 lg:px-8">
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">
+            <span className="eyebrow text-[var(--selo)]">
               CATÁLOGO · RECOMENDAÇÃO HONESTA {isApk ? "(APK NATIVO)" : ""}
             </span>
             {isApk ? (
@@ -432,8 +432,8 @@ export default function ModelosPage() {
               </div>
             )}
           </div>
-          <h1 className="text-3xl font-black tracking-tight sm:text-4xl">Vitrine de modelos</h1>
-          <p className="max-w-3xl text-sm leading-relaxed text-[var(--text-muted)]">
+          <h1 className="headline text-[28px] sm:text-[34px]">Vitrine de modelos</h1>
+          <p className="max-w-3xl text-[13px] leading-relaxed text-[var(--v2-text-2)]">
             {isApk
               ? "Baixe modelos curados ou importe arquivos GGUF diretamente no armazenamento interno do app para usar no Chat off-device."
               : "Encontre modelos gratuitos e veja uma recomendação aproximada para este navegador. A vitrine lista e redireciona; execução local on-device está disponível no APK Plutão OS."}
@@ -441,7 +441,7 @@ export default function ModelosPage() {
         </section>
 
         {installedModels.length > 0 && (
-          <section className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-3">
+          <section className="panel space-y-3 border-emerald-500/25 bg-emerald-500/[0.04] p-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-emerald-400 font-mono">
                 Modelos locais instalados ({installedModels.length})
@@ -465,9 +465,10 @@ export default function ModelosPage() {
                     <button
                       type="button"
                       onClick={() => void handleDeleteModel(m.id)}
-                      className="text-xs text-rose-400 p-1 hover:underline cursor-pointer"
+                      className="icon-btn h-8 w-8 text-rose-300"
+                      aria-label="Excluir modelo"
                     >
-                      🗑
+                      <Trash2 size={14} />
                     </button>
                   </div>
                 </div>
@@ -485,14 +486,14 @@ export default function ModelosPage() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Buscar por nome exato ou repositório…"
-            className="min-h-11 flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 text-sm outline-none focus:border-[var(--selo)]"
+            className="field min-h-11 flex-1"
           />
-          <button type="submit" className="min-h-11 rounded-xl bg-[var(--selo)] px-5 text-sm font-semibold text-[var(--base)]">
+          <button type="submit" className="btn btn-primary min-h-11 px-5">
             Buscar
           </button>
         </form>
 
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/60 px-4 py-3 text-[11px] font-mono text-[var(--text-muted)]">
+        <div className="rounded-xl border border-[var(--v2-line)] bg-white/[0.02] px-4 py-3 text-[11px] font-mono text-[var(--v2-text-3)]">
           <strong className="text-[var(--text-secondary)]">Sinais atuais:</strong> {signalSummary}.
         </div>
 
@@ -506,7 +507,7 @@ export default function ModelosPage() {
         </div>
 
         {!loading && models.length === 0 && (
-          <div className="rounded-2xl border border-dashed border-[var(--border)] p-8 text-center text-sm text-[var(--text-muted)]">
+          <div className="rounded-2xl border border-dashed border-[var(--v2-line-strong)] p-8 text-center text-sm text-[var(--v2-text-3)]">
             Nenhum modelo encontrado. Tente o nome do repositório.
           </div>
         )}

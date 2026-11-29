@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { isExplicitMissionRequest } from "../route";
+import { isExplicitMissionRequest } from "@/lib/chat/missionRequest";
 import { persistMessagePair } from "@/lib/chat/persistChatMessages";
 
 vi.mock("@/lib/auth/session", () => ({

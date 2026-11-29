@@ -8,7 +8,7 @@
  */
 import { NextRequest } from "next/server";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
-import { checkConversationOwnership } from "@/app/api/conversations/[id]/route";
+import { checkConversationOwnership } from "@/lib/conversations/ownership";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import { PersistenceUnavailableError } from "@/lib/computer/store";
 import type { ComputerScreenFrame } from "@/lib/computer/provider";

@@ -15,7 +15,7 @@ export const runtime = "nodejs";
 
 export async function POST(
   req: NextRequest,
-  context: { params: Promise<{ provider: string }> | { provider: string } }
+  context: { params: Promise<{ provider: string }> }
 ) {
   const user = await getSessionUser();
   if (!user) {

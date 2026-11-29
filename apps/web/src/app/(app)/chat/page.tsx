@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, KeyboardEvent, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowUp, Pencil, Trash2, X } from "lucide-react";
 import { Header } from "@/components/Header";
 import { ChatHistoryDrawer } from "@/components/ChatHistoryDrawer";
 import { MobileNav } from "@/components/MobileNav";
@@ -2228,15 +2229,17 @@ function ChatPageInner() {
                   onClick={() => handleSendNow(0)}
                   className="px-2.5 py-1 rounded-lg bg-[var(--selo)] text-[var(--base)] font-semibold hover:opacity-90 transition-opacity cursor-pointer flex items-center gap-1"
                 >
-                  ↑ Enviar agora
+                  <ArrowUp size={12} />
+                  Enviar agora
                 </button>
                 <button
                   type="button"
                   onClick={() => handleDiscardQueue(0)}
-                  className="px-2 py-1 rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]/50 transition-colors cursor-pointer"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]/50 transition-colors cursor-pointer"
                   title="Descartar mensagem enfileirada"
                 >
-                  🗑 Descartar
+                  <Trash2 size={12} />
+                  Descartar
                 </button>
               </div>
             </div>
@@ -2253,7 +2256,9 @@ function ChatPageInner() {
                       title="Clique para visualizar/anotar"
                     >
                       <img src={art.thumbnailUrl} alt={art.name} className="w-full h-full object-cover" />
-                      <span className="absolute inset-0 bg-black/40 opacity-0 group-hover/img:opacity-100 flex items-center justify-center text-xs text-white transition-opacity font-medium">✏️</span>
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white opacity-0 transition-opacity group-hover/img:opacity-100">
+                        <Pencil size={15} />
+                      </span>
                     </button>
                     <div className="flex flex-col min-w-0 pr-1">
                       <span className="truncate max-w-[120px] text-xs font-medium text-[var(--text-primary)]">{art.name}</span>
@@ -2262,22 +2267,23 @@ function ChatPageInner() {
                     <button
                       type="button"
                       onClick={() => setPendingArtifacts((p) => p.filter((a) => a.id !== art.id))}
-                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 text-xs cursor-pointer"
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      aria-label={`Remover ${art.name}`}
                     >
-                      ✕
+                      <X size={14} />
                     </button>
                   </div>
                 ) : (
                   <div key={art.id} className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-xs">
                     <span className="truncate max-w-[140px]">{art.name}</span>
                     <span className="text-[10px] text-[var(--text-muted)] font-mono">{formatFileSize(art.size)}</span>
-                    <button type="button" onClick={() => setPendingArtifacts((p) => p.filter((a) => a.id !== art.id))} className="cursor-pointer">✕</button>
+                    <button type="button" onClick={() => setPendingArtifacts((p) => p.filter((a) => a.id !== art.id))} className="cursor-pointer" aria-label={`Remover ${art.name}`}><X size={14} /></button>
                   </div>
                 )
               )}
             </div>
           )}
-          <div className="chat-composer flex items-end gap-2 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-2.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
+          <div className="chat-composer flex items-end gap-2 rounded-[1.6rem] border border-[var(--v2-line-strong)] bg-[var(--v2-surface)]/85 p-2.5 shadow-[0_18px_60px_rgba(0,0,0,0.35)] backdrop-blur-xl transition-all focus-within:border-[var(--selo)]/55 focus-within:shadow-[0_18px_70px_rgba(45,212,160,0.10)]">
             <input
               type="file"
               ref={fileInputRef}
@@ -2311,7 +2317,7 @@ function ChatPageInner() {
                       : `Mensagem para ${agentName}…`
               }
               disabled={guestLimitReached || queue.length >= 3}
-              className="min-h-[38px] max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
+              className="min-h-[38px] max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 text-[var(--v2-text)] placeholder:text-[var(--v2-text-3)] focus:outline-none disabled:opacity-50"
             />
             <SendMessageButton
               isProcessing={sending}

@@ -282,3 +282,25 @@ export function botAllowsBuildFlow(bot: Pick<BotRecord, "tools"> | null): boolea
   if (!bot) return true;
   return botAllowsTool(bot, "filesystem");
 }
+/**
+ * Traduz as ferramentas declaradas pelo bot para as tools do fluxo de criação.
+ * `null` significa "sem bot": o build usa o catálogo padrão do Nix. Um bot sem
+ * ferramentas mapeadas recebe lista vazia — fail-closed, nunca o catálogo todo.
+ */
+const BOT_TO_BUILD_TOOLS: Record<string, readonly string[]> = {
+  note: ["note"],
+  filesystem: ["filesystem"],
+  process: ["process"],
+  exports: ["files.export_markdown", "files.export_html"],
+  github: ["github"],
+  vercel: ["vercel"],
+};
+
+export function buildToolAllowlistForBot(bot: Pick<BotRecord, "tools"> | null): string[] | null {
+  if (!bot) return null;
+  const allowed = new Set<string>();
+  for (const id of parseBotTools(bot.tools)) {
+    for (const tool of BOT_TO_BUILD_TOOLS[id] ?? []) allowed.add(tool);
+  }
+  return [...allowed];
+}

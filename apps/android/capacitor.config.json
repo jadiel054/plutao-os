@@ -9,12 +9,20 @@
   },
   "plugins": {
     "SplashScreen": {
-      "launchShowDuration": 0,
+      "launchShowDuration": 1100,
       "launchAutoHide": true,
-      "backgroundColor": "#0a0a0f",
+      "launchFadeOutDuration": 220,
+      "backgroundColor": "#080B09",
       "androidSplashResourceName": "splash",
-      "androidScaleType": "CENTER",
-      "showSpinner": false
+      "androidScaleType": "CENTER_CROP",
+      "showSpinner": false,
+      "splashFullScreen": true,
+      "splashImmersive": false
+    },
+    "Keyboard": {
+      "resize": "body",
+      "style": "DARK",
+      "resizeOnFullScreen": true
     }
   }
 }

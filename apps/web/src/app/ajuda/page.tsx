@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { ArrowRight, ChevronDown, CircleHelp, LifeBuoy, MessageSquareText, ShieldCheck } from "lucide-react";
 import { DocShell } from "@/components/DocShell";
 
 export const metadata: Metadata = {
@@ -46,70 +47,101 @@ const FAQ = [
   },
 ] as const;
 
+const STEPS = [
+  {
+    title: "Crie sua conta",
+    body: "Cadastro por e-mail com confirmação de senha. A sessão fica no servidor e pode ser encerrada a qualquer momento.",
+    icon: ShieldCheck,
+  },
+  {
+    title: "Abra o Chat",
+    body: "Descreva o objetivo em linguagem natural. O Nix responde ou propõe uma missão com plano, quando a tarefa exige execução real.",
+    icon: MessageSquareText,
+  },
+  {
+    title: "Alinhe o plano",
+    body: "Revise passos, ferramentas e critérios de conclusão. Nada é executado antes do seu alinhamento explícito.",
+    icon: CircleHelp,
+  },
+  {
+    title: "Acompanhe e decida",
+    body: "No Cockpit você vê andamento, evidência, custo e intervenções. Pause, ajuste ou encerre quando precisar.",
+    icon: LifeBuoy,
+  },
+] as const;
+
 export default function AjudaPage() {
   return (
-    <DocShell title="Central de ajuda" updated="2026-09-18">
+    <DocShell title="Central de ajuda" eyebrow="Suporte do produto" updated="2026-11-29">
       <p>
         Este espaço explica como o Plutão organiza trabalho: missões, plano, evidência e
-        conectores. Não é um manual genérico de “assistente” — é o mapa do sistema que você
-        está usando.
+        conectores. Não é um manual genérico de “assistente” — é o mapa do sistema que você está
+        usando.
       </p>
 
-      <h2 className="text-base font-semibold text-[var(--text-primary)] pt-2">Começar</h2>
-      <ol className="list-decimal pl-5 space-y-2">
-        <li>
-          Crie conta e entre em{" "}
-          <Link href="/chat" className="text-[var(--selo)] hover:underline">
-            Chat
-          </Link>
-          .
-        </li>
-        <li>Descreva o objetivo. Se for tarefa real, o Núcleo propõe plano e pede alinhamento.</li>
-        <li>
-          Acompanhe execução e evidência no painel de missão. Ajuste ou pare se necessário.
-        </li>
-        <li>
-          Em{" "}
-          <Link href="/configuracoes?tab=conectores" className="text-[var(--selo)] hover:underline">
-            Configurações → Conectores
-          </Link>
-          , ligue GitHub quando precisar de repositórios, issues ou actions na missão.
-        </li>
-      </ol>
-
-      <h2 className="text-base font-semibold text-[var(--text-primary)] pt-4">Perguntas frequentes</h2>
-      <div className="space-y-4">
-        {FAQ.map((item) => (
-          <div
-            key={item.q}
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"
-          >
-            <h3 className="text-sm font-medium text-[var(--text-primary)]">{item.q}</h3>
-            <p className="mt-2 text-[var(--text-secondary)]">{item.a}</p>
+      <div className="grid gap-3 pt-2 sm:grid-cols-2">
+        {STEPS.map((step, index) => (
+          <div key={step.title} className="panel-interactive rounded-2xl border border-[var(--v2-line)] bg-white/[0.02] p-4">
+            <div className="flex items-center gap-2">
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--v2-line)] bg-white/[0.03] text-[var(--v2-text-2)]">
+                <step.icon size={15} strokeWidth={1.8} />
+              </span>
+              <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--v2-text-3)]">
+                Passo 0{index + 1}
+              </span>
+            </div>
+            <h3 className="mt-3 text-[13.5px] font-semibold text-[var(--v2-text)]">{step.title}</h3>
+            <p className="mt-1.5 text-[12.5px] leading-5 text-[var(--v2-text-2)]">{step.body}</p>
           </div>
         ))}
       </div>
 
-      <h2 className="text-base font-semibold text-[var(--text-primary)] pt-4">Documentos</h2>
-      <ul className="list-disc pl-5 space-y-1">
-        <li>
-          <Link href="/legal/termos" className="text-[var(--selo)] hover:underline">
-            Termos de uso
-          </Link>
-        </li>
-        <li>
-          <Link href="/legal/privacidade" className="text-[var(--selo)] hover:underline">
-            Política de Privacidade
-          </Link>
-        </li>
-        <li>
-          <Link href="/legal/licencas" className="text-[var(--selo)] hover:underline">
-            Licenças de software
-          </Link>
-        </li>
+      <div className="flex flex-wrap gap-2 pt-2">
+        <Link href="/chat" className="btn btn-primary btn-sm">
+          Abrir o Chat
+          <ArrowRight size={14} />
+        </Link>
+        <Link href="/configuracoes?tab=conectores" className="btn btn-secondary btn-sm">
+          Configurar conectores
+        </Link>
+        <Link href="/download" className="btn btn-ghost btn-sm">
+          Instalar no Android
+        </Link>
+      </div>
+
+      <h2 className="pt-4 text-[15px] font-semibold text-[var(--v2-text)]">Perguntas frequentes</h2>
+      <div className="divide-y divide-[var(--v2-line)] overflow-hidden rounded-2xl border border-[var(--v2-line)] bg-white/[0.015]">
+        {FAQ.map((item) => (
+          <details key={item.q} className="group px-4 py-3 open:bg-white/[0.02]">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-[13px] font-medium text-[var(--v2-text)] [&::-webkit-details-marker]:hidden">
+              {item.q}
+              <ChevronDown size={15} className="shrink-0 text-[var(--v2-text-3)] transition-transform group-open:rotate-180" />
+            </summary>
+            <p className="mt-2 text-[12.5px] leading-5 text-[var(--v2-text-2)]">{item.a}</p>
+          </details>
+        ))}
+      </div>
+
+      <h2 className="pt-4 text-[15px] font-semibold text-[var(--v2-text)]">Documentos</h2>
+      <ul className="grid gap-2 sm:grid-cols-3">
+        {[
+          { href: "/legal/termos", label: "Termos de uso" },
+          { href: "/legal/privacidade", label: "Política de Privacidade" },
+          { href: "/legal/licencas", label: "Licenças de software" },
+        ].map((doc) => (
+          <li key={doc.href}>
+            <Link
+              href={doc.href}
+              className="flex items-center justify-between rounded-xl border border-[var(--v2-line)] bg-white/[0.02] px-3 py-2.5 text-[12.5px] text-[var(--v2-text-2)] transition-colors hover:border-[var(--v2-line-strong)] hover:text-[var(--v2-text)]"
+            >
+              {doc.label}
+              <ArrowRight size={13} />
+            </Link>
+          </li>
+        ))}
       </ul>
 
-      <p className="text-[11px] text-[var(--text-muted)] pt-4">
+      <p className="pt-4 text-[11px] leading-5 text-[var(--v2-text-3)]">
         Dúvidas de conta ou exclusão de dados: use Configurações → Privacidade ou o canal de
         contato indicado nos Termos quando publicado pelo operador do serviço.
       </p>

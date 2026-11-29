@@ -89,9 +89,16 @@ export async function generateChatBuildPlan(opts: {
   modelConfig: ModelConfig;
   userText: string;
   history: Array<{ role: string; content: string }>;
+  /** Identidade/instruções do bot que conduz a conversa (quando houver). */
+  botContext?: string;
 }): Promise<ChatBuildPlan | null> {
   const messages: ModelMessage[] = [
-    { role: "system", content: PLAN_SYSTEM_PROMPT },
+    {
+      role: "system",
+      content: opts.botContext
+        ? `${PLAN_SYSTEM_PROMPT}\n\nCONTEXTO DO BOT RESPONSÁVEL (respeite identidade, escopo e limites):\n${opts.botContext}`
+        : PLAN_SYSTEM_PROMPT,
+    },
     ...opts.history.slice(-6).map(
       (m) =>
         ({
@@ -112,6 +119,8 @@ export async function createChatBuildPlanGate(opts: {
   plan: ChatBuildPlan;
   /** Pedido original do usuário: preservado no payload para a execução durável. */
   userText: string;
+  /** Bot que conduz a conversa: a execução durável precisa da mesma identidade. */
+  botId?: string | null;
 }) {
   const planText = formatChatBuildPlan(opts.plan);
   return await createWriteGate({
@@ -126,6 +135,7 @@ export async function createChatBuildPlanGate(opts: {
       conversationId: opts.conversationId,
       plan: opts.plan,
       userText: opts.userText,
+      botId: opts.botId ?? null,
     },
     contentPreview: planText.slice(0, 2000),
     ttlMs: CHAT_BUILD_PLAN_TTL_MS,

@@ -174,6 +174,41 @@ try {
     }
   }
 
+  // Deep links `plutao://app/chat|/cockpit|/bots`: atalhos do launcher e links
+  // externos abrem a rota dentro do WebView, nunca numa aba do navegador.
+  const appDeepLinkFilter = `            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="plutao" android:host="app" />\n            </intent-filter>`;
+  if (!manifest.includes('android:host="app"')) {
+    if (manifest.includes("</activity>")) {
+      manifest = manifest.replace("</activity>", `${appDeepLinkFilter}\n        </activity>`);
+    } else if (androidDirExists) {
+      failOrWarn("AndroidManifest.xml missing </activity> for app deep links");
+    }
+  }
+
+  // Atalhos estáticos (Chat, Cockpit, Bots) na long-press do ícone.
+  if (!manifest.includes("android.app.shortcuts")) {
+    const applicationStart = manifest.indexOf("<application");
+    const applicationTagEnd = applicationStart >= 0 ? manifest.indexOf(">", applicationStart) : -1;
+    if (applicationTagEnd > 0) {
+      manifest =
+        manifest.slice(0, applicationTagEnd + 1) +
+        `\n        <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />` +
+        manifest.slice(applicationTagEnd + 1);
+    } else if (androidDirExists) {
+      failOrWarn("AndroidManifest.xml missing <application for shortcuts meta-data");
+    }
+  }
+
+  // Teclado redimensiona o WebView em vez de cobrir o composer.
+  const activityStart = manifest.indexOf("<activity");
+  const activityTagEnd = activityStart >= 0 ? manifest.indexOf(">", activityStart) : -1;
+  if (activityTagEnd > 0 && !manifest.slice(activityStart, activityTagEnd).includes("windowSoftInputMode")) {
+    manifest =
+      manifest.slice(0, activityTagEnd) +
+      ` android:windowSoftInputMode="adjustResize"` +
+      manifest.slice(activityTagEnd);
+  }
+
   await writeFile(manifestPath, manifest);
 } catch (err) {
   if (androidDirExists) {

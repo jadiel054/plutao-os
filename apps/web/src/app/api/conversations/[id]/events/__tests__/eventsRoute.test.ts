@@ -6,7 +6,7 @@ vi.mock("@/lib/auth/session", () => ({
   getAuthOrGuestUser: vi.fn(async () => mockUser),
 }));
 
-vi.mock("@/app/api/conversations/[id]/route", () => ({
+vi.mock("@/lib/conversations/ownership", () => ({
   checkConversationOwnership: vi.fn(async (id: string, userId: string) => {
     if (id === "missing" || id === "other" || userId !== mockUser.id) {
       return { status: 404, conversation: null };

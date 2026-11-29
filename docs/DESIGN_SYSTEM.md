@@ -169,3 +169,65 @@ Implementados em `apps/web/src/app/globals.css` (BRAND-001 + motion).
 
 Mudanças de marca → `BRAND.md` + `DECISIONS.md`.  
 Mudanças só de UI / motion → este arquivo.
+
+---
+
+## 11. Camada v2 "Orbital" (branch `feat/os-v2-experience`)
+
+A camada v2 convive com a baseline acima: a marca continua a mesma (selo, núcleo, grafite), mas o produto ganha um shell de sistema operacional — sidebar persistente, topbar contextual, tab bar mobile e cartões com profundidade.
+
+### Princípios
+
+1. **Superfície antes de borda.** Profundidade vem de camadas (`--v2-bg` → `--v2-surface` → `--v2-surface-2`) e sombras suaves; bordas são finas.
+2. **Uma ação primária por contexto.** Botões primários são raros; o resto é secundário, fantasma ou ícone.
+3. **Ícone nunca é enfeite.** Lucide com `strokeWidth` 1.7–1.8; emojis proibidos como ícone de interface.
+4. **Estado real.** Skeletons, vazios, erros e bloqueios explícitos; nada simula capacidade inexistente.
+5. **Mobile é o produto.** Tab bar fixa, alvos de 44 px, safe areas e nenhum overflow horizontal.
+
+### Tokens
+
+| Token | Uso |
+|-------|-----|
+| `--v2-bg` / `--v2-bg-elev` | fundo da aplicação e do shell |
+| `--v2-surface` / `--v2-surface-2` | cards, painéis, composer |
+| `--v2-line` / `--v2-line-strong` | bordas em repouso e em destaque |
+| `--v2-text` / `--v2-text-2` / `--v2-text-3` | hierarquia de texto |
+| `--v2-accent` / `--selo` | ação primária e marca |
+| `--v2-danger`, `--v2-warn`, `--v2-info` | semântica de estado |
+| `--sidebar-w`, `--sidebar-w-collapsed`, `--topbar-h` | medidas do shell |
+| `--v2-radius-*`, `--v2-shadow-*`, `--v2-ease` | forma, elevação e movimento |
+
+### Classes
+
+`.panel`, `.panel-glow`, `.panel-interactive`, `.eyebrow`, `.headline`, `.btn` (`btn-primary | btn-secondary | btn-ghost | btn-danger | btn-sm`), `.icon-btn`, `.chip[data-active]`, `.badge`, `.field`, `.skeleton`, `.sidebar`, `.mobile-tabbar`, `.mobile-tab`, `.app-content`.
+
+### Primitivos
+
+`apps/web/src/components/ui/index.tsx`: `Button`, `Card`, `Badge` (tones), `MissionStatusBadge`, `PageHeader`, `SectionHeader`, `StatCard`, `EmptyState`, `Field`, `ProgressBar`, `Avatar`, `Spinner`.
+
+- Página interna começa com `PageHeader`; nunca um `<h1>` solto.
+- Listas vazias usam `EmptyState` com ação de saída.
+- Métricas usam `StatCard` em 2 colunas no mobile e 4 no desktop.
+- Status de missão sempre pelo `MissionStatusBadge`.
+
+### Shell
+
+- Fonte única de navegação: `apps/web/src/lib/navigation.ts`.
+- Desktop (≥1024 px): sidebar colapsável + topbar + palette ⌘K.
+- Mobile (<1024 px): topbar enxuta + tab bar (Chat, Missões, Bots, Web, Mais).
+- A tab bar é oculta no desktop por media query explícita, pois a classe base define `display:flex` fora das layers do Tailwind.
+- O assistente de voz é um botão flutuante de 44 px acima da tab bar (`bottom: calc(92px + safe-area)`), nunca sobre ela.
+
+### Mobile e Android
+
+- `env(safe-area-inset-bottom)` em tab bar, conteúdo e drawer.
+- Composer com 16 px para evitar zoom automático no WebView.
+- `html[data-native="true"]` desativa overscroll, scrollbars e highlight de toque.
+- Deep links `plutao://app/<rota>` traduzidos pelo `NativeShell`.
+- Atalhos de launcher: Chat, Cockpit e Bots.
+
+### Acessibilidade
+
+- Ícones decorativos com `aria-hidden`; botões de ícone com `aria-label`.
+- Contraste AA sobre `--v2-bg`; texto terciário só em metadados.
+- Foco visível `focus-visible:ring-[var(--selo)]/50`; palette abre com ⌘K/Ctrl+K e fecha com Esc.

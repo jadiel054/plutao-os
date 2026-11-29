@@ -1,19 +1,24 @@
 import type { ReactNode } from "react";
 import { NixVoiceAssist } from "@/components/chat/NixVoiceAssist";
 import { AppearanceApplier } from "@/components/AppearanceApplier";
+import { AppSidebar } from "@/components/shell/AppSidebar";
+import { CommandPalette } from "@/components/shell/CommandPalette";
+import { NativeShell } from "@/components/shell/NativeShell";
 
 /**
- * Layout do grupo (app): renderiza a assistência por voz em TODAS as páginas
- * autenticadas (voz global), compartilhando o contexto da página atual com o
- * núcleo agêntico. O componente não renderiza em navegadores sem suporte.
- * AppearanceApplier aplica tema/densidade/idioma globalmente.
+ * Layout do grupo (app): shell persistente com sidebar, command palette e
+ * assistência por voz. Cada página mantém seu Header contextual e a MobileNav,
+ * evitando duplicação de navegação no topo.
  */
 export default function AppLayout({ children }: { children: ReactNode }) {
   return (
-    <>
-      {children}
+    <div className="app-shell orbital-bg min-h-dvh">
+      <AppSidebar />
+      <div className="app-content">{children}</div>
+      <CommandPalette />
       <AppearanceApplier />
       <NixVoiceAssist />
-    </>
+      <NativeShell />
+    </div>
   );
 }

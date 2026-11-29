@@ -25,6 +25,7 @@ import {
 } from "@/lib/runtime/durableJobs";
 import { getOwnedConversation } from "@/lib/missions/ownership";
 import { getModelConfig } from "@/lib/runtime/model/config";
+import { buildBotContextBlock, buildToolAllowlistForBot, loadOwnedBot } from "@/lib/bots/context";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 
 export type ChatBuildJobRunResult = {
@@ -54,6 +55,9 @@ export async function processChatBuildJob(opts: {
   }
   const modelConfig = getModelConfig();
   if (!modelConfig) throw new Error("MODEL_NOT_CONFIGURED");
+  // O bot precisa acompanhar o job: sem ele, identidade e allowlist se perdem.
+  const bot = cbPayload.botId ? await loadOwnedBot(cbPayload.botId, opts.userId) : null;
+  if (cbPayload.botId && !bot) throw new Error("CHAT_BUILD_BOT_NOT_FOUND");
 
   const run = await runChatBuildFlow({
     userId: opts.userId,
@@ -62,6 +66,8 @@ export async function processChatBuildJob(opts: {
     planText: runContext.planText ?? undefined,
     history: [],
     modelConfig,
+    botContext: bot ? buildBotContextBlock(bot) : undefined,
+    allowedTools: buildToolAllowlistForBot(bot),
     initialState: cbPayload.buildState,
     budgetMs: Math.max(30_000, Math.floor(opts.budgetMs)),
     maxIterations: opts.maxIterations ?? 12,

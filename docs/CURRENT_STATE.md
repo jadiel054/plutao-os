@@ -1,9 +1,26 @@
 # CURRENT_STATE.md — Plutão
 
-**Última atualização:** prova local I-01 adicionada (dois nós dependentes ponta a ponta até `execution COMPLETED` / `job SUCCEEDED`); smoke em produção de I-01 continua pendente
+**Última atualização:** experiência v2 (shell, navegação, telas, Android) adicionada na branch `feat/os-v2-experience`, empilhada sobre o PR #214; `next build`, `tsc` e testes focados verdes. Nada foi mergeado nem deployado.
 
 Este documento registra o estado observado no repositório e em produção.
 Capacidade só é **VERIFICADA** com evidência de uso real (não só código no `main`).
+
+---
+
+## Experiência v2 (branch `feat/os-v2-experience`)
+
+| Área | Status | Evidência / observação |
+|------|--------|------------------------|
+| Design system "Orbital" | **IMPLEMENTED — build e typecheck verdes** | Tokens `--v2-*` e classes (`.panel`, `.btn`, `.chip`, `.field`, `.sidebar`, `.mobile-tabbar`) em `globals.css`; primitivos em `components/ui`; guia em `docs/DESIGN_SYSTEM.md`. |
+| Shell e navegação global | **IMPLEMENTED — inspeção visual local** | Sidebar colapsável, topbar contextual, Command Palette ⌘K, tab bar mobile + drawer "Mais", menu de usuário. Fonte única em `lib/navigation.ts`. |
+| Telas de produto | **IMPLEMENTED — inspeção visual local** | Landing, login/cadastro/recuperação/redefinição, Chat (hero e composer), Cockpit, missão, Bots e editor, Conectores, Personalização, Modelos, Executores, Navegador, Configurações, Planos, Ajuda, Download e documentos legais. |
+| Páginas públicas de documentos | **IMPLEMENTED — inspeção visual local** | `DocShell` v2 (marca, navegação, tipografia) aplicado a Ajuda, Termos, Privacidade e Licenças; download com release, SHA-256 e CTA de APK. |
+| Android (Capacitor) | **IMPLEMENTED — build do APK só no CI** | `MainActivity` com barras do sistema, deep links `plutao://app/...`, `LocalModelPlugin`; atalhos de launcher Chat/Cockpit/Bots; splash 1,1 s; tela offline; `adjustResize`. Sem smoke em device nesta branch. |
+| Ponte web↔nativo | **IMPLEMENTED — não testada em device** | `NativeShell` registra status bar, botão voltar (histórico → sair) e `appUrlOpen` (deep link → rota). |
+| Chat Build com bot | **IMPLEMENTED — testes focados verdes** | `botId` viaja no gate, payload e job; `botContext` no plano/runner; allowlist do bot aplicada em `dispatchChatBuildTool` (`TOOL_NOT_AUTHORIZED_FOR_BOT`, `CHAT_BUILD_BOT_NOT_FOUND`). |
+| Correções de build | **VERIFICADO localmente** | Dependências `@capacitor/local-notifications`, `onnxruntime-web` e `@testing-library/dom`; helpers extraídos das rotas; `params` assíncronos no Next 15; queue worker com `POST(request)`. |
+
+**Pendente nesta branch:** smoke em device Android, smoke em produção, revisão de pepper/HMAC da recuperação de senha com o ambiente de produção e merge/deploy (ambos exigem autorização).
 
 ---
 

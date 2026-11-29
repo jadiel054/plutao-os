@@ -9,6 +9,8 @@ import { BrowserSessionWorkspace } from "@/components/computer/BrowserSessionWor
 import { sendComputerInput } from "@/lib/computer/client";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
 import { WORKSPACE_STATUS_LABELS } from "@/lib/computer/workspace";
+import { Globe, MonitorPlay, RefreshCw, ShieldAlert } from "lucide-react";
+import { Button, PageHeader } from "@/components/ui";
 
 type SessionSummary = {
   id: string;
@@ -226,24 +228,20 @@ export default function NavigatorPage() {
       : null;
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[var(--base)] text-[var(--text-primary)] pb-20 sm:pb-8">
+    <div className="min-h-dvh pb-24 text-[var(--text-primary)] sm:pb-8">
       <Header userEmail={userEmail} onNotify={(msg, type) => addToast(msg, type)} />
-      <main className="flex-1 mx-auto max-w-5xl w-full px-4 py-8 space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-4">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Navegador</h1>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Chromium remoto real, tela ao vivo e evidências por frame. A sessão pertence a uma conversa.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadWorkspace()}
-            className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)]"
-          >
-            Atualizar estado
-          </button>
-        </div>
+      <main className="mx-auto w-full max-w-6xl space-y-6 px-4 py-7 sm:px-6 lg:px-8">
+        <PageHeader
+          eyebrow="Computador"
+          icon={<Globe size={13} />}
+          title="Navegador"
+          description="Chromium remoto real, tela ao vivo e evidências por frame. A sessão pertence a uma conversa e pode ser conduzida por você ou pelo Nix."
+          actions={
+            <Button variant="secondary" size="sm" onClick={() => void loadWorkspace()} icon={<RefreshCw size={14} />}>
+              Atualizar estado
+            </Button>
+          }
+        />
 
         {workspaceError ? (
           <p className="rounded-xl border border-red-500/40 bg-red-500/5 px-4 py-3 text-xs text-red-400">
@@ -252,9 +250,13 @@ export default function NavigatorPage() {
         ) : null}
 
         {blocked ? (
-          <section className="space-y-4 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-6">
-            <div>
-              <h2 className="text-base font-semibold text-amber-300">Navegador bloqueado</h2>
+          <section className="panel space-y-4 border-amber-500/30 bg-amber-500/[0.04] p-5 sm:p-6">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/10 text-amber-300">
+                <ShieldAlert size={16} />
+              </span>
+              <div>
+              <h2 className="text-[15px] font-semibold text-amber-200">Navegador bloqueado</h2>
               <p className="mt-1 text-xs text-[var(--text-secondary)]">
                 {workspace?.persistence?.available === false
                   ? workspace.persistence.message
@@ -263,6 +265,7 @@ export default function NavigatorPage() {
                       ? "O provedor de navegador não está configurado no servidor."
                       : "Não foi possível consultar o estado do navegador — nada foi aberto.")}
               </p>
+              </div>
             </div>
             {provider && provider.missingEnvNames.length > 0 ? (
               <div className="space-y-2">
@@ -295,14 +298,19 @@ export default function NavigatorPage() {
             </div>
           </section>
         ) : (
-          <section className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-            <div className="border-b border-[var(--border)] pb-3">
-              <h2 className="text-base font-semibold">Abrir sessão</h2>
+          <section className="panel space-y-4 p-5 sm:p-6">
+            <div className="flex items-start gap-3 border-b border-[var(--v2-line)] pb-4">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--v2-line)] bg-white/[0.03] text-[var(--selo)]">
+                <MonitorPlay size={16} />
+              </span>
+              <div>
+              <h2 className="text-[15px] font-semibold">Abrir sessão</h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
                 Provedor <span className="font-mono">{provider?.kind}</span> · limite de{" "}
                 {provider ? Math.round(provider.limits.maxSessionMs / 60000) : "—"} min por conexão ·{" "}
                 {provider?.limits.maxConcurrentSessions ?? "—"} sessão simultânea por instalação.
               </p>
+              </div>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="space-y-1">
@@ -312,7 +320,7 @@ export default function NavigatorPage() {
                 <select
                   value={targetConversationId}
                   onChange={(e) => setTargetConversationId(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm"
+                  className="field w-full"
                 >
                   <option value={DEDICATED}>Nova conversa “Navegador”</option>
                   {conversations.map((c) => (
@@ -328,7 +336,7 @@ export default function NavigatorPage() {
                   type="url"
                   value={initialUrl}
                   onChange={(e) => setInitialUrl(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm outline-none focus:border-[var(--selo)]"
+                  className="field w-full"
                   placeholder="https://exemplo.com"
                 />
               </label>
@@ -338,7 +346,7 @@ export default function NavigatorPage() {
                 type="button"
                 disabled={opening}
                 onClick={() => void openSession()}
-                className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
+                className="btn btn-primary"
               >
                 {opening ? "Abrindo…" : "Abrir navegador"}
               </button>
@@ -365,9 +373,9 @@ export default function NavigatorPage() {
           />
         ) : null}
 
-        <section className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
-          <div className="border-b border-[var(--border)] pb-3">
-            <h2 className="text-base font-semibold">Sessões</h2>
+        <section className="panel space-y-3 p-5 sm:p-6">
+          <div className="border-b border-[var(--v2-line)] pb-3">
+            <h2 className="text-[15px] font-semibold">Sessões</h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
               Sessões vivas deste usuário e o histórico recente do control plane.
             </p>

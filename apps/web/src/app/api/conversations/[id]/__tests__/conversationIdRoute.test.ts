@@ -76,7 +76,8 @@ vi.mock("@plutao/db", () => ({
 }));
 
 import { getAuthOrGuestUser } from "@/lib/auth/session";
-import { checkConversationOwnership, PATCH, DELETE } from "../route";
+import { PATCH, DELETE } from "../route";
+import { checkConversationOwnership } from "@/lib/conversations/ownership";
 
 function req(method: string, body?: unknown) {
   return new Request("http://localhost/api/conversations/conv-1", {
