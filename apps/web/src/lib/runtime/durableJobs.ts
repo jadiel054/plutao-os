@@ -312,6 +312,23 @@ export async function releaseRuntimeJobAfterApproval(executionId: string, userId
   return job ?? null;
 }
 
+/**
+ * Recuperação de abort: devolve o lock de um job que permaneceu RUNNING com o
+ * token informado (invocation abortou entre o claim e a conclusão). Verifica o
+ * estado atual antes de agir: jobs já terminais ou re-enfileirados são
+ * intocados, mesmo quando a camada de persistência não aplica os predicados.
+ */
+export async function releaseAbortedRuntimeJob(jobId: string, lockToken: string) {
+  const db = getDb();
+  const [current] = await db
+    .select({ status: runtimeJobs.status, lockToken: runtimeJobs.lockToken })
+    .from(runtimeJobs)
+    .where(eq(runtimeJobs.id, jobId))
+    .limit(1);
+  if (!current || current.status !== "RUNNING" || current.lockToken !== lockToken) return null;
+  return retryRuntimeJob(jobId, lockToken, "worker_abort_recovery");
+}
+
 /** Reabre jobs em espera quando nenhum gate vinculado continua ativo. */
 export async function releaseResolvedApprovalJobs(limit = 50) {
   const db = getDb();

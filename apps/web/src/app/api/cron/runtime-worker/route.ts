@@ -14,6 +14,7 @@ import {
   waitRuntimeJobForApproval,
   resolveRuntimeJobOutcome,
   retryRuntimeJob,
+  releaseAbortedRuntimeJob,
 } from "@/lib/runtime/durableJobs";
 import {
   completeExecution,
@@ -25,16 +26,8 @@ import { sanitizeError } from "@/lib/security/sanitize";
 import { getMissionGraphSerialOrder } from "@plutao/domain";
 import { ensurePersistedMissionGraph } from "@/lib/missions/graphPersistence";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
-import {
-  CHAT_BUILD_JOB_KIND,
-  parseChatBuildJobPayload,
-  resolveChatBuildRunContext,
-  updateChatBuildJobState,
-} from "@/lib/chat/buildJobs";
-import { formatChatBuildPlan } from "@/lib/chat/buildPlan";
-import { runChatBuildFlow } from "@/lib/chat/buildRunner";
-import { emitObservation } from "@/lib/events/appendConversationEvent";
-import { getModelConfig } from "@/lib/runtime/model/config";
+import { CHAT_BUILD_JOB_KIND } from "@/lib/chat/buildJobs";
+import { processChatBuildJob } from "@/lib/chat/chatBuildJobRunner";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -65,6 +58,10 @@ export async function POST(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   const startedAt = Date.now();
   const processed: Array<Record<string, unknown>> = [];
+  // Locks reclamados nesta invocation; liberados no finally se a execução
+  // abortar entre o claim e a conclusão (evita job preso em RUNNING até o
+  // lease expirar).
+  const heldLocks: Array<{ id: string; lockToken: string }> = [];
 
   const repaired = await reconcileRuntimeJobStates();
   await recordReconciliation(repaired);
@@ -73,6 +70,7 @@ export async function POST(req: NextRequest) {
   let processedJobs = 0;
   let drainContinuation = false;
 
+  try {
   while (processedJobs < MAX_JOBS_PER_INVOCATION) {
     // Orçamento de tempo: mantém ~40s de margem sobre maxDuration (300s).
     if (Date.now() - startedAt >= WORKER_TIME_BUDGET_MS) break;
@@ -87,6 +85,7 @@ export async function POST(req: NextRequest) {
     if (!job) break;
 
     processedJobs += 1;
+    if (job.lockToken) heldLocks.push({ id: job.id, lockToken: job.lockToken });
 
     const payload = parseRuntimeJobPayload(job.payload);
     const requestId = createRequestId(payload.requestId);
@@ -108,88 +107,36 @@ export async function POST(req: NextRequest) {
       // checkpoint no payload do job; "continuing" re-enfileira com retomada
       // automática; conclusão exige status terminal do fluxo de criação.
       if (job.kind === CHAT_BUILD_JOB_KIND) {
-        const cbPayload = parseChatBuildJobPayload(job.payload);
-        if (!cbPayload) throw new Error("CHAT_BUILD_JOB_PAYLOAD_INVALID");
-        // Fail-closed: sem pedido original E sem checkpoint não há contexto
-        // para executar — o job falha em vez de rodar com contexto vazio.
-        const buildRunContext = resolveChatBuildRunContext(cbPayload);
-        if (!buildRunContext) throw new Error("CHAT_BUILD_CONTEXT_EMPTY");
-        if (!(await getOwnedConversation(cbPayload.conversationId, job.userId))) {
-          throw new Error("CONVERSATION_NOT_FOUND");
-        }
-        const buildModelConfig = getModelConfig();
-        if (!buildModelConfig) throw new Error("MODEL_NOT_CONFIGURED");
+        // Runner compartilhado (mesmo caminho do processamento manual da fila):
+        // parse fail-closed, ownership, modelo, runChatBuildFlow com heartbeat,
+        // checkpoint no payload e conclusão SUCCEEDED.
         const buildBudgetMs = Math.max(30_000, WORKER_TIME_BUDGET_MS - (Date.now() - startedAt) - 20_000);
-        const run = await runChatBuildFlow({
+        const run = await processChatBuildJob({
+          jobId: job.id,
           userId: job.userId,
-          conversationId: cbPayload.conversationId,
-          userText: buildRunContext.userText,
-          planText: buildRunContext.planText ?? undefined,
-          history: [],
-          modelConfig: buildModelConfig,
-          initialState: cbPayload.buildState,
+          payload: job.payload,
+          lockToken: job.lockToken ?? "",
           budgetMs: buildBudgetMs,
           maxIterations: 12,
-          onHeartbeat: async () => {
-            const renewed = await renewRuntimeJobLease(job.id, job.lockToken ?? "");
-            return Boolean(renewed);
-          },
         });
-
-        if (!run.executed) {
-          if (run.reason === "build_already_running") {
-            // Lock por conversa segurado por outra instância: volta para a fila.
-            const requeued = await continueRuntimeJob(job.id, job.lockToken ?? "");
-            if (requeued?.status === "PENDING") {
-              await publishRuntimeWorkerWake("graph_continued", { delaySeconds: 0 });
-              drainContinuation = true;
-            }
-            processed.push({ id: job.id, status: requeued?.status ?? "PENDING", kind: "chat_build", note: "build_already_running" });
-            continue;
-          }
-          throw new Error("CHAT_BUILD_MODEL_FAILED");
+        if (run.requeuedPending) {
+          await publishRuntimeWorkerWake("graph_continued", { delaySeconds: 0 });
+          drainContinuation = true;
         }
-
-        if (run.status === "continuing" && run.continuationState) {
-          await updateChatBuildJobState(job.id, { ...cbPayload, buildState: run.continuationState });
-          const continued = await continueRuntimeJob(job.id, job.lockToken ?? "");
-          if (continued?.status === "PENDING") {
-            await publishRuntimeWorkerWake("graph_continued", { delaySeconds: 0 });
-            drainContinuation = true;
-          }
-          try {
-            await emitObservation({
-              conversationId: cbPayload.conversationId,
-              tool: "chat_build",
-              ok: true,
-              outputOrError:
-                "Criação em andamento (execução durável): " + run.iterations + " etapa(s) acumulada(s), " +
-                (run.artifactsPersisted ?? 0) + " arquivo(s) entregue(s) como artifacts. A execução continua automaticamente.",
-              source: "chat_build",
-            });
-          } catch {
-            /* eventos são best-effort */
-          }
-          processed.push({ id: job.id, status: continued?.status ?? "PENDING", kind: "chat_build", note: "continuing" });
-          continue;
+        if (run.done) {
+          await recordRuntimeTelemetry({
+            userId: job.userId,
+            requestId,
+            missionId: null,
+            executionId: null,
+            jobId: job.id,
+            status: "succeeded",
+            attempt: job.attempts,
+            durationMs: Date.now() - jobStartedAt,
+            metadata: { worker: true, kind: "chat_build", buildStatus: run.buildStatus ?? "completed", artifactsPersisted: run.artifactsPersisted ?? 0 },
+          });
         }
-
-        // completed | paused_for_human → job encerrado (SUCCEEDED). A pausa por
-        // controle humano é reportada nos eventos da conversa; uma retomada
-        // nova passa por nova mensagem/plano na conversa.
-        const buildCompleted = await completeRuntimeJob(job.id, job.lockToken ?? "", "SUCCEEDED");
-        await recordRuntimeTelemetry({
-          userId: job.userId,
-          requestId,
-          missionId: null,
-          executionId: null,
-          jobId: job.id,
-          status: "succeeded",
-          attempt: job.attempts,
-          durationMs: Date.now() - jobStartedAt,
-          metadata: { worker: true, kind: "chat_build", buildStatus: run.status ?? "completed", artifactsPersisted: run.artifactsPersisted ?? 0 },
-        });
-        processed.push({ id: job.id, status: buildCompleted?.status ?? "SUCCEEDED", kind: "chat_build", note: run.status ?? "completed" });
+        processed.push({ id: job.id, status: run.status, kind: "chat_build", note: run.note });
         continue;
       }
 
@@ -421,6 +368,14 @@ export async function POST(req: NextRequest) {
                 : "REQUEUED",
         error: "WORKER_EXCEPTION",
       });
+    }
+  }
+  } finally {
+    // Recuperação de abort: se esta invocation morrer entre o claim e a
+    // conclusão, devolve os locks. retryRuntimeJob é no-op seguro para jobs
+    // já terminais ou re-enfileirados (exige RUNNING + mesmo lockToken).
+    for (const held of heldLocks) {
+      await releaseAbortedRuntimeJob(held.id, held.lockToken).catch(() => null);
     }
   }
   return NextResponse.json({

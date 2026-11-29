@@ -18,6 +18,7 @@ import {
   renewRuntimeJobLease,
   resolveRuntimeJobOutcome,
   retryRuntimeJob,
+  releaseAbortedRuntimeJob,
   waitRuntimeJobForApproval,
   RUNTIME_JOB_LEASE_MS,
 } from "@/lib/runtime/durableJobs";
@@ -29,6 +30,8 @@ import {
 import { ensurePersistedMissionGraph } from "@/lib/missions/graphPersistence";
 import { getMissionGraphSerialOrder } from "@plutao/domain";
 import { sanitizeError } from "@/lib/security/sanitize";
+import { CHAT_BUILD_JOB_KIND } from "@/lib/chat/buildJobs";
+import { processChatBuildJob } from "@/lib/chat/chatBuildJobRunner";
 
 async function claimNextJobForUser(userId: string) {
   const db = getDb();
@@ -107,20 +110,43 @@ export async function processUserRuntimeJobs(userId: string, maxJobs = 8) {
   const processed: Array<Record<string, unknown>> = [];
   const startedAt = Date.now();
   const releasedApprovals = await releaseUserApprovalJobs(userId);
+  // Locks reclamados nesta invocation; liberados no finally se a execução
+  // abortar entre o claim e a conclusão.
+  const heldLocks: Array<{ id: string; lockToken: string }> = [];
   // Also run global release for gates this user resolved (safe no-op for others)
   await releaseResolvedApprovalJobs(20).catch(() => null);
 
+  try {
   for (let i = 0; i < maxJobs; i += 1) {
     // Orçamento de parede: para de reivindicar novos jobs perto do teto da plataforma.
     if (Date.now() - startedAt > WORKER_TIME_BUDGET_MS) break;
     const job = await claimNextJobForUser(userId);
     if (!job) break;
+    if (job.lockToken) heldLocks.push({ id: job.id, lockToken: job.lockToken });
 
     const payload = parseRuntimeJobPayload(job.payload);
 
     try {
       let graphContinuation = false;
       let waitingApproval = false;
+
+      // Criação no Chat (kind "chat_build"): missionId/executionId são nulos
+      // por design (migration 0035). Delega ao runner compartilhado em vez de
+      // falhar com MISSION_EXECUTION_FIELDS_REQUIRED (que queimava tentativas
+      // até FAILED no processamento manual da fila).
+      if (job.kind === CHAT_BUILD_JOB_KIND) {
+        const budgetLeft = Math.max(30_000, WORKER_TIME_BUDGET_MS - (Date.now() - startedAt) - 20_000);
+        const run = await processChatBuildJob({
+          jobId: job.id,
+          userId,
+          payload: job.payload,
+          lockToken: job.lockToken ?? "",
+          budgetMs: budgetLeft,
+          maxIterations: 12,
+        });
+        processed.push({ id: job.id, status: run.status, kind: "chat_build", note: run.note });
+        continue;
+      }
 
       // Estreita os tipos nullable da migration 0035 (jobs de missão sempre
       // têm missão e execution; chat_build segue outro caminho).
@@ -242,5 +268,12 @@ export async function processUserRuntimeJobs(userId: string, maxJobs = 8) {
     }
   }
 
+  } finally {
+    // Recuperação de abort: devolve locks de jobs que continuarem RUNNING com
+    // o token desta invocation (no-op para jobs terminais/re-enfileirados).
+    for (const held of heldLocks) {
+      await releaseAbortedRuntimeJob(held.id, held.lockToken).catch(() => null);
+    }
+  }
   return { processed, releasedApprovals };
 }
