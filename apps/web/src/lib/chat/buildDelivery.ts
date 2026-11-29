@@ -6,8 +6,7 @@
  * Best-effort: falha de entrega NUNCA quebra o fluxo de criação.
  */
 
-import { and, eq, sql } from "drizzle-orm";
-import { artifacts } from "@plutao/db";
+import { sql } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { storageList, storageRead } from "@/lib/runtime/tools/storage";
 import { detectArtifactType } from "@/lib/artifacts";
@@ -71,25 +70,44 @@ export async function persistChatBuildArtifacts(opts: {
         metadata: { source: "chat_build", conversationId: opts.conversationId },
       });
     }
-    // Substituição ATÔMICA do snapshot (transação): insere o novo snapshot e
-    // remove o anterior na MESMA transação. Qualquer falha faz rollback: a
-    // entrega anterior permanece intacta e não ficam duplicatas parciais.
-    // Conversa sem arquivos no sandbox apenas limpa o snapshot anterior
-    // (nada antigo é apresentado como entrega atual).
-    const inserted = await db.transaction(async (tx) => {
-      await tx
-        .delete(artifacts)
-        .where(
-          and(
-            eq(artifacts.userId, opts.userId),
-            sql`${artifacts.metadata}->>'source' = 'chat_build'`,
-            sql`${artifacts.metadata}->>'conversationId' = ${opts.conversationId}`
-          )
-        );
-      if (rows.length === 0) return [];
-      return await tx.insert(artifacts).values(rows).returning({ id: artifacts.id });
+    const db = getDb();
+    // Substituição ATÔMICA do snapshot em UMA ÚNICA statement (CTE de dados):
+    // o DELETE do snapshot anterior e o INSERT do novo acontecem na mesma
+    // instrução SQL — atomicidade garantida pelo PostgreSQL. Qualquer falha
+    // aborta a statement inteira: a entrega anterior permanece intacta e não
+    // ficam duplicatas parciais. (O cliente Neon HTTP não suporta transações
+    // interativas; a CTE fornece a garantia sem transação.)
+    if (rows.length === 0) {
+      // Sandbox sem arquivos: apenas limpa o snapshot anterior (nada antigo é
+      // apresentado como entrega atual).
+      await db.execute(sql`
+        DELETE FROM "artifacts"
+        WHERE "user_id" = ${opts.userId}::uuid
+          AND "metadata"->>'source' = 'chat_build'
+          AND "metadata"->>'conversationId' = ${opts.conversationId}
+      `);
+      return { persisted: 0, paths: [] };
+    }
+    const metaJson = JSON.stringify({
+      source: "chat_build",
+      conversationId: opts.conversationId,
     });
-    return { persisted: inserted.length, paths: rows.map((r) => r.name) };
+    const values = sql.join(
+      rows.map((r) => sql`(${r.name}, ${r.type}, ${r.size}, ${r.content})`),
+      sql`, `
+    );
+    await db.execute(sql`
+      WITH chat_build_snapshot AS (
+        DELETE FROM "artifacts"
+        WHERE "user_id" = ${opts.userId}::uuid
+          AND "metadata"->>'source' = 'chat_build'
+          AND "metadata"->>'conversationId' = ${opts.conversationId}
+      )
+      INSERT INTO "artifacts" ("user_id", "name", "type", "size", "content", "metadata")
+      SELECT ${opts.userId}::uuid, v."name", v."type", v."size", v."content", ${metaJson}::jsonb
+      FROM (VALUES ${values}) AS v("name", "type", "size", "content")
+    `);
+    return { persisted: rows.length, paths: rows.map((r) => r.name) };
   } catch {
     return { persisted: 0, paths: [] };
   }
