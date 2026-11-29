@@ -3,7 +3,6 @@
  * Reuses the same mission execution path as the cron worker, scoped by userId.
  */
 
-import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { runtimeJobs } from "@plutao/db";
 import { getDb } from "@/lib/db";
@@ -11,6 +10,7 @@ import { getOwnedConversation, getOwnedMission, getOwnedTaskInMission } from "@/
 import { isMissionStatus, TERMINAL_STATUSES } from "@/lib/missions/lifecycle";
 import { runAutonomousMissionServer } from "@/lib/cockpit/runAutonomousMissionServer";
 import {
+  claimNextRuntimeJobForUser,
   completeRuntimeJob,
   continueRuntimeJob,
   parseRuntimeJobPayload,
@@ -20,7 +20,6 @@ import {
   retryRuntimeJob,
   releaseAbortedRuntimeJob,
   waitRuntimeJobForApproval,
-  RUNTIME_JOB_LEASE_MS,
 } from "@/lib/runtime/durableJobs";
 import {
   completeExecution,
@@ -32,37 +31,6 @@ import { getMissionGraphSerialOrder } from "@plutao/domain";
 import { sanitizeError } from "@/lib/security/sanitize";
 import { CHAT_BUILD_JOB_KIND } from "@/lib/chat/buildJobs";
 import { processChatBuildJob } from "@/lib/chat/chatBuildJobRunner";
-
-async function claimNextJobForUser(userId: string) {
-  const db = getDb();
-  const now = new Date();
-  const staleBefore = new Date(now.getTime() - RUNTIME_JOB_LEASE_MS);
-  const lockToken = randomUUID();
-  const [job] = await db
-    .update(runtimeJobs)
-    .set({
-      status: "RUNNING",
-      lockedAt: now,
-      lockToken,
-      attempts: sql`${runtimeJobs.attempts} + 1`,
-      updatedAt: now,
-    })
-    .where(sql`${runtimeJobs.id} = (
-      SELECT id
-      FROM runtime_jobs
-      WHERE user_id = ${userId}
-        AND attempts < max_attempts
-        AND (
-          (status = 'PENDING' AND available_at <= ${now})
-          OR (status = 'RUNNING' AND locked_at < ${staleBefore})
-        )
-      ORDER BY available_at ASC, created_at ASC
-      FOR UPDATE SKIP LOCKED
-      LIMIT 1
-    )`)
-    .returning();
-  return job ?? null;
-}
 
 async function releaseUserApprovalJobs(userId: string) {
   const db = getDb();
@@ -120,12 +88,16 @@ export async function processUserRuntimeJobs(userId: string, maxJobs = 8) {
   for (let i = 0; i < maxJobs; i += 1) {
     // Orçamento de parede: para de reivindicar novos jobs perto do teto da plataforma.
     if (Date.now() - startedAt > WORKER_TIME_BUDGET_MS) break;
-    const job = await claimNextJobForUser(userId);
+    // Claim compartilhado com o worker cron (durableJobs.claimNextRuntimeJob):
+    // mesma regra de lease expirado, mesmos contadores de tentativa.
+    const job = await claimNextRuntimeJobForUser(userId);
     if (!job) break;
     if (job.lockToken) heldLocks.push({ id: job.id, lockToken: job.lockToken });
 
     const payload = parseRuntimeJobPayload(job.payload);
 
+    // Falha de UM job nunca interrompe o lote: cada iteração tem seu próprio
+    // try/catch e sempre termina em um estado explícito do job.
     try {
       let graphContinuation = false;
       let waitingApproval = false;

@@ -13,6 +13,7 @@ describe("runtime job health", () => {
         failed: 4,
         cancelled: "5",
         expiredRunningLeases: "1",
+        stalePending: "2",
         oldestPendingAt: "2026-10-08T03:55:00.000Z",
         oldestRunningAt: new Date("2026-10-08T03:50:00.000Z"),
         oldestWaitingApprovalAt: null,
@@ -31,6 +32,7 @@ describe("runtime job health", () => {
         cancelled: 5,
       },
       expiredRunningLeases: 1,
+      stalePending: 2,
       oldestPendingAt: "2026-10-08T03:55:00.000Z",
       oldestRunningAt: "2026-10-08T03:50:00.000Z",
       oldestWaitingApprovalAt: null,
@@ -49,6 +51,7 @@ describe("runtime job health", () => {
         failed: 0,
         cancelled: 0,
         expiredRunningLeases: "NaN",
+        stalePending: -3,
         oldestPendingAt: "invalid-date",
         oldestRunningAt: undefined,
         oldestWaitingApprovalAt: null,
@@ -65,6 +68,7 @@ describe("runtime job health", () => {
       cancelled: 0,
     });
     expect(health.expiredRunningLeases).toBe(0);
+    expect(health.stalePending).toBe(0);
     expect(health.oldestPendingAt).toBeNull();
   });
 });

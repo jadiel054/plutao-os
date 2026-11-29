@@ -1,14 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { executions, runtimeJobs } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { sanitizeError } from "@/lib/security/sanitize";
+import { RECOVERED_EXPIRED_LEASE_ERROR } from "./runtimeJobErrors";
 import { queueExecution } from "./service";
 
 export const RUNTIME_JOB_LEASE_MS = 8 * 60 * 1000;
 export const RUNTIME_JOB_RETRY_DELAY_MS = 30 * 1000;
 export const RUNTIME_JOB_CONTINUATION_DELAY_MS = 1_000;
 export const RUNTIME_JOB_MAX_ATTEMPTS = 40;
+/**
+ * PENDING "antigo": elegível para o claim há mais de 15 minutos sem que nenhum
+ * worker o tenha reivindicado. Não é alterado pela recuperação — apenas
+ * reportado como `STALE_PENDING` para o operador.
+ */
+export const RUNTIME_JOB_STALE_PENDING_MS = 15 * 60 * 1000;
+/** Teto de jobs por passagem de recuperação (evita varredura longa em serverless). */
+export const RUNTIME_JOB_RECOVERY_LIMIT = 50;
 
 export type RuntimeJobStatus = "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "CANCELLED";
 export type RuntimeJobTerminalStatus = "SUCCEEDED" | "FAILED" | "CANCELLED";
@@ -142,19 +151,33 @@ export async function enqueueMissionExecutionJob(opts: {
   return { job, execution, created: true as const };
 }
 
-/** Claim atômico: duas instâncias não conseguem obter o mesmo job. */
-export async function claimNextRuntimeJob() {
+/**
+ * Claim atômico — FONTE ÚNICA compartilhada pelo worker cron e pelo
+ * processamento manual do Cockpit. Duas instâncias não obtêm o mesmo job
+ * (`FOR UPDATE SKIP LOCKED`); com `userId` o escopo fica restrito ao dono.
+ *
+ * Contagem de tentativas: o claim consome uma tentativa por execução. Quando a
+ * recuperação acabou de devolver o job (`RECOVERED_EXPIRED_LEASE`), a tentativa
+ * do crash já foi contabilizada ali e o claim não soma de novo — `attempts`
+ * permanece igual ao número de execuções iniciadas.
+ */
+export async function claimNextRuntimeJob(opts: { userId?: string } = {}) {
   const db = getDb();
   const now = new Date();
   const staleBefore = new Date(now.getTime() - RUNTIME_JOB_LEASE_MS);
   const lockToken = randomUUID();
+  const userFilter = opts.userId ? sql`AND user_id = ${opts.userId}` : sql``;
   const [job] = await db
     .update(runtimeJobs)
     .set({
       status: "RUNNING",
       lockedAt: now,
       lockToken,
-      attempts: sql`${runtimeJobs.attempts} + 1`,
+      attempts: sql`CASE
+        WHEN ${runtimeJobs.lastError} LIKE ${`${RECOVERED_EXPIRED_LEASE_ERROR}%`} THEN ${runtimeJobs.attempts}
+        ELSE ${runtimeJobs.attempts} + 1
+      END`,
+      lastError: null,
       updatedAt: now,
     })
     .where(sql`${runtimeJobs.id} = (
@@ -165,12 +188,18 @@ export async function claimNextRuntimeJob() {
           (status = 'PENDING' AND available_at <= ${now})
           OR (status = 'RUNNING' AND locked_at < ${staleBefore})
         )
+        ${userFilter}
       ORDER BY available_at ASC, created_at ASC
       FOR UPDATE SKIP LOCKED
       LIMIT 1
     )`)
     .returning();
   return job ?? null;
+}
+
+/** Claim restrito ao dono — usado pelo “Processar fila agora” do Cockpit. */
+export async function claimNextRuntimeJobForUser(userId: string) {
+  return claimNextRuntimeJob({ userId });
 }
 
 /**
@@ -517,6 +546,283 @@ export async function reconcileRuntimeJobStates(limit = 100) {
     }
   }
   return repaired;
+}
+
+/**
+ * Decisão pura da recuperação de um lease expirado. Sem banco: só a regra.
+ * - tentativa seguinte estoura o teto → FAILED (erro tipado);
+ * - caso contrário → volta para PENDING com o lock limpo.
+ */
+export function decideExpiredLeaseAction(opts: { attempts: number; maxAttempts: number }): {
+  status: "PENDING" | "FAILED";
+  nextAttempts: number;
+  reason: string;
+} {
+  const attempts = Number.isFinite(opts.attempts) ? Math.max(0, Math.floor(opts.attempts)) : 0;
+  const maxAttempts = Number.isFinite(opts.maxAttempts) ? Math.max(1, Math.floor(opts.maxAttempts)) : 1;
+  const nextAttempts = attempts + 1;
+  if (nextAttempts >= maxAttempts) {
+    return {
+      status: "FAILED",
+      nextAttempts,
+      reason: `JOB_ATTEMPTS_EXHAUSTED: lease expirado sem conclusão (${nextAttempts}/${maxAttempts})`,
+    };
+  }
+  return {
+    status: "PENDING",
+    nextAttempts,
+    reason: `${RECOVERED_EXPIRED_LEASE_ERROR}: lease expirado sem conclusão`,
+  };
+}
+
+export type RuntimeJobRecoveryItem = {
+  jobId: string;
+  status: "PENDING" | "FAILED";
+  attempts: number;
+  maxAttempts: number;
+  code: "EXPIRED_LEASE_RECOVERED" | "JOB_ATTEMPTS_EXHAUSTED";
+};
+
+export type RuntimeJobRecoveryResult = {
+  checkedAt: string;
+  recovered: RuntimeJobRecoveryItem[];
+  failed: RuntimeJobRecoveryItem[];
+  /** PENDING elegível há mais de RUNTIME_JOB_STALE_PENDING_MS e ainda não reivindicado. */
+  stalePending: { count: number; oldestAvailableAt: string | null };
+  items: RuntimeJobRecoveryItem[];
+};
+
+function asIso(value: unknown): string | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/**
+ * Recuperação de jobs presos (fonte única para cron e processamento manual).
+ *
+ * Invariantes:
+ *  - só mexe em RUNNING cujo lease expirou (ou sem lock há mais que o lease);
+ *  - job recuperado volta a PENDING com `attempts + 1` e lock limpo, ficando
+ *    elegível ao claim imediatamente;
+ *  - job que estouraria o teto de tentativas vira FAILED com erro tipado;
+ *  - PENDING que já estourou o teto (nunca seria reivindicado, pois o claim
+ *    exige `attempts < max_attempts`) vira FAILED;
+ *  - PENDING antigo é apenas REPORTADO como STALE_PENDING — não é alterado;
+ *  - nunca marca nada como SUCCEEDED (sucesso exige execution COMPLETED).
+ */
+export async function recoverStuckRuntimeJobs(
+  opts: { userId?: string; now?: Date; limit?: number } = {}
+): Promise<RuntimeJobRecoveryResult> {
+  const db = getDb();
+  const now = opts.now ?? new Date();
+  const limit = Math.max(1, Math.min(200, Math.floor(opts.limit ?? RUNTIME_JOB_RECOVERY_LIMIT)));
+  const staleBefore = new Date(now.getTime() - RUNTIME_JOB_LEASE_MS);
+  const stalePendingBefore = new Date(now.getTime() - RUNTIME_JOB_STALE_PENDING_MS);
+  const userFilter = opts.userId ? eq(runtimeJobs.userId, opts.userId) : undefined;
+
+  const items: RuntimeJobRecoveryItem[] = [];
+
+  const expired = await db
+    .select({
+      id: runtimeJobs.id,
+      attempts: runtimeJobs.attempts,
+      maxAttempts: runtimeJobs.maxAttempts,
+      lockToken: runtimeJobs.lockToken,
+    })
+    .from(runtimeJobs)
+    .where(
+      and(
+        userFilter,
+        eq(runtimeJobs.status, "RUNNING"),
+        or(
+          and(isNotNull(runtimeJobs.lockedAt), lt(runtimeJobs.lockedAt, staleBefore)),
+          and(isNull(runtimeJobs.lockedAt), lt(runtimeJobs.updatedAt, staleBefore))
+        )
+      )
+    )
+    .orderBy(runtimeJobs.updatedAt)
+    .limit(limit);
+
+  for (const job of expired) {
+    const decision = decideExpiredLeaseAction({ attempts: job.attempts, maxAttempts: job.maxAttempts });
+    // CAS: só age se o job continua RUNNING com o MESMO lock lido acima
+    // (um worker vivo que renovou o lease não é roubado).
+    const guard = and(
+      eq(runtimeJobs.id, job.id),
+      eq(runtimeJobs.status, "RUNNING"),
+      job.lockToken ? eq(runtimeJobs.lockToken, job.lockToken) : isNull(runtimeJobs.lockToken)
+    );
+    const [updated] = await db
+      .update(runtimeJobs)
+      .set(
+        decision.status === "FAILED"
+          ? {
+              status: "FAILED",
+              attempts: decision.nextAttempts,
+              lastError: sanitizeError(decision.reason, "JOB_ATTEMPTS_EXHAUSTED"),
+              lockedAt: null,
+              lockToken: null,
+              completedAt: now,
+              updatedAt: now,
+            }
+          : {
+              status: "PENDING",
+              attempts: decision.nextAttempts,
+              availableAt: now,
+              lastError: decision.reason,
+              lockedAt: null,
+              lockToken: null,
+              completedAt: null,
+              updatedAt: now,
+            }
+      )
+      .where(guard)
+      .returning({ id: runtimeJobs.id, status: runtimeJobs.status, attempts: runtimeJobs.attempts });
+    if (!updated) continue;
+    items.push({
+      jobId: updated.id,
+      status: decision.status,
+      attempts: decision.nextAttempts,
+      maxAttempts: job.maxAttempts,
+      code: decision.status === "FAILED" ? "JOB_ATTEMPTS_EXHAUSTED" : "EXPIRED_LEASE_RECOVERED",
+    });
+  }
+
+  // PENDING que nunca mais seria reivindicado (claim exige attempts < max_attempts).
+  const exhaustedPending = await db
+    .select({ id: runtimeJobs.id, attempts: runtimeJobs.attempts, maxAttempts: runtimeJobs.maxAttempts })
+    .from(runtimeJobs)
+    .where(
+      and(userFilter, eq(runtimeJobs.status, "PENDING"), sql`${runtimeJobs.attempts} >= ${runtimeJobs.maxAttempts}`)
+    )
+    .limit(limit);
+
+  for (const job of exhaustedPending) {
+    const [updated] = await db
+      .update(runtimeJobs)
+      .set({
+        status: "FAILED",
+        lastError: sanitizeError(
+          `JOB_ATTEMPTS_EXHAUSTED: ${job.attempts}/${job.maxAttempts} tentativas sem execução`,
+          "JOB_ATTEMPTS_EXHAUSTED"
+        ),
+        lockedAt: null,
+        lockToken: null,
+        completedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(runtimeJobs.id, job.id),
+          eq(runtimeJobs.status, "PENDING"),
+          sql`${runtimeJobs.attempts} >= ${runtimeJobs.maxAttempts}`
+        )
+      )
+      .returning({ id: runtimeJobs.id });
+    if (!updated) continue;
+    items.push({
+      jobId: updated.id,
+      status: "FAILED",
+      attempts: job.attempts,
+      maxAttempts: job.maxAttempts,
+      code: "JOB_ATTEMPTS_EXHAUSTED",
+    });
+  }
+
+  const [staleRow] = await db
+    .select({
+      count: sql<number>`count(*)`,
+      oldest: sql<Date | null>`min(${runtimeJobs.availableAt})`,
+    })
+    .from(runtimeJobs)
+    .where(
+      and(
+        userFilter,
+        eq(runtimeJobs.status, "PENDING"),
+        sql`${runtimeJobs.availableAt} <= ${stalePendingBefore}`
+      )
+    );
+
+  const staleCount = Number((staleRow as { count?: unknown } | undefined)?.count ?? 0);
+  return {
+    checkedAt: now.toISOString(),
+    recovered: items.filter((item) => item.status === "PENDING"),
+    failed: items.filter((item) => item.status === "FAILED"),
+    stalePending: {
+      count: Number.isFinite(staleCount) && staleCount > 0 ? Math.floor(staleCount) : 0,
+      oldestAvailableAt: asIso((staleRow as { oldest?: unknown } | undefined)?.oldest),
+    },
+    items,
+  };
+}
+
+/**
+ * Reenfileira UM job para retomada explícita da missão ("Retomar missão").
+ * - Só age em jobs do próprio usuário.
+ * - RUNNING só é reenfileirado quando o lease expirou (nunca rouba worker vivo).
+ * - `attempts` volta a 0: é uma nova decisão humana, não a continuação do
+ *   orçamento de tentativas que já falhou (sem isso o claim recusaria o job).
+ * - Nunca marca SUCCEEDED: a conclusão continua dependendo da execution.
+ */
+export async function requeueRuntimeJobForRecovery(
+  jobId: string,
+  userId: string,
+  reason = "MISSION_RECOVERY_REQUEUE"
+) {
+  const db = getDb();
+  const now = new Date();
+  const staleBefore = new Date(now.getTime() - RUNTIME_JOB_LEASE_MS);
+  const [job] = await db
+    .update(runtimeJobs)
+    .set({
+      status: "PENDING",
+      attempts: 0,
+      availableAt: now,
+      lastError: sanitizeError(reason, "MISSION_RECOVERY_REQUEUE"),
+      lockedAt: null,
+      lockToken: null,
+      completedAt: null,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(runtimeJobs.id, jobId),
+        eq(runtimeJobs.userId, userId),
+        or(
+          inArray(runtimeJobs.status, ["PENDING", "WAITING_APPROVAL", "FAILED", "CANCELLED", "SUCCEEDED"]),
+          and(
+            eq(runtimeJobs.status, "RUNNING"),
+            or(isNull(runtimeJobs.lockedAt), lt(runtimeJobs.lockedAt, staleBefore))
+          )
+        )
+      )
+    )
+    .returning();
+  return job ?? null;
+}
+
+/** Jobs mais recentes de uma missão (leitura para reconciliação/overview). */
+export async function listMissionRuntimeJobs(missionId: string, userId: string, limit = 10) {
+  const db = getDb();
+  return db
+    .select({
+      id: runtimeJobs.id,
+      executionId: runtimeJobs.executionId,
+      status: runtimeJobs.status,
+      kind: runtimeJobs.kind,
+      attempts: runtimeJobs.attempts,
+      maxAttempts: runtimeJobs.maxAttempts,
+      availableAt: runtimeJobs.availableAt,
+      lockedAt: runtimeJobs.lockedAt,
+      lastError: runtimeJobs.lastError,
+      updatedAt: runtimeJobs.updatedAt,
+      completedAt: runtimeJobs.completedAt,
+    })
+    .from(runtimeJobs)
+    .where(and(eq(runtimeJobs.missionId, missionId), eq(runtimeJobs.userId, userId)))
+    .orderBy(desc(runtimeJobs.updatedAt))
+    .limit(Math.max(1, Math.min(50, limit)));
 }
 
 export function parseRuntimeJobPayload(raw: unknown): RuntimeJobPayload {

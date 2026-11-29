@@ -5,6 +5,7 @@ import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/session";
 import { getOwnedMission, parseEvidence } from "@/lib/missions/ownership";
 import { verifyDefinitionOfDone } from "@/lib/missions/dod";
+import { assessMissionRuntimeConsistency } from "@/lib/runtime/missionRuntimeConsistency";
 
 export const runtime = "nodejs";
 
@@ -87,6 +88,13 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
       definitionOfDone: mission.definitionOfDone,
       evidence,
     });
+    // Reconciliação missão ↔ fila: o detalhe da missão precisa saber se há
+    // execução em andamento sem job ativo (botão "Retomar missão").
+    const runtimeConsistency = assessMissionRuntimeConsistency({
+      missionStatus: mission.status,
+      execution: executionRows[0] ?? null,
+      jobs: jobRows,
+    });
 
     return NextResponse.json({
       mission: {
@@ -109,6 +117,7 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
       runtimeJobs: jobRows,
       evidence,
       dod,
+      runtimeConsistency,
       telemetry,
       lastUpdated: mission.updatedAt,
     });

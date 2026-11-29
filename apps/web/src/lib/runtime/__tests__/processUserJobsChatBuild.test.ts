@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   processChatBuildJob: vi.fn(),
+  claimNextRuntimeJobForUser: vi.fn(),
   completeRuntimeJob: vi.fn(),
   continueRuntimeJob: vi.fn(),
   retryRuntimeJob: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("@/lib/security/sanitize", () => ({
 vi.mock("@/lib/chat/buildJobs", () => ({ CHAT_BUILD_JOB_KIND: "chat_build" }));
 vi.mock("@/lib/chat/chatBuildJobRunner", () => ({ processChatBuildJob: mocks.processChatBuildJob }));
 vi.mock("@/lib/runtime/durableJobs", () => ({
+  claimNextRuntimeJobForUser: mocks.claimNextRuntimeJobForUser,
   completeRuntimeJob: mocks.completeRuntimeJob,
   continueRuntimeJob: mocks.continueRuntimeJob,
   retryRuntimeJob: mocks.retryRuntimeJob,
@@ -51,26 +53,24 @@ vi.mock("@/lib/db", () => ({ getDb: () => makeDb() }));
 
 import { processUserRuntimeJobs } from "@/lib/runtime/processUserJobs";
 
+/** Só a liberação de gates usa o banco neste caminho (retorna vazio). */
 function makeDb() {
-  let op = "select";
   const builder = {
-    select: () => { op = "select"; return builder; },
+    select: () => builder,
     from: () => builder,
     where: () => builder,
     limit: () => builder,
     orderBy: () => builder,
-    update: () => { op = "update"; return builder; },
+    update: () => builder,
     set: () => builder,
-    insert: () => { op = "insert"; return builder; },
+    insert: () => builder,
     values: () => builder,
-    returning: () => Promise.resolve(op === "update" ? (updateReturns.shift() ?? []) : []),
+    returning: () => Promise.resolve([]),
     then: (res?: (v: unknown) => unknown, rej?: (e: unknown) => unknown) =>
       Promise.resolve([] as unknown[]).then(res, rej),
   };
   return builder;
 }
-
-let updateReturns: unknown[][] = [];
 
 const chatBuildJob = {
   id: "job-1",
@@ -88,7 +88,7 @@ const chatBuildJob = {
 describe("processUserRuntimeJobs — chat_build", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    updateReturns = [];
+    mocks.claimNextRuntimeJobForUser.mockResolvedValueOnce(chatBuildJob).mockResolvedValue(null);
     mocks.releaseResolvedApprovalJobs.mockResolvedValue([]);
     mocks.retryRuntimeJob.mockResolvedValue({ id: "job-1", status: "PENDING" });
     // Contrato assíncrono: releaseAbortedRuntimeJob retorna Promise (null quando no-op).
@@ -96,8 +96,15 @@ describe("processUserRuntimeJobs — chat_build", () => {
     mocks.resolveRuntimeJobOutcome.mockReturnValue({ action: "retry", status: "PENDING", reason: "EXECUTION_NOT_TERMINAL" });
   });
 
+  it("usa o claim compartilhado com o worker cron, escopado ao usuário", async () => {
+    mocks.processChatBuildJob.mockResolvedValue({ done: true, status: "SUCCEEDED", note: "completed", requeuedPending: false });
+
+    await processUserRuntimeJobs("u1", 4);
+
+    expect(mocks.claimNextRuntimeJobForUser).toHaveBeenCalledWith("u1");
+  });
+
   it("delega job chat_build ao runner compartilhado sem MISSION_EXECUTION_FIELDS_REQUIRED", async () => {
-    updateReturns = [[chatBuildJob]];
     mocks.processChatBuildJob.mockResolvedValue({ done: true, status: "SUCCEEDED", note: "completed", requeuedPending: false });
 
     const result = await processUserRuntimeJobs("u1", 4);
@@ -110,7 +117,6 @@ describe("processUserRuntimeJobs — chat_build", () => {
   });
 
   it("faz retry do job quando o runner falha", async () => {
-    updateReturns = [[chatBuildJob]];
     mocks.processChatBuildJob.mockRejectedValue(new Error("CHAT_BUILD_MODEL_FAILED"));
 
     const result = await processUserRuntimeJobs("u1", 4);
@@ -120,7 +126,6 @@ describe("processUserRuntimeJobs — chat_build", () => {
   });
 
   it("libera o lock no finally com reason worker_abort_recovery", async () => {
-    updateReturns = [[chatBuildJob]];
     mocks.processChatBuildJob.mockResolvedValue({ done: true, status: "SUCCEEDED", note: "completed", requeuedPending: false });
 
     await processUserRuntimeJobs("u1", 4);
