@@ -580,8 +580,11 @@ function ChatPageInner() {
       const a = await fetch("/api/agent", { cache: "no-store" });
       if (a.ok) {
         const d = await a.json();
-        if (d.agent?.name) setAgentName(d.agent.name);
-        if (d.agent?.identity) setAgentIdentity(d.agent.identity);
+        // `effective` já aplica a persona ativa (Personalização > Personas);
+        // sem persona, os valores são os do perfil base.
+        const shown = d.effective ?? d.agent;
+        if (shown?.name) setAgentName(shown.name);
+        if (shown?.identity) setAgentIdentity(shown.identity);
       }
       // Bots: convidados não têm bots (as rotas exigem sessão autenticada).
       if (!meData.user?.isGuest) {

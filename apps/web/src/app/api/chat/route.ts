@@ -32,7 +32,7 @@ import { emitConnectorToolEvents } from "./emitConnectorToolEvents";
 import { OPERATOR_GOLDEN_RULE } from "@/lib/agente/operating-principles";
 import {
   buildIdentityBlock,
-  loadAgentIdentity,
+  loadEffectiveAgentIdentity,
 } from "@/lib/agente/identity";
 import {
   botAllowsBuildFlow,
@@ -662,8 +662,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Identidade do agente — perfil de Configurações > Agente.
-    const agentProfile = await loadAgentIdentity(user.id);
+    // Identidade EFETIVA do agente — perfil base (Configurações > Agente)
+    // com a persona ativa aplicada (Personalização > Personas).
+    const agentProfile = await loadEffectiveAgentIdentity(user.id);
     // Com bot ativo, o nome exibido e a identidade são do BOT (não do Nix).
     const agentName = activeBot?.name ?? agentProfile.name;
     const botBlock = activeBot ? buildBotContextBlock(activeBot) : "";

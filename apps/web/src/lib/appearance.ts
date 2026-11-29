@@ -10,6 +10,8 @@
  * um CustomEvent na mesma aba (o "storage" cobre as outras abas).
  */
 
+import { ACCENT_PRESETS, isAccent, type AccentPreference } from "@/lib/preferences/personalization";
+
 export const APPEARANCE_KEY = "plutao_pref_appearance";
 export const APPEARANCE_CHANGED_EVENT = "plutao:appearance-changed";
 
@@ -25,6 +27,8 @@ export type AppearancePrefs = {
   density?: Density;
   language?: Language;
   fontScale?: FontScale;
+  /** Cor de destaque (allowlist) — aplicada em `--selo`. */
+  accent?: AccentPreference;
 };
 
 const FONT_MULTIPLIERS: Record<FontScale, string> = {
@@ -52,6 +56,7 @@ export function mergeAppearance(
   if (partial.density !== undefined && isDensity(partial.density)) next.density = partial.density;
   if (partial.language !== undefined && isLanguage(partial.language)) next.language = partial.language;
   if (partial.fontScale !== undefined && isFontScale(partial.fontScale)) next.fontScale = partial.fontScale;
+  if (partial.accent !== undefined && isAccent(partial.accent)) next.accent = partial.accent;
   return next;
 }
 
@@ -78,6 +83,13 @@ export function applyAppearancePrefs(p: AppearancePrefs): void {
   root.setAttribute("data-theme", resolved);
   root.setAttribute("data-density", p.density === "compact" ? "compact" : "comfortable");
   root.lang = p.language === "en-US" ? "en-US" : "pt-BR";
+  if (isAccent(p.accent)) {
+    root.style.setProperty("--selo", ACCENT_PRESETS[p.accent].hex);
+    root.dataset.accent = p.accent;
+  } else {
+    root.style.removeProperty("--selo");
+    delete root.dataset.accent;
+  }
   if (p.fontScale && isFontScale(p.fontScale)) applyFontScale(p.fontScale);
 }
 

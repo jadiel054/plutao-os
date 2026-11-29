@@ -4,6 +4,20 @@ import { users } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { requireUser, AuthError } from "@/lib/auth/session";
 import { PRESET_MODELS } from "@plutao/domain";
+import {
+  mergePreferencePatch,
+  normalizeStoredPreferences,
+  sanitizeActivePersonaId,
+  sanitizeAgentAvatar,
+  sanitizeAppearance,
+  sanitizeChat,
+  sanitizePersonas,
+  type AgentPersona,
+  type AppearancePreferences,
+  type PersonaAvatarId,
+  type ChatPreferences,
+  type PreferencePatch,
+} from "@/lib/preferences/personalization";
 
 export const runtime = "nodejs";
 
@@ -26,22 +40,31 @@ type NotificationPrefs = {
   soundAlerts?: string;
 };
 
-type AppearancePrefs = {
-  fontScale?: "small" | "default" | "large" | "xlarge";
-};
-
 type ModelPrefs = {
   autoFallback?: boolean;
 };
 
+/**
+ * Shape das preferências por usuário. Campos novos (personas/chat/aparência)
+ * são OPCIONAIS: registros antigos continuam válidos e um PATCH parcial
+ * nunca apaga seções que não vieram no payload.
+ */
 type PreferencesShape = {
   voice?: VoicePrefs;
   model?: ModelPrefs;
   notifications?: NotificationPrefs;
-  appearance?: AppearancePrefs;
+  appearance?: AppearancePreferences;
   onboarding_seen?: boolean;
   /** standard | elevated | full — write-gate auto-approval level */
   autonomyMode?: "standard" | "elevated" | "full";
+  /** Personas do agente (lista limitada e sanitizada no servidor). */
+  personas?: AgentPersona[];
+  /** Persona ativa — sempre um id existente em `personas` (ou null). */
+  activePersonaId?: string | null;
+  /** Avatar do agente base (preset allowlist). */
+  agentAvatar?: PersonaAvatarId | null;
+  /** Chat: saudação, sugestões iniciais e exibição. */
+  chat?: ChatPreferences;
 };
 
 function clamp(n: number, min: number, max: number) {
@@ -90,16 +113,6 @@ function sanitizeModel(input: unknown): ModelPrefs | undefined {
   return { autoFallback: m.autoFallback };
 }
 
-function sanitizeAppearance(input: unknown): AppearancePrefs | undefined {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
-  const appearance = input as Record<string, unknown>;
-  if (appearance.fontScale === undefined) return {};
-  if (appearance.fontScale !== "small" && appearance.fontScale !== "default" && appearance.fontScale !== "large" && appearance.fontScale !== "xlarge") {
-    return undefined;
-  }
-  return { fontScale: appearance.fontScale };
-}
-
 export async function GET() {
   try {
     const user = await requireUser();
@@ -109,7 +122,9 @@ export async function GET() {
       .from(users)
       .where(eq(users.id, user.id))
       .limit(1);
-    const preferences = (rows[0]?.preferences as PreferencesShape) ?? {};
+    // Normalização na LEITURA: dados antigos/corrompidos não quebram a UI e
+    // chaves de outras frentes (voz, notificações…) são preservadas.
+    const preferences = normalizeStoredPreferences(rows[0]?.preferences);
     const preferredModel = rows[0]?.preferredModel ?? null;
     return NextResponse.json({ preferences, preferredModel });
   } catch (e) {
@@ -129,7 +144,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "Payload inválido" }, { status: 400 });
     }
 
-    const patch: PreferencesShape = {};
+    const patch: PreferencePatch = {};
     if ("voice" in body) {
       const voice = sanitizeVoice(body.voice);
       if (voice === undefined && body.voice != null) {
@@ -152,11 +167,45 @@ export async function PATCH(req: NextRequest) {
       if (model) patch.model = model;
     }
     if ("appearance" in body) {
-      const appearance = sanitizeAppearance(body.appearance);
-      if (appearance === undefined && body.appearance != null) {
-        return NextResponse.json({ error: "appearance inválido" }, { status: 400 });
+      if (body.appearance != null) {
+        const appearance = sanitizeAppearance(body.appearance);
+        if (!appearance.ok) {
+          return NextResponse.json({ error: appearance.error }, { status: 400 });
+        }
+        patch.appearance = appearance.value;
       }
-      if (appearance) patch.appearance = appearance;
+    }
+    if ("personas" in body) {
+      if (body.personas != null) {
+        const personas = sanitizePersonas(body.personas);
+        if (!personas.ok) {
+          return NextResponse.json({ error: personas.error }, { status: 400 });
+        }
+        patch.personas = personas.value;
+      }
+    }
+    if ("activePersonaId" in body) {
+      const active = sanitizeActivePersonaId(body.activePersonaId);
+      if (!active.ok) {
+        return NextResponse.json({ error: active.error }, { status: 400 });
+      }
+      if (active.value !== undefined) patch.activePersonaId = active.value;
+    }
+    if ("agentAvatar" in body) {
+      const avatar = sanitizeAgentAvatar(body.agentAvatar);
+      if (!avatar.ok) {
+        return NextResponse.json({ error: avatar.error }, { status: 400 });
+      }
+      if (avatar.value !== undefined) patch.agentAvatar = avatar.value;
+    }
+    if ("chat" in body) {
+      if (body.chat != null) {
+        const chat = sanitizeChat(body.chat);
+        if (!chat.ok) {
+          return NextResponse.json({ error: chat.error }, { status: 400 });
+        }
+        patch.chat = chat.value;
+      }
     }
     if ("onboarding_seen" in body) {
       if (typeof body.onboarding_seen === "boolean") {
@@ -193,46 +242,20 @@ export async function PATCH(req: NextRequest) {
       .from(users)
       .where(eq(users.id, user.id))
       .limit(1);
-    const current = (existing[0]?.preferences as PreferencesShape) ?? {};
-    const merged: PreferencesShape = {
-      ...current,
-      ...(patch.voice
-        ? {
-            voice: {
-              ...(typeof current.voice === "object" && current.voice ? current.voice : {}),
-              ...patch.voice,
-            },
-          }
-        : {}),
-      ...(patch.notifications
-        ? {
-            notifications: {
-              ...(typeof current.notifications === "object" && current.notifications ? current.notifications : {}),
-              ...patch.notifications,
-            },
-          }
-        : {}),
-      ...(patch.appearance
-        ? {
-            appearance: {
-              ...(typeof current.appearance === "object" && current.appearance ? current.appearance : {}),
-              ...patch.appearance,
-            },
-          }
-        : {}),
-      ...(patch.model
-        ? {
-            model: {
-              ...(typeof current.model === "object" && current.model ? current.model : {}),
-              ...patch.model,
-            },
-          }
-        : {}),
-      ...(typeof patch.onboarding_seen === "boolean"
-        ? { onboarding_seen: patch.onboarding_seen }
-        : {}),
-      ...(patch.autonomyMode ? { autonomyMode: patch.autonomyMode } : {}),
-    };
+    const current = normalizeStoredPreferences(existing[0]?.preferences);
+
+    // INVARIANTE: persona ativa só pode apontar para uma persona existente.
+    if (patch.activePersonaId) {
+      const finalPersonas = patch.personas ?? (current.personas as AgentPersona[] | undefined) ?? [];
+      if (!finalPersonas.some((p) => p.id === patch.activePersonaId)) {
+        return NextResponse.json(
+          { error: "activePersonaId não corresponde a nenhuma persona" },
+          { status: 400 }
+        );
+      }
+    }
+
+    const merged = mergePreferencePatch(current, patch) as PreferencesShape;
 
     const updateFields: Record<string, unknown> = {
       preferences: merged,
@@ -250,7 +273,7 @@ export async function PATCH(req: NextRequest) {
       .returning({ preferences: users.preferences, preferredModel: users.preferredModel });
 
     return NextResponse.json({
-      preferences: updated[0]?.preferences ?? {},
+      preferences: normalizeStoredPreferences(updated[0]?.preferences),
       preferredModel: updated[0]?.preferredModel ?? null,
     });
   } catch (e) {

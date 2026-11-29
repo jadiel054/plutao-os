@@ -50,6 +50,7 @@ import {
   type SessionRecord,
   type SessionStore,
   type StoreDescribe,
+  type UserSessionSummary,
   isLiveRecord,
   monthKeyOf,
 } from "./store";
@@ -198,6 +199,14 @@ export class ComputerSessionManager {
 
   persistMode(): StoreDescribe {
     return this.store.describe();
+  }
+
+  /**
+   * Sessões do usuário (vivas + histórico) para o workspace de Navegador.
+   * Lê o control plane durável; nunca inclui canal, token ou endpoint.
+   */
+  async listUserSessions(userId: string, limit = 20): Promise<UserSessionSummary[]> {
+    return this.store.listByUser(userId, limit);
   }
 
   private unitsFromSnapshot(snap: ComputerSessionSnapshot): number {
