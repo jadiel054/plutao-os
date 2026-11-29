@@ -11,9 +11,10 @@
  */
 
 import { agents } from "@plutao/db";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { NIX_IDENTITY, AUTONOMY_PRINCIPLES } from "./operating-principles";
+import { PRIMARY_AGENT_KIND } from "@/lib/bots/constants";
 
 export const DEFAULT_AGENT_NAME = "Nix";
 export const DEFAULT_AGENT_IDENTITY =
@@ -34,7 +35,11 @@ export const DEFAULT_AGENT_PROFILE: AgentProfile = {
   isDefault: true,
 };
 
-/** Carrega o perfil do agente do usuário. Nunca lança: falha de banco cai no default. */
+/**
+ * Carrega o perfil do agente PRINCIPAL do usuário (kind="primary").
+ * Bots personalizados (kind="bot") nunca são confundidos com o Nix.
+ * Nunca lança: falha de banco cai no default.
+ */
 export async function loadAgentIdentity(userId: string): Promise<AgentProfile> {
   try {
     const rows = await getDb()
@@ -44,7 +49,7 @@ export async function loadAgentIdentity(userId: string): Promise<AgentProfile> {
         personality: agents.personality,
       })
       .from(agents)
-      .where(eq(agents.userId, userId))
+      .where(and(eq(agents.userId, userId), eq(agents.kind, PRIMARY_AGENT_KIND)))
       .limit(1);
 
     const row = rows[0];

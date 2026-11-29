@@ -10,7 +10,7 @@ import { runChatBuildFlow } from "../buildRunner";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
 const CONV_ID = "22222222-2222-4222-8222-222222222222";
-const MODEL = { provider: "gemini", apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:9" };
+const MODEL = { provider: "gemini" as const, apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:9" };
 
 describe("runChatBuildFlow — estados da execução durável", () => {
   beforeEach(() => {

@@ -35,6 +35,16 @@ import {
   loadAgentIdentity,
 } from "@/lib/agente/identity";
 import {
+  botAllowsBuildFlow,
+  buildBotConnectorBlock,
+  buildBotContextBlock,
+  loadOwnedBot,
+  parseBotTools,
+  resolveConversationBot,
+  toBotSummary,
+  type BotRecord,
+} from "@/lib/bots/context";
+import {
   sanitizeTitle,
   sanitizeText,
   sanitizeValue,
@@ -78,22 +88,32 @@ function safeTraceOutput(output: string): string {
   return sanitizeText(output);
 }
 
-async function getOrCreateConversation(
+/**
+ * Resolve (ou cria) a conversa ativa e devolve o bot persistido nela.
+ * `botId` só é gravado na CRIAÇÃO; conversas existentes mantêm o bot que
+ * já conduz o histórico (a conversa é a fonte de verdade do bot).
+ */
+export async function getOrCreateConversation(
   db: ReturnType<typeof getDb>,
   userId: string,
   providedConversationId?: string | null,
-  initialText?: string
-): Promise<string | null> {
+  initialText?: string,
+  botId?: string | null
+): Promise<{ id: string; botId: string | null } | null> {
   try {
     if (providedConversationId) {
       const existing = await db
-        .select({ id: conversations.id, userId: conversations.userId })
+        .select({
+          id: conversations.id,
+          userId: conversations.userId,
+          botId: conversations.botId,
+        })
         .from(conversations)
         .where(eq(conversations.id, providedConversationId))
         .limit(1);
 
       if (existing[0] && existing[0].userId === userId) {
-        return existing[0].id;
+        return { id: existing[0].id, botId: existing[0].botId ?? null };
       }
     }
 
@@ -108,12 +128,14 @@ async function getOrCreateConversation(
       .values({
         userId,
         title,
+        botId: botId ?? null,
         createdAt: now,
         updatedAt: now,
       })
-      .returning({ id: conversations.id });
+      .returning({ id: conversations.id, botId: conversations.botId });
 
-    return created[0]?.id ?? null;
+    const row = created[0];
+    return row ? { id: row.id, botId: row.botId ?? botId ?? null } : null;
   } catch (err) {
     console.error("[getOrCreateConversation error]", err);
     return null;
@@ -283,13 +305,52 @@ export async function POST(req: NextRequest) {
     const lastUserText = lastUserMsg?.content || "";
     const lastAssistantMsg = [...history].reverse().find((m) => m.role === "assistant");
 
+    // Bot personalizado: valida a propriedade ANTES de qualquer trabalho.
+    // Um botId de outro usuário responde 404 — nunca cai no bot alheio.
+    const requestedBotId =
+      typeof body.botId === "string" && body.botId.trim() ? body.botId.trim() : null;
+    let requestedBot: BotRecord | null = null;
+    if (requestedBotId) {
+      requestedBot = await loadOwnedBot(requestedBotId, user.id);
+      if (!requestedBot) {
+        return NextResponse.json({ error: "Bot não encontrado." }, { status: 404 });
+      }
+    }
+
     const db = getDb();
-    const activeConversationId = await getOrCreateConversation(
+    const conversationRef = await getOrCreateConversation(
       db,
       user.id,
       providedConversationId,
-      lastUserText
+      lastUserText,
+      requestedBot?.id ?? null
     );
+    const activeConversationId = conversationRef?.id ?? null;
+
+    // A conversa é a fonte de verdade do bot: se ela já tem botId, ele conduz.
+    const botResolution = await resolveConversationBot({
+      requestedBotId: requestedBot?.id ?? null,
+      conversationBotId: conversationRef?.botId ?? null,
+      userId: user.id,
+      loadBot: async (botId, userId) =>
+        requestedBot && requestedBot.id === botId ? requestedBot : loadOwnedBot(botId, userId),
+    });
+    if (botResolution.status === "not_found") {
+      return NextResponse.json({ error: "Bot não encontrado." }, { status: 404 });
+    }
+    const activeBot = botResolution.bot;
+    if (activeBot && botResolution.persist && activeConversationId) {
+      // Primeira mensagem de uma conversa antiga sem bot: persiste o vínculo.
+      try {
+        await db
+          .update(conversations)
+          .set({ botId: activeBot.id, updatedAt: new Date() })
+          .where(and(eq(conversations.id, activeConversationId), isNull(conversations.botId)));
+      } catch (err) {
+        console.error("[chat bot persist]", err);
+      }
+    }
+    const activeBotTools = activeBot ? parseBotTools(activeBot.tools) : null;
 
     // Ação rápida de projeto: valida a propriedade do projeto e executa a
     // interação DENTRO desse contexto (não é apenas menção ao nome no prompt):
@@ -375,6 +436,26 @@ export async function POST(req: NextRequest) {
           } else {
             console.warn("[chat] preferredModel sem rota/chave:", preferred.id, resolved.error);
           }
+        }
+      }
+    }
+
+    // 3b. Modelo do bot (precede a preferência da conta, respeitando o plano).
+    // Sem rota/chave no ambiente, cai no modelo padrão sem quebrar a conversa.
+    if (activeBot?.model) {
+      const botModel = PRESET_MODELS.find((m) => m.id === activeBot.model);
+      if (botModel) {
+        const isPremium = botModel.tier === "premium";
+        if (planDef.models.includes(isPremium ? "premium" : "economy")) {
+          const resolved = resolveCloudModelConfig(botModel.id);
+          if (resolved.ok) {
+            customModelConfig = resolved.config;
+            isTargetModelPremium = isPremium;
+          } else {
+            console.warn("[chat] modelo do bot sem rota/chave:", botModel.id, resolved.error);
+          }
+        } else {
+          console.warn("[chat] modelo do bot não liberado no plano:", botModel.id);
         }
       }
     }
@@ -500,7 +581,11 @@ export async function POST(req: NextRequest) {
     // Estado determinístico do job durável (não depende do modelo): usado na
     // resposta mesmo quando o modelo falha e retorna vazio.
     let queuedBuildStateMessage = "";
-    if (!user.isGuest && (chatIntent === "build" || (buildConfirmation && !autoMissionNotice))) {
+    if (
+      !user.isGuest &&
+      botAllowsBuildFlow(activeBot) &&
+      (chatIntent === "build" || (buildConfirmation && !autoMissionNotice))
+    ) {
       const buildModelConfig = customModelConfig ?? getModelConfig();
       if (buildModelConfig) {
         try {
@@ -579,7 +664,15 @@ export async function POST(req: NextRequest) {
 
     // Identidade do agente — perfil de Configurações > Agente.
     const agentProfile = await loadAgentIdentity(user.id);
-    const agentName = agentProfile.name;
+    // Com bot ativo, o nome exibido e a identidade são do BOT (não do Nix).
+    const agentName = activeBot?.name ?? agentProfile.name;
+    const botBlock = activeBot ? buildBotContextBlock(activeBot) : "";
+    const connectorBlock = activeBot
+      ? buildBotConnectorBlock(activeBot.name, activeBotTools ?? [], connectorSnap)
+      : connectorSnap.systemBlock;
+    // Memória de conversa: desativada no bot = só a mensagem atual vai ao modelo.
+    const modelHistory =
+      activeBot && !activeBot.memoryEnabled ? history.slice(-1) : history.slice(-10);
 
     const MAX_INJECT_CHARS = 12000;
     let artifactBlocks = "";
@@ -600,7 +693,7 @@ export async function POST(req: NextRequest) {
       artifactBlocks = parts.join("\n\n");
     }
 
-    const systemPrompt = `${buildIdentityBlock(agentProfile)}
+    const systemPrompt = `${botBlock}${buildIdentityBlock(agentProfile)}
 
 ESTILO DE RESPOSTA (estilo Manus — obrigatório):
 - NÃO use tags <raciocinio>, <resposta> nem qualquer bloco XML de raciocínio visível.
@@ -625,7 +718,7 @@ conversa → descobre intenção → alinha caminho → executa de verdade → e
 
 CAPACIDADES DE RUNTIME (reais):
 - Tools locais no CHAT: note, filesystem e process (fluxo de criação sandboxado por conversa) + exports locais.
-${connectorSnap.systemBlock}
+${connectorBlock}
 
 QUANDO FOR PROJETO OU MISSÃO:
 Nota: O fluxo formal de missão abaixo aplica-se APENAS quando o usuário solicitar expressamente a criação ou execução de uma missão multi-passo do zero (ex.: Cockpit / Executar). NÃO se aplica a consultas, análises, brainstorm ou repositórios/projetos existentes.
@@ -719,6 +812,7 @@ ${
         suggestedPlan: null,
         suggestedConnectors,
         missionId,
+        bot: activeBot ? toBotSummary(activeBot) : null,
         connectors: {
           github: connectorSnap.githubConnected,
           vercel: connectorSnap.vercelConnected,
@@ -755,7 +849,7 @@ ${
             // Build base payload for the model
             const payloadMessages: ModelMessage[] = [
               { role: "system", content: systemPromptFinal },
-              ...history.slice(-10).map((m) => ({
+              ...modelHistory.map((m) => ({
                 role: m.role,
                 content: m.content,
               })),
@@ -951,6 +1045,8 @@ ${
               userText: lastUserText,
               missionId,
               snapshot: connectorSnap,
+              // Bot só executa as ferramentas que ele permite (allowlist).
+              allowedTools: activeBotTools,
             });
 
             if (toolRunRes.github.executed && toolRunRes.github.capability) {
@@ -1206,6 +1302,7 @@ ${
               modelFallback,
               guestSession: updatedGuestSession,
               conversationId: activeConversationId,
+              bot: activeBot ? toBotSummary(activeBot) : null,
               suggestedPlan: suggestedPlan
                 ? { stepTitles: suggestedPlan.stepTitles }
                 : null,
@@ -1247,11 +1344,12 @@ ${
       userText: lastUserText,
       missionId,
       snapshot: connectorSnap,
+      allowedTools: activeBotTools,
     });
 
     const payloadMessages: ModelMessage[] = [
       { role: "system", content: systemPromptFinal },
-      ...history.slice(-10).map((m) => ({
+      ...modelHistory.map((m) => ({
         role: m.role,
         content: m.content,
       })),
@@ -1490,6 +1588,7 @@ ${
       modelFallback,
       guestSession: updatedGuestSession,
       conversationId: activeConversationId,
+      bot: activeBot ? toBotSummary(activeBot) : null,
       suggestedPlan: suggestedPlan
         ? { stepTitles: suggestedPlan.stepTitles }
         : null,

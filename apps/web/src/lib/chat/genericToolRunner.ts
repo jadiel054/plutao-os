@@ -116,9 +116,17 @@ export async function detectAndExecuteGenericTool(opts: {
   text: string;
   userId: string;
   missionId?: string | null;
+  /**
+   * Allowlist de provedores (bots personalizados). null/undefined = sem
+   * restrição. Provedor fora da lista não executa nada.
+   */
+  allowedProviders?: readonly string[] | null;
 }): Promise<GenericToolExecutionResult> {
   const intent = detectCapabilityIntent(opts.text);
   if (!intent) {
+    return { executed: false };
+  }
+  if (opts.allowedProviders && !opts.allowedProviders.includes(intent.manifest.provider)) {
     return { executed: false };
   }
 

@@ -4,6 +4,7 @@
  * Neon — DATABASE_URL (pooled) / DATABASE_URL_UNPOOLED (migrations)
  * Additive: 0001_executions, 0002_missions_idempotency_key, 0003_artifacts, 0004_connectors.
  * 0012: stripe; 0015: users.preferences jsonb; 0016: conversations & messages.
+ * 0036: agents.kind (primary|bot) + campos de bot; conversations.bot_id.
  */
 
 import {
@@ -181,18 +182,48 @@ export const projects = pgTable("projects", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// TODO: Se a identidade/personalidade do agente Nix ou campos customizados do agente precisarem de colunas dedicadas no futuro, estenda esta tabela via Drizzle migration.
-export const agents = pgTable("agents", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  userId: uuid("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  identity: text("identity"),
-  personality: text("personality"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+/**
+ * `agents` guarda duas coisas diferentes (migration 0036, aditiva):
+ * - kind = "primary": perfil do agente principal (Nix) — no máximo um por usuário.
+ * - kind = "bot": bots personalizados independentes, editáveis em /bots.
+ *
+ * Bots NÃO são personas do Nix: cada bot tem instruções, ferramentas
+ * permitidas, conhecimento, modelo, memória e abertura próprios.
+ * Linhas criadas antes da 0036 recebem `kind = 'primary'` pelo DEFAULT.
+ */
+export const agents = pgTable(
+  "agents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    identity: text("identity"),
+    personality: text("personality"),
+    /** "primary" (Nix) | "bot" (bot personalizado). */
+    kind: text("kind").notNull().default("primary"),
+    description: text("description"),
+    /** Emoji ou iniciais curtas exibidas no hub e no cabeçalho do Chat. */
+    avatar: text("avatar"),
+    instructions: text("instructions"),
+    /** IDs de ferramentas permitidas (allowlist em lib/bots/constants.ts). */
+    tools: jsonb("tools").notNull().default([]),
+    /** Base de conhecimento do bot: [{ id, title, content }]. */
+    knowledge: jsonb("knowledge").notNull().default([]),
+    /** Modelo cloud preferido (id do catálogo) ou null = padrão da conta. */
+    model: text("model"),
+    memoryEnabled: boolean("memory_enabled").notNull().default(true),
+    welcomeMessage: text("welcome_message"),
+    isFavorite: boolean("is_favorite").notNull().default(false),
+    isArchived: boolean("is_archived").notNull().default(false),
+    /** "draft" | "active" | "archived" (arquivar também marca isArchived). */
+    status: text("status").notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("agents_user_kind_idx").on(t.userId, t.kind)]
+);
 
 export const missions = pgTable(
   "missions",
@@ -393,12 +424,18 @@ export const conversations = pgTable(
     title: text("title").notNull().default("Nova conversa"),
     isPinned: boolean("is_pinned").notNull().default(false),
     projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+    /**
+     * Bot personalizado que conduz a conversa (migration 0036).
+     * null = agente principal (Nix) — comportamento histórico preservado.
+     */
+    botId: uuid("bot_id").references(() => agents.id, { onDelete: "set null" }),
     shareToken: text("share_token"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
   (t) => [
     index("conversations_user_updated_idx").on(t.userId, t.updatedAt),
+    index("conversations_bot_id_idx").on(t.botId),
     uniqueIndex("conversations_share_token_uidx").on(t.shareToken),
   ]
 );

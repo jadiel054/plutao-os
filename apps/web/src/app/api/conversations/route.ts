@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq, desc } from "drizzle-orm";
-import { conversations, projects } from "@plutao/db";
+import { agents, conversations, projects } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { sanitizeTitle } from "@/lib/security/sanitize";
 import { getOwnedProject } from "@/lib/missions/ownership";
+import { loadOwnedBot } from "@/lib/bots/context";
 
 export const runtime = "nodejs";
 
@@ -24,12 +25,18 @@ export async function GET() {
         isPinned: conversations.isPinned,
         projectId: conversations.projectId,
         projectName: projects.name,
+        botId: conversations.botId,
+        // Nome/avatar do bot para o cabeçalho e o filtro do histórico.
+        // O join exige o mesmo dono: um bot de outro usuário nunca vaza aqui.
+        botName: agents.name,
+        botAvatar: agents.avatar,
         shareToken: conversations.shareToken,
         createdAt: conversations.createdAt,
         updatedAt: conversations.updatedAt,
       })
       .from(conversations)
       .leftJoin(projects, and(eq(conversations.projectId, projects.id), eq(projects.userId, user.id)))
+      .leftJoin(agents, and(eq(conversations.botId, agents.id), eq(agents.userId, user.id)))
       .where(eq(conversations.userId, user.id))
       .orderBy(desc(conversations.updatedAt));
 
@@ -59,6 +66,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Projeto não encontrado" }, { status: 404 });
     }
 
+    // Bot opcional: só o dono pode vincular. Sem botId a conversa é do Nix.
+    const rawBotId = typeof body.botId === "string" && body.botId.trim() ? body.botId.trim() : null;
+    let botId: string | null = null;
+    if (rawBotId) {
+      const bot = await loadOwnedBot(rawBotId, user.id);
+      if (!bot) {
+        return NextResponse.json({ error: "Bot não encontrado" }, { status: 404 });
+      }
+      botId = bot.id;
+    }
+
     const db = getDb();
     const now = new Date();
     const inserted = await db
@@ -67,6 +85,7 @@ export async function POST(req: NextRequest) {
         userId: user.id,
         title,
         projectId,
+        botId,
         createdAt: now,
         updatedAt: now,
       })

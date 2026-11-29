@@ -12,6 +12,9 @@ import { MissionWorkspaceBar } from "@/components/MissionWorkspaceBar";
 import { AgentComputerPanel } from "@/components/AgentComputerPanel";
 import { ComputerInterventionCard } from "@/components/ComputerInterventionCard";
 import { ChatModelDisclosure } from "@/components/ChatModelDisclosure";
+import { BotSelector } from "@/components/chat/BotSelector";
+import { BotAvatar } from "@/components/bots/BotAvatar";
+import type { BotListItem } from "@/lib/bots/client";
 import { ChatAttachMenu } from "@/components/ChatAttachMenu";
 import { ConnectorsSheet } from "@/components/ConnectorsSheet";
 import { ConnectorActionCard, type SuggestedConnector } from "@/components/ConnectorActionCard";
@@ -125,6 +128,10 @@ type ConversationListItem = {
   projectId?: string | null;
   projectName?: string | null;
   shareToken?: string | null;
+  /** Bot que conduz a conversa (null/ausente = Nix). */
+  botId?: string | null;
+  botName?: string | null;
+  botAvatar?: string | null;
   createdAt?: string;
   updatedAt?: string;
 };
@@ -143,6 +150,12 @@ function ChatPageInner() {
   const [guestLimitReached, setGuestLimitReached] = useState(false);
   const [agentName, setAgentName] = useState("Nix");
   const [agentIdentity, setAgentIdentity] = useState("operador do Plutão OS, assistente pessoal do usuário");
+  // Bots personalizados (independentes do Nix). selectedBotId null = Nix.
+  const [bots, setBots] = useState<BotListItem[]>([]);
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  const selectedBotIdRef = useRef<string | null>(null);
+  selectedBotIdRef.current = selectedBotId;
+  const serverConversationsRef = useRef<ConversationListItem[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputMessage, setInputMessage] = useState("");
   const [pendingArtifacts, setPendingArtifacts] = useState<ArtifactRef[]>([]);
@@ -185,6 +198,7 @@ function ChatPageInner() {
   const queueRef = useRef<QueuedMessage[]>([]);
   queueRef.current = queue;
   activeConversationIdRef.current = activeConversationId;
+  serverConversationsRef.current = serverConversations;
   const isSendNowAbortRef = useRef(false);
   const isManualCancelRef = useRef(false);
   const prevSendingRef = useRef(false);
@@ -416,10 +430,15 @@ function ChatPageInner() {
     }
     setActiveConversationId(id);
     if (!id) {
+      // Nova conversa: mantém o bot escolhido no seletor.
       setMessages([]);
       scrollRestoreRef.current = null;
       return [];
     }
+    // A conversa manda: ao abrir um histórico, o seletor reflete o bot dela.
+    const conv = serverConversationsRef.current.find((c) => c.id === id);
+    const convBotId = conv?.botId ?? null;
+    setSelectedBotId(convBotId);
     try {
       const res = await fetch(`/api/conversations/${id}/messages`, { cache: "no-store" });
       if (res.ok) {
@@ -515,6 +534,22 @@ function ChatPageInner() {
     }
   }, []);
 
+  /**
+   * Troca de bot: sempre abre uma conversa nova quando já existe conversa —
+   * o bot é persistido por conversa e não se mistura no meio de um histórico.
+   */
+  const handleSelectBot = (botId: string | null) => {
+    setSelectedBotId(botId);
+    if (activeConversationId) {
+      void selectConversation(null);
+      setSuggestedPlan(null);
+      setSuggestedConnectors([]);
+      setError(null);
+      const label = botId ? bots.find((b) => b.id === botId)?.name ?? "bot" : "Nix";
+      addToast(`Nova conversa com ${label}`, "info");
+    }
+  };
+
   const handleSelectModelChoice = (val: string) => {
     setSelectedLocalModelChoice(val);
     if (val === "cloud") {
@@ -547,6 +582,24 @@ function ChatPageInner() {
         const d = await a.json();
         if (d.agent?.name) setAgentName(d.agent.name);
         if (d.agent?.identity) setAgentIdentity(d.agent.identity);
+      }
+      // Bots: convidados não têm bots (as rotas exigem sessão autenticada).
+      if (!meData.user?.isGuest) {
+        try {
+          const bRes = await fetch("/api/bots?archived=none", { cache: "no-store" });
+          if (bRes.ok) {
+            const bData = await bRes.json();
+            if (Array.isArray(bData.bots)) {
+              const list = bData.bots as BotListItem[];
+              setBots(list);
+              // Deep link vindo do hub: /chat?bot=<id>
+              const fromBotQuery = searchParams.get("bot");
+              if (fromBotQuery && list.some((bot) => bot.id === fromBotQuery)) {
+                setSelectedBotId(fromBotQuery);
+              }
+            }
+          }
+        } catch { /* hub de bots é opcional para o chat */ }
       }
       try {
         const pRes = await fetch("/api/projects", { cache: "no-store" });
@@ -942,6 +995,7 @@ function ChatPageInner() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   title: (text || "Conversa local").slice(0, 80) || "Conversa local",
+                  botId: selectedBotIdRef.current,
                 }),
               });
               const createData = await createRes.json().catch(() => ({}));
@@ -1006,6 +1060,7 @@ function ChatPageInner() {
           missionId: sendContext?.missionId ?? activeMissionId,
           conversationId: sendContext?.conversationId ?? activeConversationId,
           projectId: sendContext?.projectId ?? null,
+          botId: selectedBotIdRef.current,
           stream: true,
         }),
         signal: controller.signal,
@@ -1205,7 +1260,7 @@ function ChatPageInner() {
                 const shortBody = finalMessage.slice(0, 80) + (finalMessage.length > 80 ? "…" : "");
                 void dispatchAppNotification({
                   category: activeMissionId ? "missions" : "tasks",
-                  title: `${agentName} respondeu`,
+                  title: `${activeBot?.name ?? agentName} respondeu`,
                   body: shortBody || "Resposta final do assistente disponível.",
                   data: {
                     conversationId: activeConversationId,
@@ -1596,6 +1651,10 @@ function ChatPageInner() {
 
   const charCount = inputMessage.length;
   const showLongInputHint = charCount >= 1500;
+  const activeBot = bots.find((b) => b.id === selectedBotId) ?? null;
+  const conversationHasBot = Boolean(
+    activeConversationId && serverConversations.find((c) => c.id === activeConversationId)?.botId
+  );
 
   if (loading) {
     return (
@@ -1623,7 +1682,10 @@ function ChatPageInner() {
             projectId: c.projectId,
             projectName: c.projectName,
             shareToken: c.shareToken,
+            botId: c.botId ?? null,
+            botName: c.botName ?? null,
           }))}
+          bots={bots.map((b) => ({ id: b.id, name: b.name, avatar: b.avatar }))}
           onNewChat={() => {
             void selectConversation(null);
             setSuggestedPlan(null);
@@ -1662,12 +1724,27 @@ function ChatPageInner() {
         onManage={() => router.push("/modelos")}
       />
 
+      {/* Bot que conduz esta conversa (Nix por padrão) */}
+      {!isGuest ? (
+        <BotSelector
+          bots={bots.map((b) => ({
+            id: b.id,
+            name: b.name,
+            avatar: b.avatar,
+            description: b.description,
+          }))}
+          selectedBotId={selectedBotId}
+          onSelect={handleSelectBot}
+          conversationHasBot={conversationHasBot}
+        />
+      ) : null}
+
       <main className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden p-4">
         {messages.length === 0 ? (
           <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <WelcomeHero
-            agentName={agentName}
-            agentIdentity={agentIdentity}
+            agentName={activeBot?.name ?? agentName}
+            agentIdentity={activeBot?.description ?? agentIdentity}
             localMode={Boolean(selectedLocalModel && selectedLocalModel !== "cloud")}
             context={{
               missions: recentMissions.map((m) => ({ id: m.id, objective: m.objective, status: m.status })),
@@ -1702,11 +1779,28 @@ function ChatPageInner() {
               void handleSend(undefined, action.prompt);
             }}
           />
+          {activeBot?.welcomeMessage ? (
+            <div className="mx-auto mt-4 max-w-xl rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left">
+              <div className="mb-1 flex items-center gap-2 text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">
+                <BotAvatar name={activeBot.name} avatar={activeBot.avatar} size={18} />
+                {activeBot.name} · abertura
+              </div>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{activeBot.welcomeMessage}</p>
+            </div>
+          ) : null}
           </div>
         ) : (
           <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5">
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)]/40 bg-[var(--bg)]/85 pb-2 text-[10px] text-[var(--text-muted)] backdrop-blur-md">
-              <span className="font-mono uppercase tracking-[0.16em]">Conversa · {messages.length} mensagens</span>
+              <span className="flex items-center gap-1.5 font-mono uppercase tracking-[0.16em]">
+                {activeBot ? (
+                  <>
+                    <BotAvatar name={activeBot.name} avatar={activeBot.avatar} size={16} />
+                    {activeBot.name} ·
+                  </>
+                ) : null}
+                Conversa · {messages.length} mensagens
+              </span>
               <div className="flex items-center gap-1">
                 <button type="button" onClick={() => messagesScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })} className="rounded-lg px-2 py-1 transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Início</button>
                 <button type="button" onClick={() => setIsClearModalOpen(true)} className="rounded-lg px-2 py-1 transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Limpar</button>
@@ -1714,7 +1808,15 @@ function ChatPageInner() {
             </div>
             {messages.map((m) => (
               <div key={m.id} className={`group chat-bubble flex gap-2.5 ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-                {m.role === "assistant" && <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)]" aria-hidden><NixAvatar size={20} /></div>}
+                {m.role === "assistant" && (
+                  <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)]" aria-hidden>
+                    {activeBot ? (
+                      <BotAvatar name={activeBot.name} avatar={activeBot.avatar} size={20} />
+                    ) : (
+                      <NixAvatar size={20} />
+                    )}
+                  </div>
+                )}
                 <div
                   className={`relative min-w-0 max-w-[min(88%,42rem)] rounded-[1.35rem] px-4 py-3 text-sm shadow-[0_8px_28px_rgba(0,0,0,.12)] sm:max-w-[78%] ${
                     m.role === "user"
@@ -1777,7 +1879,7 @@ function ChatPageInner() {
                 <span>
                   {selectedLocalModel && selectedLocalModel !== "cloud"
                     ? "Modelo local executando no dispositivo…"
-                    : `${agentName} trabalhando…`}
+                    : `${activeBot?.name ?? agentName} trabalhando…`}
                 </span>
                 {(abortController || (selectedLocalModel && selectedLocalModel !== "cloud")) && (
                   <button

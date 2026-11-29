@@ -218,6 +218,13 @@
       "when": 1795766520000,
       "tag": "0033_agentic_capability_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1795945800000,
+      "tag": "0036_custom_bots",
+      "breakpoints": true
     }
   ]
 }

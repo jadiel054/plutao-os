@@ -53,6 +53,7 @@ import {
   resolveChatBuildRunContext,
 } from "@/lib/chat/buildJobs";
 import { runChatBuildFlow } from "@/lib/chat/buildRunner";
+import type { ChatBuildPlan } from "@/lib/chat/buildPlan";
 import { approveGate, getWriteGate } from "@/lib/connectors/gates";
 
 const RUN = process.env.RUN_PG_TESTS === "1";
@@ -112,7 +113,7 @@ const BOOTSTRAP = [
 
 const USER_ID = randomUUID();
 const CONV_ID = randomUUID();
-const MODEL = { provider: "gemini", apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:9" };
+const MODEL = { provider: "gemini" as const, apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:9" };
 const USER_TEXT = "crie um site de receitas com pagina inicial e pagina de contato";
 
 const PLAN_JSON = JSON.stringify({
@@ -175,7 +176,7 @@ d("cadeia pedido → plano → gate → aprovação → job → worker (PostgreS
     expect(gate?.status).toBe("pending");
     const gatePayload = (gate?.payload ?? {}) as {
       userText?: string;
-      plan?: { objective: string };
+      plan?: ChatBuildPlan | null;
       conversationId?: string;
     };
     expect(gatePayload.userText).toBe(USER_TEXT);
