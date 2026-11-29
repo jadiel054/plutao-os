@@ -120,6 +120,22 @@ Capacidade só é **VERIFICADA** com evidência de uso real (não só código no
 
 ---
 
+## Atualização 2026-11-29 (visão integrada — PR em abertura)
+
+Esta rodada entregou a base integrada para evolução do produto, sem merge nem deploy de produção. O worker agora possui rota de fila com respostas JSON tipadas e referências sanitizadas, import tardio do executor pesado no POST, recuperação best-effort de locks/leases expirados, reconciliação missão-fila, endpoint autenticado de retomada e painel do Cockpit com estados e resultados reais. A causa do antigo HTML 500 em `/api/runtime/queue` permanece não confirmada sem logs de produção; a hipótese técnica mais provável era falha na avaliação de módulo causada pela cadeia estática de ferramentas. O GET deixou de carregar essa cadeia pesada. As migrations de runtime existentes continuam sendo aplicação manual e precisam estar presentes no banco antes do smoke de produção.
+
+O Chat ganhou bots independentes com hub `/bots`, editor, APIs isoladas por usuário, duplicação, favoritos, arquivamento, diagnóstico, ferramentas permitidas e vínculo persistente por conversa. A tabela `agents` recebeu campos aditivos e `conversations.bot_id`; a migration `0036_custom_bots.sql` é idempotente, mas ainda manual. A identidade principal continua separada dos bots, e personas são resolvidas na personalização.
+
+Também foram entregues `/personalizacao`, com identidade, personas, aparência, voz, comportamento e preferências de Chat persistidas, e `/navegador`, que reutiliza sessões reais e permanece fail-closed quando o control plane/provedor não está disponível. A página não simula navegação, frames ou evidências. As preferências de saudação, sugestões e exibição estão persistidas, mas parte delas ainda depende de consumo adicional na tela do Chat.
+
+Foi criada a experiência dedicada `/conectores`, com catálogo, busca, filtros, estados reais, permissões, expiração, conta, erros sanitizados e ações de conexão. Slack e Meta foram adicionados como manifestos declarativos; suas ferramentas permanecem bloqueadas até configuração e runner compatível. O cadastro agora oferece confirmação de senha e a recuperação usa código de e-mail com hash, expiração, uso único, rate limit e resposta genérica.
+
+Limitações preservadas: não houve smoke autenticado em produção nem aplicação de migrations no banco compartilhado; Slack/Meta não executam ferramentas sem configuração e implementação específica; o navegador depende do provedor de computer sessions; memória de bots permanece limitada à conversa atual, sem RAG ou credenciais por bot; o browser workspace não substitui o fluxo completo de automação. A build local passou após instalar o binding nativo opcional do Tailwind para ARM; isso é uma limitação do ambiente de validação, não uma dependência adicionada ao produto. Typecheck e testes focados passaram; o lint ficou sem erros, com warnings preexistentes.
+
+Documentação nova: `docs/WORKER_RUNTIME.md`, `docs/BOTS.md`, `docs/PERSONALIZACAO.md`, `docs/NAVEGADOR.md`, `docs/CONECTORES_VISAO.md` e `docs/AUTH_RECOVERY.md`.
+
+---
+
 ## Checklist operacional (produção)
 
 - [ ] Smoke Vercel pós-hardening H1–H9

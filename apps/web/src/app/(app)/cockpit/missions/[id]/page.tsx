@@ -19,7 +19,18 @@ type ExecutionData = { id: string; status: string; currentTaskId?: string | null
 type JobData = { id: string; executionId: string; status: string; attempts: number; maxAttempts: number; availableAt?: string | null; lockedAt?: string | null; lastError?: string | null; updatedAt?: string | null; completedAt?: string | null };
 type EvidenceData = { id: string; type: string; content: string; source: string; taskId?: string | null; missionId?: string; executionId?: string; status?: string; metadata?: Record<string, unknown>; createdAt?: string };
 type MissionData = { id: string; conversationId?: string | null; objective: string; status: string; currentState?: string; definitionOfDone?: string | null; plan?: unknown; missionGraph?: { nodes?: Array<{ id?: string; title?: string; label?: string }> } | null; graphVersion?: number | null; completedSteps?: unknown; pendingSteps?: unknown; createdAt?: string; updatedAt?: string };
-type OverviewData = { mission: MissionData; tasks: TaskData[]; executions: ExecutionData[]; runtimeJobs: JobData[]; evidence: EvidenceData[]; dod?: { passed?: boolean; summary?: string; checks?: Array<{ id: string; label: string; passed: boolean; detail?: string }> }; telemetry: unknown[]; lastUpdated?: string };
+type RuntimeConsistency = {
+  state: string;
+  consistent: boolean;
+  canRecover: boolean;
+  code: string;
+  message: string;
+  jobId?: string | null;
+  jobStatus?: string | null;
+  executionId?: string | null;
+  executionStatus?: string | null;
+};
+type OverviewData = { mission: MissionData; tasks: TaskData[]; executions: ExecutionData[]; runtimeJobs: JobData[]; evidence: EvidenceData[]; dod?: { passed?: boolean; summary?: string; checks?: Array<{ id: string; label: string; passed: boolean; detail?: string }> }; runtimeConsistency?: RuntimeConsistency | null; telemetry: unknown[]; lastUpdated?: string };
 
 function tone(status: string) {
   const value = status.toUpperCase();
@@ -134,11 +145,39 @@ export default function MissionDetailPage({ params }: Props) {
     }
   }
 
+  /**
+   * “Retomar missão”: só reenfileira (POST /api/missions/:id/recover). Nunca
+   * declara conclusão — a missão continua dependendo de execution + DoD.
+   */
+  async function recoverMission() {
+    setBusy("recover");
+    try {
+      const response = await fetch(`/api/missions/${id}/recover`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const detail = typeof data?.message === "string" ? data.message : "Não foi possível retomar a missão";
+        const ref = typeof data?.reference === "string" ? ` (ref ${data.reference})` : "";
+        throw new Error(`${detail}${ref}`);
+      }
+      addToast("Missão reenfileirada para o worker", "success");
+      await load(true);
+    } catch (reason) {
+      addToast(reason instanceof Error ? reason.message : "Falha ao retomar a missão", "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   if (loading) return <div className="min-h-dvh flex items-center justify-center text-sm text-[var(--text-muted)] font-mono">Carregando missão…</div>;
   if (error || !overview || !mission) return <div className="min-h-dvh flex flex-col items-center justify-center gap-4 text-sm text-red-300"><p>{error ?? "Missão indisponível"}</p><button className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs" onClick={() => router.push("/cockpit")}>Voltar ao Cockpit</button></div>;
 
   const execution = overview.executions?.[0];
   const job = overview.runtimeJobs?.[0];
+  const consistency = overview.runtimeConsistency ?? null;
   const graph = mission.missionGraph;
   const graphNodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
 
@@ -172,6 +211,38 @@ export default function MissionDetailPage({ params }: Props) {
           <button disabled={!!busy || ["COMPLETED", "FAILED", "CANCELLED"].includes(activeStatus)} onClick={() => void action("cancel", `/api/missions/${id}/stop`, { body: "{}" })} className="rounded-xl border border-red-500/40 px-4 py-2 text-xs text-red-300 disabled:opacity-40">Cancelar</button>
           <button onClick={() => void load()} className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs">Atualizar</button>
         </div>
+
+        {consistency && !consistency.consistent ? (
+          <section className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-mono font-semibold text-amber-300">ESTADO INCONSISTENTE</h2>
+              <span className="rounded-full border border-amber-500/40 px-2 py-0.5 text-[10px] font-mono text-amber-200">{consistency.code}</span>
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{consistency.message}</p>
+            <p className="text-[10px] font-mono text-[var(--text-muted)]">
+              missão {activeStatus || "—"} · execution {consistency.executionStatus ?? "—"} · job {consistency.jobStatus ?? "—"}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {consistency.canRecover ? (
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  onClick={() => void recoverMission()}
+                  className="rounded-xl bg-amber-400 px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40"
+                >
+                  {busy === "recover" ? "Reenfileirando…" : "Retomar missão"}
+                </button>
+              ) : (
+                <p className="text-[11px] text-amber-200/90">
+                  Esta inconsistência exige verificação manual (DoD/execução) — reenfileirar não resolve.
+                </p>
+              )}
+              <button type="button" onClick={() => void load(true)} className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs">
+                Reavaliar
+              </button>
+            </div>
+          </section>
+        ) : null}
 
         <div className="grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
           <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">

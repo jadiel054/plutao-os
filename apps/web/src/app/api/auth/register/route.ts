@@ -20,6 +20,12 @@ export async function POST(req: NextRequest) {
     const email = String(body.email ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
     const name = body.name ? String(body.name).trim() : null;
+    // Campo opcional para compatibilidade com clientes antigos; quando enviado,
+    // precisa coincidir exatamente com a senha.
+    const confirmPassword =
+      body.confirmPassword === undefined || body.confirmPassword === null
+        ? undefined
+        : String(body.confirmPassword);
     if (body.termsAccepted !== true) {
       return NextResponse.json({ error: "Você precisa aceitar os Termos de Uso para criar a conta." }, { status: 400 });
     }
@@ -30,6 +36,12 @@ export async function POST(req: NextRequest) {
     if (password.length < 8) {
       return NextResponse.json(
         { error: "Senha deve ter no mínimo 8 caracteres" },
+        { status: 400 }
+      );
+    }
+    if (confirmPassword !== undefined && confirmPassword !== password) {
+      return NextResponse.json(
+        { error: "As senhas não conferem" },
         { status: 400 }
       );
     }

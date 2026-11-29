@@ -12,6 +12,7 @@ import {
 import { getDb } from "@/lib/db";
 import { encryptToken, decryptToken } from "./crypto";
 import { getDefaultCapabilities } from "./connectorOAuth";
+import { sanitizeError } from "@/lib/security/sanitize";
 
 function asCapabilities(raw: unknown): ConnectorCapability[] {
   if (!Array.isArray(raw)) return [];
@@ -43,8 +44,11 @@ function toPublic(row: typeof connectors.$inferSelect): ConnectorPublicView {
     accountLabel: row.accountLabel,
     capabilities: asCapabilities(row.capabilities),
     scopes: asScopes(row.scopes),
-    lastError: row.lastError,
+    lastError: row.lastError
+      ? sanitizeError(row.lastError, "Erro registrado pelo provedor")
+      : null,
     connectedAt: row.connectedAt ? row.connectedAt.toISOString() : null,
+    tokenExpiresAt: row.tokenExpiresAt ? row.tokenExpiresAt.toISOString() : null,
     updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -88,6 +92,7 @@ export async function listConnectorsForUser(userId: string): Promise<ConnectorPu
       scopes: [],
       lastError: null,
       connectedAt: null,
+      tokenExpiresAt: null,
       updatedAt: new Date().toISOString(),
     };
   });

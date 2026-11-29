@@ -131,6 +131,7 @@ export async function loadConnectorRuntime(
       scopes: c.defaultScopes,
       lastError: null,
       connectedAt: null,
+      tokenExpiresAt: null,
       updatedAt: new Date().toISOString(),
     }));
   }
@@ -266,8 +267,16 @@ export async function runConnectedConnectorTools(opts: {
   userText: string;
   missionId?: string | null;
   snapshot: ConnectorRuntimeSnapshot;
+  /**
+   * Allowlist de ferramentas (bots personalizados). null/undefined = sem
+   * restrição (comportamento histórico do Nix). Um provedor fora da lista
+   * simplesmente não executa — o runtime nunca "quase executa".
+   */
+  allowedTools?: readonly string[] | null;
 }): Promise<ConnectorToolRunResult> {
   const { userId, userText, missionId, snapshot } = opts;
+  const allowed = opts.allowedTools ?? null;
+  const allows = (toolId: string) => allowed === null || allowed.includes(toolId);
 
   let github: GitHubToolExecutionResult = { executed: false };
   let vercel: VercelToolExecutionResult = { executed: false };
@@ -279,7 +288,7 @@ export async function runConnectedConnectorTools(opts: {
   let exportTool: ExportToolExecutionResult = { executed: false };
   const contextBlocks: string[] = [];
 
-  exportTool = await detectAndExecuteExportTool({
+  if (allows("exports")) exportTool = await detectAndExecuteExportTool({
     text: userText,
     userId,
     missionId: missionId ?? null,
@@ -288,7 +297,7 @@ export async function runConnectedConnectorTools(opts: {
     contextBlocks.push(exportTool.contextText);
   }
 
-  if (snapshot.githubConnected) {
+  if (snapshot.githubConnected && allows("github")) {
     try {
       github = await detectAndExecuteGitHubTool({
         text: userText,
@@ -310,7 +319,7 @@ export async function runConnectedConnectorTools(opts: {
     }
   }
 
-  if (snapshot.vercelConnected && snapshot.vercelToken) {
+  if (snapshot.vercelConnected && snapshot.vercelToken && allows("vercel")) {
     try {
       vercel = await detectAndExecuteVercelTool({
         text: userText,
@@ -334,7 +343,7 @@ export async function runConnectedConnectorTools(opts: {
     }
   }
 
-  if (snapshot.supabaseConnected) {
+  if (snapshot.supabaseConnected && allows("supabase")) {
     try {
       supabase = await detectAndExecuteSupabaseTool({
         text: userText,
@@ -355,7 +364,7 @@ export async function runConnectedConnectorTools(opts: {
     }
   }
 
-  if (snapshot.telegramConnected) {
+  if (snapshot.telegramConnected && allows("telegram")) {
     try {
       telegram = await detectAndExecuteTelegramTool({
         text: userText,
@@ -376,7 +385,7 @@ export async function runConnectedConnectorTools(opts: {
     }
   }
 
-  if (snapshot.cloudflareConnected) {
+  if (snapshot.cloudflareConnected && allows("cloudflare")) {
     try {
       cloudflare = await detectAndExecuteCloudflareTool({
         text: userText,
@@ -397,7 +406,7 @@ export async function runConnectedConnectorTools(opts: {
     }
   }
 
-  if (snapshot.renderConnected) {
+  if (snapshot.renderConnected && allows("render")) {
     try {
       render = await detectAndExecuteRenderTool({
         text: userText,
@@ -423,6 +432,7 @@ export async function runConnectedConnectorTools(opts: {
       text: userText,
       userId,
       missionId: missionId ?? null,
+      allowedProviders: allowed,
     });
     if ((generic.executed || generic.missingArgs) && generic.contextText) {
       contextBlocks.push(generic.contextText);

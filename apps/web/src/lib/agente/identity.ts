@@ -10,10 +10,16 @@
  * Agora as duas superfícies resolvem a identidade pelo mesmo helper.
  */
 
-import { agents } from "@plutao/db";
-import { eq } from "drizzle-orm";
+import { agents, users } from "@plutao/db";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { NIX_IDENTITY, AUTONOMY_PRINCIPLES } from "./operating-principles";
+import { PRIMARY_AGENT_KIND } from "@/lib/bots/constants";
+import {
+  readPersonaSelection,
+  resolveEffectiveAgentIdentity,
+  type PersonaAvatarId,
+} from "@/lib/preferences/personalization";
 
 export const DEFAULT_AGENT_NAME = "Nix";
 export const DEFAULT_AGENT_IDENTITY =
@@ -34,7 +40,11 @@ export const DEFAULT_AGENT_PROFILE: AgentProfile = {
   isDefault: true,
 };
 
-/** Carrega o perfil do agente do usuário. Nunca lança: falha de banco cai no default. */
+/**
+ * Carrega o perfil do agente PRINCIPAL do usuário (kind="primary").
+ * Bots personalizados (kind="bot") nunca são confundidos com o Nix.
+ * Nunca lança: falha de banco cai no default.
+ */
 export async function loadAgentIdentity(userId: string): Promise<AgentProfile> {
   try {
     const rows = await getDb()
@@ -44,7 +54,7 @@ export async function loadAgentIdentity(userId: string): Promise<AgentProfile> {
         personality: agents.personality,
       })
       .from(agents)
-      .where(eq(agents.userId, userId))
+      .where(and(eq(agents.userId, userId), eq(agents.kind, PRIMARY_AGENT_KIND)))
       .limit(1);
 
     const row = rows[0];
@@ -66,6 +76,49 @@ export async function loadAgentIdentity(userId: string): Promise<AgentProfile> {
   } catch {
     return DEFAULT_AGENT_PROFILE;
   }
+}
+
+/**
+ * Identidade EFETIVA do agente = perfil base (`agents`) + persona ativa
+ * (`users.preferences.personas` / `activePersonaId`).
+ *
+ * A persona ativa sobrepõe apenas os campos que ela define; sem persona
+ * válida o resultado é idêntico a `loadAgentIdentity` (zero regressão).
+ * Nunca lança: qualquer falha de leitura cai no perfil base.
+ */
+export type EffectiveAgentProfile = AgentProfile & {
+  personaId: string | null;
+  avatar: PersonaAvatarId | null;
+};
+
+export async function loadEffectiveAgentIdentity(
+  userId: string
+): Promise<EffectiveAgentProfile> {
+  const base = await loadAgentIdentity(userId);
+  let stored: unknown = null;
+  try {
+    const rows = await getDb()
+      .select({ preferences: users.preferences })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    stored = rows[0]?.preferences ?? null;
+  } catch {
+    stored = null;
+  }
+  const { personas, activePersonaId } = readPersonaSelection(stored);
+  const effective = resolveEffectiveAgentIdentity(base, personas, activePersonaId);
+  return {
+    name: effective.name,
+    identity: effective.identity,
+    personality: effective.personality,
+    isDefault:
+      effective.name === DEFAULT_AGENT_NAME &&
+      effective.identity === DEFAULT_AGENT_IDENTITY &&
+      effective.personality === null,
+    personaId: effective.personaId,
+    avatar: effective.avatar,
+  };
 }
 
 /**

@@ -22,6 +22,8 @@ const PROVIDER_NAMES: Record<string, string> = {
   telegram: "Telegram",
   cloudflare: "Cloudflare",
   render: "Render",
+  slack: "Slack",
+  meta: "Meta",
 };
 
 export function SettingsConnectorsSection({
