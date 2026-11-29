@@ -23,6 +23,7 @@ import {
 import { classifyChatIntent } from "@/lib/chat/intent";
 import type { ChatBuildResult } from "@/lib/chat/buildRunner";
 import { handleChatBuildRequest } from "@/lib/chat/buildJobs";
+import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { recordModelError } from "@/lib/missions/recordModelError";
 import { buildReasoningSteps } from "@/lib/chat/buildReasoningSteps";
 import { redactSecrets, secretExposureNotice } from "@/lib/security/credentials";
@@ -496,6 +497,9 @@ export async function POST(req: NextRequest) {
     // agora, na conversa, via buildRunner (sandbox por conversationId). Nada de
     // missão, job durável ou Cockpit. Progresso real é injetado no contexto.
     let buildNotice = "";
+    // Estado determinístico do job durável (não depende do modelo): usado na
+    // resposta mesmo quando o modelo falha e retorna vazio.
+    let queuedBuildStateMessage = "";
     if (!user.isGuest && (chatIntent === "build" || (buildConfirmation && !autoMissionNotice))) {
       const buildModelConfig = customModelConfig ?? getModelConfig();
       if (buildModelConfig) {
@@ -525,6 +529,22 @@ export async function POST(req: NextRequest) {
                 outcome.jobId +
                 "). O progresso aparece nos eventos desta conversa e os arquivos são entregues como artifacts acessíveis ao usuário. Informe que a criação está rodando em segundo plano com checkpoints e retomada automática; NÃO invente arquivos ou resultados que ainda não chegaram como eventos/artifacts.",
             };
+            // Estado real e durável no evento da conversa (não depende do
+            // texto do modelo): o painel de eventos mostra a fila real.
+            queuedBuildStateMessage =
+              "Plano aprovado: a execução durável foi enfileirada (job " + outcome.jobId + ") e roda em segundo plano com checkpoints e retomada automática. O progresso real aparece nos eventos desta conversa e os arquivos são entregues como artifacts ao concluir.";
+            try {
+              await emitObservation({
+                conversationId: activeConversationId as string,
+                tool: "runtime_jobs",
+                ok: true,
+                outputOrError:
+                  "Execução durável enfileirada (job " + outcome.jobId + "). Estado persistido: PENDING.",
+                source: "chat_build",
+              });
+            } catch {
+              /* eventos são best-effort */
+            }
           } else if (outcome.mode === "plan_created") {
             buildResult = {
               executed: true,
@@ -1040,7 +1060,7 @@ ${
                 .trim();
 
               if (!cleanedAnswer) {
-                cleanedAnswer = "Não consegui gerar uma resposta agora. Tente novamente.";
+                cleanedAnswer = queuedBuildStateMessage || "Não consegui gerar uma resposta agora. Tente novamente.";
               }
               cleanedAnswer = sanitizeText(cleanedAnswer);
 
@@ -1333,7 +1353,7 @@ ${
       stripInventedToolCalls(cleanedNonStreamAnswer) ||
         (validatedArtifacts.length > 0
           ? `Recebi o arquivo anexado (${validatedArtifacts.map((a) => a.name).join(", ")}). Não consegui gerar um resumo completo agora — tente de novo em instantes.`
-          : "Não consegui gerar uma resposta agora. Tente novamente.")
+          : queuedBuildStateMessage || "Não consegui gerar uma resposta agora. Tente novamente.")
     );
 
     const suggestedPlan = isExplicitMissionRequest(lastUserText)
