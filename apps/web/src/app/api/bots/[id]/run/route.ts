@@ -53,6 +53,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       creationSource: "cockpit",
       conversationId: null,
       idempotencyKey: `bot:${id}:${idempotencyKey}`,
+      botId: bot.id,
     });
 
     if (created.deduplicated) {

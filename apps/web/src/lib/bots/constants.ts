@@ -51,6 +51,13 @@ export const BOT_TOOL_CATALOG: readonly BotToolDefinition[] = [
     risk: "high",
   },
   {
+    id: "network",
+    label: "Rede interna",
+    description:
+      "Comunicação interna real com Nix e outros bots autorizados (bots.search/status/message/delegate), com limites anti-loop.",
+    risk: "medium",
+  },
+  {
     id: "exports",
     label: "Exportação de arquivos",
     description: "Gera PDF, XLSX, Markdown ou HTML a partir do resultado.",

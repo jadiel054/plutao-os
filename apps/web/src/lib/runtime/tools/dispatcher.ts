@@ -8,6 +8,7 @@ import { getOwnedExecution } from "@/lib/runtime/service";
 import { RECOVERABLE, type ExecutionStatus } from "@/lib/runtime/types";
 import { runNote } from "./note";
 import { runFilesystem } from "./filesystem";
+import { runBotsSearch, runBotsStatus, runBotsMessage, runBotsDelegate } from "./botsNetwork";
 import { runProcess } from "./process";
 import { runGithub } from "./github";
 import { runVercel } from "./vercel";
@@ -74,6 +75,14 @@ async function dispatchLocal(
       return runNote(input);
     case "filesystem":
       return await runFilesystem(input, opts.executionId, opts.userId);
+    case "bots.search":
+      return await runBotsSearch(input, opts);
+    case "bots.status":
+      return await runBotsStatus(input, opts);
+    case "bots.message":
+      return await runBotsMessage(input, opts);
+    case "bots.delegate":
+      return await runBotsDelegate(input, opts);
     case "process":
       return await runProcess(input, opts.executionId, opts.userId);
     case "github":

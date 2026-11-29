@@ -6,6 +6,7 @@ import { getSessionUser } from "@/lib/auth/session";
 import { BOT_KIND, BOT_LIMITS } from "@/lib/bots/constants";
 import { loadOwnedBot } from "@/lib/bots/context";
 import { buildBotDuplicateValues } from "@/lib/bots/duplicate";
+import { allocateBotHandle } from "@/lib/bots/handle";
 import { sanitizeTitle } from "@/lib/security/sanitize";
 
 export const runtime = "nodejs";
@@ -42,7 +43,20 @@ export async function POST(
     }
 
     const values = buildBotDuplicateValues(bot, user.id, rawName ? { name: rawName } : {});
-    const inserted = await db.insert(agents).values(values).returning();
+    const existingHandles = await db
+      .select({ handle: agents.handle })
+      .from(agents)
+      .where(and(eq(agents.userId, user.id), eq(agents.kind, BOT_KIND)));
+    const inserted = await db
+      .insert(agents)
+      .values({
+        ...values,
+        handle: allocateBotHandle(
+          values.name,
+          existingHandles.map((row) => row.handle ?? "").filter(Boolean)
+        ),
+      })
+      .returning();
     return NextResponse.json({ bot: inserted[0] }, { status: 201 });
   } catch (err) {
     console.error("[POST /api/bots/[id]/duplicate]", err);

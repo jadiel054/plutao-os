@@ -8,6 +8,7 @@ const TOOL_MAP: Record<string, ToolName[]> = {
   note: ["note"],
   filesystem: ["filesystem"],
   process: ["process"],
+  network: ["bots.search", "bots.status", "bots.message", "bots.delegate"],
   exports: ["files.export_pdf", "files.export_xlsx", "files.export_markdown", "files.export_html"],
   github: ["github"],
   vercel: ["vercel"],

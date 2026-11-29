@@ -46,6 +46,12 @@ Todas as rotas de bots exigem **sessão autenticada** (`getSessionUser`); convid
 | `DELETE /api/bots/[id]` | **Arquivamento lógico** (`isArchived=true`, `status="archived"`). Não existe exclusão física pela API; o histórico continua intacto. |
 | `POST /api/bots/[id]/duplicate` | Copia a configuração (instruções, ferramentas, conhecimento, modelo, memória, abertura) para um novo bot ativo, sem favorito/arquivo. Nome padrão `"<nome> (cópia)"`. Respeita o limite de 50. |
 | `POST /api/bots/[id]/test` | **Dry-run**: valida a configuração e devolve diagnóstico + plano de teste manual (`executedTools: false`). Não chama modelo nem executa ferramenta. |
+| `GET /api/bots?withStatus=1` | Variante da listagem com `operationalStatus` por bot (disponível/ocupado, contagens de missões e último relatório), derivado exclusivamente de dados persistidos. |
+| `GET/POST/DELETE /api/bots/[id]/workspace` | Workspace persistente do bot (`bot_workspace_files`, até 200 arquivos de 200 KB, caminhos relativos validados). `GET ?path=` lê o arquivo completo; `POST` grava (409 se arquivado); `DELETE ?path=` remove. 404 para bot de outro usuário. |
+| `GET/POST /api/bots/[id]/messages` | Histórico de comunicação interna do bot (`bot_messages`). `POST` grava mensagem do usuário para o bot (409 se arquivado); `GET ?markRead=1` marca leitura. |
+| `GET/POST/PATCH/DELETE /api/bots/[id]/memories` | Memória durável do bot (`bot_memories`): cria (confirmada/inferida), lista (`?all=1` inclui superadas), supera (`PATCH {id}`) e remove. |
+| `GET /api/bots/[id]/tasks` | Tarefas do bot: missões vinculadas (`missions.bot_id`) + itens da missão mais recente + status operacional. |
+| `POST/DELETE /api/bots/[id]/avatar` | Upload/remoção de imagem de avatar. Multipart, PNG/JPEG/WebP por magic bytes, até 2 MB (`413`/`415`); grava em Vercel Blob (`bot-avatars/<userId>/`) e atualiza `agents.avatar_url`; remove o blob anterior. 404 para bot de outro usuário. |
 
 Validação (`lib/bots/validation.ts`), sem Zod (padrão das rotas do app):
 
@@ -84,6 +90,7 @@ A allowlist é `BOT_TOOL_CATALOG` (`lib/bots/constants.ts`), única fonte válid
 | `cloudflare` | Cloudflare | médio | sim |
 | `render` | Render | médio | sim |
 | `telegram` | Telegram | médio | sim |
+| `network` | Rede interna (bots.search/status/message/delegate) | médio | não |
 
 Aplicação efetiva no runtime:
 
@@ -107,7 +114,38 @@ O que a allowlist **não** faz: ela não substitui ownership, capabilities regis
 - `/bots` — hub: abas Ativos/Favoritos/Arquivados, busca por nome/descrição/ferramenta, criação rápida (`?novo=1`), favoritar, duplicar, arquivar/restaurar, abrir conversa (`/chat?bot=<id>`).
 - `/bots/[id]` — editor: Identidade, Instruções, Ferramentas, Conhecimento, Modelo, Memória, Abertura e Teste (diagnóstico dry-run).
 - `ChatSelector` + histórico — `BotSelector` no topo do Chat; `ChatHistoryDrawer` mostra o bot em cada item e oferece filtro "Todos / Nix / <bots>"; atalho "Bots" no menu do drawer.
-- `BotAvatar` — emoji/iniciais com cor determinística; o Nix continua com `NixAvatar`.
+- `BotAvatar` — prioridade imagem enviada > avatar da biblioteca > emoji/iniciais com cor determinística; o Nix continua com `NixAvatar`.
+- `BotEnvironment` (`/bots/[id]`, aba Ambiente) — painéis integrados descritos acima, desktop e mobile.
+
+## Ambiente operacional e rede interna (0037)
+
+Cada bot é um trabalhador digital com ambiente próprio, não apenas uma persona do Chat. A migration `0037_bot_operators.sql` (aditiva/idempotente, **aplicação manual no Neon**) adiciona:
+
+- `agents.avatar_url`, `agents.handle` (endereço interno `<slug>.plutao.internal`, único por usuário via `agents_user_handle_uidx`) e `agents.autonomy_level` (default `standard`);
+- `missions.bot_id` (FK `agents.id` ON DELETE SET NULL + índice) — toda missão delegada fica vinculada ao bot executor;
+- `bot_workspace_files` — arquivos persistentes por bot (único `(bot_id, path)`, `source` user/bot/mission), armazenados no Postgres, não no filesystem efêmero;
+- `bot_messages` — comunicação interna real (remetente/destinatário kind+id+label, kind `message|delegation|status|report|approval_request|handoff`, vínculo opcional de missão/tarefa, `read_at`);
+- `bot_memories` — memória durável por bot (`kind` confirmed|inferred, `status` active|superseded, `source`), isolada por bot e controlável pelo usuário.
+
+### Rede interna e coordenação do Nix
+
+- **Envio de mensagens** (`sendNetworkMessage`): valida corpo, remetente e destinatário **server-side** (bots precisam existir na conta do usuário); destinatário arquivado recusa (`RECIPIENT_ARCHIVED`); teto de 30 mensagens por missão.
+- **Delegação** (`delegateTaskToBot`): cria missão durável com `botId` do executor, contexto serializado com o **perfil do bot no momento da delegação** (modelo/instruções/ferramentas preservados mesmo se o perfil for editado durante a missão), enfileira no runtime existente (`enqueueMissionExecutionJob` + wake do worker) e registra mensagem de `delegation`.
+- **Idempotência:** chave `bot:<botId>:<chave>` no índice único de missões; requisição repetida devolve a missão existente sem re-enfileirar nem duplicar mensagens.
+- **Anti-loop:** profundidade de delegação em cadeia transportada por marcador `<plutao-delegation:v1>{"depth":N}` no contexto da missão; acima de `maxDelegationDepth = 2` a subdelegação é recusada (`DEPTH_LIMIT_REACHED`).
+- **Tools do Nix no chat:** `bots.search` (diretório), `bots.status` (status operacional persistido), `bots.message` (mensagem interna) e `bots.delegate` (delegação real), registradas no capability registry (fail-closed) e sujeitas à allowlist do bot via `TOOL_MAP.network`. No Chat conectado, o runner de bots só executa quando a allowlist do bot inclui `network` (Nix sem allowlist mantém acesso irrestrito histórico).
+- **Bots não se autoelevam:** os runners resolvem o remetente a partir da execução/missão persistida; nenhuma tool aceita identidade do cliente, e a allowlist do bot destino continua valendo para a missão delegada.
+
+### Avatares
+
+- Biblioteca local de **14 avatares de robôs** (`lib/bots/avatars.ts`, 7 femininos + 7 masculinos) renderizada por SVG paramétrico (`components/bots/robotAvatars.tsx`); seleção persistida em `agents.avatar`.
+- Upload da galeria do dispositivo via `/api/bots/[id]/avatar`: PNG/JPEG/WebP validado por magic bytes, até 2 MB, guardado no Vercel Blob (nunca base64 no perfil); remoção apaga o blob e limpa a coluna.
+- Prioridade de exibição em `BotAvatar`: imagem enviada > avatar da biblioteca > emoji/iniciais. O Nix mantém identidade visual própria (`NixAvatar`).
+- Visível no hub, editor, cabeçalho do ambiente, seletor do Chat e tarefas.
+
+### Ambiente do bot (UI)
+
+`/bots/[id]` abre o **Ambiente do bot** (`BotEnvironment`) com navegação integrada pelo mesmo `botId`: Visão geral, Chat (conversas do bot), Tarefas (missões + itens com estados reais do runtime durável), Workspace (arquivos persistentes com preview/exclusão confirmada), Memória (confirmada/inferida com supersession), Comunicação (rede interna com histórico real), Integrações (cruzamento allowlist × estado real dos conectores, com `lastError`) e Atividade (timeline mesclada). A aba **Personalização** mantém o editor existente, agora com grade de avatares, upload e remoção de imagem. Ações têm estados de carregamento/erro/sucesso, proteção contra clique duplicado e confirmação para exclusões.
 
 ## Testes
 
@@ -130,12 +168,21 @@ npx vitest run apps/web/src/lib/bots apps/web/src/app/api/bots \
 | `app/api/conversations/__tests__/conversationBotBinding.test.ts` | vínculo na criação/edição, recusa de bot alheio/arquivado/primary, `botId: null` volta ao Nix |
 | `lib/chat/__tests__/botToolAllowlist.test.ts` | tools de conector bloqueadas/liberadas e propagação ao runner genérico |
 | `lib/chat/__tests__/botGenericToolAllowlist.test.ts` | bloqueio por provedor antes do token; comportamento do Nix sem allowlist |
+| `lib/bots/__tests__/avatars.test.ts` | catálogo 14/7+7, ids únicos, normalização fail-closed |
+| `lib/bots/__tests__/handle.test.ts` | slug estável, domínio interno, unicidade com sufixo, validação confinada |
+| `lib/bots/__tests__/workspaceFiles.test.ts` | sanitização de caminho (traversal/absoluto/`.`/`..` recusados) e limites |
+| `lib/bots/__tests__/network.test.ts` | guardas de envio (corpo/remetente/destinatário/arquivado/teto por missão), guardas de delegação (objetivo, bot ativo, profundidade), idempotência e persistência |
+| `lib/chat/__tests__/botsToolRunner.test.ts` | detecção de intenção, delegação real com bot do diretório, recusa sem args e sem bots ativos |
+| `app/api/bots/[id]/workspace/__tests__/workspaceRoute.test.ts` | 404 para outro dono, 409 arquivado, traversal recusado, gravação/remoção isolada |
 
 ## Limitações reais
 
 - **Migration manual.** A 0036 não roda no deploy; enquanto não for aplicada no Neon, as rotas falham ao ler colunas novas. O código é compatível com linhas antigas (`kind='primary'` pelo default), mas não há rollback automatizado.
 - **Sem RAG.** O conhecimento é injetado por truncagem simples (orçamento de 6 000 caracteres), sem embeddings nem busca semântica; entradas além do orçamento ficam de fora silenciosamente no prompt (o diagnóstico avisa quando o total estoura).
-- **Sem memória entre conversas.** `memoryEnabled` controla apenas os últimos turnos da conversa atual; não existe memória de longo prazo por bot.
+- **Migration manual.** A 0037 também é aditiva/idempotente e de aplicação manual; enquanto não for aplicada no Neon, as rotas de workspace/mensagens/memórias/tarefas/avatar falham ao ler as tabelas novas.
+- **Memória de longo prazo nova, ainda não integrada ao prompt das missões.** `bot_memories` (0037) é durável e isolada por bot, mas o recall automático durante a execução de missões ainda não está ligado; hoje é lida/gerenciada via API e UI. `memoryEnabled` continua controlando apenas os turnos da conversa atual.
+- **Workspace é texto.** `bot_workspace_files` guarda conteúdo textual (200 KB por arquivo, 200 arquivos); não há diretório no filesystem efêmero nem execução sobre esses arquivos — o sandbox das missões continua sendo o da conversa/execução.
+- **Arquivos enviados por upload:** avatares vão para o Vercel Blob (requer `BLOB_READ_WRITE_TOKEN` em produção); em ambiente sem o token o upload responde erro em vez de simular sucesso.
 - **Um bot por conversa.** Não é possível trocar o bot no meio de um histórico: o Chat abre uma conversa nova. A conversa nunca é reatribuída automaticamente.
 - **Sem credenciais próprias.** Bots usam os conectores OAuth da **conta** do usuário; não há token por bot. Um bot com `github` habilitado age com as credenciais do dono, sob os mesmos gates.
 - **Sem cotas próprias.** O consumo continua contando na cota do plano do usuário; o modelo do bot respeita o tier liberado.

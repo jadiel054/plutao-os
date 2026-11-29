@@ -1,9 +1,12 @@
 /**
- * Avatar de bot: emoji/iniciais definidas pelo usuário com cor determinística.
- * O agente principal (Nix) continua usando o `NixAvatar` — este componente é
- * só para bots personalizados.
+ * Avatar de bot (0037): prioridade é a imagem persistida (`avatarUrl`,
+ * upload do usuário), depois o robô da biblioteca local, depois emoji/iniciais.
+ * O agente principal (Nix) continua usando o `NixAvatar` — nunca herda avatar
+ * de bot.
  */
 import { BOT_AVATAR_FALLBACK } from "@/lib/bots/constants";
+import { isBotAvatarId } from "@/lib/bots/avatars";
+import { RobotAvatarGlyph } from "./robotAvatars";
 
 const TONES = [
   "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
@@ -32,16 +35,35 @@ export function botInitials(name: string): string {
 export function BotAvatar({
   name,
   avatar,
+  avatarUrl,
   size = 36,
   className = "",
 }: {
   name: string;
   avatar?: string | null;
+  avatarUrl?: string | null;
   size?: number;
   className?: string;
 }) {
   const glyph = avatar?.trim() || botInitials(name) || BOT_AVATAR_FALLBACK;
   const isEmoji = Array.from(glyph).length <= 2 && /\p{Extended_Pictographic}/u.test(glyph);
+
+  if (avatarUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={avatarUrl}
+        alt={`Avatar de ${name}`}
+        className={`inline-block shrink-0 rounded-xl border border-[var(--border)] object-cover ${className}`}
+        style={{ width: size, height: size }}
+      />
+    );
+  }
+
+  if (isBotAvatarId(glyph)) {
+    return <RobotAvatarGlyph avatarId={glyph} size={size} className={`rounded-xl ${className}`} />;
+  }
+
   return (
     <span
       aria-hidden

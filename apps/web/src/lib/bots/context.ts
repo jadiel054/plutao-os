@@ -27,6 +27,9 @@ export type BotRecord = {
   name: string;
   description: string | null;
   avatar: string | null;
+  avatarUrl?: string | null;
+  handle?: string | null;
+  autonomyLevel?: string;
   instructions: string | null;
   tools: unknown;
   knowledge: unknown;
@@ -43,6 +46,8 @@ export type BotSummary = {
   id: string;
   name: string;
   avatar: string | null;
+  avatarUrl?: string | null;
+  handle?: string | null;
   description: string | null;
   model: string | null;
   tools: string[];
@@ -105,6 +110,8 @@ export function toBotSummary(bot: BotRecord): BotSummary {
     id: bot.id,
     name: bot.name,
     avatar: bot.avatar,
+    avatarUrl: bot.avatarUrl,
+    handle: bot.handle,
     description: bot.description,
     model: bot.model,
     tools: parseBotTools(bot.tools),

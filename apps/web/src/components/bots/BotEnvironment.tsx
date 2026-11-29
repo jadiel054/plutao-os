@@ -1,0 +1,963 @@
+"use client";
+/**
+ * Ambiente de trabalho do bot (0037).
+ *
+ * Áreas integradas pelo mesmo botId: Visão geral, Chat, Tarefas, Workspace,
+ * Memória, Comunicação interna, Integrações e Atividade. Todos os dados vêm
+ * das APIs reais (workspace persistente, rede interna em bot_messages, missões
+ * no runtime durável) — nenhum estado simulado.
+ */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { BotAvatar } from "./BotAvatar";
+import { fetchJson, type BotDetail } from "@/lib/bots/client";
+import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
+
+export type EnvironmentTab =
+  | "visao"
+  | "chat"
+  | "tarefas"
+  | "workspace"
+  | "memoria"
+  | "comunicacao"
+  | "integracoes"
+  | "atividade";
+
+export const BOT_ENVIRONMENT_TABS: Array<{ id: EnvironmentTab; label: string }> = [
+  { id: "visao", label: "Visão geral" },
+  { id: "chat", label: "Chat" },
+  { id: "tarefas", label: "Tarefas" },
+  { id: "workspace", label: "Workspace" },
+  { id: "memoria", label: "Memória" },
+  { id: "comunicacao", label: "Comunicação" },
+  { id: "integracoes", label: "Integrações" },
+  { id: "atividade", label: "Atividade" },
+];
+
+const panelClass =
+  "rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--text-primary)]";
+const fieldClass =
+  "w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--selo)] focus:outline-none";
+
+type BotTask = {
+  id: string;
+  objective: string;
+  status: string;
+  currentState: string;
+  evidenceCount: number;
+  errorCount: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+};
+
+type BotStatusInfo = {
+  availability: "busy" | "available";
+  runningMissions: number;
+  completedMissions: number;
+  failedMissions: number;
+  totalMissions: number;
+  lastReport: { id: string; body: string; missionId: string | null; createdAt: string | null } | null;
+};
+
+type WorkspaceFile = {
+  id: string;
+  path: string;
+  content: string;
+  size: number;
+  source: string;
+  updatedAt: string | null;
+  truncated?: boolean;
+};
+
+type NetworkMessage = {
+  id: string;
+  senderKind: string;
+  senderLabel: string | null;
+  recipientKind: string;
+  recipientLabel: string | null;
+  kind: string;
+  subject: string | null;
+  body: string;
+  missionId: string | null;
+  createdAt: string | null;
+};
+
+type BotMemory = {
+  id: string;
+  content: string;
+  kind: string;
+  source: string;
+  status: string;
+  createdAt: string | null;
+};
+
+type ConnectorView = {
+  provider: string;
+  label?: string;
+  status?: string;
+  accountLabel?: string | null;
+  accountLogin?: string | null;
+  lastError?: string | null;
+  tokenExpiresAt?: string | null;
+};
+
+function partyLabel(kind: string, label: string | null): string {
+  if (label) return label;
+  if (kind === "nix") return "Nix";
+  if (kind === "user") return "Você";
+  return "Bot";
+}
+
+function when(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+}
+
+export function BotEnvironment({
+  bot,
+  onBotChanged,
+  notify,
+}: {
+  bot: BotDetail;
+  onBotChanged: () => void;
+  notify: (message: string, type?: "info" | "success" | "error") => void;
+}) {
+  const router = useRouter();
+  const [tab, setTab] = useState<EnvironmentTab>("visao");
+  return (
+    <div className="space-y-4">
+      <nav
+        aria-label="Áreas do bot"
+        className="flex flex-wrap gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5"
+      >
+        {BOT_ENVIRONMENT_TABS.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            onClick={() => setTab(entry.id)}
+            aria-current={tab === entry.id}
+            className={`rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              tab === entry.id
+                ? "bg-[var(--selo)]/15 text-[var(--selo)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {entry.label}
+          </button>
+        ))}
+      </nav>
+
+      {tab === "visao" ? <OverviewPanel bot={bot} onOpenTab={setTab} /> : null}
+      {tab === "chat" ? <ChatPanel bot={bot} /> : null}
+      {tab === "tarefas" ? (
+        <TasksPanel bot={bot} notify={notify} onBotChanged={onBotChanged} onOpenTab={setTab} />
+      ) : null}
+      {tab === "workspace" ? <WorkspacePanel bot={bot} notify={notify} /> : null}
+      {tab === "memoria" ? <MemoriesPanel bot={bot} notify={notify} /> : null}
+      {tab === "comunicacao" ? <NetworkPanel bot={bot} notify={notify} /> : null}
+      {tab === "integracoes" ? <IntegrationsPanel bot={bot} /> : null}
+      {tab === "atividade" ? <ActivityPanel bot={bot} /> : null}
+    </div>
+  );
+}
+
+function OverviewPanel({
+  bot,
+  onOpenTab,
+}: {
+  bot: BotDetail;
+  onOpenTab: (tab: EnvironmentTab) => void;
+}) {
+  const [status, setStatus] = useState<BotStatusInfo | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchJson<{ status: BotStatusInfo }>(`/api/bots/${encodeURIComponent(bot.id)}/tasks?limit=1`)
+      .then((data) => {
+        if (alive) setStatus(data.status);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [bot.id]);
+
+  return (
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+      <div className={panelClass} data-testid="bot-overview">
+        <div className="flex items-center gap-3">
+          <BotAvatar name={bot.name} avatar={bot.avatar} avatarUrl={bot.avatarUrl} size={48} />
+          <div className="min-w-0">
+            <p className="truncate text-base font-bold">{bot.name}</p>
+            <p className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+              {bot.handle ?? "endereço interno pendente"}
+            </p>
+          </div>
+        </div>
+        <ul className="mt-3 space-y-1 text-xs text-[var(--text-secondary)]">
+          <li>
+            Estado: {bot.isArchived || bot.status === "archived" ? "arquivado" : bot.status === "draft" ? "rascunho" : "ativo"}
+          </li>
+          <li>
+            Disponibilidade: {status ? (status.availability === "busy" ? "ocupado (missão em execução)" : "disponível") : "…"}
+          </li>
+          <li>Ferramentas habilitadas: {bot.tools.length ? bot.tools.join(", ") : "nenhuma"}</li>
+          <li>Autonomia: {bot.autonomyLevel ?? "standard"}</li>
+        </ul>
+      </div>
+      <div className={panelClass}>
+        <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Operação</p>
+        <ul className="mt-2 space-y-1 text-xs text-[var(--text-secondary)]">
+          <li>Missões: {status ? status.totalMissions : "…"}</li>
+          <li>Concluídas: {status ? status.completedMissions : "…"}</li>
+          <li>Falhadas: {status ? status.failedMissions : "…"}</li>
+          <li>
+            Último relatório:{" "}
+            {status?.lastReport ? status.lastReport.body.slice(0, 220) : "nenhum ainda"}
+          </li>
+        </ul>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" onClick={() => onOpenTab("tarefas")} className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs cursor-pointer">
+            Ver tarefas
+          </button>
+          <button type="button" onClick={() => onOpenTab("workspace")} className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs cursor-pointer">
+            Abrir workspace
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChatPanel({ bot }: { bot: BotDetail }) {
+  const router = useRouter();
+  const [conversations, setConversations] = useState<Array<{ id: string; title: string; updatedAt: string | null }>>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    fetchJson<{ conversations: Array<{ id: string; title: string; botId: string | null; updatedAt: string | null }> }>(
+      "/api/conversations"
+    )
+      .then((data) => {
+        if (!alive) return;
+        setConversations(
+          data.conversations.filter((c) => c.botId === bot.id).slice(0, 10)
+        );
+      })
+      .catch(() => undefined)
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [bot.id]);
+
+  return (
+    <div className={panelClass}>
+      <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Chat do bot</p>
+      <p className="mt-1 text-xs text-[var(--text-muted)]">
+        Conversas exclusivas deste bot — separadas do Nix e dos outros bots; histórico persistido no servidor.
+      </p>
+      <button
+        type="button"
+        onClick={() => router.push(`/chat?bot=${encodeURIComponent(bot.id)}`)}
+        className="mt-3 rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] cursor-pointer"
+      >
+        Abrir conversa com {bot.name}
+      </button>
+      <div className="mt-4 space-y-1.5">
+        <p className="text-[11px] text-[var(--text-secondary)]">Conversas recentes deste bot:</p>
+        {loading ? <p className="text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
+        {!loading && conversations.length === 0 ? (
+          <p className="text-[11px] text-[var(--text-muted)]">Nenhuma conversa ainda.</p>
+        ) : null}
+        {conversations.map((conversation) => (
+          <button
+            key={conversation.id}
+            type="button"
+            onClick={() => router.push(`/chat?c=${encodeURIComponent(conversation.id)}`)}
+            className="block w-full rounded-xl border border-[var(--border)] px-3 py-2 text-left text-xs hover:border-[var(--selo)]/50 cursor-pointer"
+          >
+            <span className="block truncate font-medium">{conversation.title}</span>
+            <span className="block text-[10px] text-[var(--text-muted)]">{when(conversation.updatedAt)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TasksPanel({
+  bot,
+  notify,
+  onBotChanged,
+  onOpenTab,
+}: {
+  bot: BotDetail;
+  notify: (message: string, type?: "info" | "success" | "error") => void;
+  onBotChanged: () => void;
+  onOpenTab: (tab: EnvironmentTab) => void;
+}) {
+  const [tasks, setTasks] = useState<BotTask[]>([]);
+  const [status, setStatus] = useState<BotStatusInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [objective, setObjective] = useState("");
+  const [context, setContext] = useState("");
+  const [running, setRunning] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await fetchJson<{ tasks: BotTask[]; status: BotStatusInfo }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/tasks`
+      );
+      setTasks(data.tasks);
+      setStatus(data.status);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao carregar tarefas.", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [bot.id, notify]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const createTask = async () => {
+    if (objective.trim().length < 3 || running) return;
+    setRunning(true);
+    try {
+      const data = await fetchJson<{ missionId: string; status: string }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/run`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Idempotency-Key": crypto.randomUUID() },
+          body: JSON.stringify({ objective: objective.trim(), context: context.trim() }),
+        }
+      );
+      notify(`Tarefa ${data.missionId.slice(0, 8)} enfileirada no runtime durável`, "success");
+      setObjective("");
+      setContext("");
+      await load();
+      onBotChanged();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao criar tarefa.", "error");
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className={panelClass}>
+        <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Nova tarefa</p>
+        <textarea
+          value={objective}
+          onChange={(e) => setObjective(e.target.value)}
+          maxLength={500}
+          rows={2}
+          placeholder="Objetivo da tarefa (3-500 caracteres)"
+          className={`mt-2 ${fieldClass}`}
+          disabled={bot.isArchived || bot.status === "archived"}
+        />
+        <textarea
+          value={context}
+          onChange={(e) => setContext(e.target.value)}
+          maxLength={6000}
+          rows={2}
+          placeholder="Contexto opcional"
+          className={`mt-2 ${fieldClass}`}
+          disabled={bot.isArchived || bot.status === "archived"}
+        />
+        <button
+          type="button"
+          onClick={() => void createTask()}
+          disabled={running || objective.trim().length < 3 || bot.isArchived || bot.status === "archived"}
+          className="mt-2 rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40 cursor-pointer"
+          data-testid="bot-task-create"
+        >
+          {running ? "Enfileirando…" : "Criar tarefa"}
+        </button>
+        {bot.isArchived || bot.status === "archived" ? (
+          <p className="mt-1 text-[11px] text-amber-300">Bot arquivado não executa novas tarefas.</p>
+        ) : null}
+      </div>
+
+      <div className={panelClass}>
+        <div className="flex items-center justify-between">
+          <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Tarefas do bot</p>
+          <button type="button" onClick={() => void load()} className="text-[11px] text-[var(--text-muted)] underline cursor-pointer">
+            Atualizar
+          </button>
+        </div>
+        {loading ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
+        {!loading && tasks.length === 0 ? (
+          <p className="mt-2 text-[11px] text-[var(--text-muted)]">Nenhuma tarefa ainda.</p>
+        ) : null}
+        <ul className="mt-2 space-y-1.5" data-testid="bot-task-list">
+          {tasks.map((task) => (
+            <li key={task.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">{task.objective}</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    task.currentState === "COMPLETED"
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : task.currentState === "FAILED"
+                        ? "bg-rose-500/15 text-rose-300"
+                        : "bg-sky-500/15 text-sky-300"
+                  }`}
+                >
+                  {task.currentState}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] text-[var(--text-muted)]">
+                evidências: {task.evidenceCount} · erros: {task.errorCount} · atualizada em {when(task.updatedAt)}
+              </p>
+            </li>
+          ))}
+        </ul>
+        {status && status.runningMissions > 0 ? (
+          <p className="mt-2 text-[11px] text-sky-300">
+            {status.runningMissions} tarefa(s) em execução no runtime durável.
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function WorkspacePanel({
+  bot,
+  notify,
+}: {
+  bot: BotDetail;
+  notify: (message: string, type?: "info" | "success" | "error") => void;
+}) {
+  const [files, setFiles] = useState<WorkspaceFile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [path, setPath] = useState("");
+  const [content, setContent] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [selected, setSelected] = useState<WorkspaceFile | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await fetchJson<{ files: WorkspaceFile[] }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/workspace`
+      );
+      setFiles(data.files);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao carregar workspace.", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [bot.id, notify]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const save = async () => {
+    if (saving || !path.trim()) return;
+    setSaving(true);
+    try {
+      await fetchJson(`/api/bots/${encodeURIComponent(bot.id)}/workspace`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: path.trim(), content }),
+      });
+      notify("Arquivo salvo no workspace persistente", "success");
+      setPath("");
+      setContent("");
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao salvar arquivo.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (filePath: string) => {
+    if (!window.confirm(`Remover "${filePath}" do workspace?`)) return;
+    try {
+      await fetchJson(
+        `/api/bots/${encodeURIComponent(bot.id)}/workspace?path=${encodeURIComponent(filePath)}`,
+        { method: "DELETE" }
+      );
+      notify("Arquivo removido", "success");
+      if (selected?.path === filePath) setSelected(null);
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao remover arquivo.", "error");
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className={panelClass}>
+        <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Novo arquivo</p>
+        <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+          Armazenamento durável no banco — sobrevive a recarregamentos e não é filesystem efêmero. Texto até 200 KB.
+        </p>
+        <input
+          type="text"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder="caminho/relativo.md"
+          className={`mt-2 ${fieldClass}`}
+          disabled={bot.isArchived}
+        />
+        <textarea
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          rows={4}
+          placeholder="Conteúdo do arquivo"
+          className={`mt-2 ${fieldClass}`}
+          disabled={bot.isArchived}
+        />
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={saving || !path.trim() || bot.isArchived}
+          className="mt-2 rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40 cursor-pointer"
+          data-testid="bot-workspace-save"
+        >
+          {saving ? "Salvando…" : "Salvar arquivo"}
+        </button>
+      </div>
+
+      <div className={panelClass}>
+        <div className="flex items-center justify-between">
+          <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Arquivos</p>
+          <button type="button" onClick={() => void load()} className="text-[11px] text-[var(--text-muted)] underline cursor-pointer">
+            Atualizar
+          </button>
+        </div>
+        {loading ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
+        {!loading && files.length === 0 ? (
+          <p className="mt-2 text-[11px] text-[var(--text-muted)]">Workspace vazio.</p>
+        ) : null}
+        <ul className="mt-2 space-y-1.5" data-testid="bot-workspace-list">
+          {files.map((file) => (
+            <li key={file.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelected(selected?.id === file.id ? null : file)}
+                  className="truncate font-mono text-[11px] underline-offset-2 hover:underline cursor-pointer"
+                >
+                  {file.path}
+                </button>
+                <span className="flex items-center gap-2 text-[10px] text-[var(--text-muted)]">
+                  {file.size} B · {file.source} · {when(file.updatedAt)}
+                  <button
+                    type="button"
+                    onClick={() => void remove(file.path)}
+                    className="rounded border border-rose-500/40 px-1.5 py-0.5 text-rose-300 hover:text-rose-200 cursor-pointer"
+                  >
+                    remover
+                  </button>
+                </span>
+              </div>
+              {selected?.id === file.id ? (
+                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-[var(--base)] p-2 text-[11px] text-[var(--text-secondary)]">
+                  {file.content}
+                  {file.truncated ? "\n… (preview truncado — API GET ?path= devolve o conteúdo integral)" : ""}
+                </pre>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function MemoriesPanel({
+  bot,
+  notify,
+}: {
+  bot: BotDetail;
+  notify: (message: string, type?: "info" | "success" | "error") => void;
+}) {
+  const [memories, setMemories] = useState<BotMemory[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [content, setContent] = useState("");
+  const [kind, setKind] = useState<"confirmed" | "inferred">("confirmed");
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await fetchJson<{ memories: BotMemory[] }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/memories?all=1`
+      );
+      setMemories(data.memories);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao carregar memória.", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [bot.id, notify]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const add = async () => {
+    if (saving || !content.trim()) return;
+    setSaving(true);
+    try {
+      await fetchJson(`/api/bots/${encodeURIComponent(bot.id)}/memories`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: content.trim(), kind }),
+      });
+      notify("Memória salva", "success");
+      setContent("");
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao salvar memória.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const mutate = async (memoryId: string, action: "supersede" | "delete") => {
+    try {
+      if (action === "delete") {
+        if (!window.confirm("Excluir esta memória definitivamente?")) return;
+        await fetchJson(`/api/bots/${encodeURIComponent(bot.id)}/memories?id=${encodeURIComponent(memoryId)}`, {
+          method: "DELETE",
+        });
+      } else {
+        await fetchJson(`/api/bots/${encodeURIComponent(bot.id)}/memories`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: memoryId }),
+        });
+      }
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao atualizar memória.", "error");
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className={panelClass}>
+        <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Nova memória</p>
+        <textarea
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          rows={3}
+          maxLength={2000}
+          placeholder="Informação durável que o bot deve lembrar entre sessões."
+          className={`mt-2 ${fieldClass}`}
+          disabled={bot.isArchived}
+        />
+        <div className="mt-2 flex items-center gap-2">
+          <select value={kind} onChange={(e) => setKind(e.target.value as "confirmed" | "inferred")} className={`${fieldClass} max-w-48`} disabled={bot.isArchived}>
+            <option value="confirmed">Confirmada (fato)</option>
+            <option value="inferred">Inferida (conclusão)</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => void add()}
+            disabled={saving || !content.trim() || bot.isArchived}
+            className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40 cursor-pointer"
+          >
+            {saving ? "Salvando…" : "Salvar memória"}
+          </button>
+        </div>
+      </div>
+
+      <div className={panelClass}>
+        <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Memória durável</p>
+        {loading ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
+        {!loading && memories.length === 0 ? (
+          <p className="mt-2 text-[11px] text-[var(--text-muted)]">Nenhuma memória ainda.</p>
+        ) : null}
+        <ul className="mt-2 space-y-1.5" data-testid="bot-memory-list">
+          {memories.map((memory) => (
+            <li key={memory.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
+              <p className={memory.status === "superseded" ? "text-[var(--text-muted)] line-through" : ""}>{memory.content}</p>
+              <p className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)]">
+                <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[var(--selo)]">{memory.kind}</span>
+                {memory.status !== "active" ? <span className="text-amber-300">desatualizada</span> : null}
+                <span>· {when(memory.createdAt)}</span>
+                {memory.status === "active" ? (
+                  <button type="button" onClick={() => void mutate(memory.id, "supersede")} className="underline cursor-pointer">
+                    marcar desatualizada
+                  </button>
+                ) : null}
+                <button type="button" onClick={() => void mutate(memory.id, "delete")} className="text-rose-300 underline cursor-pointer">
+                  excluir
+                </button>
+              </p>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function NetworkPanel({
+  bot,
+  notify,
+}: {
+  bot: BotDetail;
+  notify: (message: string, type?: "info" | "success" | "error") => void;
+}) {
+  const [messages, setMessages] = useState<NetworkMessage[]>([]);
+  const [bots, setBots] = useState<Array<{ id: string; name: string; handle: string | null }>>([]);
+  const [loading, setLoading] = useState(true);
+  const [toBotId, setToBotId] = useState("");
+  const [body, setBody] = useState("");
+  const [sending, setSending] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [messagesData, botsData] = await Promise.all([
+        fetchJson<{ messages: NetworkMessage[] }>(`/api/bots/${encodeURIComponent(bot.id)}/messages`),
+        fetchJson<{ bots: Array<{ id: string; name: string; handle: string | null }> }>("/api/bots?archived=none"),
+      ]);
+      setMessages(messagesData.messages);
+      setBots(botsData.bots.filter((entry) => entry.id !== bot.id));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao carregar comunicação.", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [bot.id, notify]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const send = async () => {
+    if (sending || !body.trim() || !toBotId) return;
+    setSending(true);
+    try {
+      await fetchJson(`/api/bots/${encodeURIComponent(bot.id)}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toBotId, body: body.trim(), kind: "message" }),
+      });
+      notify("Mensagem registrada na rede interna", "success");
+      setBody("");
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao enviar mensagem.", "error");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className={panelClass}>
+        <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Comunicação interna</p>
+        <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+          Rede corporativa real (tabela bot_messages). O Nix coordena por aqui; bots conversam entre si durante missões autorizadas, com limites anti-loop.
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <select value={toBotId} onChange={(e) => setToBotId(e.target.value)} className={`${fieldClass} max-w-56`} disabled={bot.isArchived}>
+            <option value="">Enviar como {bot.name} para…</option>
+            {bots.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.name} ({entry.handle ?? "sem handle"})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => void send()}
+            disabled={sending || !body.trim() || !toBotId || bot.isArchived}
+            className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40 cursor-pointer"
+          >
+            {sending ? "Enviando…" : "Enviar"}
+          </button>
+        </div>
+        <textarea
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          rows={2}
+          maxLength={4000}
+          placeholder="Mensagem interna (com vínculo opcional de missão na API)."
+          className={`mt-2 ${fieldClass}`}
+          disabled={bot.isArchived}
+        />
+      </div>
+
+      <div className={panelClass}>
+        <div className="flex items-center justify-between">
+          <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Histórico do bot</p>
+          <button type="button" onClick={() => void load()} className="text-[11px] text-[var(--text-muted)] underline cursor-pointer">
+            Atualizar
+          </button>
+        </div>
+        {loading ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
+        {!loading && messages.length === 0 ? (
+          <p className="mt-2 text-[11px] text-[var(--text-muted)]">Nenhuma comunicação registrada.</p>
+        ) : null}
+        <ul className="mt-2 space-y-1.5" data-testid="bot-network-list">
+          {messages.map((message) => (
+            <li key={message.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
+              <p className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)]">
+                <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[var(--selo)]">{message.kind}</span>
+                {partyLabel(message.senderKind, message.senderLabel)} → {partyLabel(message.recipientKind, message.recipientLabel)}
+                <span>· {when(message.createdAt)}</span>
+                {message.missionId ? <span>· missão {message.missionId.slice(0, 8)}</span> : null}
+              </p>
+              {message.subject ? <p className="mt-1 font-semibold">{message.subject}</p> : null}
+              <p className="mt-0.5 whitespace-pre-wrap text-[var(--text-secondary)]">{message.body}</p>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function IntegrationsPanel({ bot }: { bot: BotDetail }) {
+  const [connectors, setConnectors] = useState<ConnectorView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetchJson<{ connectors: ConnectorView[] }>("/api/connectors")
+      .then((data) => {
+        if (alive) setConnectors(data.connectors ?? []);
+      })
+      .catch((err) => {
+        if (alive) setError(err instanceof Error ? err.message : "Falha ao carregar conectores.");
+      })
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const connectorForTool = useMemo(() => {
+    const map = new Map<string, ConnectorView | undefined>();
+    for (const tool of BOT_TOOL_CATALOG) {
+      if (!tool.requiresConnector) continue;
+      map.set(tool.id, connectors.find((c) => c.provider === tool.id));
+    }
+    return map;
+  }, [connectors]);
+
+  return (
+    <div className={panelClass}>
+      <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Integrações do bot</p>
+      <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+        A ferramenta só executa se estiver na allowlist do bot E se o conector do usuário estiver conectado. Estado real — nada é simulado.
+      </p>
+      {error ? <p className="mt-2 text-[11px] text-rose-300">{error}</p> : null}
+      {loading ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
+      <ul className="mt-3 space-y-1.5" data-testid="bot-integrations-list">
+        {BOT_TOOL_CATALOG.map((tool) => {
+          const enabled = bot.tools.includes(tool.id);
+          const connector = connectorForTool.get(tool.id);
+          const connected = connector?.status === "connected";
+          return (
+            <li key={tool.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">{tool.label}</span>
+                <span className="flex gap-1.5">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      enabled ? "bg-emerald-500/15 text-emerald-300" : "bg-[var(--surface)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {enabled ? "no bot" : "fora do bot"}
+                  </span>
+                  {tool.requiresConnector ? (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        connected ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"
+                      }`}
+                    >
+                      {connected ? `conectado${connector?.accountLogin ? `: ${connector.accountLogin}` : ""}` : "desconectado"}
+                    </span>
+                  ) : null}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{tool.description}</p>
+              {connector?.lastError ? (
+                <p className="mt-1 text-[10px] text-rose-300">Erro do conector: {connector.lastError}</p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function ActivityPanel({ bot }: { bot: BotDetail }) {
+  const [tasks, setTasks] = useState<BotTask[]>([]);
+  const [messages, setMessages] = useState<NetworkMessage[]>([]);
+  const [files, setFiles] = useState<WorkspaceFile[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    const base = `/api/bots/${encodeURIComponent(bot.id)}`;
+    Promise.all([
+      fetchJson<{ tasks: BotTask[] }>(`${base}/tasks`),
+      fetchJson<{ messages: NetworkMessage[] }>(`${base}/messages`),
+      fetchJson<{ files: WorkspaceFile[] }>(`${base}/workspace`),
+    ])
+      .then(([tasksData, messagesData, filesData]) => {
+        if (!alive) return;
+        setTasks(tasksData.tasks);
+        setMessages(messagesData.messages);
+        setFiles(filesData.files);
+      })
+      .catch(() => undefined)
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [bot.id]);
+
+  type ActivityItem = { when: string | null; label: string; detail: string };
+  const timeline = useMemo<ActivityItem[]>(() => {
+    const items: ActivityItem[] = [
+      ...tasks.map((task) => ({ when: task.updatedAt, label: "Tarefa", detail: `${task.currentState} — ${task.objective}` })),
+      ...messages.map((message) => ({
+        when: message.createdAt,
+        label: `Comunicação (${message.kind})`,
+        detail: `${partyLabel(message.senderKind, message.senderLabel)} → ${partyLabel(message.recipientKind, message.recipientLabel)}: ${message.body.slice(0, 120)}`,
+      })),
+      ...files.map((file) => ({ when: file.updatedAt, label: "Arquivo", detail: file.path })),
+    ];
+    return items
+      .sort((a, b) => new Date(b.when ?? 0).getTime() - new Date(a.when ?? 0).getTime())
+      .slice(0, 40);
+  }, [tasks, messages, files]);
+
+  return (
+    <div className={panelClass}>
+      <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Atividade do bot</p>
+      <p className="mt-1 text-[11px] text-[var(--text-muted)]">Tarefas, comunicação interna e arquivos — o que o bot fez, quando e com qual resultado.</p>
+      {loading ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
+      {!loading && timeline.length === 0 ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Nenhuma atividade.</p> : null}
+      <ol className="mt-2 space-y-1.5" data-testid="bot-activity-list">
+        {timeline.map((item, index) => (
+          <li key={`${item.label}-${index}`} className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-2.5 text-xs">
+            <span className="mt-0.5 rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--selo)]">{item.label}</span>
+            <span className="min-w-0">
+              <span className="block text-[var(--text-secondary)]">{item.detail}</span>
+              <span className="block text-[10px] text-[var(--text-muted)]">{when(item.when)}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}

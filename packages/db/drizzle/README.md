@@ -24,6 +24,7 @@ Reflects the Neon database **plutao** as of 2026-09-09:
 | `0025_mission_intake` | Mission creation source and optional conversation ownership link | Additive/idempotent. Apply with the direct Neon URL before deploying the unified mission intake endpoint. |
 | `0026_mission_graph_v2` | Nullable `graph_version` and `mission_graph` definition on missions | Additive/idempotent. Apply before deploying graph persistence or the serial graph worker. |
 | `0036_custom_bots` | `agents.kind/description/avatar/instructions/tools/knowledge/model/memory_enabled/welcome_message/is_favorite/is_archived/status` + `conversations.bot_id` (FK `agents.id`, `ON DELETE SET NULL`) | Additive/idempotent. Existing `agents` rows stay `kind='primary'` (Nix); conversations are filtered by `bot_id`. See `docs/BOTS.md`. |
+| `0037_bot_operators` | `agents.avatar_url/handle/autonomy_level` (+ `agents_user_handle_uidx`), `missions.bot_id` (FK `agents.id` ON DELETE SET NULL) + index, tables `bot_workspace_files` / `bot_messages` / `bot_memories` | Additive/idempotent. Bot operator environments: persistent DB-backed workspace, internal network messages, durable per-bot memory, delegation binding on missions. Apply with the direct Neon URL before deploying; the new `/api/bots/[id]/workspace\|messages\|memories\|tasks\|avatar` routes require these tables. |
 
 Journal: `meta/_journal.json` lists all applied and pending migration tags.
 

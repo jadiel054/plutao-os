@@ -1,6 +1,10 @@
 export type ToolName =
   | "note"
   | "filesystem"
+  | "bots.search"
+  | "bots.status"
+  | "bots.message"
+  | "bots.delegate"
   | "process"
   | "github"
   | "vercel"
@@ -48,6 +52,10 @@ export const KNOWN_TOOLS: readonly ToolName[] = [
   "computer",
   "note",
   "filesystem",
+  "bots.search",
+  "bots.status",
+  "bots.message",
+  "bots.delegate",
   "process",
   "github",
   "vercel",

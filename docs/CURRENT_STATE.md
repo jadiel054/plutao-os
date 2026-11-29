@@ -1,6 +1,6 @@
 # CURRENT_STATE.md — Plutão
 
-**Última atualização:** prova local I-01 adicionada (dois nós dependentes ponta a ponta até `execution COMPLETED` / `job SUCCEEDED`); smoke em produção de I-01 continua pendente
+**Última atualização:** bots-operadores (0037) — ambiente operacional individual, workspace persistente em banco, rede interna Nix⇄bot⇄bot, avatares persistentes e delegação durável; implementation e testes locais verdes, **aguardando revisão e aplicação da migration 0037 no Neon antes de qualquer declaração de produção**
 
 Este documento registra o estado observado no repositório e em produção.
 Capacidade só é **VERIFICADA** com evidência de uso real (não só código no `main`).
@@ -133,6 +133,36 @@ Foi criada a experiência dedicada `/conectores`, com catálogo, busca, filtros,
 Limitações preservadas: não houve smoke autenticado em produção nem aplicação de migrations no banco compartilhado; Slack/Meta não executam ferramentas sem configuração e implementação específica; o navegador depende do provedor de computer sessions; memória de bots permanece limitada à conversa atual, sem RAG ou credenciais por bot; o browser workspace não substitui o fluxo completo de automação. A build local passou após instalar o binding nativo opcional do Tailwind para ARM; isso é uma limitação do ambiente de validação, não uma dependência adicionada ao produto. Typecheck e testes focados passaram; o lint ficou sem erros, com warnings preexistentes.
 
 Documentação nova: `docs/WORKER_RUNTIME.md`, `docs/BOTS.md`, `docs/PERSONALIZACAO.md`, `docs/NAVEGADOR.md`, `docs/CONECTORES_VISAO.md` e `docs/AUTH_RECOVERY.md`.
+
+---
+
+## Atualização 2026-12-01 (bots-operadores — migration 0037, PR em abertura)
+
+Os bots personalizados evoluíram de personas do Chat para trabalhadores digitais com ambiente operacional próprio, evoluindo (não recriando) o hub, o editor, o vínculo `conversations.bot_id`, a allowlist e o runtime durável já em produção.
+
+**Entregue (código + testes locais, migration ainda NÃO aplicada no Neon):**
+
+- **Migration `0037_bot_operators.sql`** (aditiva/idempotente, aplicação manual): `agents.avatar_url/handle/autonomy_level` + índice único de handle por usuário; `missions.bot_id` (FK + índice); tabelas `bot_workspace_files`, `bot_messages`, `bot_memories`. `schema.ts`, journal e tipos atualizados.
+- **Workspace persistente em banco** (não no filesystem efêmero): até 200 arquivos de 200 KB por bot, caminhos validados fail-closed, rotas `GET/POST/DELETE /api/bots/[id]/workspace`.
+- **Rede interna real e persistida** (`bot_messages`): envio com validação server-side de remetente/destinatário, recusa de destinatário arquivado, teto de 30 mensagens por missão; Nix⇄bot e bot⇄bot com trilha completa (sender/recipient/kind/missionId).
+- **Delegação durável Nix→bot→bot**: missão criada com `botId` do executor e perfil do bot congelado no contexto (modelo/instruções/ferramentas preservados mesmo com edição durante a missão), enfileirada no runtime existente, idempotente por `bot:<botId>:<chave>`; guardas anti-loop (profundidade máxima 2 via marcador no contexto) e teto por missão.
+- **Tools `bots.search/status/message/delegate`** no dispatcher/registry/mission prompt, executáveis pelo Nix no chat e sujeitas à allowlist do bot (`network`); runner de chat executa delegação por linguagem natural sem simular nada.
+- **Avatares persistentes**: biblioteca local de 14 robôs (7 femininos/7 masculinos) em SVG paramétrico; upload da galeria (PNG/JPEG/WebP por magic bytes, ≤2 MB) para o Vercel Blob com remoção do anterior; exibição no hub, ambiente, chat e tarefas; Nix mantém identidade própria.
+- **UI integrada**: `/bots/[id]` agora abre o Ambiente do bot (Visão geral, Chat, Tarefas, Workspace, Memória, Comunicação, Integrações, Atividade) pelo mesmo `botId`, com estados reais (ocupado/disponível, missões, último relatório, erros de integração), além da aba Personalização com o editor existente. Hub mostra handle e status operacional (`?withStatus=1`).
+- **Status operacional derivado só de dados persistidos** (`lib/bots/status.ts`); bot arquivado bloqueia execução/escrita em todas as rotas novas (409) e a delegação (`BOT_NOT_FOUND`).
+- **Isolamento**: todas as rotas novas exigem sessão, ownership por `userId` e `botId` validado server-side; recurso de terceiro responde 404.
+
+**Testes:** 1 357 testes passando (antes: 1 315). Novos: `avatars`, `handle`, `workspaceFiles`, `network` (guardas de envio/delegação/idempotência/profundidade), `botsToolRunner`, `workspaceRoute` (404/409/traversal). Typecheck `apps/web` + `packages/db` limpos; lint 0 erros (39 warnings preexistentes); build Next.js passou.
+
+**Pendências explícitas desta frente:**
+
+- [ ] **Migration 0037 precisa ser revisada e aplicada no Neon** (URL direta, nunca pooled) — até lá, as rotas de workspace/mensagens/memórias/tarefas/avatar falham em produção. Nada foi aplicado pelo agente (sem acesso ao banco).
+- [ ] Smoke autenticado em produção dos 14 fluxos do ambiente do bot (criação com avatar, upload persistente, workspace, histórico isolado, tarefa real no runtime, delegação com resultado, mensagens bot↔bot, status/relatórios no Nix, bloqueio de tools não permitidas, Write Gates, bots arquivados, isolamento entre usuários, erros de integração reais).
+- [ ] Upload de avatar depende de `BLOB_READ_WRITE_TOKEN` no ambiente (Vercel Blob); sem o token a rota falha explicitamente.
+- [ ] Memória durável (`bot_memories`) ainda não é injetada automaticamente no prompt das missões — gerenciada via API/UI.
+- [ ] Integrações sociais/comerciais continuam fail-closed: Slack/Meta têm manifestos mas sem runner real; a aba Integrações mostra o estado verdadeiro em vez de simular operação.
+
+**Frentes pendentes fora desta PR (permanecem registradas, sem mistura):** wake word "Hey, Nix" acessível em todas as páginas; Software Factory ponta a ponta (isolamento do `process`); Browser Engine/computador virtual com evidências; smoke em produção do runtime durável (I-01); conectores operacionais reais (Slack/Meta/sociais); central de notificações + tarefas agendadas; experiência desktop premium; polimento de modelos locais Android (preload/unload em device); privacidade/consentimento/licenças/resposta a incidentes.
 
 ---
 

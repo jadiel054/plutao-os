@@ -48,6 +48,7 @@ import {
   detectAndExecuteExportTool,
   type ExportToolExecutionResult,
 } from "@/lib/chat/exportToolRunner";
+import { detectAndExecuteBotsTool } from "@/lib/chat/botsToolRunner";
 
 export type ConnectorRuntimeSnapshot = {
   connectors: ConnectorPublicView[];
@@ -287,6 +288,7 @@ export async function runConnectedConnectorTools(opts: {
   let generic: GenericToolExecutionResult = { executed: false };
   let exportTool: ExportToolExecutionResult = { executed: false };
   const contextBlocks: string[] = [];
+  const suggestedFollowUps: Array<{ id: string; label: string; prompt: string }> = [];
 
   if (allows("exports")) exportTool = await detectAndExecuteExportTool({
     text: userText,
@@ -427,6 +429,28 @@ export async function runConnectedConnectorTools(opts: {
     }
   }
 
+  // Rede interna (0037): Nix coordena bots no Chat; bots só com 'network'.
+  if (allows("network")) {
+    try {
+      const bots = await detectAndExecuteBotsTool({
+        text: userText,
+        userId,
+        missionId: missionId ?? null,
+      });
+      if ((bots.executed || bots.missingArgs) && bots.contextText) {
+        contextBlocks.push(bots.contextText);
+      }
+      if (bots.suggestedFollowUps) {
+        suggestedFollowUps.push(...bots.suggestedFollowUps);
+      }
+    } catch (err) {
+      console.error("[runConnectedConnectorTools bots error]", err);
+      contextBlocks.push(
+        "[ERRO NA REDE INTERNA DE BOTS]\nNão consegui executar a operação com bots. Informe o erro de forma clara ao usuário."
+      );
+    }
+  }
+
   if (!github.executed && !vercel.executed && !supabase.executed && !telegram.executed && !cloudflare.executed && !render.executed) {
     generic = await detectAndExecuteGenericTool({
       text: userText,
@@ -439,7 +463,6 @@ export async function runConnectedConnectorTools(opts: {
     }
   }
 
-  const suggestedFollowUps: Array<{ id: string; label: string; prompt: string }> = [];
   if (github.suggestedFollowUps) {
     suggestedFollowUps.push(...github.suggestedFollowUps);
   }
