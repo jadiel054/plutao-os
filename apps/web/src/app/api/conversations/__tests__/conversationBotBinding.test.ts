@@ -9,7 +9,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
 
 const state = vi.hoisted(() => ({
   agents: [] as Row[],
