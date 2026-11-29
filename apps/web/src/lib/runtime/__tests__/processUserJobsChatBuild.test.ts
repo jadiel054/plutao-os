@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   retryRuntimeJob: vi.fn(),
   renewRuntimeJobLease: vi.fn(),
   releaseResolvedApprovalJobs: vi.fn(),
+  releaseAbortedRuntimeJob: vi.fn(),
   waitRuntimeJobForApproval: vi.fn(),
   resolveRuntimeJobOutcome: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock("@/lib/runtime/durableJobs", () => ({
   completeRuntimeJob: mocks.completeRuntimeJob,
   continueRuntimeJob: mocks.continueRuntimeJob,
   retryRuntimeJob: mocks.retryRuntimeJob,
+  releaseAbortedRuntimeJob: mocks.releaseAbortedRuntimeJob,
   renewRuntimeJobLease: mocks.renewRuntimeJobLease,
   releaseResolvedApprovalJobs: mocks.releaseResolvedApprovalJobs,
   waitRuntimeJobForApproval: mocks.waitRuntimeJobForApproval,
@@ -121,6 +123,6 @@ describe("processUserRuntimeJobs — chat_build", () => {
 
     await processUserRuntimeJobs("u1", 4);
 
-    expect(mocks.retryRuntimeJob).toHaveBeenCalledWith("job-1", "tok-1", "worker_abort_recovery");
+    expect(mocks.releaseAbortedRuntimeJob).toHaveBeenCalledWith("job-1", "tok-1");
   });
 });

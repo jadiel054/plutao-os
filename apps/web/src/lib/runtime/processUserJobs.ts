@@ -18,6 +18,7 @@ import {
   renewRuntimeJobLease,
   resolveRuntimeJobOutcome,
   retryRuntimeJob,
+  releaseAbortedRuntimeJob,
   waitRuntimeJobForApproval,
   RUNTIME_JOB_LEASE_MS,
 } from "@/lib/runtime/durableJobs";
@@ -271,7 +272,7 @@ export async function processUserRuntimeJobs(userId: string, maxJobs = 8) {
     // Recuperação de abort: devolve locks de jobs que continuarem RUNNING com
     // o token desta invocation (no-op para jobs terminais/re-enfileirados).
     for (const held of heldLocks) {
-      await retryRuntimeJob(held.id, held.lockToken, "worker_abort_recovery").catch(() => null);
+      await releaseAbortedRuntimeJob(held.id, held.lockToken).catch(() => null);
     }
   }
   return { processed, releasedApprovals };

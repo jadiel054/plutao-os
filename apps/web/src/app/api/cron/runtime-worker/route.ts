@@ -14,6 +14,7 @@ import {
   waitRuntimeJobForApproval,
   resolveRuntimeJobOutcome,
   retryRuntimeJob,
+  releaseAbortedRuntimeJob,
 } from "@/lib/runtime/durableJobs";
 import {
   completeExecution,
@@ -374,7 +375,7 @@ export async function POST(req: NextRequest) {
     // conclusão, devolve os locks. retryRuntimeJob é no-op seguro para jobs
     // já terminais ou re-enfileirados (exige RUNNING + mesmo lockToken).
     for (const held of heldLocks) {
-      await retryRuntimeJob(held.id, held.lockToken, "worker_abort_recovery").catch(() => null);
+      await releaseAbortedRuntimeJob(held.id, held.lockToken).catch(() => null);
     }
   }
   return NextResponse.json({
