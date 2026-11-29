@@ -89,6 +89,37 @@ export type RenewPatch = {
   error?: string | null;
 };
 
+/** Linha de sessão do usuário — leitura saneada (sem canal/token). */
+export type UserSessionSummary = {
+  id: string;
+  conversationId: string;
+  status: ComputerSessionStatus;
+  provider: ComputerProviderKind;
+  controller: ComputerController;
+  createdAt: number;
+  lastSeenAt: number;
+  leaseExpiresAt: number;
+  unitsUsed: number;
+  error: string | null;
+  closedAt: number | null;
+};
+
+function toUserSessionSummary(record: SessionRecord): UserSessionSummary {
+  return {
+    id: record.id,
+    conversationId: record.conversationId,
+    status: record.status,
+    provider: record.provider,
+    controller: record.controller,
+    createdAt: record.createdAt,
+    lastSeenAt: record.lastSeenAt,
+    leaseExpiresAt: record.leaseExpiresAt,
+    unitsUsed: record.unitsUsed,
+    error: record.error,
+    closedAt: record.closedAt,
+  };
+}
+
 export type SessionStore = {
   readonly mode: "memory" | "neon";
   describe(): StoreDescribe;
@@ -96,6 +127,11 @@ export type SessionStore = {
   tryReserve(input: StoreReserveInput): Promise<StoreReserveOutcome>;
   get(id: string): Promise<SessionRecord | null>;
   findLiveByConversation(conversationId: string): Promise<SessionRecord | null>;
+  /**
+   * Sessões do usuário (vivas e histórico), mais recentes primeiro.
+   * Usado pelo workspace de Navegador — nunca expõe canal nem segredo.
+   */
+  listByUser(userId: string, limit?: number): Promise<UserSessionSummary[]>;
   /** CAS durável do controle; devolução falha com ação humana em andamento. */
   casController(id: string, from: ComputerController, to: ComputerController): Promise<boolean>;
   /** Marca ação em andamento COM fENCING TOKEN — só este token renova/libera. */
@@ -232,6 +268,15 @@ export class MemorySessionStore implements SessionStore {
       }
     }
     return null;
+  }
+
+  async listByUser(userId: string, limit = 20): Promise<UserSessionSummary[]> {
+    this.sweep();
+    const rows = [...this.rows.values()]
+      .filter((row) => row.userId === userId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, Math.max(1, limit));
+    return rows.map((row) => toUserSessionSummary({ ...row }));
   }
 
   async casController(id: string, from: ComputerController, to: ComputerController): Promise<boolean> {
@@ -481,6 +526,18 @@ export class NeonSessionStore implements SessionStore {
     `)) as unknown as { rows: Row[] };
     const row = result.rows?.[0];
     return row ? toRecord(row) : null;
+  }
+
+  async listByUser(userId: string, limit = 20): Promise<UserSessionSummary[]> {
+    await this.assertTable();
+    await this.sweepExpired();
+    const safeLimit = Math.min(50, Math.max(1, Math.trunc(limit)));
+    const result = (await this.db().execute(sql`
+      SELECT * FROM computer_sessions
+      WHERE user_id = ${userId}
+      ORDER BY created_at DESC LIMIT ${safeLimit}
+    `)) as unknown as { rows: Row[] };
+    return (result.rows ?? []).map((row) => toUserSessionSummary(toRecord(row)));
   }
 
   async casController(
@@ -761,6 +818,13 @@ export class ResilientSessionStore implements SessionStore {
     return this.run(
       (store) => store.findLiveByConversation(conversationId),
       (fallback) => fallback.findLiveByConversation(conversationId)
+    );
+  }
+
+  listByUser(userId: string, limit?: number) {
+    return this.run(
+      (store) => store.listByUser(userId, limit),
+      (fallback) => fallback.listByUser(userId, limit)
     );
   }
 
