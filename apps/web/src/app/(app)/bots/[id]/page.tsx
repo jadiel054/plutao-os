@@ -68,6 +68,10 @@ export default function BotEditorPage() {
   const [testing, setTesting] = useState(false);
   const [diagnosis, setDiagnosis] = useState<BotDiagnosisDTO | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [missionObjective, setMissionObjective] = useState("");
+  const [missionContext, setMissionContext] = useState("");
+  const [runningMission, setRunningMission] = useState(false);
+  const [lastMission, setLastMission] = useState<{ id: string; status: string } | null>(null);
 
   const notify = useCallback((message: string, type: Toast["type"] = "info") => {
     const id = crypto.randomUUID();
@@ -160,6 +164,27 @@ export default function BotEditorPage() {
       notify(err instanceof Error ? err.message : "Falha ao testar bot.", "error");
     } finally {
       setTesting(false);
+    }
+  };
+
+  const runMission = async () => {
+    if (!bot || missionObjective.trim().length < 3) return;
+    setRunningMission(true);
+    try {
+      const data = await fetchJson<{ missionId: string; status: string; deduplicated?: boolean }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/run`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Idempotency-Key": crypto.randomUUID() },
+          body: JSON.stringify({ objective: missionObjective.trim(), context: missionContext.trim() }),
+        }
+      );
+      setLastMission({ id: data.missionId, status: data.status ?? "PENDING" });
+      notify("Missão do bot entregue ao worker durável", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao iniciar missão do bot.", "error");
+    } finally {
+      setRunningMission(false);
     }
   };
 
@@ -411,6 +436,54 @@ export default function BotEditorPage() {
               );
             })}
           </ul>
+        </Section>
+
+        <Section
+          title="Delegar uma missão"
+          hint="O perfil salvo do bot é carregado no runtime. A missão continua na fila durável mesmo se você sair desta página; escritas externas continuam sujeitas aos gates existentes."
+        >
+          <label className="block space-y-1">
+            <span className="text-[11px] text-[var(--text-muted)]">Objetivo da missão</span>
+            <textarea
+              value={missionObjective}
+              onChange={(e) => setMissionObjective(e.target.value)}
+              maxLength={500}
+              rows={2}
+              className={fieldClass}
+              placeholder={`Ex.: ${bot.name} — analise os arquivos do workspace e entregue um resumo com evidências.`}
+              data-testid="bot-mission-objective"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-[var(--text-muted)]">Contexto opcional</span>
+            <textarea
+              value={missionContext}
+              onChange={(e) => setMissionContext(e.target.value)}
+              maxLength={6000}
+              rows={3}
+              className={fieldClass}
+              placeholder="Inclua referências, escopo ou resultado esperado."
+            />
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void runMission()}
+              disabled={runningMission || bot.status !== "active" || bot.isArchived || missionObjective.trim().length < 3}
+              className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:cursor-not-allowed disabled:opacity-40"
+              data-testid="bot-run-mission"
+            >
+              {runningMission ? "Enfileirando…" : "Iniciar missão"}
+            </button>
+            {bot.status !== "active" || bot.isArchived ? (
+              <span className="text-[11px] text-amber-300">Ative e salve o bot antes de delegar.</span>
+            ) : null}
+            {lastMission ? (
+              <span role="status" className="text-[11px] text-emerald-300">
+                Missão {lastMission.id.slice(0, 8)} enfileirada · {lastMission.status}
+              </span>
+            ) : null}
+          </div>
         </Section>
 
         <Section

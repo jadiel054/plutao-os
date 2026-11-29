@@ -85,21 +85,30 @@ try {
 
   try {
     let mainActivity = await readFile(mainActivityPath, "utf8");
-    if (!mainActivity.includes("LocalModelPlugin.class")) {
-      if (mainActivity.includes("public class MainActivity extends BridgeActivity {}")) {
-        mainActivity = mainActivity.replace(
-          "public class MainActivity extends BridgeActivity {}",
-          `public class MainActivity extends BridgeActivity {
+    const stub = "public class MainActivity extends BridgeActivity {}";
+    if (mainActivity.includes(stub)) {
+      mainActivity = mainActivity.replace(stub, `public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(android.os.Bundle savedInstanceState) {
         registerPlugin(LocalModelPlugin.class);
+        registerPlugin(ScreenSharePlugin.class);
         super.onCreate(savedInstanceState);
     }
-}`
-        );
-        await writeFile(mainActivityPath, mainActivity);
-      } else if (androidDirExists) {
-        failOrWarn("MainActivity.java exists but LocalModelPlugin registration pattern did not match");
+}`);
+      await writeFile(mainActivityPath, mainActivity);
+    } else {
+      let changed = false;
+      if (!mainActivity.includes("LocalModelPlugin.class") && mainActivity.includes("super.onCreate(savedInstanceState);")) {
+        mainActivity = mainActivity.replace("super.onCreate(savedInstanceState);", "registerPlugin(LocalModelPlugin.class);\n        super.onCreate(savedInstanceState);");
+        changed = true;
+      }
+      if (!mainActivity.includes("ScreenSharePlugin.class") && mainActivity.includes("super.onCreate(savedInstanceState);")) {
+        mainActivity = mainActivity.replace("super.onCreate(savedInstanceState);", "registerPlugin(ScreenSharePlugin.class);\n        super.onCreate(savedInstanceState);");
+        changed = true;
+      }
+      if (changed) await writeFile(mainActivityPath, mainActivity);
+      else if (!mainActivity.includes("ScreenSharePlugin.class") && androidDirExists) {
+        failOrWarn("MainActivity.java exists but ScreenSharePlugin registration pattern did not match");
       }
     }
   } catch (err) {
@@ -172,6 +181,20 @@ try {
     } else if (androidDirExists) {
       failOrWarn("AndroidManifest.xml missing <application for RECORD_AUDIO");
     }
+  }
+
+  for (const permission of [
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+  ]) {
+    if (!manifest.includes(permission)) {
+      manifest = manifest.replace("<application", `    <uses-permission android:name="${permission}" />\n    <application`);
+    }
+  }
+  if (!manifest.includes("ScreenCaptureService")) {
+    const serviceDeclaration = `        <service android:name="app.plutao.os.ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />\n`;
+    if (manifest.includes("</application>")) manifest = manifest.replace("</application>", `${serviceDeclaration}    </application>`);
+    else if (androidDirExists) failOrWarn("AndroidManifest.xml missing </application for MediaProjection service");
   }
 
   await writeFile(manifestPath, manifest);

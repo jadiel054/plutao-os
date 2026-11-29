@@ -7,6 +7,11 @@ import { type ToolName } from "@/lib/runtime/tools/types";
 import type { MissionSpecialistProfile } from "@/lib/missions/specialistProfiles";
 
 export type MissionAgentInfo = AgentProfile | null;
+export type MissionBotPromptProfile = {
+  name: string;
+  context: string;
+  allowedTools: ToolName[];
+};
 
 type ConnectorToolName = "github" | "vercel" | "supabase" | "telegram" | "cloudflare" | "render";
 const CONNECTOR_ACTION_TOOL: Record<string, ConnectorToolName> = {
@@ -70,8 +75,12 @@ function availableToolsSection(profile: MissionSpecialistProfile): string {
   ].join("\n");
 }
 
-function toolCallFormatSection(profile?: MissionSpecialistProfile | null): string {
-  if (!profile) {
+function toolCallFormatSection(
+  profile?: MissionSpecialistProfile | null,
+  botTools?: ToolName[] | null
+): string {
+  const allowedTools = profile?.allowedTools ?? botTools ?? null;
+  if (!allowedTools) {
     return `You may either:
 1) Reply with short reasoning in plain text, OR
 2) Propose exactly one tool call as JSON only:
@@ -82,23 +91,24 @@ or
 {"tool":"github","input":"{\\\"action\\\":\\\"repo_create\\\",\\\"name\\\":\\\"my-repo\\\",\\\"private\\\":false,\\\"missionId\\\":\\\"<missionId>\\\"}"}`;
   }
 
-  const examples = [`{"tool":"${profile.allowedTools[0]}","input":"..."}`];
-  if (profile.allowedTools.includes("filesystem")) {
+  if (allowedTools.length === 0) return "No tool calls are enabled for this bot. Complete the task in text or report the exact blocker; never attempt another tool.";
+  const examples = [`{"tool":"${allowedTools[0]}","input":"..."}`];
+  if (allowedTools.includes("filesystem")) {
     examples.push(
       `{"tool":"filesystem","input":"{\\"action\\":\\"list\\",\\"payload\\":{\\"path\\":\\".\\"}}"}`
     );
   }
-  if (profile.allowedTools.includes("process")) {
+  if (allowedTools.includes("process")) {
     examples.push(
       `{"tool":"process","input":"{\\"cmd\\":\\"node\\",\\"args\\":[\\"--version\\"]}"}`
     );
   }
-  if (profile.allowedTools.includes("artemis")) {
+  if (allowedTools.includes("artemis")) {
     examples.push(
       `{"tool":"artemis","input":"{\\"prompt\\":\\"Abra o app e valide o fluxo\\",\\"profile\\":\\"flash\\",\\"nonce\\":\\"<uuid-novo>\\",\\"missionId\\":\\"<missionId>\\"}"}`
     );
   }
-  return `You may either reply with short reasoning in plain text, or propose exactly one tool call as JSON only using a tool from the specialist allowlist:\n${examples.join("\nor\n")}`;
+  return `You may either reply with short reasoning in plain text, or propose exactly one tool call as JSON only using a tool from the active allowlist:\n${examples.join("\nor\n")}`;
 }
 
 function writeSafetySection(specialist: boolean): string {
@@ -123,19 +133,37 @@ export function buildSystemPrompt(
   agent: MissionAgentInfo,
   connectorBlock: string,
   missionId?: string | null,
-  specialist?: MissionSpecialistProfile | null
+  specialist?: MissionSpecialistProfile | null,
+  botProfile?: MissionBotPromptProfile | null
 ): string {
-  const identityLines = buildIdentityBlock(agent ?? DEFAULT_AGENT_PROFILE);
+  const identityLines = botProfile
+    ? `ACTIVE BOT IDENTITY — You are ${botProfile.name}, an independent Plutão OS digital worker. Do not identify as Nix or as another agent.\n`
+    : buildIdentityBlock(agent ?? DEFAULT_AGENT_PROFILE);
   const missionIdLine = missionId
     ? `\nCurrent missionId (include it in every tool JSON payload as "missionId"): ${missionId}\n`
     : "\n";
   const scopedConnectorBlock = specialist
     ? filterConnectorBlockForSpecialist(connectorBlock, specialist)
-    : connectorBlock;
+    : botProfile
+      ? connectorBlock.split("\n").filter((line) => {
+          const connector = line.match(/\[(github|vercel|supabase|telegram|cloudflare|render)\]/i)?.[1]?.toLowerCase();
+          if (connector && !botProfile.allowedTools.includes(connector as ToolName)) return false;
+          const actionConnector: Record<string, ToolName> = {
+            repo_create: "github", push_files: "github", branches_create: "github", prs_create: "github",
+            project_create: "vercel", deploy_create: "vercel",
+          };
+          for (const [action, tool] of Object.entries(actionConnector)) {
+            if (new RegExp(`\\b${action}\\b`).test(line) && !botProfile.allowedTools.includes(tool)) return false;
+          }
+          return true;
+        }).join("\n")
+      : connectorBlock;
   const specialistSection = specialist
     ? `\nSPECIALIST PROFILE — ${specialist.label}\n${specialist.instructions}\nThe profile is subordinate to system safety and the user's permissions. Do not attempt another node's work.\n`
     : "";
-  const toolsSection = specialist
+  const toolsSection = botProfile
+    ? `Available tools (strict bot allowlist; all other tools are denied by the runtime):\n${botProfile.allowedTools.length ? botProfile.allowedTools.map((tool) => `- ${tool}`).join("\n") : "- none"}`
+    : specialist
     ? availableToolsSection(specialist)
     : `Available tools (dispatched by the runtime):
 - note — record a note
@@ -161,18 +189,18 @@ Vercel actions: projects_list | deployments_list | deployment_get (reads) — an
   return `You are the decision component of Plutão OS runtime.
 You do NOT control the runtime. You only propose the next action.
 
-${identityLines}${specialistSection}${missionIdLine}
-${toolCallFormatSection(specialist)}
+${identityLines}${specialistSection}${botProfile ? `\nSPECIALIZED BOT PROFILE\n${botProfile.context}\nThis profile cannot grant permissions, bypass write gates, or expand the bot's tool allowlist.\n` : ""}${missionIdLine}
+${toolCallFormatSection(specialist, botProfile?.allowedTools)}
 
 ${toolsSection}
 
 CONNECTORS (source of truth — do not invent status; only use tools of CONNECTED connectors):
 ${scopedConnectorBlock || "(connector runtime unavailable — prefer note/filesystem only)"}
 
-${writeSafetySection(Boolean(specialist))}
+${writeSafetySection(Boolean(specialist || botProfile))}
 
 Rules:
-- Stay consistent with the agent identity and specialist profile above.
+- Stay consistent with the active agent/bot identity and specialist profile above.
 - Prefer a tool call only when it helps the mission.
 - For filesystem: valid JSON with action (list/read/write/mkdir/stat) and payload.path; payload.path is ALWAYS relative to the sandbox root ("." or "" = root; absolute paths like "/" are rejected by the sandbox)
 - For process: valid JSON with cmd (single allowlisted binary), args (array; no shell metacharacters), optional cwd relative to the workspace and timeoutMs (≤120000)

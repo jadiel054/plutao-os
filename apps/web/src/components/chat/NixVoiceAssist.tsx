@@ -63,6 +63,7 @@ export function NixVoiceAssist() {
   const [lastReply, setLastReply] = useState<string | null>(null);
   const recognitionRef = useRef<{ start: () => void; stop: () => void } | null>(null);
   const pendingRef = useRef<{ pageId: string; steps: InteractionStep[] } | null>(null);
+  const liveActiveRef = useRef(false);
 
   const pageId = useCallback(
     () => pageIdForRoute(window.location.pathname),
@@ -86,6 +87,10 @@ export function NixVoiceAssist() {
   }, [pageId]);
 
   const speak = useCallback((text: string) => {
+    if (liveActiveRef.current) {
+      window.dispatchEvent(new CustomEvent("plutao:nix-live-feedback", { detail: { text } }));
+      return;
+    }
     try {
       const synth = window.speechSynthesis;
       if (!synth) return;
@@ -159,7 +164,7 @@ export function NixVoiceAssist() {
         expectations,
       };
     },
-    [router, snapshotState]
+    [router]
   );
 
   const runInteraction = useCallback(
@@ -273,6 +278,22 @@ export function NixVoiceAssist() {
     recognitionRef.current = rec;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const onLiveState = (event: Event) => {
+      liveActiveRef.current = Boolean((event as CustomEvent<{ active?: boolean }>).detail?.active);
+    };
+    const onLiveTranscript = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: string }>).detail?.text?.trim();
+      if (text) void handleUtterance(text);
+    };
+    window.addEventListener("plutao:nix-live-state", onLiveState);
+    window.addEventListener("plutao:nix-live-transcript", onLiveTranscript);
+    return () => {
+      window.removeEventListener("plutao:nix-live-state", onLiveState);
+      window.removeEventListener("plutao:nix-live-transcript", onLiveTranscript);
+    };
+  }, [handleUtterance]);
 
   if (!supported) return null;
 
