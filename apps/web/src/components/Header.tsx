@@ -9,6 +9,7 @@ import { ModeControlModal } from "@/components/ModeControlModal";
 import { ViewModeToggle } from "@/components/ViewModeToggle";
 import { BrandMark } from "@/components/BrandMark";
 import { GuestChatMigrate } from "@/components/GuestChatMigrate";
+import { DesktopNav } from "@/components/DesktopNav";
 
 export interface HeaderProps {
   userEmail?: string;
@@ -63,71 +64,7 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
               )}
             </Link>
 
-            <nav className={`desktop-top-nav hidden md:flex items-center gap-1 text-xs ${isChat ? "md:hidden" : ""}`} data-tour="nav-tabs">
-              <Link
-                href="/chat"
-                data-tour="open-chat"
-                className={`px-3 py-1.5 rounded-lg transition-colors ${
-                  pathname === "/chat"
-                    ? "bg-[var(--base)] text-[var(--selo)] font-medium border border-[var(--border)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]"
-                }`}
-              >
-                Chat
-              </Link>
-              <Link
-                href="/cockpit"
-                data-tour="open-cockpit"
-                className={`px-3 py-1.5 rounded-lg transition-colors ${
-                  pathname === "/cockpit"
-                    ? "bg-[var(--base)] text-[var(--selo)] font-medium border border-[var(--border)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]"
-                }`}
-                >
-                  Cockpit
-                </Link>
-              <Link
-                href="/modelos"
-                className={`px-3 py-1.5 rounded-lg transition-colors ${
-                  pathname === "/modelos"
-                    ? "bg-[var(--base)] text-[var(--selo)] font-medium border border-[var(--border)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]"
-                }`}
-              >
-                Modelos
-              </Link>
-              <Link
-                href="/artemis"
-                className={`px-3 py-1.5 rounded-lg transition-colors ${
-                  pathname.startsWith("/artemis")
-                    ? "bg-[var(--base)] text-[var(--selo)] font-medium border border-[var(--border)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]"
-                }`}
-              >
-                Executores
-              </Link>
-              <Link
-                href="/planos"
-                className={`px-3 py-1.5 rounded-lg transition-colors ${
-                  pathname === "/planos"
-                    ? "bg-[var(--base)] text-[var(--selo)] font-medium border border-[var(--border)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]"
-                }`}
-              >
-                Planos
-              </Link>
-              <Link
-                href="/configuracoes"
-                data-tour="settings-link"
-                className={`px-3 py-1.5 rounded-lg transition-colors ${
-                  pathname === "/configuracoes"
-                    ? "bg-[var(--base)] text-[var(--selo)] font-medium border border-[var(--border)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]"
-                }`}
-              >
-                Configurações
-              </Link>
-            </nav>
+            {!isChat ? <DesktopNav /> : null}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
