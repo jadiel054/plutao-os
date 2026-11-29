@@ -16,6 +16,8 @@ export type ConnectorProviderId =
   | "telegram"
   | "cloudflare"
   | "render"
+  | "slack"
+  | "meta"
   | "artemis"
   | "maestro"
   | "appium"
@@ -50,6 +52,8 @@ export type ConnectorPublicView = {
   scopes: string[];
   lastError: string | null;
   connectedAt: string | null;
+  /** Expiração do token informada pelo provedor (null = não informada / sem expiração). */
+  tokenExpiresAt: string | null;
   updatedAt: string;
 };
 
@@ -128,6 +132,36 @@ export const CONNECTOR_CATALOG: ConnectorCatalogEntry[] = [
       "Serviços, deploys e variáveis de ambiente da sua conta Render via API Key cifrada.",
     defaultScopes: [],
     defaultServerUrl: "https://api.render.com/v1",
+  },
+  {
+    provider: "slack",
+    displayName: "Slack",
+    description:
+      "Canais, histórico e mensagens do seu workspace Slack via OAuth oficial (user token). Ferramentas ficam em modo de configuração até haver runner dedicado.",
+    defaultScopes: [
+      "identity.basic",
+      "identity.email",
+      "channels:read",
+      "channels:history",
+      "chat:write",
+      "users:read",
+      "team:read",
+    ],
+    defaultServerUrl: "https://slack.com/api",
+  },
+  {
+    provider: "meta",
+    displayName: "Meta (Instagram/Facebook)",
+    description:
+      "Páginas do Facebook e contas profissionais do Instagram via Graph API. OAuth do Meta exige app aprovado, Página e conta Instagram Business; ferramentas ficam em modo de configuração até haver runner dedicado.",
+    defaultScopes: [
+      "public_profile",
+      "pages_show_list",
+      "pages_read_engagement",
+      "instagram_basic",
+      "instagram_manage_insights",
+    ],
+    defaultServerUrl: "https://graph.facebook.com/v21.0",
   },
 ];
 

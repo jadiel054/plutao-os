@@ -32,9 +32,11 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | `cloudflare` | 6 | 4 | 2 | 6 |
 | `github` | 16 | 11 | 5 | 16 |
 | `maestro` | 1 | 0 | 1 | 1 |
+| `meta` | 4 | 4 | 0 | 0 |
 | `neon` | 3 | 3 | 0 | 3 |
 | `playwright` | 1 | 0 | 1 | 1 |
 | `render` | 5 | 3 | 2 | 5 |
+| `slack` | 4 | 3 | 1 | 0 |
 | `stripe` | 5 | 5 | 0 | 5 |
 | `supabase` | 4 | 3 | 1 | 4 |
 | `telegram` | 3 | 2 | 1 | 3 |
@@ -96,6 +98,15 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | --- | --- | --- | --- | --- |
 | `device_execute` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/runtime/tools/automation.ts |
 
+## Provedor: `meta`
+
+| Capacidade | Modo | Habilitada | Controles exigidos | Evidência |
+| --- | --- | --- | --- | --- |
+| `profile_get` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/meta.ts |
+| `pages_list` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/meta.ts |
+| `instagram_account_get` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/meta.ts |
+| `instagram_media_list` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/meta.ts |
+
 ## Provedor: `neon`
 
 | Capacidade | Modo | Habilitada | Controles exigidos | Evidência |
@@ -119,6 +130,15 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | `deploys_list` | read | sim | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/runRestCapability.ts, lib/mcp/audit.ts |
 | `deploy_trigger` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/connectors/gates.ts#consumeGateForWrite, lib/connectors/gatePayload.ts, app/api/gates/[id]/route.ts |
 | `env_set` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/connectors/gates.ts#consumeGateForWrite, lib/connectors/gatePayload.ts, app/api/gates/[id]/route.ts |
+
+## Provedor: `slack`
+
+| Capacidade | Modo | Habilitada | Controles exigidos | Evidência |
+| --- | --- | --- | --- | --- |
+| `channels_list` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/slack.ts |
+| `channel_history` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/slack.ts |
+| `users_list` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/slack.ts |
+| `send_message` | write | **não** | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/connectors/manifests/slack.ts |
 
 ## Provedor: `stripe`
 

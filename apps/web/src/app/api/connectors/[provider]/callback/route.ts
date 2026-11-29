@@ -8,6 +8,7 @@ import {
   getDefaultCapabilities,
 } from "@/lib/connectors/connectorOAuth";
 import { getConnectorManifest } from "@/lib/connectors/manifests";
+import { sanitizeError } from "@/lib/security/sanitize";
 import type { ConnectorProviderId } from "@plutao/domain";
 import { getDb } from "@/lib/db";
 import { connectors } from "@plutao/db";
@@ -24,12 +25,17 @@ export async function GET(
   const manifest = getConnectorManifest(provider);
 
   const baseUrl = getAppBaseUrl(req.url);
-  // Volta na aba Conectores (evita reset para Modelos após OAuth).
-  const redirectTarget = `${baseUrl}/configuracoes?tab=conectores`;
+  // Volta para a experiência dedicada de Conectores, que exibe o resultado real.
+  const redirectTarget = `${baseUrl}/conectores`;
+  const redirectWith = (key: "connector_ok" | "connector_error", value: string) => {
+    const url = new URL(redirectTarget);
+    url.searchParams.set(key, value);
+    return url.toString();
+  };
 
   if (!manifest) {
     return NextResponse.redirect(
-      `${redirectTarget}&connector_error=${encodeURIComponent(`Conector '${provider}' inválido`)}`
+      redirectWith("connector_error", `Conector '${provider}' inválido`)
     );
   }
 
@@ -77,18 +83,18 @@ export async function GET(
   }
 
   if (errParam || !code || !state) {
-    const desc = errDesc || errParam || "code_ou_state_ausente";
+    const desc = sanitizeError(errDesc || errParam || "code_ou_state_ausente", "erro_desconhecido");
     if (userId) {
       await failOAuth(userId, provider, desc);
     }
     return NextResponse.redirect(
-      `${redirectTarget}&connector_error=${encodeURIComponent(`Falha no OAuth de ${manifest.displayName}: ${desc}`)}`
+      redirectWith("connector_error", `Falha no OAuth de ${manifest.displayName}: ${desc}`)
     );
   }
 
   if (!userId) {
     return NextResponse.redirect(
-      `${redirectTarget}&connector_error=${encodeURIComponent("Sessão não encontrada para o callback OAuth")}`
+      redirectWith("connector_error", "Sessão não encontrada para o callback OAuth")
     );
   }
 
@@ -98,20 +104,17 @@ export async function GET(
 
     if (!exchanged.ok) {
       await failOAuth(userId, provider, exchanged.error);
-      return NextResponse.redirect(
-        `${redirectTarget}&connector_error=${encodeURIComponent(exchanged.error)}`
-      );
+      return NextResponse.redirect(redirectWith("connector_error", exchanged.error));
     }
 
     const userResult = await fetchUserInfo(provider, exchanged.accessToken);
     if (!userResult.ok) {
       await failOAuth(userId, provider, userResult.error);
-      return NextResponse.redirect(
-        `${redirectTarget}&connector_error=${encodeURIComponent(userResult.error)}`
-      );
+      return NextResponse.redirect(redirectWith("connector_error", userResult.error));
     }
 
     const capabilities = getDefaultCapabilities(provider);
+    const expiresIn = exchanged.expiresIn ?? null;
 
     const result = await completeOAuth({
       userId,
@@ -119,6 +122,10 @@ export async function GET(
       state,
       accessToken: exchanged.accessToken,
       refreshToken: exchanged.refreshToken,
+      expiresAt:
+        typeof expiresIn === "number" && expiresIn > 0
+          ? new Date(Date.now() + expiresIn * 1000)
+          : null,
       accountLogin: userResult.login,
       accountLabel: userResult.name || userResult.login,
       scopes: manifest.defaultScopes ?? [],
@@ -131,17 +138,13 @@ export async function GET(
           ? "Sessão OAuth inválida ou expirada"
           : "Falha ao atualizar conector";
       await failOAuth(userId, provider, errMsg);
-      return NextResponse.redirect(
-        `${redirectTarget}&connector_error=${encodeURIComponent(errMsg)}`
-      );
+      return NextResponse.redirect(redirectWith("connector_error", errMsg));
     }
 
-    return NextResponse.redirect(`${redirectTarget}&connector_ok=${provider}`);
+    return NextResponse.redirect(redirectWith("connector_ok", provider));
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "erro_desconhecido";
+    const msg = sanitizeError(e, "erro_desconhecido");
     await failOAuth(userId, provider, msg);
-    return NextResponse.redirect(
-      `${redirectTarget}&connector_error=${encodeURIComponent(msg)}`
-    );
+    return NextResponse.redirect(redirectWith("connector_error", msg));
   }
 }

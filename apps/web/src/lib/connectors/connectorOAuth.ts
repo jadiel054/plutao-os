@@ -51,7 +51,14 @@ export async function exchangeOAuthCode(
   provider: ConnectorProviderId,
   opts: { code: string; redirectUri: string }
 ): Promise<
-  | { ok: true; accessToken: string; refreshToken?: string | null; scope?: string }
+  | {
+      ok: true;
+      accessToken: string;
+      refreshToken?: string | null;
+      scope?: string;
+      /** Segundos até expirar, quando o provedor informa (ex.: Meta `expires_in`). */
+      expiresIn?: number | null;
+    }
   | { ok: false; error: string }
 > {
   const manifest = getConnectorManifest(provider);
@@ -113,6 +120,12 @@ export async function exchangeOAuthCode(
     accessToken,
     refreshToken: data.refresh_token ? String(data.refresh_token) : null,
     scope: data.scope ? String(data.scope) : undefined,
+    expiresIn:
+      typeof data.expires_in === "number"
+        ? data.expires_in
+        : typeof data.expires_in === "string" && data.expires_in.trim()
+          ? Number(data.expires_in) || null
+          : null,
   };
 }
 

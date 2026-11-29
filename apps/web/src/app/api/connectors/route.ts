@@ -4,6 +4,9 @@ import { listConnectorsForUser } from "@/lib/connectors/service";
 import { isOAuthConfigured } from "@/lib/connectors/connectorOAuth";
 import { canEncryptTokens } from "@/lib/connectors/crypto";
 import { getAllConnectorManifests } from "@/lib/connectors/manifests";
+import { sanitizeConnectorListing, type CapabilityStatusMap } from "@/lib/connectors/listing";
+import { evaluateCapability } from "@/lib/capabilities/registry";
+import { sanitizeError } from "@/lib/security/sanitize";
 import { CONNECTOR_CATALOG, getPlanDefinition } from "@plutao/domain";
 import { getDb } from "@/lib/db";
 import { users } from "@plutao/db";
@@ -11,6 +14,14 @@ import { eq } from "drizzle-orm";
 
 export const runtime = "nodejs";
 
+/**
+ * GET /api/connectors — autenticado.
+ *
+ * Devolve catálogo + estado real do usuário. Cada conector passa por
+ * `sanitizeConnectorListing` (allowlist de campos, erro sanitizado, estado
+ * derivado connected/attention/expired/disconnected) e cada capability recebe
+ * o status do registro (`enabled`), para a UI nunca prometer execução bloqueada.
+ */
 export async function GET() {
   const user = await getSessionUser();
   if (!user) {
@@ -27,7 +38,7 @@ export async function GET() {
     const userPlanId = userRows[0]?.plan ?? "orbita_livre";
     const planDef = getPlanDefinition(userPlanId);
 
-    const connectors = await listConnectorsForUser(user.id);
+    const views = await listConnectorsForUser(user.id);
     const manifests = getAllConnectorManifests();
 
     const oauthConfigured: Record<string, boolean> = {};
@@ -37,10 +48,26 @@ export async function GET() {
       }
     }
 
+    const capabilityStatus: CapabilityStatusMap = {};
+    for (const m of manifests) {
+      for (const cap of m.capabilities) {
+        const decision = evaluateCapability(m.provider, cap.name);
+        capabilityStatus[`${m.provider}.${cap.name}`] = decision.allowed
+          ? { enabled: true, reason: null }
+          : { enabled: false, reason: decision.message };
+      }
+    }
+
+    const connectors = sanitizeConnectorListing(views, {
+      oauthConfiguredByProvider: oauthConfigured,
+      capabilityStatus,
+    });
+
     return NextResponse.json({
       connectors,
       catalog: CONNECTOR_CATALOG,
       manifests,
+      capabilityStatus,
       userPlan: {
         id: planDef.id,
         label: planDef.label,
@@ -52,15 +79,16 @@ export async function GET() {
         providers: oauthConfigured,
         tokenEncryptionReady: canEncryptTokens(),
       },
+      generatedAt: new Date().toISOString(),
     });
   } catch (e) {
-    console.error("[connectors GET]", e);
+    console.error("[connectors GET]", sanitizeError(e, "Falha ao listar conectores"));
     const msg = e instanceof Error ? e.message : "Falha ao listar conectores";
     if (msg.includes("connectors") || msg.includes("relation")) {
       return NextResponse.json(
         {
           error: "Tabela de conectores ainda não aplicada. Rode a migration 0004.",
-          detail: msg,
+          detail: sanitizeError(msg, "Detalhe indisponível"),
         },
         { status: 503 }
       );

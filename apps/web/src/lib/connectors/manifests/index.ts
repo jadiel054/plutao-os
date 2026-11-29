@@ -8,6 +8,8 @@ import { supabaseManifest } from "./supabase";
 import { telegramManifest } from "./telegram";
 import { cloudflareManifest } from "./cloudflare";
 import { renderManifest } from "./render";
+import { slackManifest } from "./slack";
+import { metaManifest } from "./meta";
 import { artemisManifest } from "./artemis";
 import { maestroManifest, appiumManifest, playwrightManifest, androidworldManifest } from "./automation";
 
@@ -20,6 +22,8 @@ export { supabaseManifest } from "./supabase";
 export { telegramManifest } from "./telegram";
 export { cloudflareManifest } from "./cloudflare";
 export { renderManifest } from "./render";
+export { slackManifest } from "./slack";
+export { metaManifest } from "./meta";
 export { artemisManifest } from "./artemis";
 export { maestroManifest, appiumManifest, playwrightManifest, androidworldManifest } from "./automation";
 
@@ -32,6 +36,8 @@ export const CONNECTOR_MANIFESTS: Record<ConnectorProviderId, ConnectorManifest>
   telegram: telegramManifest,
   cloudflare: cloudflareManifest,
   render: renderManifest,
+  slack: slackManifest,
+  meta: metaManifest,
   artemis: artemisManifest,
   maestro: maestroManifest,
   appium: appiumManifest,
