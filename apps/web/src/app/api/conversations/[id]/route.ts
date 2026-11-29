@@ -7,26 +7,12 @@ import { randomBytes } from "node:crypto";
 import { sanitizeTitle } from "@/lib/security/sanitize";
 import { getOwnedProject } from "@/lib/missions/ownership";
 import { loadOwnedBot } from "@/lib/bots/context";
+import { checkConversationOwnership } from "@/lib/conversations/ownership";
 
 export const runtime = "nodejs";
 
 const MAX_TITLE_LEN = 200;
 
-/** Exported for unit tests — ownership gate shared by PATCH/DELETE. */
-export async function checkConversationOwnership(conversationId: string, userId: string) {
-  const db = getDb();
-  const rows = await db
-    .select()
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
-
-  if (rows.length === 0 || rows[0].userId !== userId) {
-    return { status: 404 as const, conversation: null };
-  }
-
-  return { status: 200 as const, conversation: rows[0] };
-}
 
 /**
  * PATCH body fields (all optional):

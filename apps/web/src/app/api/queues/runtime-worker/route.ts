@@ -8,7 +8,7 @@ export const maxDuration = 300;
 
 const queue = new QueueClient({ region: process.env.VERCEL_REGION ?? "iad1" });
 
-export const POST = queue.handleCallback(async (message: unknown) => {
+const handleQueueCallback = queue.handleCallback(async (message: unknown) => {
   await processRuntimeWorkerWakeMessage(message, async () => {
     const secret = process.env.CRON_SECRET;
     if (!secret) throw new Error("RUNTIME_WORKER_CRON_SECRET_MISSING");
@@ -22,3 +22,11 @@ export const POST = queue.handleCallback(async (message: unknown) => {
     return runRuntimeWorker(request);
   });
 });
+
+/**
+ * O Next exige `(request: Request)` na rota; o Vercel Queue entrega
+ * `{ request }`. O wrapper preserva a validação de assinatura do SDK.
+ */
+export async function POST(request: NextRequest) {
+  return handleQueueCallback({ request });
+}

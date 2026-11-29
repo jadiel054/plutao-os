@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
+import { ArrowUpRight, FolderKanban, ListChecks, MessageSquareText, Radar, Timer } from "lucide-react";
 import { NixAvatar } from "./nix/NixAvatar";
 import {
   buildQuickActions,
@@ -19,42 +20,17 @@ type WelcomeHeroProps = {
   onSelectAction: (action: QuickAction) => void;
 };
 
-const KIND_ICONS: Record<QuickActionKind, ReactNode> = {
-  mission: (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="4" />
-      <line x1="12" y1="2" x2="12" y2="5" />
-    </svg>
-  ),
-  conversation: (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z" />
-    </svg>
-  ),
-  project: (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-    </svg>
-  ),
-  tasks: (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <rect x="3" y="3" width="18" height="18" rx="4" />
-      <path d="M8 12.5l2.5 2.5L16 9.5" />
-    </svg>
-  ),
-  overview: (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 7v5l3 3" />
-    </svg>
-  ),
+const KIND_ICONS: Record<QuickActionKind, typeof Radar> = {
+  mission: Radar,
+  conversation: MessageSquareText,
+  project: FolderKanban,
+  tasks: ListChecks,
+  overview: Timer,
 };
 
 /**
  * Tela inicial do chat: hierarquia clara (avatar/greeting, continuidade,
  * ações rápidas) com a caixa de mensagem como foco principal logo abaixo.
- * Cards sem bordas visíveis, superfícies discretas, responsivo.
  */
 export function WelcomeHero({ agentName, agentIdentity, context, localMode = false, onSelectAction }: WelcomeHeroProps) {
   // Saudação calculada no cliente (horário local) após a montagem para
@@ -69,22 +45,33 @@ export function WelcomeHero({ agentName, agentIdentity, context, localMode = fal
 
   return (
     <div className="flex min-h-full flex-col items-center justify-center px-1 py-8 text-center sm:py-12">
-      <div className="relative flex items-center justify-center">
-        <div className="nix-hero-glow absolute inset-0 rounded-full blur-2xl" aria-hidden
-          style={{ background: "radial-gradient(circle, rgba(79,240,212,0.28) 0%, transparent 70%)" }} />
-        <NixAvatar size={64} className="relative" />
+      <p className="eyebrow flex items-center gap-2">
+        <span className="status-dot bg-emerald-400" />
+        {agentName} · agente principal
+      </p>
+
+      <div className="relative mt-5 flex items-center justify-center">
+        <div
+          className="nix-hero-glow absolute inset-0 rounded-full blur-2xl"
+          aria-hidden
+          style={{ background: "radial-gradient(circle, rgba(79,240,212,0.30) 0%, transparent 70%)" }}
+        />
+        <span className="relative flex h-[72px] w-[72px] items-center justify-center rounded-[1.4rem] border border-[var(--v2-line-strong)] bg-white/[0.03] shadow-[0_18px_60px_rgba(0,0,0,0.35)]">
+          <NixAvatar size={56} className="relative" />
+        </span>
       </div>
 
-      <h2 className="mt-5 max-w-md text-xl font-semibold leading-snug text-[var(--text-primary)] sm:text-2xl">
-        {greeting}
-      </h2>
+      <h2 className="headline mt-5 max-w-lg text-[clamp(1.5rem,4.4vw,2.1rem)]">{greeting}</h2>
 
       {continuity ? (
-        <p className="mt-2 max-w-md text-xs text-[var(--selo)]">{continuity}</p>
+        <p className="mt-2 inline-flex items-center gap-2 rounded-full border border-[var(--selo)]/25 bg-[var(--selo)]/[0.07] px-3 py-1 text-[11.5px] text-[var(--selo)]">
+          <Radar size={12} />
+          {continuity}
+        </p>
       ) : null}
 
-      <p className="mt-2 max-w-md text-xs text-[var(--text-secondary)]">{agentIdentity}</p>
-      <p className="mt-1 max-w-md text-[11px] text-[var(--text-muted)]">
+      <p className="mt-3 max-w-md text-[12.5px] leading-5 text-[var(--v2-text-2)]">{agentIdentity}</p>
+      <p className="mt-1 max-w-md text-[11px] leading-5 text-[var(--v2-text-3)]">
         {localMode
           ? "Modo Local Ativo: as respostas serão geradas diretamente no seu dispositivo."
           : "Conversa livre ou projeto: descubro a intenção, alinho o caminho e só então executo."}
@@ -92,24 +79,34 @@ export function WelcomeHero({ agentName, agentIdentity, context, localMode = fal
 
       {actions.length > 0 ? (
         <div className="mt-7 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Ações rápidas">
-          {actions.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              onClick={() => onSelectAction(a)}
-              className="group flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--surface)] px-4 py-3 text-left transition-colors hover:bg-[var(--surface-elevated)]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)]/50"
-            >
-              <span className="mt-0.5 shrink-0 text-[var(--selo)] transition-transform group-hover:scale-110" aria-hidden>
-                {KIND_ICONS[a.kind]}
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate text-[13px] font-medium text-[var(--text-primary)]">{a.label}</span>
-                <span className="block truncate text-[11px] text-[var(--text-muted)]">{a.description}</span>
-              </span>
-            </button>
-          ))}
+          {actions.map((a) => {
+            const Icon = KIND_ICONS[a.kind];
+            return (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => onSelectAction(a)}
+                className="group flex cursor-pointer items-start gap-3 rounded-2xl border border-[var(--v2-line)] bg-white/[0.02] px-3.5 py-3 text-left transition-all hover:border-[var(--v2-line-strong)] hover:bg-white/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)]/50"
+              >
+                <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--v2-line)] bg-white/[0.03] text-[var(--selo)] transition-transform group-hover:scale-105">
+                  <Icon size={15} strokeWidth={1.8} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[13px] font-medium text-[var(--v2-text)]">{a.label}</span>
+                    <ArrowUpRight size={13} className="shrink-0 text-[var(--v2-text-3)] transition-all group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--selo)]" />
+                  </span>
+                  <span className="mt-0.5 block truncate text-[11px] text-[var(--v2-text-3)]">{a.description}</span>
+                </span>
+              </button>
+            );
+          })}
         </div>
       ) : null}
+
+      <p className="mt-6 font-mono text-[9.5px] uppercase tracking-[0.16em] text-[var(--v2-text-3)]">
+        Plano → evidência → entrega · nada executa sem alinhamento
+      </p>
     </div>
   );
 }

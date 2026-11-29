@@ -179,7 +179,19 @@ export async function dispatchChatBuildTool(opts: {
   input: string;
   userId: string;
   conversationId: string | null;
+  /** Allowlist efetiva do bot; `null`/ausente = catálogo padrão do Nix. */
+  allowedTools?: readonly string[] | null;
 }): Promise<ToolResult> {
+  if (opts.allowedTools && !opts.allowedTools.includes(opts.name)) {
+    return {
+      ok: false,
+      tool: opts.name,
+      input: opts.input,
+      error: "TOOL_NOT_AUTHORIZED_FOR_BOT",
+      message: "Esta ferramenta não foi autorizada na configuração do bot que conduz a conversa.",
+      durationMs: 0,
+    };
+  }
   const executionId = opts.conversationId || "chat";
   switch (opts.name) {
     case "filesystem":
@@ -245,6 +257,10 @@ export async function runChatBuildFlow(opts: {
   history: Array<{ role: string; content: string }>;
   modelConfig: ModelConfig;
   connectorBlock?: string;
+  /** Identidade/instruções do bot que conduz a conversa (quando houver). */
+  botContext?: string;
+  /** Allowlist efetiva do bot; `null` = catálogo padrão do Nix. */
+  allowedTools?: readonly string[] | null;
   onStep?: (step: BuildStep) => void | Promise<void>;
   /** Checkpoint de retomada (execução durável kind "chat_build"). */
   initialState?: PersistedChatBuildState | null;
@@ -262,10 +278,13 @@ export async function runChatBuildFlow(opts: {
   const files: Array<{ path: string; size?: number }> = [...(opts.initialState?.files ?? [])];
   const toolContextMessages: ModelMessage[] = [...(opts.initialState?.toolContextMessages ?? [])];
 
-  const systemPrompt = buildChatBuildSystemPrompt({
+  const baseSystemPrompt = buildChatBuildSystemPrompt({
     connectorBlock: opts.connectorBlock ?? "",
     conversationId: opts.conversationId,
   });
+  const systemPrompt = opts.botContext
+    ? `${baseSystemPrompt}\n\nBOT RESPONSÁVEL POR ESTA CRIAÇÃO (identidade e limites obrigatórios):\n${opts.botContext}`
+    : baseSystemPrompt;
 
   const historyMessages: ModelMessage[] = opts.history
     .slice(-6)

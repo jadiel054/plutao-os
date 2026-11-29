@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { FormEvent, Suspense, useId, useState } from "react";
-import { BrandMark } from "@/components/BrandMark";
+import { AuthShell } from "@/components/auth/AuthShell";
 
 const MIN_PASSWORD_LENGTH = 8;
 
@@ -80,23 +80,26 @@ function ResetPasswordForm() {
   }
 
   return (
-    <div className="min-h-dvh flex flex-col items-center justify-center px-4 bg-[var(--base)] text-[var(--text-primary)]">
-      <div className="w-full max-w-sm space-y-6">
-        <div className="text-center space-y-3">
-          <div className="flex justify-center">
-            <BrandMark size={52} />
-          </div>
-          <h1 className="text-xl font-semibold tracking-tight">Criar nova senha</h1>
-          <p className="text-xs text-[var(--text-muted)]">
-            Use o código de 6 dígitos enviado para seu e-mail.
-          </p>
-        </div>
+    <AuthShell
+      eyebrow="Nova credencial"
+      title="Criar nova senha"
+      subtitle="Use o código de 6 dígitos enviado para seu e-mail."
+      footer={
+        <p className="text-center text-[12px] text-[var(--v2-text-3)]">
+          Não recebeu o código?{" "}
+          <Link href="/recuperar-senha" className="font-medium text-[var(--selo)] hover:underline">
+            Solicitar novo código
+          </Link>
+        </p>
+      }
+    >
+      <div className="space-y-4">
 
         {success ? (
           <div
             role="status"
             aria-live="polite"
-            className="space-y-4 rounded-2xl border border-emerald-500/40 bg-emerald-950/20 p-5 text-center shadow-xl"
+            className="panel space-y-4 border-emerald-500/30 p-5 text-center"
           >
             <p className="text-sm text-emerald-400">
               Senha redefinida com sucesso. Todas as sessões anteriores foram
@@ -104,7 +107,7 @@ function ResetPasswordForm() {
             </p>
             <Link
               href="/login"
-              className="block w-full rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold py-3 text-sm hover:bg-[var(--nucleo)] transition-all"
+              className="btn btn-primary w-full py-3"
             >
               Entrar com a nova senha
             </Link>
@@ -112,13 +115,13 @@ function ResetPasswordForm() {
         ) : (
           <form
             onSubmit={onSubmit}
-            className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl"
+            className="panel space-y-4 p-5"
             aria-busy={loading}
           >
             <div className="space-y-1.5">
               <label
                 htmlFor="reset-email"
-                className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]"
+                className="eyebrow"
               >
                 E-mail
               </label>
@@ -130,14 +133,14 @@ function ResetPasswordForm() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="seu@email.com"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors"
+                className="field"
               />
             </div>
 
             <div className="space-y-1.5">
               <label
                 htmlFor={codeId}
-                className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]"
+                className="eyebrow"
               >
                 Código de verificação
               </label>
@@ -158,9 +161,9 @@ function ResetPasswordForm() {
                 aria-describedby={
                   fieldErrors.code ? `${codeId}-error` : `${codeId}-hint`
                 }
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm tracking-[0.4em] font-mono text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors aria-[invalid=true]:border-red-500/60"
+                className="field font-mono tracking-[0.4em] aria-[invalid=true]:border-red-500/60"
               />
-              <p id={`${codeId}-hint`} className="text-[11px] text-[var(--text-muted)]">
+              <p id={`${codeId}-hint`} className="text-[11px] text-[var(--v2-text-3)]">
                 O código expira em 15 minutos e só pode ser usado uma vez.
               </p>
               {fieldErrors.code && (
@@ -173,7 +176,7 @@ function ResetPasswordForm() {
             <div className="space-y-1.5">
               <label
                 htmlFor={passwordId}
-                className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]"
+                className="eyebrow"
               >
                 Nova senha (mín. {MIN_PASSWORD_LENGTH})
               </label>
@@ -190,7 +193,7 @@ function ResetPasswordForm() {
                 aria-describedby={
                   fieldErrors.password ? `${passwordId}-error` : undefined
                 }
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors aria-[invalid=true]:border-red-500/60"
+                className="field aria-[invalid=true]:border-red-500/60"
               />
               {fieldErrors.password && (
                 <p id={`${passwordId}-error`} role="alert" className="text-[11px] text-red-400">
@@ -202,7 +205,7 @@ function ResetPasswordForm() {
             <div className="space-y-1.5">
               <label
                 htmlFor={confirmId}
-                className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]"
+                className="eyebrow"
               >
                 Confirmar nova senha
               </label>
@@ -219,7 +222,7 @@ function ResetPasswordForm() {
                 aria-describedby={
                   fieldErrors.confirmPassword ? `${confirmId}-error` : undefined
                 }
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors aria-[invalid=true]:border-red-500/60"
+                className="field aria-[invalid=true]:border-red-500/60"
               />
               {fieldErrors.confirmPassword && (
                 <p id={`${confirmId}-error`} role="alert" className="text-[11px] text-red-400">
@@ -232,7 +235,7 @@ function ResetPasswordForm() {
               <div
                 id={errorId}
                 role="alert"
-                className="p-3 rounded-xl border border-red-500/40 bg-red-950/20 text-red-400 text-xs text-center"
+                className="rounded-xl border border-rose-500/30 bg-rose-500/[0.07] p-3 text-center text-[11.5px] text-rose-300"
               >
                 {error}
               </div>
@@ -241,24 +244,15 @@ function ResetPasswordForm() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold py-3 text-sm hover:bg-[var(--nucleo)] transition-all disabled:opacity-50 cursor-pointer"
+              className="btn btn-primary w-full py-3"
             >
               {loading ? "Redefinindo…" : "Redefinir senha"}
             </button>
           </form>
         )}
 
-        <p className="text-center text-xs text-[var(--text-secondary)]">
-          Não recebeu o código?{" "}
-          <Link
-            href="/recuperar-senha"
-            className="text-[var(--selo)] hover:underline font-medium"
-          >
-            Solicitar novo código
-          </Link>
-        </p>
       </div>
-    </div>
+    </AuthShell>
   );
 }
 

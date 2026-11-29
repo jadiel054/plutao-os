@@ -3,22 +3,33 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { SECONDARY_NAV } from "@/components/DesktopNav";
+import {
+  ChevronRight,
+  Command,
+  LogOut,
+  Menu,
+  Mic,
+  Moon,
+  Search,
+  Settings,
+  X,
+} from "lucide-react";
+import { MOBILE_TABS, PLATFORM_NAV, isNavActive } from "@/lib/navigation";
+import { readAppearancePrefs, writeAppearancePrefs } from "@/lib/appearance";
+import { cn } from "@/lib/ui/cn";
 
-const primaryItems = [
-  { href: "/chat", label: "Chat", kind: "chat" as const },
-  { href: "/bots", label: "Bots", kind: "bots" as const },
-  { href: "/cockpit", label: "Cockpit", kind: "cockpit" as const },
-  { href: "/navegador", label: "Navegador", kind: "navegador" as const },
-];
-
-function isActive(pathname: string, href: string) {
-  return pathname === href || pathname.startsWith(`${href}/`);
+function buzz() {
+  try {
+    if (typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate(6);
+  } catch {
+    /* vibração opcional */
+  }
 }
 
 export function MobileNav() {
   const pathname = usePathname();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [email, setEmail] = useState("");
 
   useEffect(() => {
     setMoreOpen(false);
@@ -26,100 +37,212 @@ export function MobileNav() {
 
   useEffect(() => {
     if (!moreOpen) return;
-    function onKeyDown(event: KeyboardEvent) {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMoreOpen(false);
-    }
+    };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = previous;
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [moreOpen]);
 
-  const moreActive = SECONDARY_NAV.some((item) => isActive(pathname, item.href));
+  useEffect(() => {
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => setEmail(data?.user?.email ?? ""))
+      .catch(() => {});
+  }, []);
+
+  const moreActive = PLATFORM_NAV.some((group) =>
+    group.items.some((item) => isNavActive(pathname, item.href))
+  );
+
+  const toggleTheme = () => {
+    const current = readAppearancePrefs().theme ?? "dark";
+    writeAppearancePrefs({ theme: current === "light" ? "dark" : "light" });
+    buzz();
+  };
 
   return (
     <>
       {moreOpen ? (
-        <div className="sm:hidden fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Mais destinos">
+        <div className="fixed inset-0 z-[100] lg:hidden" role="dialog" aria-modal="true" aria-label="Mais destinos">
           <button
             type="button"
-            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
             aria-label="Fechar menu"
             onClick={() => setMoreOpen(false)}
           />
-          <div className="absolute bottom-0 left-0 right-0 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface-elevated)] p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]" />
-            <div className="mb-2 flex items-center justify-between">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">Mais</p>
+          <div className="absolute bottom-0 left-0 right-0 max-h-[88dvh] overflow-y-auto rounded-t-[28px] border-t border-[var(--v2-line-strong)] bg-[var(--v2-panel)] pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--v2-line)] bg-[var(--v2-panel)]/95 px-5 py-4 backdrop-blur-xl">
+              <div>
+                <p className="eyebrow">Plutão OS</p>
+                <p className="mt-0.5 text-sm font-semibold text-[var(--v2-text)]">Tudo no seu cockpit</p>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    window.dispatchEvent(new CustomEvent("plutao:voice"));
+                  }}
+                  className="icon-btn"
+                  aria-label="Assistência por voz"
+                  title="Falar com a Nix"
+                >
+                  <Mic size={18} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoreOpen(false)}
+                  className="icon-btn"
+                  aria-label="Fechar menu"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-5 px-4 py-4">
               <button
                 type="button"
-                onClick={() => setMoreOpen(false)}
-                className="rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--base)]"
+                onClick={() => {
+                  setMoreOpen(false);
+                  window.dispatchEvent(new CustomEvent("plutao:command"));
+                }}
+                className="flex w-full items-center gap-3 rounded-2xl border border-[var(--v2-line)] bg-white/[0.03] px-4 py-3 text-left"
               >
-                Fechar
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--selo)]/12 text-[var(--selo)]">
+                  <Search size={17} />
+                </span>
+                <span className="flex-1">
+                  <span className="block text-[13px] font-medium text-[var(--v2-text)]">
+                    Buscar ou executar
+                  </span>
+                  <span className="block text-[11px] text-[var(--v2-text-3)]">
+                    Páginas, ações e integrações
+                  </span>
+                </span>
+                <Command size={15} className="text-[var(--v2-text-3)]" />
               </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {SECONDARY_NAV.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  data-tour={item.tour}
-                  className={`rounded-xl border px-3 py-3 transition-colors ${
-                    isActive(pathname, item.href)
-                      ? "border-[var(--selo)]/40 bg-[var(--base)] text-[var(--selo)]"
-                      : "border-[var(--border)] bg-[var(--base)]/40 text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                  }`}
-                >
-                  <span className="block text-sm font-medium">{item.label}</span>
-                  {item.description ? (
-                    <span className="mt-0.5 block text-[10px] leading-snug text-[var(--text-muted)]">
-                      {item.description}
-                    </span>
-                  ) : null}
-                </Link>
+
+              {PLATFORM_NAV.map((group) => (
+                <section key={group.label} className="space-y-2">
+                  <p className="eyebrow px-1">{group.label}</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = isNavActive(pathname, item.href);
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          data-tour={item.tour}
+                          onClick={buzz}
+                          className={cn(
+                            "rounded-2xl border p-3 transition-colors",
+                            active
+                              ? "border-[var(--selo)]/40 bg-[var(--selo)]/10"
+                              : "border-[var(--v2-line)] bg-white/[0.02] hover:border-[var(--v2-line-strong)]"
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "flex h-8 w-8 items-center justify-center rounded-lg border",
+                              active
+                                ? "border-[var(--selo)]/30 bg-[var(--selo)]/15 text-[var(--selo)]"
+                                : "border-[var(--v2-line)] bg-white/[0.03] text-[var(--v2-text-2)]"
+                            )}
+                          >
+                            <Icon size={15} strokeWidth={1.8} />
+                          </span>
+                          <span className="mt-2 block text-[12.5px] font-medium text-[var(--v2-text)]">
+                            {item.label}
+                          </span>
+                          <span className="mt-0.5 block text-[10px] leading-snug text-[var(--v2-text-3)]">
+                            {item.description}
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </section>
               ))}
+
+              <section className="flex items-center justify-between rounded-2xl border border-[var(--v2-line)] bg-white/[0.02] px-4 py-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--selo)] to-[#1d7a52] text-xs font-bold text-[#04120a]">
+                    {(email || "P").charAt(0).toUpperCase()}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-[12.5px] font-medium text-[var(--v2-text)]">
+                      {email || "Operador Plutão"}
+                    </p>
+                    <p className="text-[10px] text-[var(--v2-text-3)]">Sessão ativa neste dispositivo</p>
+                  </div>
+                </div>
+                <Link href="/configuracoes" className="icon-btn" aria-label="Configurações">
+                  <Settings size={17} />
+                </Link>
+              </section>
+
+              <div className="flex gap-2">
+                <button type="button" onClick={toggleTheme} className="btn btn-secondary flex-1">
+                  <Moon size={15} />
+                  Alternar tema
+                </button>
+                <Link href="/ajuda" className="btn btn-ghost">
+                  Ajuda
+                  <ChevronRight size={14} />
+                </Link>
+              </div>
+
+              <form action="/api/auth/logout" method="post">
+                <button type="submit" className="btn btn-ghost w-full text-rose-300">
+                  <LogOut size={15} />
+                  Sair da conta
+                </button>
+              </form>
             </div>
           </div>
         </div>
       ) : null}
 
-      <nav
-        className="mobile-bottom-nav mobile-safe-bottom sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--surface)]/95 backdrop-blur-md border-t border-[var(--border)] px-2 pt-1.5 shadow-lg"
-        aria-label="Navegação móvel"
-      >
-        <div className="flex items-center justify-around max-w-lg mx-auto">
-          {primaryItems.map((item) => {
-            const active = isActive(pathname, item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-current={active ? "page" : undefined}
-                className={`flex min-h-11 min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 transition-colors ${
-                  active ? "text-[var(--selo)]" : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                }`}
-              >
-                <span className="text-[11px] font-semibold tracking-wide uppercase opacity-90 h-5 flex items-center">
-                  {item.kind === "chat" ? "Chat" : item.kind === "bots" ? "Bots" : item.kind === "cockpit" ? "Ckpt" : "Nav"}
-                </span>
-                <span className="text-[10px] font-medium">{item.label}</span>
-              </Link>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setMoreOpen(true)}
-            aria-haspopup="dialog"
-            aria-expanded={moreOpen}
-            className={`flex min-h-11 min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 transition-colors ${
-              moreActive ? "text-[var(--selo)]" : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-            }`}
-          >
-            <span className="text-[11px] font-semibold tracking-wide uppercase opacity-90 h-5 flex items-center">
-              Mais
-            </span>
-            <span className="text-[10px] font-medium">Menu</span>
-          </button>
-        </div>
+      <nav className="mobile-tabbar lg:hidden" aria-label="Navegação móvel">
+        {MOBILE_TABS.map((item) => {
+          const active = isNavActive(pathname, item.href);
+          const Icon = item.icon;
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              onClick={buzz}
+              data-active={active}
+              aria-current={active ? "page" : undefined}
+              className="mobile-tab"
+            >
+              <Icon size={20} strokeWidth={active ? 2.1 : 1.7} />
+              <span>{item.href === "/navegador" ? "Web" : item.label}</span>
+            </Link>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => {
+            buzz();
+            setMoreOpen(true);
+          }}
+          data-active={moreActive || moreOpen}
+          aria-haspopup="dialog"
+          aria-expanded={moreOpen}
+          className="mobile-tab"
+        >
+          <Menu size={20} strokeWidth={moreActive ? 2.1 : 1.7} />
+          <span>Mais</span>
+        </button>
       </nav>
     </>
   );

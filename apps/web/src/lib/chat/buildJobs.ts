@@ -33,6 +33,8 @@ export type ChatBuildJobPayload = {
   gateId: string | null;
   plan: ChatBuildPlan | null;
   userText: string;
+  /** Bot que iniciou o build: identidade, instruções e allowlist acompanham o job. */
+  botId: string | null;
   buildState: PersistedChatBuildState | null;
 };
 
@@ -51,6 +53,7 @@ export function parseChatBuildJobPayload(raw: unknown): ChatBuildJobPayload | nu
     gateId: typeof rec.gateId === "string" ? rec.gateId : null,
     plan,
     userText: typeof rec.userText === "string" ? rec.userText : "",
+    botId: typeof rec.botId === "string" && rec.botId ? rec.botId : null,
     buildState,
   };
 }
@@ -86,6 +89,7 @@ export async function enqueueChatBuildJob(opts: {
   gateId: string;
   plan: ChatBuildPlan | null;
   userText: string;
+  botId?: string | null;
 }) {
   const existing = await getActiveChatBuildJob(opts.userId, opts.conversationId);
   if (existing) return { job: existing, created: false as const };
@@ -94,6 +98,7 @@ export async function enqueueChatBuildJob(opts: {
     gateId: opts.gateId,
     plan: opts.plan,
     userText: opts.userText,
+    botId: opts.botId ?? null,
     buildState: null,
   };
   const db = getDb();
@@ -203,6 +208,8 @@ export async function handleChatBuildRequest(opts: {
   history: Array<{ role: string; content: string }>;
   modelConfig: ModelConfig;
   connectorBlock?: string;
+  botId?: string | null;
+  botContext?: string;
 }): Promise<ChatBuildRequestOutcome> {
   const conversationId = opts.conversationId;
   if (!conversationId) {
@@ -225,6 +232,7 @@ export async function handleChatBuildRequest(opts: {
       conversationId?: string;
       plan?: ChatBuildPlan;
       userText?: string;
+      botId?: string | null;
     };
     try {
       const enqueued = await enqueueChatBuildJob({
@@ -233,6 +241,7 @@ export async function handleChatBuildRequest(opts: {
         gateId: approvedGate.id,
         plan: gatePayload.plan ?? null,
         userText: gatePayload.userText ?? opts.userText,
+        botId: gatePayload.botId ?? opts.botId ?? null,
       });
       return { mode: "queued", jobId: enqueued.job.id };
     } catch (e) {
@@ -261,6 +270,7 @@ export async function handleChatBuildRequest(opts: {
     conversationId,
     plan,
     userText: opts.userText,
+    botId: opts.botId ?? null,
   });
   return { mode: "plan_created", gateId: gate.id, planText: formatChatBuildPlan(plan) };
 }

@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
-import { checkConversationOwnership } from "@/app/api/conversations/[id]/route";
+import { checkConversationOwnership } from "@/lib/conversations/ownership";
 import { listConversationEvents } from "@/lib/events/appendConversationEvent";
 
 export const runtime = "nodejs";

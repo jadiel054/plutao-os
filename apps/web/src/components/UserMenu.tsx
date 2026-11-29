@@ -3,11 +3,23 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import {
+  CircleHelp,
+  CreditCard,
+  LogOut,
+  Settings,
+  Sparkles,
+  UserRound,
+  Zap,
+} from "lucide-react";
 
 export interface UserMenuProps {
   userEmail?: string;
   onOpenModeModal?: () => void;
 }
+
+const menuItem =
+  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12px] text-[var(--v2-text-2)] transition-colors hover:bg-white/[0.05] hover:text-[var(--v2-text)]";
 
 export function UserMenu({ userEmail, onOpenModeModal }: UserMenuProps) {
   const router = useRouter();
@@ -21,8 +33,15 @@ export function UserMenu({ userEmail, onOpenModeModal }: UserMenuProps) {
         setIsOpen(false);
       }
     }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setIsOpen(false);
+    }
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
 
   const handleLogout = async () => {
@@ -37,83 +56,108 @@ export function UserMenu({ userEmail, onOpenModeModal }: UserMenuProps) {
     }
   };
 
-  const initial = userEmail ? userEmail.charAt(0).toUpperCase() : "U";
+  const initial = userEmail ? userEmail.charAt(0).toUpperCase() : "P";
+  const displayName = userEmail ? userEmail.split("@")[0] : "Operador";
 
   return (
     <div className="relative" ref={menuRef}>
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-2 p-1.5 rounded-xl hover:bg-[var(--surface)] transition-colors border border-transparent hover:border-[var(--border)] cursor-pointer"
+        className="flex items-center gap-2 rounded-xl border border-transparent p-1 transition-colors hover:border-[var(--v2-line)] hover:bg-white/[0.035]"
         aria-label="Menu do usuário"
+        aria-expanded={isOpen}
       >
-        <div className="w-7 h-7 rounded-full bg-[var(--selo)] text-[var(--base)] font-bold text-xs flex items-center justify-center shrink-0">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--selo)] to-[#1d7a52] text-[11px] font-bold text-[#04120a] shadow-[0_0_0_1px_rgba(255,255,255,0.12)]">
           {initial}
-        </div>
-        <span className="text-xs font-mono text-[var(--text-secondary)] hidden sm:inline max-w-[120px] truncate">
-          {userEmail || "Usuário"}
         </span>
-        <span className="text-[10px] text-[var(--text-muted)]">▼</span>
+        <span className="hidden max-w-[110px] truncate text-[12px] font-medium text-[var(--v2-text-2)] sm:inline">
+          {displayName}
+        </span>
       </button>
 
-      {isOpen && (
+      {isOpen ? (
         <>
-          {/* Backdrop Scrim para cobrir o conteúdo atrás do menu */}
           <div
-            className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
+            className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]"
             onClick={() => setIsOpen(false)}
             aria-hidden="true"
           />
-
-          <div className="absolute right-0 mt-2 w-56 bg-[var(--surface-elevated)]/95 border border-[var(--border)] rounded-2xl shadow-2xl py-2 z-50 backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150">
-            <div className="px-4 py-2 border-b border-[var(--border)]">
-              <p className="text-[10px] uppercase font-mono text-[var(--text-muted)]">Conectado como</p>
-              <p className="text-xs font-medium text-[var(--text-primary)] truncate">{userEmail || "Sessão Ativa"}</p>
+          <div className="absolute right-0 z-50 mt-2 w-64 overflow-hidden rounded-2xl border border-[var(--v2-line-strong)] bg-[var(--v2-panel)] shadow-[var(--shadow-2)]">
+            <div className="flex items-center gap-3 border-b border-[var(--v2-line)] px-4 py-3.5">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-[var(--selo)] to-[#1d7a52] text-sm font-bold text-[#04120a]">
+                {initial}
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-[13px] font-semibold text-[var(--v2-text)]">{displayName}</p>
+                <p className="truncate text-[11px] text-[var(--v2-text-3)]">
+                  {userEmail || "Sessão ativa"}
+                </p>
+              </div>
             </div>
 
-            <div className="py-1">
-              <Link
-                href="/configuracoes"
-                onClick={() => setIsOpen(false)}
-                className="flex items-center gap-2 px-4 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]/60 transition-colors"
-              >
-                ⚙️ Configurações & Conta
+            <div className="p-1.5">
+              <Link href="/configuracoes" onClick={() => setIsOpen(false)} className={menuItem}>
+                <UserRound size={15} />
+                Conta e perfil
               </Link>
-
-              {onOpenModeModal && (
+              <Link href="/personalizacao" onClick={() => setIsOpen(false)} className={menuItem}>
+                <Sparkles size={15} />
+                Personalização
+              </Link>
+              <Link href="/configuracoes" onClick={() => setIsOpen(false)} className={menuItem}>
+                <Settings size={15} />
+                Configurações
+              </Link>
+              {onOpenModeModal ? (
                 <button
                   type="button"
                   onClick={() => {
                     setIsOpen(false);
                     onOpenModeModal();
                   }}
-                  className="w-full text-left flex items-center gap-2 px-4 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]/60 transition-colors cursor-pointer"
+                  className={menuItem}
                 >
-                  ⚡ Modo de IA
+                  <Zap size={15} />
+                  Modo de IA
                 </button>
-              )}
+              ) : null}
             </div>
 
-            <div className="pt-1 border-t border-[var(--border)]">
+            <div className="border-t border-[var(--v2-line)] p-1.5">
+              <Link href="/planos" onClick={() => setIsOpen(false)} className={menuItem}>
+                <CreditCard size={15} />
+                Planos e uso
+              </Link>
+              <Link href="/ajuda" onClick={() => setIsOpen(false)} className={menuItem}>
+                <CircleHelp size={15} />
+                Central de ajuda
+              </Link>
+            </div>
+
+            <div className="border-t border-[var(--v2-line)] p-1.5">
               <button
                 type="button"
                 disabled={loggingOut}
                 onClick={handleLogout}
-                className="w-full text-left flex items-center gap-2 px-4 py-2 text-xs text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-50 cursor-pointer"
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12px] text-rose-300 transition-colors hover:bg-rose-500/10 disabled:opacity-50"
               >
                 {loggingOut ? (
                   <>
-                    <span className="w-3 h-3 rounded-full border-2 border-red-400/30 border-t-red-400 animate-spin" />
-                    Saindo...
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-rose-300/30 border-t-rose-300" />
+                    Saindo…
                   </>
                 ) : (
-                  <>🚪 Sair da conta</>
+                  <>
+                    <LogOut size={15} />
+                    Sair da conta
+                  </>
                 )}
               </button>
             </div>
           </div>
         </>
-      )}
+      ) : null}
     </div>
   );
 }

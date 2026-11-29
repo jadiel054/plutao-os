@@ -224,6 +224,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       conversationId?: string;
       plan?: ChatBuildPlan;
       userText?: string;
+      botId?: string | null;
     };
     const planConversationId =
       typeof planPayload.conversationId === "string" && planPayload.conversationId
@@ -236,6 +237,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         gateId: gate.id,
         plan: planPayload.plan ?? null,
         userText: planPayload.userText ?? "",
+        botId: planPayload.botId ?? null,
       });
       await publishRuntimeWorkerWake("mission_enqueued", { delaySeconds: 0 });
       return NextResponse.json({

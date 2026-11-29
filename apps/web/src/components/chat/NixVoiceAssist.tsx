@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Mic, MicOff } from "lucide-react";
 import { classifyPostActionVerification, findControl, verifyInteractionExpectations, type InteractionStep, type StateExpectation } from "@/lib/agentic/ui-perception";
 import { pageIdForRoute } from "@/lib/agentic/voice-assist";
 
@@ -274,36 +275,50 @@ export function NixVoiceAssist() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const toggleListening = useCallback(() => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    try {
+      recognitionRef.current?.start();
+      setListening(true);
+    } catch {
+      /* já ativo */
+    }
+  }, [listening]);
+
+  // Ação do drawer mobile ("Mais") e de qualquer atalho que dispare o evento.
+  useEffect(() => {
+    const handler = () => toggleListening();
+    window.addEventListener("plutao:voice", handler);
+    return () => window.removeEventListener("plutao:voice", handler);
+  }, [toggleListening]);
+
   if (!supported) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-50">
+    <div className="pointer-events-none fixed bottom-5 right-5 z-50 hidden flex-col items-end gap-2 lg:flex">
+      {lastReply ? (
+        <p role="status" className="pointer-events-auto max-w-[260px] rounded-2xl border border-[var(--v2-line)] bg-[var(--v2-surface)]/95 p-3 text-[11.5px] leading-5 text-[var(--v2-text-2)] shadow-[0_18px_50px_rgba(0,0,0,0.45)] backdrop-blur-xl">
+          {lastReply}
+        </p>
+      ) : null}
       <button
         type="button"
         data-testid="nix-voice-assist"
         aria-label={listening ? "Parar assistência por voz" : "Iniciar assistência por voz"}
-        onClick={() => {
-          if (listening) {
-            recognitionRef.current?.stop();
-            setListening(false);
-          } else {
-            try {
-              recognitionRef.current?.start();
-              setListening(true);
-            } catch {
-              /* já ativo */
-            }
-          }
-        }}
-        className="rounded-full bg-[var(--selo)]/15 px-4 py-2 text-sm text-[var(--fg)] shadow-sm hover:bg-[var(--selo)]/25"
+        title={listening ? "Parar assistência por voz" : "Falar com a Nix"}
+        onClick={toggleListening}
+        className={`pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border shadow-[0_14px_40px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-all active:scale-95 ${
+          listening
+            ? "animate-pulse border-[var(--selo)]/60 bg-[var(--selo)] text-[#04120d]"
+            : "border-[var(--v2-line-strong)] bg-[var(--v2-surface)]/90 text-[var(--selo)] hover:border-[var(--selo)]/45"
+        }`}
       >
-        {listening ? "Ouvindo…" : "Falar com a Nix"}
+        {listening ? <MicOff size={18} /> : <Mic size={18} />}
       </button>
-      {lastReply ? (
-        <p role="status" className="mt-2 max-w-xs rounded-lg bg-[var(--surface)] p-2 text-xs text-[var(--fg-muted)]">
-          {lastReply}
-        </p>
-      ) : null}
     </div>
   );
 }

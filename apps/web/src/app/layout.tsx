@@ -61,7 +61,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0B0D0C",
+  themeColor: "#080B09",
   colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
@@ -76,7 +76,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="pt-BR" className="dark notranslate" translate="no">
+    <html lang="pt-BR" className="dark notranslate" translate="no" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "try{var s=localStorage.getItem('plutao.sidebar.collapsed');document.documentElement.dataset.sidebar=s==='1'?'collapsed':'expanded'}catch(e){document.documentElement.dataset.sidebar='expanded'}",
+          }}
+        />
+      </head>
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-[var(--bg)] text-[var(--text-primary)] notranslate`}
       >

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useEffect, useId, useState } from "react";
-import { BrandMark } from "@/components/BrandMark";
+import { AuthShell } from "@/components/auth/AuthShell";
 
 const RESEND_COOLDOWN_SECONDS = 60;
 const GENERIC_MESSAGE =
@@ -85,27 +85,30 @@ export default function RecoverPasswordPage() {
     cooldown > 0 ? `Reenviar código (${cooldown}s)` : "Reenviar código";
 
   return (
-    <div className="min-h-dvh flex flex-col items-center justify-center px-4 bg-[var(--base)] text-[var(--text-primary)]">
-      <div className="w-full max-w-sm space-y-6">
-        <div className="text-center space-y-3">
-          <div className="flex justify-center">
-            <BrandMark size={52} />
-          </div>
-          <h1 className="text-xl font-semibold tracking-tight">Recuperar senha</h1>
-          <p className="text-xs text-[var(--text-muted)]">
-            Informe seu e-mail para receber um código de verificação.
-          </p>
-        </div>
+    <AuthShell
+      eyebrow="Recuperação"
+      title="Recuperar senha"
+      subtitle="Informe seu e-mail para receber um código de verificação de uso único."
+      footer={
+        <p className="text-center text-[12px] text-[var(--v2-text-3)]">
+          Lembrou a senha?{" "}
+          <Link href="/login" className="font-medium text-[var(--selo)] hover:underline">
+            Entrar
+          </Link>
+        </p>
+      }
+    >
+      <div className="space-y-4">
 
         <form
           onSubmit={onSubmit}
-          className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl"
+          className="panel space-y-4 p-5"
           aria-busy={sending}
         >
           <div className="space-y-1.5">
             <label
               htmlFor={emailId}
-              className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]"
+              className="eyebrow"
             >
               E-mail
             </label>
@@ -119,9 +122,9 @@ export default function RecoverPasswordPage() {
               placeholder="seu@email.com"
               aria-invalid={Boolean(error)}
               aria-describedby={error ? `${hintId} ${errorId}` : hintId}
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors aria-[invalid=true]:border-red-500/60"
+              className="field aria-[invalid=true]:border-red-500/60"
             />
-            <p id={hintId} className="text-[11px] leading-4 text-[var(--text-muted)]">
+            <p id={hintId} className="text-[11px] leading-4 text-[var(--v2-text-3)]">
               Por segurança, a resposta é a mesma para qualquer e-mail informado.
             </p>
           </div>
@@ -129,7 +132,7 @@ export default function RecoverPasswordPage() {
           <button
             type="submit"
             disabled={sending || (codeSent && cooldown > 0)}
-            className="w-full rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold py-3 text-sm hover:bg-[var(--nucleo)] transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            className="btn btn-primary w-full py-3"
           >
             {sending
               ? "Enviando…"
@@ -142,7 +145,7 @@ export default function RecoverPasswordPage() {
             <div
               id={errorId}
               role="alert"
-              className="p-3 rounded-xl border border-red-500/40 bg-red-950/20 text-red-400 text-xs text-center"
+              className="rounded-xl border border-rose-500/30 bg-rose-500/[0.07] p-3 text-center text-[11.5px] text-rose-300"
             >
               {error}
             </div>
@@ -152,14 +155,14 @@ export default function RecoverPasswordPage() {
             <div
               role="status"
               aria-live="polite"
-              className="space-y-3 p-3 rounded-xl border border-emerald-500/40 bg-emerald-950/20 text-emerald-400 text-xs"
+              className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.07] p-3 text-[11.5px] text-emerald-300"
             >
               <p className="text-center">{message}</p>
               {codeSent && (
                 <div className="flex flex-col gap-2 text-center">
                   <Link
                     href={`/redefinir-senha?email=${encodeURIComponent(sentTo ?? "")}`}
-                    className="rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold py-2.5 hover:bg-[var(--nucleo)] transition-colors"
+                    className="btn btn-primary w-full"
                   >
                     Já tenho o código
                   </Link>
@@ -176,13 +179,7 @@ export default function RecoverPasswordPage() {
           )}
         </form>
 
-        <p className="text-center text-xs text-[var(--text-secondary)]">
-          Lembrou a senha?{" "}
-          <Link href="/login" className="text-[var(--selo)] hover:underline font-medium">
-            Entrar
-          </Link>
-        </p>
       </div>
-    </div>
+    </AuthShell>
   );
 }

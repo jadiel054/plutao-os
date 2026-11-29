@@ -31,6 +31,22 @@ gh workflow run android-debug.yml --ref <branch>
 gh run watch
 ```
 
+## Shell nativo v2 (branch `feat/os-v2-experience`)
+
+O APK deixa de ser um WebView cru e passa a se comportar como app de sistema:
+
+- **Barras do sistema** na cor `#080B09`, ícones claros e transição de cor ao trocar de tela (`MainActivity.configureSystemBars`).
+- **Splash** de 1,1 s em `#080B09` com `CENTER_CROP`, alinhada à marca.
+- **Tela offline** própria (`www/index.html`): marca, mensagem de reconexão e botão de nova tentativa — sem tela branca de navegador.
+- **Atalhos de launcher** (`branding/res/xml/shortcuts.xml`): Chat, Cockpit e Bots, com ícones vetoriais e strings traduzidas.
+- **Deep links** `plutao://app/<rota>`: abrem o APK já na rota (`/chat`, `/cockpit`, `/bots`, `/navegador` etc.); `plutao://oauth/callback` continua reservado ao login.
+- **Teclado**: `windowSoftInputMode=adjustResize`, para o composer subir junto com o teclado em vez de cobri-lo.
+- **Plugin local** `LocalModelPlugin` registrado na Activity para os modelos GGUF.
+
+A ponte do lado web é `apps/web/src/components/shell/NativeShell.tsx`: configura a StatusBar, trata o botão voltar (histórico → sair) e traduz `appUrlOpen` para o router. Ela só age quando `Capacitor.isNativePlatform()` é verdadeiro.
+
+`scripts/apply-branding.mjs` reaplica intent-filter, atalhos e `windowSoftInputMode` a cada build, porque `android/` é regenerado pelo `cap add android`.
+
 ## Login Google no Android: navegador → app
 
 No APK, o botão Google (e GitHub) abre o provedor no navegador do sistema para

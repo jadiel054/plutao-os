@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Fingerprint, MessageSquare, Mic, Palette, SlidersHorizontal, Sparkles, Users } from "lucide-react";
 import { Header } from "@/components/Header";
 import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
+import { PageHeader } from "@/components/ui";
 import { SettingsVoiceSection } from "@/components/SettingsVoiceSection";
 import { AppearancePersonalization } from "@/components/personalization/AppearancePersonalization";
 import { IdentityPersonalization } from "@/components/personalization/IdentityPersonalization";
@@ -23,6 +25,14 @@ const TAB_LABELS: Record<TabType, string> = {
   voz: "Voz",
   comportamento: "Comportamento",
   chat: "Chat",
+};
+const TAB_ICONS: Record<TabType, typeof Palette> = {
+  aparencia: Palette,
+  identidade: Fingerprint,
+  personas: Users,
+  voz: Mic,
+  comportamento: SlidersHorizontal,
+  chat: MessageSquare,
 };
 
 const TAB_STORAGE_KEY = "plutao_personalizacao_tab";
@@ -103,39 +113,52 @@ export default function PersonalizationPage() {
 
   if (loading) {
     return (
-      <div className="min-h-dvh flex items-center justify-center text-[var(--text-muted)] text-sm font-mono">
-        Carregando personalização…
+      <div className="min-h-dvh">
+        <Header />
+        <div className="mx-auto max-w-5xl space-y-4 px-4 py-8">
+          <div className="skeleton h-9 w-56" />
+          <div className="skeleton h-12 w-full rounded-xl" />
+          <div className="skeleton h-64 w-full rounded-2xl" />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[var(--base)] text-[var(--text-primary)] pb-20 sm:pb-8">
+    <div className="min-h-dvh pb-24 text-[var(--text-primary)] sm:pb-8">
       <Header userEmail={userEmail} onNotify={(msg, type) => addToast(msg, type)} />
-      <main className="flex-1 mx-auto max-w-5xl w-full px-4 py-8 space-y-6">
-        <div className="border-b border-[var(--border)] pb-4">
-          <h1 className="text-2xl font-bold tracking-tight">Personalização</h1>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            Aparência, identidade e personas do agente, voz, autonomia e preferências do Chat — salvas na sua conta.
-          </p>
-        </div>
+      <main className="mx-auto w-full max-w-5xl space-y-6 px-4 py-7 sm:px-6 lg:px-8">
+        <PageHeader
+          eyebrow="Seu agente, do seu jeito"
+          icon={<Sparkles size={13} />}
+          title="Personalização"
+          description="Aparência, identidade e personas do agente, voz, autonomia e preferências do Chat — salvas na sua conta e aplicadas imediatamente."
+        />
 
-        <nav className="grid grid-cols-2 gap-2 border-b border-[var(--border)] pb-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Seções de personalização">
-          {VALID_TABS.map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => handleTabChange(tab)}
-              aria-current={activeTab === tab ? "page" : undefined}
-              className={`px-3 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer ${
-                activeTab === tab
-                  ? "bg-[var(--surface)] text-[var(--selo)] border border-[var(--border)] font-semibold"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {TAB_LABELS[tab]}
-            </button>
-          ))}
+        <nav
+          className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--v2-line)] bg-white/[0.02] p-1.5 sm:grid-cols-6"
+          aria-label="Seções de personalização"
+        >
+          {VALID_TABS.map((tab) => {
+            const Icon = TAB_ICONS[tab];
+            const active = activeTab === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => handleTabChange(tab)}
+                aria-current={active ? "page" : undefined}
+                className={`flex flex-col items-center gap-1.5 rounded-xl px-2 py-2.5 text-[11px] font-medium transition-all sm:flex-row sm:justify-center ${
+                  active
+                    ? "bg-[var(--selo)]/12 text-[#c9ffdf] shadow-[inset_0_0_0_1px_rgba(61,190,130,0.2)]"
+                    : "text-[var(--v2-text-3)] hover:bg-white/[0.04] hover:text-[var(--v2-text)]"
+                }`}
+              >
+                <Icon size={15} strokeWidth={1.8} />
+                {TAB_LABELS[tab]}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="space-y-6">

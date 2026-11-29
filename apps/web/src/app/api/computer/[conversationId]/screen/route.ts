@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
-import { checkConversationOwnership } from "@/app/api/conversations/[id]/route";
+import { checkConversationOwnership } from "@/lib/conversations/ownership";
 import { pickScreenFile } from "@/lib/chat/computer";
 import { runFilesystem } from "@/lib/runtime/tools/filesystem";
 

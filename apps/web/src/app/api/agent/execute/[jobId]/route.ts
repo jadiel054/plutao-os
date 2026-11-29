@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { executions, missions, runtimeJobs, writeGates } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { parseEvidence } from "@/lib/missions/ownership";
-import { authorized, enforceRateLimit } from "../route";
+import { authorized, enforceRateLimit } from "@/lib/agent/executeAuth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";

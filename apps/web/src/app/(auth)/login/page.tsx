@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, MouseEvent, Suspense, useState } from "react";
-import { BrandMark } from "@/components/BrandMark";
+import { ArrowRight, Eye, EyeOff, Loader2, Mail } from "lucide-react";
+import { AuthShell } from "@/components/auth/AuthShell";
 import { migrateGuestChatLocalStorage } from "@/lib/auth/migrateGuestChatLocalStorage";
 import { isNativeCapacitor, openOAuthInSystemBrowser } from "@/lib/auth/mobileOAuth";
 
@@ -21,6 +22,7 @@ function LoginForm() {
   const [password, setPassword] = useState("");
   const [magicLinkEmail, setMagicLinkEmail] = useState("");
   const [showMagicForm, setShowMagicForm] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -43,8 +45,7 @@ function LoginForm() {
         setError(data.error ?? "Falha no login");
         return;
       }
-      const realEmail =
-        typeof data.user?.email === "string" ? data.user.email : email;
+      const realEmail = typeof data.user?.email === "string" ? data.user.email : email;
       migrateGuestChatLocalStorage(realEmail);
       router.push(nextPath);
       router.refresh();
@@ -88,23 +89,27 @@ function LoginForm() {
   }
 
   return (
-    <div className="min-h-dvh flex flex-col items-center justify-center px-4 bg-[var(--base)] text-[var(--text-primary)]">
-      <div className="w-full max-w-sm space-y-6">
-        <div className="text-center space-y-3">
-          <div className="flex justify-center">
-            <BrandMark size={52} />
-          </div>
-          <h1 className="text-xl font-semibold tracking-tight">Entrar no Plutão</h1>
-          <p className="text-xs text-[var(--text-muted)]">Acesse seu espaço de missões</p>
-        </div>
-
-        <div className="space-y-2.5">
+    <AuthShell
+      eyebrow="Bem-vindo de volta"
+      title="Entrar no Plutão"
+      subtitle="Acesse seu espaço de missões, bots e conectores."
+      footer={
+        <p className="text-center text-[12px] text-[var(--v2-text-3)]">
+          Não tem conta?{" "}
+          <Link href="/register" className="font-medium text-[var(--selo)] hover:underline">
+            Criar conta
+          </Link>
+        </p>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid gap-2 sm:grid-cols-2">
           <a
             href={`/api/auth/google/authorize?next=${encodeURIComponent(nextPath)}`}
             onClick={(e) => void onOAuthClick(e)}
-            className="flex items-center justify-center gap-3 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] font-medium py-2.5 text-sm transition-colors text-[var(--text-primary)] cursor-pointer"
+            className="btn btn-secondary w-full"
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24">
+            <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden>
               <path
                 fill="#EA4335"
                 d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.5 1 3.7 3.6 1.9 7.3l3.7 2.9C6.5 7.3 9 5 12 5z"
@@ -122,44 +127,45 @@ function LoginForm() {
                 d="M12 23c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3 0-5.5-2.3-6.4-5.2L1.9 16C3.7 19.7 7.5 23 12 23z"
               />
             </svg>
-            Continuar com Google
+            Google
           </a>
-
           <a
             href={`/api/auth/github/authorize?next=${encodeURIComponent(nextPath)}`}
             onClick={(e) => void onOAuthClick(e)}
-            className="flex items-center justify-center gap-3 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] font-medium py-2.5 text-sm transition-colors text-[var(--text-primary)] cursor-pointer"
+            className="btn btn-secondary w-full"
           >
-            <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
+            <svg className="h-4 w-4 fill-current" viewBox="0 0 24 24" aria-hidden>
               <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z" />
             </svg>
-            Continuar com GitHub
+            GitHub
           </a>
         </div>
 
-        <div className="relative flex py-1 items-center">
-          <div className="flex-grow border-t border-[var(--border)]"></div>
-          <span className="flex-shrink mx-3 text-[10px] uppercase tracking-wider text-[var(--text-muted)]">ou</span>
-          <div className="flex-grow border-t border-[var(--border)]"></div>
+        <div className="flex items-center gap-3 py-1">
+          <div className="h-px flex-1 bg-[var(--v2-line)]" />
+          <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-[var(--v2-text-3)]">
+            ou com e-mail
+          </span>
+          <div className="h-px flex-1 bg-[var(--v2-line)]" />
         </div>
 
         {showMagicForm ? (
-          <form onSubmit={onSubmitMagicLink} className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--text-primary)]">Entrar com Magic Link</span>
+          <form onSubmit={onSubmitMagicLink} className="panel space-y-4 p-5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[13px] font-semibold text-[var(--v2-text)]">Entrar com Magic Link</p>
+                <p className="mt-0.5 text-[11px] text-[var(--v2-text-3)]">Enviamos um link de uso único.</p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowMagicForm(false)}
-                className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                className="text-[11px] text-[var(--v2-text-3)] hover:text-[var(--v2-text)]"
               >
                 Usar senha
               </button>
             </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="magic-link-email"
-                className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]"
-              >
+            <div className="space-y-1.5">
+              <label htmlFor="magic-link-email" className="eyebrow">
                 E-mail
               </label>
               <input
@@ -169,24 +175,18 @@ function LoginForm() {
                 value={magicLinkEmail}
                 onChange={(e) => setMagicLinkEmail(e.target.value)}
                 placeholder="seu@email.com"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors"
+                className="field"
               />
             </div>
-            <button
-              type="submit"
-              disabled={magicLoading}
-              className="w-full rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold py-2.5 text-sm hover:bg-[var(--nucleo)] transition-all disabled:opacity-50 cursor-pointer"
-            >
-              {magicLoading ? "Enviando..." : "Enviar link por e-mail"}
+            <button type="submit" disabled={magicLoading} className="btn btn-primary w-full">
+              {magicLoading ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />}
+              {magicLoading ? "Enviando…" : "Enviar link por e-mail"}
             </button>
           </form>
         ) : (
-          <form onSubmit={onSubmitPassword} className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xl">
+          <form onSubmit={onSubmitPassword} className="panel space-y-4 p-5">
             <div className="space-y-1.5">
-              <label
-                htmlFor="login-email"
-                className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]"
-              >
+              <label htmlFor="login-email" className="eyebrow">
                 E-mail
               </label>
               <input
@@ -197,16 +197,13 @@ function LoginForm() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="seu@email.com"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors"
+                className="field"
               />
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex justify-between items-center gap-2">
-                <label
-                  htmlFor="login-password"
-                  className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]"
-                >
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="login-password" className="eyebrow">
                   Senha
                 </label>
                 <button
@@ -215,62 +212,69 @@ function LoginForm() {
                     setMagicLinkEmail(email);
                     setShowMagicForm(true);
                   }}
-                  className="text-[10px] text-[var(--selo)] hover:underline shrink-0"
+                  className="shrink-0 text-[10.5px] text-[var(--selo)] hover:underline"
                 >
-                  Entrar sem senha (Magic Link)
+                  Entrar sem senha
                 </button>
               </div>
-              <input
-                id="login-password"
-                type="password"
-                required
-                minLength={8}
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors"
-              />
+              <div className="relative">
+                <input
+                  id="login-password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={8}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="field pr-11"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((value) => !value)}
+                  className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-[var(--v2-text-3)] hover:bg-white/[0.05] hover:text-[var(--v2-text)]"
+                  aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                >
+                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
               <div className="text-right">
                 <Link
                   href="/recuperar-senha"
-                  className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+                  className="text-[10.5px] text-[var(--v2-text-3)] hover:text-[var(--v2-text)] hover:underline"
                 >
                   Esqueci minha senha
                 </Link>
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold py-3 text-sm hover:bg-[var(--nucleo)] transition-all disabled:opacity-50 cursor-pointer"
-            >
-              {loading ? "Autenticando…" : "Entrar com e-mail"}
+            <button type="submit" disabled={loading} className="btn btn-primary w-full py-3">
+              {loading ? <Loader2 size={15} className="animate-spin" /> : null}
+              {loading ? "Autenticando…" : "Entrar"}
+              {!loading ? <ArrowRight size={15} /> : null}
             </button>
           </form>
         )}
 
-        {error && (
-          <div className="p-3 rounded-xl border border-red-500/40 bg-red-950/20 text-red-400 text-xs text-center" role="alert">
+        {error ? (
+          <div
+            className="rounded-xl border border-rose-500/30 bg-rose-500/[0.07] p-3 text-center text-[11.5px] text-rose-300"
+            role="alert"
+          >
             {error}
           </div>
-        )}
+        ) : null}
 
-        {message && (
-          <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-950/20 text-emerald-400 text-xs text-center" role="status">
+        {message ? (
+          <div
+            className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.07] p-3 text-center text-[11.5px] text-emerald-300"
+            role="status"
+          >
             {message}
           </div>
-        )}
-
-        <p className="text-center text-xs text-[var(--text-secondary)]">
-          Não tem conta?{" "}
-          <Link href="/register" className="text-[var(--selo)] hover:underline font-medium">
-            Criar conta
-          </Link>
-        </p>
+        ) : null}
       </div>
-    </div>
+    </AuthShell>
   );
 }
 
@@ -278,7 +282,7 @@ export default function LoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-dvh flex items-center justify-center bg-[var(--base)] text-[var(--text-muted)] text-sm font-mono">
+        <div className="flex min-h-dvh items-center justify-center bg-[#070a08] text-xs text-[var(--v2-text-3)]">
           Carregando…
         </div>
       }

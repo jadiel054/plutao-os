@@ -20,6 +20,18 @@ import { applyFontScale } from "@/components/FontScaleBootstrap";
 import { writeAppearancePrefs } from "@/lib/appearance";
 import { ConsentCenterShortcut } from "@/components/ConsentCenterShortcut";
 import { useModelMode } from "@/hooks/useModelMode";
+import {
+  Bell,
+  BookOpen,
+  Check,
+  Cpu,
+  Link2,
+  Palette,
+  ShieldCheck,
+  User,
+  Volume2,
+  type LucideIcon,
+} from "lucide-react";
 
 type FontScale = "small" | "default" | "large" | "xlarge";
 type TabType = "ia" | "aparencia" | "conectores" | "voz" | "perfil" | "notificacoes" | "seguranca" | "sobre";
@@ -324,61 +336,52 @@ export default function SettingsPage() {
     );
   }
 
-  const tabs: { id: TabType; label: string }[] = [
-    { id: "ia", label: "Modelos" },
-    { id: "aparencia", label: "Aparência" },
-    { id: "conectores", label: "Conectores" },
-    { id: "voz", label: "Voz" },
-    { id: "perfil", label: "Conta" },
-    { id: "notificacoes", label: "Notificações" },
-    { id: "seguranca", label: "Privacidade" },
-    { id: "sobre", label: "Sobre" },
+  const tabs: { id: TabType; label: string; icon: LucideIcon }[] = [
+    { id: "ia", label: "Modelos", icon: Cpu },
+    { id: "aparencia", label: "Aparência", icon: Palette },
+    { id: "conectores", label: "Conectores", icon: Link2 },
+    { id: "voz", label: "Voz", icon: Volume2 },
+    { id: "perfil", label: "Conta", icon: User },
+    { id: "notificacoes", label: "Notificações", icon: Bell },
+    { id: "seguranca", label: "Privacidade", icon: ShieldCheck },
+    { id: "sobre", label: "Sobre", icon: BookOpen },
   ];
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[var(--base)] text-[var(--text-primary)] pb-20 sm:pb-8">
+    <div className="min-h-dvh pb-24 text-[var(--text-primary)] sm:pb-8">
       <Header userEmail={userEmail} onNotify={(msg, type) => addToast(msg, type)} />
-      <main className="flex-1 mx-auto max-w-5xl w-full px-4 py-8 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--border)] pb-4">
+      <main className="mx-auto w-full max-w-5xl space-y-6 px-4 py-7 sm:px-6 lg:px-8">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Painel de Configurações</h1>
-            <p className="text-xs text-[var(--text-muted)]">Modelos, conectores, voz, perfil, autonomia e dados</p>
+            <p className="eyebrow text-[var(--selo)]">Sistema</p>
+            <h1 className="headline mt-2 text-[28px] sm:text-[34px]">Configurações</h1>
+            <p className="mt-2 max-w-xl text-[13px] leading-relaxed text-[var(--v2-text-2)]">
+              Modelos, conectores, voz, conta, autonomia e controle de dados — tudo em um só lugar.
+            </p>
           </div>
           <button
             type="button"
             disabled={saving}
             onClick={() => void handleSaveAll()}
-            className="self-start sm:self-auto px-5 py-2 rounded-xl bg-[var(--selo)] text-[var(--base)] text-xs font-semibold hover:bg-[var(--nucleo)] transition-all disabled:opacity-50 cursor-pointer flex items-center gap-2"
+            className="btn btn-primary self-start sm:self-auto"
           >
-            {saving ? (
-              <>
-                <span className="w-3.5 h-3.5 rounded-full border-2 border-[var(--base)]/30 border-t-[var(--base)] animate-spin" />
-                Salvando…
-              </>
-            ) : (
-              <>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-                  <polyline points="17 21 17 13 7 13 7 21" />
-                  <polyline points="7 3 7 8 15 8" />
-                </svg>
-                Salvar alterações
-              </>
-            )}
+            {saving ? <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current/30 border-t-current" /> : <Check size={15} />}
+            {saving ? "Salvando…" : "Salvar alterações"}
           </button>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2 border-b border-[var(--border)] pb-3">
+        <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--v2-line)] bg-white/[0.02] p-1.5 sm:grid-cols-4 lg:grid-cols-8">
           {tabs.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => handleTabChange(t.id)}
-              className={`px-3 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer ${
+              className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-[12px] font-medium transition-all ${
                 activeTab === t.id
-                  ? "bg-[var(--surface)] text-[var(--selo)] border border-[var(--border)] font-semibold"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  ? "bg-white/[0.07] text-[var(--text-primary)] shadow-[0_1px_0_rgba(255,255,255,0.06)_inset]"
+                  : "text-[var(--v2-text-3)] hover:bg-white/[0.03] hover:text-[var(--text-primary)]"
               }`}
             >
+              <t.icon size={14} className={activeTab === t.id ? "text-[var(--selo)]" : ""} />
               {t.label}
             </button>
           ))}

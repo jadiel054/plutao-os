@@ -188,32 +188,33 @@ export default function MissionDetailPage({ params }: Props) {
   const errorDetails = rawError ? sanitizeError(rawError) : "";
 
   return (
-    <div className="min-h-dvh bg-[var(--base)] text-[var(--text-primary)] pb-20 sm:pb-8">
+    <div className="min-h-dvh pb-24 text-[var(--text-primary)] sm:pb-8">
       <Header userEmail={email} onNotify={(message, type) => addToast(message, type)} />
-      <main className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6">
-        <div className="flex flex-col gap-3 border-b border-[var(--border)] pb-5 sm:flex-row sm:items-start sm:justify-between">
+      <main className="mx-auto w-full max-w-6xl space-y-5 px-4 py-7 sm:px-6 lg:px-8">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <button className="mb-3 text-xs text-[var(--selo)] hover:underline" onClick={() => router.push("/cockpit")}>← Cockpit</button>
-            <h1 className="break-words text-xl font-bold">{mission.objective}</h1>
-            <p className="mt-1 text-[10px] font-mono text-[var(--text-muted)]">Atualizado {formatDate(overview.lastUpdated)} · ID {String(mission.id).slice(0, 8)}…</p>
+            <button className="btn btn-ghost btn-sm mb-3 -ml-2" onClick={() => router.push("/cockpit")}>← Cockpit</button>
+            <p className="eyebrow text-[var(--selo)]">Missão</p>
+            <h1 className="headline mt-2 max-w-3xl break-words text-[24px] leading-tight sm:text-[30px]">{mission.objective}</h1>
+            <p className="mt-2 text-[11px] font-mono text-[var(--v2-text-3)]">Atualizado {formatDate(overview.lastUpdated)} · ID {String(mission.id).slice(0, 8)}…</p>
           </div>
-          <span className={`self-start rounded-full border px-3 py-1.5 text-xs font-mono ${tone(activeStatus)}`}>{activeStatus}</span>
+          <span className={`self-start rounded-full border px-3 py-1.5 text-[11px] font-mono ${tone(activeStatus)}`}>{activeStatus}</span>
         </div>
 
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {[["Execução", execution?.status ?? "—"], ["Job", job?.status ?? "—"], ["Tasks", String((overview.tasks ?? []).length)], ["Evidence", String((overview.evidence ?? []).length)]].map(([label, value]) => (
-            <div key={label} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3"><p className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">{label}</p><p className={`mt-1 truncate text-sm font-semibold ${tone(String(value)).split(" ")[0]}`}>{value}</p></div>
+            <div key={label} className="panel p-3.5"><p className="text-[10px] uppercase tracking-[0.14em] text-[var(--v2-text-3)]">{label}</p><p className={`mt-2 truncate text-[15px] font-semibold ${tone(String(value)).split(" ")[0]}`}>{value}</p></div>
           ))}
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <button disabled={!!busy || ["COMPLETED", "FAILED", "CANCELLED"].includes(activeStatus)} onClick={() => void action("run", `/api/missions/${id}/autonomous-run`, { body: "{}" })} className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40">{busy === "run" ? "Enfileirando…" : "▶ Executar / retomar"}</button>
-          <button disabled={!!busy || ["COMPLETED", "FAILED", "CANCELLED"].includes(activeStatus)} onClick={() => void action("cancel", `/api/missions/${id}/stop`, { body: "{}" })} className="rounded-xl border border-red-500/40 px-4 py-2 text-xs text-red-300 disabled:opacity-40">Cancelar</button>
-          <button onClick={() => void load()} className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs">Atualizar</button>
+          <button disabled={!!busy || ["COMPLETED", "FAILED", "CANCELLED"].includes(activeStatus)} onClick={() => void action("run", `/api/missions/${id}/autonomous-run`, { body: "{}" })} className="btn btn-primary btn-sm">{busy === "run" ? "Enfileirando…" : "Executar / retomar"}</button>
+          <button disabled={!!busy || ["COMPLETED", "FAILED", "CANCELLED"].includes(activeStatus)} onClick={() => void action("cancel", `/api/missions/${id}/stop`, { body: "{}" })} className="btn btn-ghost btn-sm text-rose-300 disabled:opacity-40">Cancelar</button>
+          <button onClick={() => void load()} className="btn btn-secondary btn-sm">Atualizar</button>
         </div>
 
         {consistency && !consistency.consistent ? (
-          <section className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-2">
+          <section className="panel space-y-2 border-amber-500/30 bg-amber-500/[0.04] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs font-mono font-semibold text-amber-300">ESTADO INCONSISTENTE</h2>
               <span className="rounded-full border border-amber-500/40 px-2 py-0.5 text-[10px] font-mono text-amber-200">{consistency.code}</span>
@@ -245,7 +246,7 @@ export default function MissionDetailPage({ params }: Props) {
         ) : null}
 
         <div className="grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
-          <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <section className="panel p-4 sm:p-5">
             <h2 className="mb-4 text-sm font-semibold">Timeline causal</h2>
             <MissionTimeline events={timeline} />
           </section>
@@ -255,7 +256,7 @@ export default function MissionDetailPage({ params }: Props) {
             {mission.conversationId ? (
   <ConversationEventsPanel conversationId={mission.conversationId} />
 ) : (
-  <section className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+  <section className="panel border-amber-500/30 bg-amber-500/[0.04] p-4">
     <h2 className="mb-1 text-[11px] font-mono font-semibold text-amber-300">EVENTOS DA MISSÃO</h2>
     <p className="mb-2 text-xs text-[var(--text-secondary)]">
       Esta missão não está vinculada a uma conversa. Os eventos de execução aparecem
@@ -265,7 +266,7 @@ export default function MissionDetailPage({ params }: Props) {
     <MissionLinkConversation missionId={id} onLinked={() => void load(true)} />
   </section>
 )}
-            <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <section className="panel p-4">
               <h2 className="mb-3 text-[11px] font-mono font-semibold text-[var(--text-muted)]">GRAFO DA MISSÃO</h2>
           {graphNodes.length === 0 ? <p className="text-xs text-[var(--text-muted)]">Grafo ainda não persistido.</p> : <ol className="space-y-1.5">{graphNodes.map((node, index) => <li key={node.id ?? index} className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs"><span className="font-mono text-[var(--text-muted)]">{index + 1}</span><span>{node.title ?? node.label ?? node.id ?? "Nó"}</span></li>)}</ol>}
             </section>
@@ -274,7 +275,7 @@ export default function MissionDetailPage({ params }: Props) {
 
         <div className="grid gap-5 lg:grid-cols-2">
           <MissionEvidencePanel items={overview.evidence ?? []} />
-          <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <section className="panel p-4">
             <h2 className="mb-3 text-[11px] font-mono font-semibold text-[var(--text-muted)]">EXECUÇÃO E TELEMETRIA</h2>
             <div className="space-y-2 text-xs">
               <p><span className="text-[var(--text-muted)]">Execution:</span> {execution?.id ?? "—"}</p>

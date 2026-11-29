@@ -1,6 +1,7 @@
 "use client";
 
 import { useViewMode } from "@/hooks/useViewMode";
+import { Monitor, Smartphone } from "lucide-react";
 
 /**
  * Button to switch mobile ↔ desktop layout (PWA “site para computador”).
@@ -37,13 +38,9 @@ export function ViewModeToggle() {
       aria-pressed={isDesktop}
     >
       {isDesktop ? (
-        <span className="leading-none" aria-hidden>
-          📱
-        </span>
+        <Smartphone size={15} aria-hidden />
       ) : (
-        <span className="leading-none" aria-hidden>
-          🖥️
-        </span>
+        <Monitor size={15} aria-hidden />
       )}
     </button>
   );

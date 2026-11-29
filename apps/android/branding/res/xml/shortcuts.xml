@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_chat"
+        android:shortcutShortLabel="@string/shortcut_chat_short"
+        android:shortcutLongLabel="@string/shortcut_chat_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="plutao://app/chat"
+            android:targetPackage="app.plutao.os"
+            android:targetClass="app.plutao.os.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="cockpit"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_cockpit"
+        android:shortcutShortLabel="@string/shortcut_cockpit_short"
+        android:shortcutLongLabel="@string/shortcut_cockpit_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="plutao://app/cockpit"
+            android:targetPackage="app.plutao.os"
+            android:targetClass="app.plutao.os.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="bots"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_bots"
+        android:shortcutShortLabel="@string/shortcut_bots_short"
+        android:shortcutLongLabel="@string/shortcut_bots_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="plutao://app/bots"
+            android:targetPackage="app.plutao.os"
+            android:targetClass="app.plutao.os.MainActivity" />
+    </shortcut>
+</shortcuts>

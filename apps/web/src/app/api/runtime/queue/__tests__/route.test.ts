@@ -53,7 +53,8 @@ vi.mock("@/lib/runtime/processUserJobs", () => ({
   processUserRuntimeJobs: async () => state.processImpl(),
 }));
 
-import { GET, POST, summarizeProcessed } from "../route";
+import { GET, POST } from "../route";
+import { summarizeProcessed } from "@/lib/runtime/queueSummary";
 
 const USER = { id: "11111111-1111-1111-1111-111111111111" };
 

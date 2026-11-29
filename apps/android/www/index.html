@@ -2,10 +2,80 @@
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Plutão</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#080B09" />
+    <title>Plutão — sem conexão</title>
+    <style>
+      :root { color-scheme: dark; --bg:#080b09; --line:rgba(255,255,255,.08); --text:#f2f5f1; --muted:#8d998f; --green:#6ee7a8; }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        background: radial-gradient(900px 500px at 50% -10%, rgba(110,231,168,.12), transparent 70%),
+                    radial-gradient(700px 400px at 110% 110%, rgba(110,231,168,.06), transparent 70%), var(--bg);
+        color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        display: flex; align-items: center; justify-content: center;
+        padding: calc(24px + env(safe-area-inset-top)) 22px calc(24px + env(safe-area-inset-bottom));
+      }
+      main { width: 100%; max-width: 380px; text-align: center; }
+      .mark { width: 68px; height: 68px; margin: 0 auto 26px; display: grid; place-items: center; border-radius: 20px;
+        background: linear-gradient(160deg, rgba(110,231,168,.16), rgba(110,231,168,.02));
+        border: 1px solid rgba(110,231,168,.28); box-shadow: 0 18px 50px -18px rgba(110,231,168,.45), inset 0 1px 0 rgba(255,255,255,.1); }
+      .eyebrow { font-size: 10.5px; letter-spacing: .2em; text-transform: uppercase; color: var(--green); font-weight: 600; margin-bottom: 10px; }
+      h1 { font-size: 27px; line-height: 1.15; letter-spacing: -.03em; margin: 0 0 12px; font-weight: 650; }
+      p { color: var(--muted); font-size: 14px; line-height: 1.6; margin: 0 auto 26px; max-width: 320px; }
+      .status { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; margin-bottom: 22px;
+        border-radius: 999px; border: 1px solid var(--line); background: rgba(255,255,255,.03); font-size: 11.5px; color: var(--muted); }
+      .dot { width: 6px; height: 6px; border-radius: 50%; background: #f5b84d; box-shadow: 0 0 0 4px rgba(245,184,77,.12); }
+      .dot.online { background: var(--green); box-shadow: 0 0 0 4px rgba(110,231,168,.14); }
+      button { width: 100%; min-height: 50px; border: 0; border-radius: 14px; cursor: pointer; background: var(--green); color: #04110a;
+        font-size: 14.5px; font-weight: 650; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+        box-shadow: 0 14px 30px -12px rgba(110,231,168,.55); transition: transform .15s ease, filter .15s ease; }
+      button:active { transform: scale(.985); filter: brightness(.94); }
+      .hint { margin-top: 16px; font-size: 11.5px; color: #667268; }
+      .card { margin-top: 30px; padding: 16px; text-align: left; border: 1px solid var(--line); border-radius: 16px;
+        background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.015)); }
+      .card strong { display: block; font-size: 12px; margin-bottom: 6px; color: #c9d2ca; font-weight: 600; }
+      .card span { font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+    </style>
   </head>
   <body>
-    <p>Você está offline. Conecte-se à internet para continuar.</p>
+    <main>
+      <div class="mark" aria-hidden="true">
+        <svg width="34" height="34" viewBox="0 0 40 40" fill="none">
+          <path d="M13 5H5v11" stroke="#6EE7A8" stroke-width="2.4" stroke-linecap="round" />
+          <path d="M27 35h8V24" stroke="#6EE7A8" stroke-width="2.4" stroke-linecap="round" />
+          <path d="M20 12l7 8-7 8-7-8 7-8z" fill="#6EE7A8" fill-opacity=".92" />
+        </svg>
+      </div>
+      <div class="eyebrow">Plutão OS</div>
+      <h1>Sem conexão com o núcleo</h1>
+      <p>O app precisa da nuvem do Plutão para executar missões, abrir o navegador e sincronizar seus bots.</p>
+      <div class="status"><span class="dot" id="dot"></span><span id="status">Verificando rede…</span></div>
+      <button type="button" id="retry">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" />
+        </svg>
+        Tentar novamente
+      </button>
+      <div class="hint">Sua sessão continua salva. Ao reconectar, tudo volta como estava.</div>
+      <div class="card">
+        <strong>Enquanto isso</strong>
+        <span>Verifique o Wi‑Fi ou os dados móveis. Se você estiver usando um proxy ou VPN, confirme que ele permite <code>plutao-os.vercel.app</code>.</span>
+      </div>
+    </main>
+    <script>
+      var dot = document.getElementById("dot");
+      var status = document.getElementById("status");
+      function paint() {
+        var online = navigator.onLine;
+        dot.classList.toggle("online", online);
+        status.textContent = online ? "Rede disponível — tentando reconectar" : "Sem rede neste dispositivo";
+      }
+      function retry() { paint(); if (navigator.onLine) location.replace("https://plutao-os.vercel.app/cockpit"); }
+      document.getElementById("retry").addEventListener("click", retry);
+      window.addEventListener("online", function () { paint(); setTimeout(retry, 600); });
+      window.addEventListener("offline", paint);
+      paint();
+    </script>
   </body>
 </html>
