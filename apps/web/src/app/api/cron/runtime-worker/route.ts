@@ -9,6 +9,7 @@ import {
   continueRuntimeJob,
   parseRuntimeJobPayload,
   reconcileRuntimeJobStates,
+  recoverStuckRuntimeJobs,
   releaseResolvedApprovalJobs,
   renewRuntimeJobLease,
   waitRuntimeJobForApproval,
@@ -63,9 +64,34 @@ export async function POST(req: NextRequest) {
   // lease expirar).
   const heldLocks: Array<{ id: string; lockToken: string }> = [];
 
-  const repaired = await reconcileRuntimeJobStates();
-  await recordReconciliation(repaired);
-  await releaseResolvedApprovalJobs();
+  // Reconciliação e recuperação são best-effort: uma falha de leitura não pode
+  // impedir o dreno de jobs saudáveis nesta invocation.
+  let repaired: Array<{ jobId: string; executionId: string; from: string; to: string }> = [];
+  try {
+    repaired = await reconcileRuntimeJobStates();
+    await recordReconciliation(repaired);
+  } catch (error) {
+    console.error(
+      "[runtime-worker] reconciliation failed:",
+      error instanceof Error ? error.message : "unknown"
+    );
+  }
+  await releaseResolvedApprovalJobs().catch((error) => {
+    console.error(
+      "[runtime-worker] approval release failed:",
+      error instanceof Error ? error.message : "unknown"
+    );
+    return [];
+  });
+  // Mesma recuperação usada pelo "Processar fila agora" do Cockpit: leases
+  // expirados voltam a PENDING (ou FAILED quando o teto de tentativas acabou).
+  const recovery = await recoverStuckRuntimeJobs().catch((error) => {
+    console.error(
+      "[runtime-worker] stuck-job recovery failed:",
+      error instanceof Error ? error.message : "unknown"
+    );
+    return null;
+  });
 
   let processedJobs = 0;
   let drainContinuation = false;
@@ -381,6 +407,13 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     reconciled: repaired.length,
+    recovery: recovery
+      ? {
+          recovered: recovery.recovered.length,
+          failed: recovery.failed.length,
+          stalePending: recovery.stalePending,
+        }
+      : null,
     processed,
     durationMs: Date.now() - startedAt,
   });

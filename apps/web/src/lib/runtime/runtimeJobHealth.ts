@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { runtimeJobs } from "@plutao/db";
 import { getDb } from "@/lib/db";
-import { RUNTIME_JOB_LEASE_MS } from "./durableJobs";
+import { RUNTIME_JOB_LEASE_MS, RUNTIME_JOB_STALE_PENDING_MS } from "./durableJobs";
 
 export type RuntimeJobHealth = {
   checkedAt: string;
@@ -14,6 +14,8 @@ export type RuntimeJobHealth = {
     cancelled: number;
   };
   expiredRunningLeases: number;
+  /** PENDING elegível há mais que RUNTIME_JOB_STALE_PENDING_MS sem claim. */
+  stalePending: number;
   oldestPendingAt: string | null;
   oldestRunningAt: string | null;
   oldestWaitingApprovalAt: string | null;
@@ -27,6 +29,7 @@ type RuntimeJobHealthRow = {
   failed: unknown;
   cancelled: unknown;
   expiredRunningLeases: unknown;
+  stalePending: unknown;
   oldestPendingAt: unknown;
   oldestRunningAt: unknown;
   oldestWaitingApprovalAt: unknown;
@@ -58,6 +61,7 @@ export function normalizeRuntimeJobHealth(
       cancelled: asCount(row?.cancelled),
     },
     expiredRunningLeases: asCount(row?.expiredRunningLeases),
+    stalePending: asCount(row?.stalePending),
     oldestPendingAt: asIsoOrNull(row?.oldestPendingAt),
     oldestRunningAt: asIsoOrNull(row?.oldestRunningAt),
     oldestWaitingApprovalAt: asIsoOrNull(row?.oldestWaitingApprovalAt),
@@ -70,6 +74,7 @@ export function normalizeRuntimeJobHealth(
  */
 export async function getRuntimeJobHealth(checkedAt = new Date()): Promise<RuntimeJobHealth> {
   const staleBefore = new Date(checkedAt.getTime() - RUNTIME_JOB_LEASE_MS);
+  const stalePendingBefore = new Date(checkedAt.getTime() - RUNTIME_JOB_STALE_PENDING_MS);
   const [row] = await getDb()
     .select({
       pending: sql<number>`count(*) FILTER (WHERE ${runtimeJobs.status} = 'PENDING')`,
@@ -82,6 +87,10 @@ export async function getRuntimeJobHealth(checkedAt = new Date()): Promise<Runti
         WHERE ${runtimeJobs.status} = 'RUNNING'
           AND ${runtimeJobs.lockedAt} IS NOT NULL
           AND ${runtimeJobs.lockedAt} < ${staleBefore}
+      )`,
+      stalePending: sql<number>`count(*) FILTER (
+        WHERE ${runtimeJobs.status} = 'PENDING'
+          AND ${runtimeJobs.availableAt} < ${stalePendingBefore}
       )`,
       oldestPendingAt: sql<Date | null>`min(${runtimeJobs.availableAt}) FILTER (WHERE ${runtimeJobs.status} = 'PENDING')`,
       oldestRunningAt: sql<Date | null>`min(${runtimeJobs.lockedAt}) FILTER (WHERE ${runtimeJobs.status} = 'RUNNING')`,
@@ -101,6 +110,7 @@ export async function getUserRuntimeJobHealth(
   checkedAt = new Date()
 ): Promise<RuntimeJobHealth> {
   const staleBefore = new Date(checkedAt.getTime() - RUNTIME_JOB_LEASE_MS);
+  const stalePendingBefore = new Date(checkedAt.getTime() - RUNTIME_JOB_STALE_PENDING_MS);
   const [row] = await getDb()
     .select({
       pending: sql<number>`count(*) FILTER (WHERE ${runtimeJobs.status} = 'PENDING')`,
@@ -113,6 +123,10 @@ export async function getUserRuntimeJobHealth(
         WHERE ${runtimeJobs.status} = 'RUNNING'
           AND ${runtimeJobs.lockedAt} IS NOT NULL
           AND ${runtimeJobs.lockedAt} < ${staleBefore}
+      )`,
+      stalePending: sql<number>`count(*) FILTER (
+        WHERE ${runtimeJobs.status} = 'PENDING'
+          AND ${runtimeJobs.availableAt} < ${stalePendingBefore}
       )`,
       oldestPendingAt: sql<Date | null>`min(${runtimeJobs.availableAt}) FILTER (WHERE ${runtimeJobs.status} = 'PENDING')`,
       oldestRunningAt: sql<Date | null>`min(${runtimeJobs.lockedAt}) FILTER (WHERE ${runtimeJobs.status} = 'RUNNING')`,

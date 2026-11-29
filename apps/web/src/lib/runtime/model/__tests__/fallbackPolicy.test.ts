@@ -5,7 +5,7 @@ vi.mock("@/lib/runtime/model/config", () => ({
   getModelConfig: vi.fn(),
 }));
 import { isTransientCloudFailure, pickFallbackConfig } from "../resolveConfig";
-import type { ModelConfig } from "../../types";
+import type { ModelConfig } from "../types";
 
 function errWith(status?: number, message = "boom"): Error {
   const e = new Error(message) as Error & { httpStatus?: number };
