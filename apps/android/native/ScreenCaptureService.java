@@ -31,8 +31,10 @@ public class ScreenCaptureService extends Service {
     public static final String EXTRA_RESULT_DATA = "resultData";
     private static final String CHANNEL_ID = "nix_live_screen_share";
     private static final int NOTIFICATION_ID = 7182;
-    private static final int MAX_WIDTH = 720;
-    private static final long FRAME_INTERVAL_MS = 1800L;
+    private static final int MAX_CAPTURE_WIDTH = 480;
+    private static final int MAX_CAPTURE_HEIGHT = 960;
+    private static final int MAX_IMAGES = 2;
+    private static final long FRAME_INTERVAL_MS = 2500L;
 
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
@@ -66,6 +68,7 @@ public class ScreenCaptureService extends Service {
             stopSelf(startId);
             return START_NOT_STICKY;
         }
+        if (projection != null) return START_NOT_STICKY;
         try {
             Notification notification = buildNotification();
             if (Build.VERSION.SDK_INT >= 29) {
@@ -94,14 +97,20 @@ public class ScreenCaptureService extends Service {
         WindowManager windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         if (windowManager == null) throw new IllegalStateException("Window metrics unavailable");
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
-        int width = Math.max(1, metrics.widthPixels);
-        int height = Math.max(1, metrics.heightPixels);
+        int sourceWidth = Math.max(1, metrics.widthPixels);
+        int sourceHeight = Math.max(1, metrics.heightPixels);
+        float scale = Math.min(1f, Math.min(
+            MAX_CAPTURE_WIDTH / (float) sourceWidth,
+            MAX_CAPTURE_HEIGHT / (float) sourceHeight
+        ));
+        int width = Math.max(1, Math.round(sourceWidth * scale));
+        int height = Math.max(1, Math.round(sourceHeight * scale));
         int density = Math.max(1, metrics.densityDpi);
 
         captureThread = new HandlerThread("PlutaoScreenCapture");
         captureThread.start();
         captureHandler = new Handler(captureThread.getLooper());
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, MAX_IMAGES);
         imageReader.setOnImageAvailableListener(this::onImageAvailable, captureHandler);
         virtualDisplay = projection.createVirtualDisplay(
             "Plutao Nix Live",
@@ -118,28 +127,16 @@ public class ScreenCaptureService extends Service {
 
     private void onImageAvailable(ImageReader reader) {
         Image image = null;
+        Bitmap bitmap = null;
         try {
-            long now = System.currentTimeMillis();
-            if (now - lastFrameAt < FRAME_INTERVAL_MS) return;
             image = reader.acquireLatestImage();
             if (image == null) return;
+            long now = System.currentTimeMillis();
+            if (now - lastFrameAt < FRAME_INTERVAL_MS) return;
             lastFrameAt = now;
-            Image.Plane plane = image.getPlanes()[0];
-            ByteBuffer buffer = plane.getBuffer();
-            int pixelStride = plane.getPixelStride();
-            int rowStride = plane.getRowStride();
-            int paddedWidth = rowStride / pixelStride;
-            Bitmap padded = Bitmap.createBitmap(paddedWidth, image.getHeight(), Bitmap.Config.ARGB_8888);
-            padded.copyPixelsFromBuffer(buffer);
-            Bitmap cropped = Bitmap.createBitmap(padded, 0, 0, image.getWidth(), image.getHeight());
-            padded.recycle();
-            int outWidth = Math.min(MAX_WIDTH, cropped.getWidth());
-            int outHeight = Math.max(1, Math.round(cropped.getHeight() * (outWidth / (float) cropped.getWidth())));
-            Bitmap scaled = Bitmap.createScaledBitmap(cropped, outWidth, outHeight, true);
-            cropped.recycle();
+            bitmap = bitmapFromImage(image);
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            scaled.compress(Bitmap.CompressFormat.JPEG, 42, bytes);
-            scaled.recycle();
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 40, bytes)) return;
             String dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
             Intent broadcast = new Intent(getPackageName() + ".PLUTAO_SCREEN_FRAME");
             broadcast.setPackage(getPackageName());
@@ -148,7 +145,35 @@ public class ScreenCaptureService extends Service {
         } catch (Exception error) {
             android.util.Log.w("PlutaoScreenShare", "Frame skipped", error);
         } finally {
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
             if (image != null) image.close();
+        }
+    }
+
+    /** The virtual display is already capped, so this copy is bounded to at most 480×960. */
+    private Bitmap bitmapFromImage(Image image) {
+        Image.Plane plane = image.getPlanes()[0];
+        int width = image.getWidth();
+        int height = image.getHeight();
+        int pixelStride = plane.getPixelStride();
+        int rowStride = plane.getRowStride();
+        int rowBytes = width * pixelStride;
+        if (pixelStride != 4 || rowStride < rowBytes) {
+            throw new IllegalStateException("Unexpected MediaProjection image stride");
+        }
+        byte[] packedPixels = new byte[rowBytes * height];
+        ByteBuffer source = plane.getBuffer();
+        for (int row = 0; row < height; row++) {
+            source.position(row * rowStride);
+            source.get(packedPixels, row * rowBytes, rowBytes);
+        }
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        try {
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(packedPixels));
+            return bitmap;
+        } catch (RuntimeException error) {
+            bitmap.recycle();
+            throw error;
         }
     }
 
@@ -181,15 +206,32 @@ public class ScreenCaptureService extends Service {
     }
 
     private void stopCaptureResources() {
-        if (imageReader != null) { imageReader.setOnImageAvailableListener(null, null); imageReader.close(); imageReader = null; }
-        if (virtualDisplay != null) { virtualDisplay.release(); virtualDisplay = null; }
-        if (projection != null) {
-            try { projection.unregisterCallback(projectionCallback); } catch (Exception ignored) {}
-            projection.stop();
-            projection = null;
+        ImageReader reader = imageReader;
+        imageReader = null;
+        if (reader != null) {
+            try { reader.setOnImageAvailableListener(null, null); } catch (Exception ignored) {}
+            try { reader.close(); } catch (Exception ignored) {}
         }
-        if (captureThread != null) { captureThread.quitSafely(); captureThread = null; captureHandler = null; }
-        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE); else stopForeground(true);
+        VirtualDisplay display = virtualDisplay;
+        virtualDisplay = null;
+        if (display != null) {
+            try { display.release(); } catch (Exception ignored) {}
+        }
+        MediaProjection activeProjection = projection;
+        projection = null;
+        if (activeProjection != null) {
+            try { activeProjection.unregisterCallback(projectionCallback); } catch (Exception ignored) {}
+            try { activeProjection.stop(); } catch (Exception ignored) {}
+        }
+        HandlerThread thread = captureThread;
+        captureThread = null;
+        captureHandler = null;
+        if (thread != null) {
+            try { thread.quitSafely(); } catch (Exception ignored) {}
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE); else stopForeground(true);
+        } catch (Exception ignored) {}
     }
 
     @Override

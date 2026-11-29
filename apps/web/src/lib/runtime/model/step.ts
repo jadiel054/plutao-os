@@ -22,7 +22,7 @@ import { saveCheckpoint } from "@/lib/runtime/checkpoint";
 import { RECOVERABLE, type ExecutionStatus } from "@/lib/runtime/types";
 import { dispatchTool } from "@/lib/runtime/tools/dispatcher";
 import { ModelProviderFactory, setModelProviderMode } from "./provider";
-import { resolveUserCloudModelConfig } from "./resolveUserConfig";
+import { resolveUserBotCloudModelConfig } from "./resolveUserConfig";
 import { buildSystemPrompt } from "./missionPrompt";
 import { callModelWithRetry, classifyModelError, type ModelProviderLike } from "./modelCall";
 import { loadConnectorRuntime } from "@/lib/chat/connectorRuntime";
@@ -140,14 +140,22 @@ export async function runModelStep(
   // Resolve o mesmo contrato efetivo usado pelo enqueue e pelo worker.
   let cloudConfig: ModelConfig | undefined;
   try {
-    const resolved = await resolveUserCloudModelConfig(userId);
+    const resolved = await resolveUserBotCloudModelConfig(userId, durableBot?.model);
     if (resolved.ok) {
       cloudConfig = resolved.config;
+    } else if (resolved.code) {
+      return { error: "BOT_MODEL_UNAVAILABLE", code: resolved.code, detail: resolved.error };
     } else if (effectiveMode !== "offline") {
+      if (durableBot?.model) {
+        return { error: "BOT_MODEL_UNAVAILABLE", code: "BOT_MODEL_NOT_CONFIGURED", detail: resolved.error };
+      }
       console.warn("[runModelStep] configuração cloud inválida:", resolved.error);
     }
   } catch (e) {
     console.error("[runModelStep] falha ao resolver modelo efetivo:", e);
+    if (durableBot?.model) {
+      return { error: "BOT_MODEL_UNAVAILABLE", code: "BOT_MODEL_RESOLUTION_FAILED" };
+    }
   }
 
   const provider = await getModelProvider(effectiveMode, cloudConfig);

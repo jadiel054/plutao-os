@@ -171,8 +171,14 @@ export function NixLiveControl() {
         }
       };
       peer.onconnectionstatechange = () => {
-        if (peer.connectionState === "failed" || peer.connectionState === "disconnected") {
-          setError("A conexão Live foi interrompida. Você pode tentar novamente.");
+        if (peer.connectionState === "failed" && peerRef.current === peer) {
+          const message = "A conexão Live falhou. Microfone e compartilhamento foram desligados; encerre e tente novamente.";
+          void stopLive().then(() => {
+            setStatus("error");
+            setError(message);
+          });
+        } else if (peer.connectionState === "disconnected") {
+          setError("A conexão Live foi interrompida. Você pode tentar encerrar e iniciar novamente.");
         }
       };
       const channel = peer.createDataChannel("oai-events");

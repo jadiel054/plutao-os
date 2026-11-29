@@ -6,7 +6,7 @@ import { serializeBotMissionContext } from "@/lib/bots/runtime";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
-import { resolveUserCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
+import { resolveUserBotCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 import { ensureExecutionsTable } from "@/lib/runtime/ensure";
 
 export const runtime = "nodejs";
@@ -37,9 +37,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     return NextResponse.json({ error: "Chave de idempotência inválida." }, { status: 400 });
   }
 
-  const model = await resolveUserCloudModelConfig(user.id);
+  const model = await resolveUserBotCloudModelConfig(user.id, bot.model);
   if (!model.ok) {
-    return NextResponse.json({ error: "MODEL_NOT_CONFIGURED", message: model.error }, { status: 503 });
+    const status = model.code === "BOT_MODEL_NOT_ALLOWED_BY_PLAN" ? 403 : model.code === "BOT_MODEL_INVALID" ? 409 : 503;
+    return NextResponse.json({ error: model.code ?? "MODEL_NOT_CONFIGURED", message: model.error }, { status });
   }
 
   try {

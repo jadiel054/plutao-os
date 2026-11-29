@@ -5,30 +5,33 @@ const mocks = vi.hoisted(() => ({
   user: { id: "u-1" },
   bot: {
     id: "bot-1", userId: "u-1", kind: "bot", name: "Analista", description: "Analisa dados", avatar: null,
-    instructions: "Use evidências", tools: ["note", "filesystem"], knowledge: [], model: null,
+    instructions: "Use evidências", tools: ["note", "filesystem"], knowledge: [], model: null as string | null,
     memoryEnabled: true, welcomeMessage: null, status: "active", isArchived: false, isFavorite: false,
   },
   createMission: vi.fn(), ensure: vi.fn(), enqueue: vi.fn(), wake: vi.fn(),
+  resolveModel: vi.fn(async () => ({ ok: true, config: {}, route: {}, preferredModel: null, selectedModel: null, source: "account" })),
+  serialize: vi.fn((context: string | null, bot: { name: string; model: string | null }) =>
+    `<plutao-bot-runtime:v1>${JSON.stringify({ context, name: bot.name, model: bot.model })}</plutao-bot-runtime:v1>`
+  ),
 }));
 vi.mock("@/lib/auth/session", () => ({ getSessionUser: vi.fn(async () => mocks.user) }));
 vi.mock("@/lib/bots/context", () => ({ loadOwnedBot: vi.fn(async () => mocks.bot) }));
 vi.mock("@/lib/bots/runtime", () => ({
-  serializeBotMissionContext: vi.fn((context: string | null, bot: { name: string }) =>
-    `<plutao-bot-runtime:v1>${JSON.stringify({ context, name: bot.name })}</plutao-bot-runtime:v1>`
-  ),
+  serializeBotMissionContext: mocks.serialize,
 }));
 vi.mock("@/lib/missions/createMissionRecord", () => ({ createMissionRecord: mocks.createMission }));
 vi.mock("@/lib/runtime/ensure", () => ({ ensureExecutionsTable: mocks.ensure }));
 vi.mock("@/lib/runtime/durableJobs", () => ({ enqueueMissionExecutionJob: mocks.enqueue }));
 vi.mock("@/lib/runtime/workerQueue", () => ({ publishRuntimeWorkerWake: mocks.wake }));
-vi.mock("@/lib/runtime/model/resolveUserConfig", () => ({ resolveUserCloudModelConfig: vi.fn(async () => ({ ok: true, config: {} })) }));
+vi.mock("@/lib/runtime/model/resolveUserConfig", () => ({ resolveUserBotCloudModelConfig: mocks.resolveModel }));
 
 import { POST } from "../route";
 
 afterEach(() => {
   vi.clearAllMocks();
   mocks.user = { id: "u-1" };
-  mocks.bot = { ...mocks.bot, status: "active", isArchived: false };
+  mocks.bot = { ...mocks.bot, model: null, status: "active", isArchived: false };
+  mocks.resolveModel.mockResolvedValue({ ok: true, config: {}, route: {}, preferredModel: null, selectedModel: null, source: "account" });
 });
 
 describe("POST /api/bots/:id/run", () => {
@@ -49,6 +52,33 @@ describe("POST /api/bots/:id/run", () => {
     }));
     expect(mocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({ missionId: "mission-1", userId: "u-1" }));
     expect(mocks.wake).toHaveBeenCalledWith("mission_enqueued");
+  });
+
+  it("resolves the bot's own model before enqueueing", async () => {
+    mocks.bot = { ...mocks.bot, model: "openai/gpt-4o" };
+    mocks.createMission.mockResolvedValue({ mission: { id: "mission-2" }, deduplicated: false });
+    mocks.enqueue.mockResolvedValue({ job: { id: "job-2", status: "PENDING" }, execution: { id: "execution-2" } });
+    const response = await POST(new NextRequest("https://plutao.example/api/bots/bot-1/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ objective: "Analise o conjunto de dados" }),
+    }), { params: Promise.resolve({ id: "bot-1" }) });
+    expect(response.status).toBe(202);
+    expect(mocks.resolveModel).toHaveBeenCalledWith("u-1", "openai/gpt-4o");
+    expect(mocks.serialize).toHaveBeenCalledWith(null, expect.objectContaining({ model: "openai/gpt-4o" }));
+  });
+
+  it("blocks a bot model that the account plan does not allow", async () => {
+    mocks.bot = { ...mocks.bot, model: "openai/gpt-4o" };
+    mocks.resolveModel.mockImplementationOnce(async () => ({
+      ok: false, error: "Plano insuficiente", preferredModel: null,
+      selectedModel: "openai/gpt-4o", source: "bot", code: "BOT_MODEL_NOT_ALLOWED_BY_PLAN",
+    } as never));
+    const response = await POST(new NextRequest("https://plutao.example/api/bots/bot-1/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ objective: "Analise o conjunto de dados" }),
+    }), { params: Promise.resolve({ id: "bot-1" }) });
+    expect(response.status).toBe(403);
+    expect(mocks.createMission).not.toHaveBeenCalled();
   });
 
   it("refuses an archived bot and invalid objectives", async () => {

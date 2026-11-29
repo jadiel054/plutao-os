@@ -22,6 +22,7 @@ export type DurableBotProfile = {
   name: string;
   description: string | null;
   instructions: string;
+  model: string | null;
   tools: string[];
   knowledge: Array<{ title: string; content: string }>;
   memoryEnabled: boolean;
@@ -50,7 +51,7 @@ export function runtimeToolsForBot(botTools: unknown): ToolName[] {
   return [...tools];
 }
 
-export function serializeBotMissionContext(userContext: string | null, bot: Pick<BotRecord, "id" | "name" | "description" | "instructions" | "tools" | "knowledge" | "memoryEnabled">): string {
+export function serializeBotMissionContext(userContext: string | null, bot: Pick<BotRecord, "id" | "name" | "description" | "instructions" | "model" | "tools" | "knowledge" | "memoryEnabled">): string {
   let knowledgeBudget = 6000;
   const knowledge: DurableBotProfile["knowledge"] = [];
   for (const entry of parseKnowledge(bot.knowledge).slice(0, 20)) {
@@ -66,6 +67,7 @@ export function serializeBotMissionContext(userContext: string | null, bot: Pick
     name: bot.name.slice(0, 60),
     description: bot.description?.slice(0, 280) ?? null,
     instructions: (bot.instructions ?? "").slice(0, 8000),
+    model: bot.model?.slice(0, 120) ?? null,
     tools: parseBotTools(bot.tools),
     knowledge,
     memoryEnabled: bot.memoryEnabled,
@@ -98,6 +100,7 @@ export function parseBotMissionContext(raw: unknown): DurableBotContext {
         name: value.name.slice(0, 60),
         description: typeof value.description === "string" ? value.description.slice(0, 280) : null,
         instructions: typeof value.instructions === "string" ? value.instructions.slice(0, 8000) : "",
+        model: typeof value.model === "string" ? value.model.slice(0, 120) : null,
         tools,
         knowledge,
         memoryEnabled: value.memoryEnabled !== false,

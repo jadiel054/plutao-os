@@ -12,6 +12,7 @@ describe("durable bot runtime context", () => {
     name: "Analista",
     description: "Analisa dados e entrega evidências.",
     instructions: "Use arquivos do workspace e nunca invente resultados.",
+    model: "openai/gpt-4o",
     tools: ["note", "filesystem", "exports", "github", "unknown-tool"],
     knowledge: [{ title: "Padrão", content: "Use métricas verificáveis." }],
     memoryEnabled: false,
@@ -24,6 +25,7 @@ describe("durable bot runtime context", () => {
     expect(parsed.bot).toMatchObject({
       botId: "bot-1",
       name: "Analista",
+      model: "openai/gpt-4o",
       tools: ["note", "filesystem", "exports", "github"],
       memoryEnabled: false,
     });
