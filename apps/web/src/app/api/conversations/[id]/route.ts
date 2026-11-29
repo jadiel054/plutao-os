@@ -6,6 +6,7 @@ import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { randomBytes } from "node:crypto";
 import { sanitizeTitle } from "@/lib/security/sanitize";
 import { getOwnedProject } from "@/lib/missions/ownership";
+import { loadOwnedBot } from "@/lib/bots/context";
 
 export const runtime = "nodejs";
 
@@ -75,6 +76,22 @@ export async function PATCH(
           : null;
       if (updateData.projectId && !(await getOwnedProject(updateData.projectId, user.id))) {
         return NextResponse.json({ error: "Projeto não encontrado" }, { status: 404 });
+      }
+    }
+
+    // Bot da conversa: null devolve a conversa ao Nix; um bot só pode ser
+    // vinculado pelo próprio dono (isolamento por usuário).
+    if (body.botId !== undefined) {
+      const rawBotId =
+        typeof body.botId === "string" && body.botId.trim() ? body.botId.trim() : null;
+      if (rawBotId) {
+        const bot = await loadOwnedBot(rawBotId, user.id);
+        if (!bot) {
+          return NextResponse.json({ error: "Bot não encontrado" }, { status: 404 });
+        }
+        updateData.botId = bot.id;
+      } else {
+        updateData.botId = null;
       }
     }
 

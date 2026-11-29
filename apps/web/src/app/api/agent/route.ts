@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { agents } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/session";
+import { PRIMARY_AGENT_KIND } from "@/lib/bots/constants";
 
 export const runtime = "nodejs";
 
-/** Get or create the user's primary agent profile. */
+/** Get or create the user's primary agent profile (kind="primary", nunca um bot). */
 export async function GET() {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
@@ -22,7 +23,7 @@ export async function GET() {
         updatedAt: agents.updatedAt,
       })
       .from(agents)
-      .where(eq(agents.userId, user.id))
+      .where(and(eq(agents.userId, user.id), eq(agents.kind, PRIMARY_AGENT_KIND)))
       .limit(1);
 
     if (rows[0]) {
@@ -34,6 +35,7 @@ export async function GET() {
       .insert(agents)
       .values({
         userId: user.id,
+        kind: PRIMARY_AGENT_KIND,
         name: "Nix",
         identity: "o operador do Plutão OS, assistente pessoal do usuário",
         personality: null,
@@ -74,7 +76,7 @@ export async function PUT(req: NextRequest) {
     const existing = await db
       .select({ id: agents.id })
       .from(agents)
-      .where(eq(agents.userId, user.id))
+      .where(and(eq(agents.userId, user.id), eq(agents.kind, PRIMARY_AGENT_KIND)))
       .limit(1);
 
     const now = new Date();
@@ -84,6 +86,7 @@ export async function PUT(req: NextRequest) {
         .insert(agents)
         .values({
           userId: user.id,
+          kind: PRIMARY_AGENT_KIND,
           name: name || "Nix",
           identity: identity,
           personality: personality,

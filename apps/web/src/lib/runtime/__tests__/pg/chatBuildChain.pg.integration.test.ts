@@ -176,7 +176,7 @@ d("cadeia pedido → plano → gate → aprovação → job → worker (PostgreS
     expect(gate?.status).toBe("pending");
     const gatePayload = (gate?.payload ?? {}) as {
       userText?: string;
-      plan?: ChatBuildPlan;
+      plan?: ChatBuildPlan | null;
       conversationId?: string;
     };
     expect(gatePayload.userText).toBe(USER_TEXT);

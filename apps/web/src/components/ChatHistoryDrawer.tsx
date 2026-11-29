@@ -14,7 +14,13 @@ export type ChatHistoryItem = {
   projectId?: string | null;
   projectName?: string | null;
   shareToken?: string | null;
+  /** Bot que conduz a conversa (null = agente principal Nix). */
+  botId?: string | null;
+  botName?: string | null;
 };
+
+/** Filtro do histórico por bot: "all" | "primary" (Nix) | id de bot. */
+export type HistoryBotFilter = { id: string; name: string; avatar?: string | null };
 
 export type ProjectItem = {
   id: string;
@@ -35,6 +41,8 @@ type Props = {
   onShare?: (id: string, enable: boolean) => Promise<string | null>;
   onDelete?: (id: string) => Promise<void>;
   projectsList?: ProjectItem[];
+  /** Bots do usuário para o filtro do histórico (sem bots = só Nix). */
+  bots?: HistoryBotFilter[];
   onNotify?: (msg: string, type?: "info" | "success" | "error" | "warning") => void;
 };
 
@@ -52,14 +60,19 @@ export function ChatHistoryDrawer({
   onShare,
   onDelete,
   projectsList = [],
+  bots = [],
   onNotify,
 }: Props) {
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [botFilter, setBotFilter] = useState<string>("all");
 
   // Pesquisa: a caixa é limpa quando o drawer é fechado.
   useEffect(() => {
-    if (!open) setQuery("");
+    if (!open) {
+      setQuery("");
+      setBotFilter("all");
+    }
   }, [open]);
 
   // Modal states
@@ -100,7 +113,13 @@ export function ChatHistoryDrawer({
     };
   }, [open, onClose]);
 
-  const filtered = filterHistory(history, query);
+  const botFiltered =
+    botFilter === "all"
+      ? history
+      : botFilter === "primary"
+        ? history.filter((h) => !h.botId)
+        : history.filter((h) => h.botId === botFilter);
+  const filtered = filterHistory(botFiltered, query);
   const pinnedItems = filtered.filter((h) => h.isPinned);
   const unpinnedItems = filtered.filter((h) => !h.isPinned);
 
@@ -245,9 +264,14 @@ export function ChatHistoryDrawer({
               {h.title}
             </span>
           </div>
-          {(h.subtitle || h.projectName || h.at) && (
+          {(h.subtitle || h.projectName || h.at || h.botName) && (
             <span className="block text-[11px] text-[var(--text-muted)] truncate mt-0.5">
-              {[h.projectName ? `📂 ${h.projectName}` : null, h.subtitle, h.at]
+              {[
+                h.botName ? `🤖 ${h.botName}` : null,
+                h.projectName ? `📂 ${h.projectName}` : null,
+                h.subtitle,
+                h.at,
+              ]
                 .filter(Boolean)
                 .join(" · ")}
             </span>
@@ -407,8 +431,37 @@ export function ChatHistoryDrawer({
           </div>
         </div>
 
+        {bots.length > 0 && (
+          <div className="px-3 pb-2">
+            <p className="mb-1 text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+              Filtrar por bot
+            </p>
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Filtrar conversas por bot">
+              {[
+                { id: "all", label: "Todos" },
+                { id: "primary", label: "Nix" },
+                ...bots.map((b) => ({ id: b.id, label: b.name })),
+              ].map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setBotFilter(option.id)}
+                  aria-pressed={botFilter === option.id}
+                  className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer ${
+                    botFilter === option.id
+                      ? "border-[var(--selo)]/60 bg-[var(--selo)]/15 text-[var(--selo)]"
+                      : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <nav className="px-2 space-y-0.5">
           {[
+            { href: "/bots", label: "Bots", hint: "Assistentes personalizados" },
             { href: "/cockpit", label: "Missões", hint: "Planos e evidência" },
             { href: "/planos", label: "Planos", hint: "Órbita e cota de uso" },
             { href: "/configuracoes?tab=conectores", label: "Conectores", hint: "Integrações oficiais" },
