@@ -91,6 +91,8 @@ describe("processUserRuntimeJobs — chat_build", () => {
     updateReturns = [];
     mocks.releaseResolvedApprovalJobs.mockResolvedValue([]);
     mocks.retryRuntimeJob.mockResolvedValue({ id: "job-1", status: "PENDING" });
+    // Contrato assíncrono: releaseAbortedRuntimeJob retorna Promise (null quando no-op).
+    mocks.releaseAbortedRuntimeJob.mockResolvedValue(null);
     mocks.resolveRuntimeJobOutcome.mockReturnValue({ action: "retry", status: "PENDING", reason: "EXECUTION_NOT_TERMINAL" });
   });
 
