@@ -128,7 +128,15 @@ const PLAN_JSON = JSON.stringify({
 
 beforeAll(async () => {
   if (!RUN) return;
-  pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  // Schema PRÓPRIO do teste: outros testes PG do mesmo banco criam uma
+  // "write_gates" simplificada; isolando o search_path evitamos conflito de
+  // bootstrap sem alterar os testes existentes.
+  pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    options: "-c search_path=plutao_chat_build_test,public",
+  });
+  await pool.query('DROP SCHEMA IF EXISTS "plutao_chat_build_test" CASCADE');
+  await pool.query('CREATE SCHEMA "plutao_chat_build_test"');
   await pool.query(BOOTSTRAP);
   await pool.query(
     'INSERT INTO "users" ("id") VALUES ($1) ON CONFLICT DO NOTHING',
