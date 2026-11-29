@@ -231,6 +231,14 @@ function LoginForm() {
                 placeholder="••••••••"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--selo)] transition-colors"
               />
+              <div className="text-right">
+                <Link
+                  href="/recuperar-senha"
+                  className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+                >
+                  Esqueci minha senha
+                </Link>
+              </div>
             </div>
 
             <button

@@ -12,6 +12,8 @@ export default function RegisterPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -19,12 +21,25 @@ export default function RegisterPage() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setConfirmError(null);
+
+    if (password !== confirmPassword) {
+      setConfirmError("As senhas não conferem.");
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name || null, email, password, termsAccepted }),
+        body: JSON.stringify({
+          name: name || null,
+          email,
+          password,
+          confirmPassword,
+          termsAccepted,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -146,6 +161,43 @@ export default function RegisterPage() {
               className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--selo)] transition-colors text-[var(--text-primary)]"
             />
           </label>
+
+          <div className="space-y-1.5">
+            <label htmlFor="register-confirm-password" className="block space-y-1.5">
+              <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Confirmar senha</span>
+              <input
+                id="register-confirm-password"
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  if (confirmError) setConfirmError(null);
+                }}
+                onBlur={() => {
+                  if (confirmPassword && confirmPassword !== password) {
+                    setConfirmError("As senhas não conferem.");
+                  }
+                }}
+                placeholder="••••••••"
+                aria-invalid={Boolean(confirmError)}
+                aria-describedby={
+                  confirmError ? "register-confirm-error" : "register-confirm-hint"
+                }
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--selo)] transition-colors text-[var(--text-primary)] aria-[invalid=true]:border-red-500/60"
+              />
+            </label>
+            <p id="register-confirm-hint" className="text-[11px] leading-4 text-[var(--text-muted)]">
+              Digite a mesma senha novamente para evitar erros de digitação.
+            </p>
+            {confirmError && (
+              <p id="register-confirm-error" role="alert" className="text-[11px] text-red-400">
+                {confirmError}
+              </p>
+            )}
+          </div>
 
           <label className="flex items-start gap-3 rounded-xl border border-[var(--border)] bg-[var(--base)]/50 p-3 text-xs leading-5 text-[var(--text-secondary)]">
             <input type="checkbox" required checked={termsAccepted} onChange={(e) => setTermsAccepted(e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-[var(--selo)]" />
