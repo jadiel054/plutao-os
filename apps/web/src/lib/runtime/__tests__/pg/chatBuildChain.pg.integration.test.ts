@@ -60,8 +60,6 @@ const d = RUN ? describe : describe.skip;
 
 let pool: Pool;
 
-const Q = (s: string) => "'" + s + "'";
-
 const BOOTSTRAP = [
   'CREATE TABLE IF NOT EXISTS "users" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL);',
   'CREATE TABLE IF NOT EXISTS "missions" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL, "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE cascade);',
