@@ -6,7 +6,7 @@
  * Best-effort: falha de entrega NUNCA quebra o fluxo de criação.
  */
 
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { artifacts } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { storageList, storageRead } from "@/lib/runtime/tools/storage";
@@ -47,7 +47,6 @@ export async function persistChatBuildArtifacts(opts: {
   try {
     const paths: string[] = [];
     await collectFiles(opts.conversationId, ".", paths);
-    if (paths.length === 0) return { persisted: 0, paths: [] };
 
     const rows: Array<{
       userId: string;
@@ -72,30 +71,24 @@ export async function persistChatBuildArtifacts(opts: {
         metadata: { source: "chat_build", conversationId: opts.conversationId },
       });
     }
-    if (rows.length === 0) return { persisted: 0, paths: [] };
-
-    const db = getDb();
-    // Substituição segura do snapshot: insere o novo snapshot PRIMEIRO e só
-    // depois remove os artifacts antigos da mesma conversa (exceto os recém-
-    // inseridos). Se a inserção falhar, a entrega anterior permanece intacta.
-    const inserted = await db.insert(artifacts).values(rows).returning({ id: artifacts.id });
-    try {
-      await db
+    // Substituição ATÔMICA do snapshot (transação): insere o novo snapshot e
+    // remove o anterior na MESMA transação. Qualquer falha faz rollback: a
+    // entrega anterior permanece intacta e não ficam duplicatas parciais.
+    // Conversa sem arquivos no sandbox apenas limpa o snapshot anterior
+    // (nada antigo é apresentado como entrega atual).
+    const inserted = await db.transaction(async (tx) => {
+      await tx
         .delete(artifacts)
         .where(
           and(
             eq(artifacts.userId, opts.userId),
             sql`${artifacts.metadata}->>'source' = 'chat_build'`,
-            sql`${artifacts.metadata}->>'conversationId' = ${opts.conversationId}`,
-            notInArray(
-              artifacts.id,
-              inserted.map((r) => r.id)
-            )
+            sql`${artifacts.metadata}->>'conversationId' = ${opts.conversationId}`
           )
         );
-    } catch {
-      // Best-effort: duplicação temporária é preferível a perder a entrega.
-    }
+      if (rows.length === 0) return [];
+      return await tx.insert(artifacts).values(rows).returning({ id: artifacts.id });
+    });
     return { persisted: inserted.length, paths: rows.map((r) => r.name) };
   } catch {
     return { persisted: 0, paths: [] };
