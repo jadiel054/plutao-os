@@ -131,6 +131,7 @@ export async function loadConnectorRuntime(
       scopes: c.defaultScopes,
       lastError: null,
       connectedAt: null,
+      tokenExpiresAt: null,
       updatedAt: new Date().toISOString(),
     }));
   }

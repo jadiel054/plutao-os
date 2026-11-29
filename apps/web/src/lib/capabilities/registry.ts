@@ -206,6 +206,68 @@ const DECLARATIONS: Record<ConnectorProviderId, Declaration[]> = {
     { capability: "deploy_trigger", mode: "write" },
     { capability: "env_set", mode: "write", notes: "Valor nunca é exposto em trace/preview." },
   ],
+  // Slack e Meta: manifestos declarativos, sem runner dedicado ainda.
+  // Declarações desabilitadas = execução recusada (fail-closed), nunca resultado inventado.
+  slack: [
+    {
+      capability: "channels_list",
+      mode: "read",
+      enabled: false,
+      notes: "Requer configuração: runner dedicado de Slack ainda não implementado.",
+      evidence: ["lib/connectors/manifests/slack.ts"],
+    },
+    {
+      capability: "channel_history",
+      mode: "read",
+      enabled: false,
+      notes: "Requer configuração: runner dedicado de Slack ainda não implementado.",
+      evidence: ["lib/connectors/manifests/slack.ts"],
+    },
+    {
+      capability: "users_list",
+      mode: "read",
+      enabled: false,
+      notes: "Requer configuração: runner dedicado de Slack ainda não implementado.",
+      evidence: ["lib/connectors/manifests/slack.ts"],
+    },
+    {
+      capability: "send_message",
+      mode: "write",
+      enabled: false,
+      notes: "Requer configuração: escrita exige runner + write_gate; nada é enviado hoje.",
+      evidence: ["lib/connectors/manifests/slack.ts"],
+    },
+  ],
+  meta: [
+    {
+      capability: "profile_get",
+      mode: "read",
+      enabled: false,
+      notes: "Requer configuração: runner dedicado de Meta/Graph API ainda não implementado.",
+      evidence: ["lib/connectors/manifests/meta.ts"],
+    },
+    {
+      capability: "pages_list",
+      mode: "read",
+      enabled: false,
+      notes: "Requer configuração: runner dedicado + app aprovado pela Meta.",
+      evidence: ["lib/connectors/manifests/meta.ts"],
+    },
+    {
+      capability: "instagram_account_get",
+      mode: "read",
+      enabled: false,
+      notes: "Requer configuração: Página do Facebook com conta Instagram Business vinculada.",
+      evidence: ["lib/connectors/manifests/meta.ts"],
+    },
+    {
+      capability: "instagram_media_list",
+      mode: "read",
+      enabled: false,
+      notes: "Requer configuração: Página do Facebook com conta Instagram Business vinculada.",
+      evidence: ["lib/connectors/manifests/meta.ts"],
+    },
+  ],
   artemis: [
     {
       capability: "device_execute",
