@@ -12,7 +12,15 @@ export const maxDuration = 300;
 export async function GET() {
   try {
     const user = await requireUser();
-    const queue = await getUserRuntimeJobHealth(user.id);
+    let queue;
+    try {
+      queue = await getUserRuntimeJobHealth(user.id);
+    } catch (healthErr) {
+      // Falha transitória (ex.: Neon HTTP) não deve virar "Falha ao ler fila
+      // do worker" no painel: uma única nova tentativa antes do 503.
+      console.warn("[GET /api/runtime/queue] health read failed, retrying once:", healthErr);
+      queue = await getUserRuntimeJobHealth(user.id);
+    }
     return NextResponse.json({
       ok: true,
       scope: "user",
