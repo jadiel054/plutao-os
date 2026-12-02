@@ -31,6 +31,8 @@ const state = vi.hoisted(() => ({
   memories: [] as Array<{ botId: string; userId: string; input: Row }>,
   recalledMemories: [] as Array<{ botId: string; userId: string }>,
   failQueries: false,
+  /** Falha seletiva por tabela (ex.: "runtimeJobs") — simula indisponibilidade parcial do banco. */
+  failTable: null as string | null,
   /** Simula o índice único parcial 0039 (um relatório por missão). */
   enforceReportUnique: false,
   seq: 0,
@@ -66,7 +68,7 @@ vi.mock("@/lib/missions/createMissionRecord", () => ({
   createMissionRecord: vi.fn(async (userId: string, input: Row) => {
     state.missionCreations.push({ userId, input });
     state.seq += 1;
-    const mission = { id: `mission-${state.seq}`, status: "QUEUED", ...input };
+    const mission = { id: `mission-${state.seq}`, status: "QUEUED", userId, ...input };
     state.missions.push(mission);
     return { mission, deduplicated: false };
   }),
@@ -134,13 +136,21 @@ vi.mock("@plutao/db", () => ({
     processedAt: "processedAt",
     createdAt: "createdAt",
   },
-  missions: { __table: "missions", id: "id", userId: "userId", context: "context", botId: "botId" },
+  missions: {
+    __table: "missions",
+    id: "id",
+    userId: "userId",
+    context: "context",
+    botId: "botId",
+    status: "status",
+  },
   runtimeJobs: {
     __table: "runtimeJobs",
     id: "id",
     userId: "userId",
     missionId: "missionId",
     executionId: "executionId",
+    status: "status",
   },
   botWorkspaceFiles: { __table: "botWorkspaceFiles" },
   executions: { __table: "executions", id: "id", userId: "userId", status: "status" },
@@ -163,15 +173,16 @@ vi.mock("@/lib/db", () => {
     if (table.__table === "runtimeJobs") return state.runtimeJobs;
     return [];
   };
-  const guard = () => {
+  const guard = (table?: string) => {
     if (state.failQueries) throw new Error("db off");
+    if (table && state.failTable && state.failTable === table) throw new Error(`db off (${table})`);
   };
   return {
     getDb: () => ({
       select: (selection?: Row) => ({
         from: (table: { __table: string }) => ({
           where: (pred: (row: Row) => boolean) => {
-            guard();
+            guard(table.__table);
             const rows = storeOf(table).filter(pred);
             if (selection && "total" in selection) return thenable([{ total: rows.length }]);
             return chain(rows);
@@ -181,7 +192,7 @@ vi.mock("@/lib/db", () => {
       insert: (table: { __table: string }) => ({
         values: (values: Row) => ({
           returning: async () => {
-            guard();
+            guard(table.__table);
             // Simulação do índice único parcial 0039: segundo insert de
             // relatório para a mesma missão é rejeitado pelo banco. O tick
             // determina a ordem FIFO dos dois inserts concorrentes.
@@ -211,7 +222,7 @@ vi.mock("@/lib/db", () => {
         set: (values: Row) => ({
           where: (pred: (row: Row) => boolean) => ({
             returning: async () => {
-              guard();
+              guard(table.__table);
               const store = storeOf(table);
               const matched = store.filter(pred);
               for (const row of matched) Object.assign(row, values);
@@ -295,6 +306,7 @@ beforeEach(() => {
   state.memories = [];
   state.recalledMemories = [];
   state.failQueries = false;
+  state.failTable = null;
   state.enforceReportUnique = false;
   state.seq = 0;
   seedActiveBot();
@@ -500,11 +512,8 @@ describe("relatório final operacional garantido pelo worker", () => {
     expect(delegated.ok).toBe(true);
     const missionId = delegated.ok ? delegated.missionId : "";
 
-    state.missions.push({
-      id: missionId,
-      userId: "user-1",
-      botId: "bot-a",
-      objective: "Preparar relatório semanal",
+    // A missão criada pela delegação atinge o estado terminal real.
+    Object.assign(state.missions.find((m) => m.id === missionId)!, {
       status: "COMPLETED",
       currentState: "COMPLETED",
       evidence: [{ label: "arquivo gerado", detail: "relatorio.md" }],
@@ -544,11 +553,8 @@ describe("relatório final operacional garantido pelo worker", () => {
     expect(delivered.ok).toBe(true);
     const missionId = state.botMessages[0].processingMissionId as string;
 
-    state.missions.push({
-      id: missionId,
-      userId: "user-1",
-      botId: "bot-1",
-      objective: "Compile o relatório de vendas",
+    // A missão de processamento da inbox falha de verdade (estado real).
+    Object.assign(state.missions.find((m) => m.id === missionId)!, {
       status: "FAILED",
       currentState: "FAILED",
       evidence: [],
@@ -711,6 +717,119 @@ describe("recuperação da inbox após falha de enqueue (nunca presa)", () => {
     expect(result).toEqual({ ok: false, code: "ALREADY_PROCESSED" });
     expect(state.enqueues).toHaveLength(1);
   });
+
+  it("job RUNNING/WAITING_APPROVAL é reusado sem novo enqueue (estados vivos)", async () => {
+    const message = seedUserMessage();
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(state.runtimeJobs).toHaveLength(1);
+    state.runtimeJobs[0].status = "RUNNING";
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toMatchObject({ ok: true, deduplicated: true, queued: false, repaired: false });
+    expect(state.enqueues).toHaveLength(1); // job vivo reusado
+    expect(state.botMessages[0].status).toBe("queued");
+
+    state.runtimeJobs[0].status = "WAITING_APPROVAL";
+    const waiting = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(waiting).toMatchObject({ ok: true, deduplicated: true, queued: false });
+    expect(state.enqueues).toHaveLength(1);
+  });
+
+  it("job SUCCEEDED + missão COMPLETED fecha o ciclo como processed (sem novo enqueue)", async () => {
+    const message = seedUserMessage();
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    state.runtimeJobs[0].status = "SUCCEEDED";
+    state.missions[0].status = "COMPLETED";
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toMatchObject({ ok: true, queued: false, status: "PROCESSED", deduplicated: true });
+    expect(state.enqueues).toHaveLength(1); // nada re-enfileirado
+    expect(state.botMessages[0].status).toBe("processed");
+    expect(state.botMessages[0].processedAt).toBeInstanceOf(Date);
+  });
+
+  it("job SUCCEEDED + missão FAILED fecha o ciclo como failed (nunca processed por fallback)", async () => {
+    const message = seedUserMessage();
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    state.runtimeJobs[0].status = "SUCCEEDED";
+    state.missions[0].status = "FAILED";
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toMatchObject({ ok: true, queued: false, status: "FAILED" });
+    expect(state.botMessages[0].status).toBe("failed");
+  });
+
+  it("job SUCCEEDED com missão AINDA NÃO terminal: mensagem permanece queued (nunca processed adiantado)", async () => {
+    const message = seedUserMessage();
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    state.runtimeJobs[0].status = "SUCCEEDED";
+    state.missions[0].status = "EXECUTING"; // reconciliação do runtime pendente
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toMatchObject({ ok: true, queued: false, status: "QUEUED" });
+    expect(state.botMessages[0].status).toBe("queued");
+  });
+
+  it("job FAILED/CANCELLED é re-enfileirado com tentativas frescas (recuperação real)", async () => {
+    const message = seedUserMessage();
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(state.enqueues).toHaveLength(1);
+    state.runtimeJobs[0].status = "FAILED";
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toMatchObject({ ok: true, queued: true, repaired: true });
+    expect(state.enqueues).toHaveLength(2); // novo job persistido
+    expect(state.wakes).toContain("mission_enqueued");
+    expect(state.botMessages[0].status).toBe("queued");
+
+    state.runtimeJobs[1].status = "CANCELLED";
+    const cancelled = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(cancelled).toMatchObject({ ok: true, queued: true, repaired: true });
+    expect(state.enqueues).toHaveLength(3);
+  });
+
+  it("falha de consulta do job É SINALIZADA: nada é reparado nem marcado failed", async () => {
+    const message = seedUserMessage();
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(state.botMessages[0].status).toBe("queued");
+
+    state.failTable = "runtimeJobs"; // indisponibilidade parcial do banco
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toEqual({ ok: false, code: "ENQUEUE_FAILED" });
+    // Estado preservado: sem "failed" indevido e sem re-enfileiramento cego.
+    expect(state.botMessages[0].status).toBe("queued");
+    expect(state.enqueues).toHaveLength(1);
+  });
+
+  it("corrida de reparo: enqueue falha, mas o vencedor criou o job → reuso, NUNCA failed", async () => {
+    const message = seedUserMessage();
+    // Simula o claim já feito por esta chamada e o job persistido pela
+    // chamada vencedora da corrida (o insert do job aconteceu, mas a resposta
+    // desta chamada falhou — cenário de resposta perdida pós-commit).
+    state.missions.push({ id: "mission-reparo", userId: "user-1", botId: "bot-1", status: "QUEUED" });
+    state.botMessages[0].processingMissionId = "mission-reparo";
+    state.botMessages[0].status = "failed"; // marcada antes da corrida
+    state.runtimeJobs.push({ id: "job-vencedor", userId: "user-1", missionId: "mission-reparo", executionId: "exec-v", status: "PENDING" });
+
+    const { enqueueMissionExecutionJob } = await import("@/lib/runtime/durableJobs");
+    (enqueueMissionExecutionJob as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      throw new Error("runtime_jobs_execution_id_unique");
+    });
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toMatchObject({ ok: true, queued: false, status: "QUEUED" });
+    expect(state.botMessages[0].status).toBe("queued"); // job válido existente → ciclo restaurado
+    expect(state.runtimeJobs).toHaveLength(1); // nada duplicado
+  });
+
+  it("mensagem terminal 'dropped' NUNCA é reaberta (anti-loop preservado)", async () => {
+    const message = seedUserMessage({ status: "dropped" });
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toEqual({ ok: false, code: "ALREADY_PROCESSED" });
+    expect(state.missionCreations).toHaveLength(0);
+    expect(state.enqueues).toHaveLength(0);
+    expect(state.botMessages[0].status).toBe("dropped");
+  });
 });
 
 describe("relatório final independente do limite de mensagens", () => {
@@ -779,5 +898,112 @@ describe("relatório final independente do limite de mensagens", () => {
     const loser = results.find((r) => r.ok && r.skipped);
     expect(loser).toMatchObject({ ok: true, skipped: true, reason: "ALREADY_REPORTED" });
     expect(state.botMessages.filter((m) => m.kind === "report" && m.missionId === "mission-race")).toHaveLength(1);
+  });
+
+  it("relatório com evidências/erros/artefatos ENORMES é truncado e ainda assim persistido", async () => {
+    state.missions.push({
+      id: "mission-gigante",
+      userId: "user-1",
+      botId: "bot-1",
+      objective: "m".repeat(5000),
+      status: "COMPLETED",
+      evidence: Array.from({ length: 60 }, (_, i) => ({ label: `ev-${i}`, detail: "d".repeat(5000) })),
+      errors: [{ step: "s".repeat(5000), error: "e".repeat(5000) }],
+      decisions: [{ title: "t".repeat(5000), rationale: "r".repeat(5000) }],
+      completedSteps: Array.from({ length: 120 }, (_, i) => `passo-${i}-${"p".repeat(5000)}`),
+      pendingSteps: ["n".repeat(5000)],
+    });
+
+    const report = await persistBotMissionReport({ userId: "user-1", missionId: "mission-gigante" });
+    expect(report).toMatchObject({ ok: true, skipped: false });
+
+    const reports = state.botMessages.filter((m) => m.kind === "report" && m.missionId === "mission-gigante");
+    expect(reports).toHaveLength(1);
+    const body = String(reports[0].body);
+    // Corpo dentro do limite da rede (o relatório NUNCA estoura a coluna);
+    // com volume tão grande, seções posteriores são truncadas pelo cap.
+    expect(body.length).toBeLessThanOrEqual(NETWORK_LIMITS.maxBody);
+    expect(body).toContain("Estado final: COMPLETED");
+    expect(body).toContain("ev-0:");
+    // Retry idempotente: segunda finalização não duplica.
+    const again = await persistBotMissionReport({ userId: "user-1", missionId: "mission-gigante" });
+    expect(again).toMatchObject({ ok: true, skipped: true, reason: "ALREADY_REPORTED" });
+    expect(state.botMessages.filter((m) => m.kind === "report" && m.missionId === "mission-gigante")).toHaveLength(1);
+  });
+
+  it("campos individuais gigantes são truncados por seção e TODAS as seções aparecem", async () => {
+    state.missions.push({
+      id: "mission-campos",
+      userId: "user-1",
+      botId: "bot-1",
+      objective: "c".repeat(5000),
+      status: "COMPLETED",
+      evidence: [{ label: "e".repeat(5000), detail: "d".repeat(5000) }],
+      errors: [{ step: "coletar dados", error: "x".repeat(5000) }],
+      decisions: [{ title: "t".repeat(5000), rationale: "r".repeat(5000) }],
+      completedSteps: ["passo-" + "p".repeat(5000)],
+      pendingSteps: ["próximo passo seguro"],
+    });
+
+    const report = await persistBotMissionReport({ userId: "user-1", missionId: "mission-campos" });
+    expect(report).toMatchObject({ ok: true, skipped: false });
+    const body = String(state.botMessages.find((m) => m.kind === "report" && m.missionId === "mission-campos")!.body);
+    expect(body.length).toBeLessThanOrEqual(NETWORK_LIMITS.maxBody);
+    // Todas as seções essenciais preservadas (nenhuma engolida por campo grande).
+    expect(body).toContain("Estado final: COMPLETED");
+    expect(body).toContain("EVIDÊNCIAS");
+    expect(body).toContain("coletar dados");
+    expect(body).toContain("passo-");
+    expect(body).toContain("PRÓXIMO PASSO SEGURO");
+    expect(body).toContain("próximo passo seguro");
+  });
+
+  it("falha temporária de banco na persistência → PERSIST_FAILED sinalizado; retry posterior recupera", async () => {
+    state.missions.push({
+      id: "mission-instab",
+      userId: "user-1",
+      botId: "bot-1",
+      objective: "Instabilidade de banco",
+      status: "COMPLETED",
+      evidence: [],
+      errors: [],
+      decisions: [],
+      completedSteps: [],
+      pendingSteps: [],
+    });
+
+    state.failTable = "botMessages"; // insert e re-checagem falham
+    const failed = await persistBotMissionReport({ userId: "user-1", missionId: "mission-instab" });
+    expect(failed).toEqual({ ok: false, code: "PERSIST_FAILED" });
+    expect(state.botMessages.filter((m) => m.kind === "report")).toHaveLength(0);
+
+    // Banco volta: a nova finalização persiste o relatório (sem estado perdido).
+    state.failTable = null;
+    const recovered = await persistBotMissionReport({ userId: "user-1", missionId: "mission-instab" });
+    expect(recovered).toMatchObject({ ok: true, skipped: false });
+    expect(state.botMessages.filter((m) => m.kind === "report" && m.missionId === "mission-instab")).toHaveLength(1);
+  });
+
+  it("relatório CANCELADO/INCONCLUSIVO é persistido como falha do ciclo (não processed)", async () => {
+    for (const status of ["CANCELLED", "INCONCLUSIVE"]) {
+      const id = `mission-${status.toLowerCase()}`;
+      state.missions.push({
+        id,
+        userId: "user-1",
+        botId: "bot-1",
+        objective: `Missão ${status}`,
+        status,
+        evidence: [],
+        errors: [{ step: "execução", error: "interrompida" }],
+        decisions: [],
+        completedSteps: [],
+        pendingSteps: ["retomar do último checkpoint"],
+      });
+      const report = await persistBotMissionReport({ userId: "user-1", missionId: id });
+      expect(report).toMatchObject({ ok: true, skipped: false, recipientKind: "user" });
+      const reports = state.botMessages.filter((m) => m.kind === "report" && m.missionId === id);
+      expect(reports).toHaveLength(1);
+      expect(String(reports[0].body)).toContain(`Estado final: ${status}`);
+    }
   });
 });

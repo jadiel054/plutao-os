@@ -16,7 +16,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { agents, botMessages, botWorkspaceFiles, executions, missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { isMissionStatus, TERMINAL_STATUSES } from "@/lib/missions/lifecycle";
-import { sendNetworkMessage } from "./network";
+import { NETWORK_LIMITS, sendNetworkMessage } from "./network";
 import { settleInboxForMission } from "./network";
 
 export type BotMissionReportOutcome =
@@ -33,7 +33,14 @@ export type BotMissionReportOutcome =
     }
   | { ok: false; code: "PERSIST_FAILED" };
 
-const MAX_REPORT_CHARS = 6000;
+/**
+ * Teto do corpo do relatório: nunca acima do limite de corpo aceito pela rede
+ * (NETWORK_LIMITS.maxBody). O relatório é isento do LIMITE DE QUANTIDADE de
+ * mensagens por missão (skipMissionLimit), mas o corpo continua uma mensagem
+ * válida da rede — um relatório maior que maxBody seria recusado (INVALID_BODY)
+ * e nunca persistiria.
+ */
+const MAX_REPORT_CHARS = Math.min(6000, NETWORK_LIMITS.maxBody);
 const MAX_ARTIFACTS = 12;
 const MAX_ACTIONS = 10;
 const MAX_ERRORS = 6;
@@ -46,9 +53,11 @@ function jsonLines(value: unknown, max: number, formatter: (item: unknown) => st
 function summarizeEvidence(item: unknown): string {
   if (item && typeof item === "object") {
     const record = item as Record<string, unknown>;
-    const label = typeof record.label === "string" ? record.label : typeof record.type === "string" ? record.type : "";
-    const detail = typeof record.detail === "string" ? record.detail : typeof record.value === "string" ? record.value : "";
-    return [label, detail].filter(Boolean).join(": ") || JSON.stringify(record).slice(0, 160);
+    // Truncamento POR CAMPO: evidência gigante não pode consumir o orçamento
+    // do corpo inteiro e engolir as seções seguintes (erros/próximo passo).
+    const label = typeof record.label === "string" ? record.label.slice(0, 120) : typeof record.type === "string" ? String(record.type).slice(0, 120) : "";
+    const detail = typeof record.detail === "string" ? record.detail.slice(0, 160) : typeof record.value === "string" ? String(record.value).slice(0, 160) : "";
+    return [label, detail].filter(Boolean).join(": ").slice(0, 300) || JSON.stringify(record).slice(0, 160);
   }
   return String(item).slice(0, 160);
 }
@@ -56,9 +65,11 @@ function summarizeEvidence(item: unknown): string {
 function summarizeError(item: unknown): string {
   if (item && typeof item === "object") {
     const record = item as Record<string, unknown>;
-    const step = typeof record.step === "string" ? `${record.step}: ` : "";
+    // Passo truncado antes da mensagem: o erro real nunca é engolido por um
+    // nome de passo gigante.
+    const step = typeof record.step === "string" ? `${record.step.slice(0, 80)}: ` : "";
     const message = typeof record.error === "string" ? record.error : typeof record.message === "string" ? record.message : "";
-    return `${step}${message}`.slice(0, 200) || JSON.stringify(record).slice(0, 200);
+    return `${step}${String(message).slice(0, 200 - step.length)}`.slice(0, 200) || JSON.stringify(record).slice(0, 200);
   }
   return String(item).slice(0, 200);
 }
@@ -66,8 +77,8 @@ function summarizeError(item: unknown): string {
 function summarizeDecision(item: unknown): string {
   if (item && typeof item === "object") {
     const record = item as Record<string, unknown>;
-    const title = typeof record.title === "string" ? record.title : typeof record.decision === "string" ? record.decision : "";
-    const rationale = typeof record.rationale === "string" ? ` — ${record.rationale}` : "";
+    const title = typeof record.title === "string" ? record.title.slice(0, 120) : typeof record.decision === "string" ? String(record.decision).slice(0, 120) : "";
+    const rationale = typeof record.rationale === "string" ? ` — ${record.rationale.slice(0, 120)}` : "";
     return `${title}${rationale}`.slice(0, 200) || JSON.stringify(record).slice(0, 200);
   }
   return String(item).slice(0, 200);

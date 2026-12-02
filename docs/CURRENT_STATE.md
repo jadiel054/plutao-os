@@ -1,6 +1,6 @@
 # CURRENT_STATE.md — Plutão
 
-**Última atualização:** bots-operadores (0037+0038) — ambiente operacional individual, workspace persistente em banco acessível durante missões, rede interna com inbox durável (mensagem processada de verdade pelo runtime), memória injetada no contexto das missões, relatório final garantido pelo worker e delegação com autoria correta; testes locais verdes, **aguardando revisão e aplicação das migrations 0037/0038 no Neon antes de qualquer declaração de produção**
+**Última atualização:** bots-operadores (0037+0038+0039) — ambiente operacional individual, workspace persistente em banco acessível durante missões, rede interna com inbox durável e **máquina de estados completa de recuperação** (nenhuma mensagem presa sem job ou mecanismo de reparo), memória injetada no contexto das missões, relatório final garantido pelo worker (fora do limite de mensagens, truncado por campo, deduplicado pelo banco) e delegação com autoria correta; testes locais verdes (1 417 passando), **aguardando revisão e aplicação das migrations 0037/0038/0039 no Neon antes de qualquer declaração de produção**
 
 Este documento registra o estado observado no repositório e em produção.
 Capacidade só é **VERIFICADA** com evidência de uso real (não só código no `main`).
@@ -195,6 +195,27 @@ Fechamento dos pontos de confiabilidade da revisão do commit `702d0b2`, sem ree
 
 - [ ] **Migrations 0037, 0038 e 0039 precisam ser revisadas e aplicadas no Neon** (URL direta, nunca pooled), nesta ordem. Nada foi aplicado pelo agente (sem acesso ao banco).
 - [ ] Smoke ponta a ponta com worker real (`CRON_SECRET`) e Neon — **não executado**; depende das migrations.
+
+---
+
+## Atualização 2026-12-01d (auditoria de encerramento da PR #217)
+
+Auditoria técnica de toda a implementação (migrations 0037–0039, APIs, runtime, worker, UI e contratos), seguindo o fluxo da ação até a persistência/processamento/resultado/exibição. Defeitos encontrados e corrigidos nesta rodada:
+
+1. **Consulta do estado da missão no fechamento do inbox podia ocultar falha**: `ensureInboxJob` agora distingue missão não terminal (reconciliação pendente → permanece `queued`) de falha de consulta (propagada → `ENQUEUE_FAILED`, nada é alterado — sem `failed` falso e sem re-enfileiramento cego).
+2. **Corrida de reparo podia marcar `failed` indevidamente**: quando o enqueue falha porque outra chamada venceu a corrida (`runtime_jobs.execution_id` UNIQUE), a re-verificação reusa o job do vencedor e restaura o ciclo — nunca `failed` com job válido existente.
+3. **Truncamento por campo do relatório**: `summarizeEvidence`/`summarizeError`/`summarizeDecision` não truncavam campos individuais — uma evidência gigante consumia todo o orçamento do corpo (6 000 chars) e engolia as seções seguintes (erros/próximo passo). Agora cada campo é truncado antes do cap global; todas as seções essenciais preservadas.
+4. **Job `SUCCEEDED` com mensagem defasada** não fechava o ciclo pela máquina de estados — agora `COMPLETED`→`processed`, `FAILED`/`CANCELLED`/`INCONCLUSIVE`→`failed`, não terminal→permanece `queued` (nunca `processed` adiantado); job `FAILED`/`CANCELLED` é re-enfileirado com tentativas frescas.
+
+**Validação completa desta rodada:** 1 417 testes passando, 38 skipped (integração PostgreSQL que exige `DATABASE_URL` — não disponível no ambiente; exatamente o que não foi validado: `localMessages.pg.integration.test.ts` e `runtimeJobs.pg.integration.test.ts`); typecheck `apps/web` + `packages/db` limpos; lint 0 erros (39 warnings preexistentes na `main`); build Next.js OK.
+
+**Fluxos novos verificados por testes** (`botInbox.test.ts`, 38 testes): job `RUNNING`/`WAITING_APPROVAL` reusado; job `SUCCEEDED` + missão `COMPLETED`/`FAILED`/não terminal fecha o ciclo corretamente; job `FAILED`/`CANCELLED` re-enfileirado; falha de consulta do job sinalizada sem tocar no estado; corrida de reparo reusa o vencedor; `dropped` nunca reaberto; relatório truncado por campo com todas as seções; `PERSIST_FAILED` em falha temporária de banco com retry recuperando; relatório de missão `CANCELLED`/`INCONCLUSIVE` com estado real.
+
+**Pendências explícitas desta frente:**
+
+- [ ] **Migrations 0037, 0038 e 0039 precisam ser revisadas e aplicadas no Neon** (URL direta, nunca pooled), nesta ordem. Nada foi aplicado pelo agente (sem acesso ao banco).
+- [ ] Smoke ponta a ponta com worker real (`CRON_SECRET`) e Neon — **não executado**; depende das migrations.
+- [ ] Testes de integração PostgreSQL (38 skipped) exigem `DATABASE_URL` real para execução.
 
 ---
 

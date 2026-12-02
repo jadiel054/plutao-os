@@ -24,6 +24,7 @@ import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { resolveUserBotCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
+import { isMissionStatus, TERMINAL_STATUSES } from "@/lib/missions/lifecycle";
 
 export const NETWORK_LIMITS = {
   maxBody: 4000,
@@ -368,13 +369,19 @@ export async function delegateTaskToBot(
     : { kind: "nix", botId: null };
 
   // Memória durável ativa entra no contexto da missão (respeita memoryEnabled
-  // e o orçamento do recall; nunca grava nada aqui).
-  const memories: SerializedBotMemory[] = bot.memoryEnabled
-    ? (await recallBotMemories(bot.id, input.userId)).map((memory) => ({
+  // e o orçamento do recall; nunca grava nada aqui). Falha transitória de
+  // consulta degrada com log (memória é enriquecimento, não autorização).
+  let memories: SerializedBotMemory[] = [];
+  if (bot.memoryEnabled) {
+    try {
+      memories = (await recallBotMemories(bot.id, input.userId)).map((memory) => ({
         content: memory.content,
         kind: memory.kind,
-      }))
-    : [];
+      }));
+    } catch (err) {
+      console.error("[bots/network] recall de memória para delegação falhou (segue sem memória)", err);
+    }
+  }
 
   const userContext = typeof input.context === "string" ? input.context.trim().slice(0, 6000) : "";
   const context = serializeBotMissionContext(userContext || null, bot, { memories });
@@ -417,9 +424,15 @@ export async function delegateTaskToBot(
         await publishRuntimeWorkerWake("mission_enqueued");
       }
     } else {
-      const existing = await loadMissionJob(input.userId, created.mission.id);
-      executionId = existing?.executionId ?? "";
-      jobId = existing?.jobId ?? "";
+      // Informação de apoio (id/do job existente); falha de consulta não
+      // invalida a missão já deduplicada.
+      try {
+        const existing = await loadMissionJob(input.userId, created.mission.id);
+        executionId = existing?.executionId ?? "";
+        jobId = existing?.jobId ?? "";
+      } catch (err) {
+        console.error("[bots/network] consulta do job existente falhou", err);
+      }
     }
 
     if (!created.deduplicated) {
@@ -487,6 +500,8 @@ export type BotInboxDeliveryResult =
       queued: boolean;
       /** true quando um job ausente foi re-enfileirado (recuperação de falha). */
       repaired?: boolean;
+      /** Estado real do job durável consultado durante a reconciliação. */
+      jobStatus?: string;
     }
   | {
       ok: false;
@@ -499,10 +514,27 @@ export type BotInboxDeliveryResult =
     };
 
 /**
- * Garante que a missão reivindicada tenha um job durável. Uma mensagem
+ * Estados de job tratados como VIVOS (nenhuma reconciliação além de sincronizar
+ * o ciclo da mensagem): PENDING, RUNNING (lease do worker, inclusive recuperação
+ * de lease expirado) e WAITING_APPROVAL (gate do usuário).
+ */
+const ALIVE_JOB_STATUSES = new Set(["PENDING", "RUNNING", "WAITING_APPROVAL"]);
+
+/**
+ * Garante que a missão reivindicada tenha um job durável — reconciliando o
+ * estado REAL (mensagem × missão × execution × runtime job). Uma mensagem
  * reivindicada NUNCA fica presa:
- *  - job existente → reuso (nada é re-enfileirado);
- *  - sem job → re-enfileiramento idempotente (recuperação de falha anterior);
+ *  - falha de CONSULTA ≠ ausência de job: não repara nem marca failed
+ *    (falha transitória é recuperável na próxima chamada);
+ *  - job vivo (PENDING/RUNNING/WAITING_APPROVAL) → reuso; mensagem "failed"
+ *    defasada é restaurada para "queued";
+ *  - job SUCCEEDED → ciclo da mensagem é fechado a partir do estado terminal
+ *    real da missão (processed em COMPLETED; failed em CANCELLED/FAILED/
+ *    INCONCLUSIVE);
+ *  - job FAILED/CANCELLED ou sem job → re-enfileiramento idempotente (o
+ *    runtime reenfileira jobs não vivos com tentativas frescas); em duas
+ *    chamadas simultâneas o perdedor da corrida re-verifica e reusa o job do
+ *    vencedor (`runtime_jobs.execution_id` UNIQUE);
  *  - falha definitiva no enqueue → mensagem marcada "failed" e erro retornado.
  * Nenhum caminho devolve "queued" sem job durável ou mecanismo de recuperação.
  */
@@ -511,32 +543,61 @@ async function ensureInboxJob(
   messageId: string,
   missionId: string,
   currentStatus?: string | null
-): Promise<{ ok: true; queued: boolean; status: string; repaired: boolean } | { ok: false; code: "ENQUEUE_FAILED" }> {
-  // Job existente? (consulta própria: falha aqui NÃO dispara re-enfileirar)
-  let existingJob: { executionId: string; jobId: string } | null = null;
+): Promise<
+  | { ok: true; queued: boolean; status: string; repaired: boolean; jobStatus?: string }
+  | { ok: false; code: "ENQUEUE_FAILED" }
+> {
+  // Consulta fail-closed: falha de banco NUNCA é tratada como "não existe job".
+  let existingJob: { status: string } | null = null;
   try {
     existingJob = await loadMissionJob(userId, missionId);
   } catch (err) {
-    console.error("[bots/network] verificação de job do inbox falhou", err);
+    console.error("[bots/network] verificação de job do inbox falhou (transitório; nada é alterado)", err);
     return { ok: false, code: "ENQUEUE_FAILED" };
   }
+
   if (existingJob) {
-    // Job durável existe: reuso. Se o status da mensagem ficou "failed" por
-    // uma falha transitória anterior (lookup/enqueue), o ciclo real é
-    // restaurado — a mensagem não permanece "failed" com job vivo.
-    if (currentStatus === "failed") {
+    const jobStatus = String(existingJob.status ?? "PENDING").toUpperCase();
+    if (jobStatus === "SUCCEEDED") {
+      // O job concluiu: fechar o ciclo da mensagem pelo estado REAL da missão.
       try {
-        await getDb()
-          .update(botMessages)
-          .set({ status: "queued" })
-          .where(and(eq(botMessages.id, messageId), eq(botMessages.userId, userId)))
-          .returning({ id: botMessages.id });
+        const missionStatus = await loadMissionStatus(userId, missionId);
+        if (missionStatus && isMissionStatus(missionStatus)) {
+          const missionOk = missionStatus === "COMPLETED";
+          if (TERMINAL_STATUSES.has(missionStatus)) {
+            await settleInboxForMission(userId, missionId, missionOk);
+            return { ok: true, queued: false, status: missionOk ? "PROCESSED" : "FAILED", repaired: false, jobStatus };
+          }
+        }
+        // Missão ainda não terminal (reconciliação do runtime pendente): a
+        // mensagem permanece "queued" — marcar processed seria mentir.
+        return { ok: true, queued: false, status: "QUEUED", repaired: false, jobStatus };
       } catch (err) {
-        console.error("[bots/network] restauração de status do inbox falhou", err);
+        console.error("[bots/network] settle pós-job SUCCEEDED falhou", err);
+        return { ok: true, queued: false, status: "QUEUED", repaired: false, jobStatus };
       }
     }
-    return { ok: true, queued: false, status: "QUEUED", repaired: false };
+    if (ALIVE_JOB_STATUSES.has(jobStatus)) {
+      // Job durável vivo: reuso. Se o status da mensagem ficou "failed" por
+      // falha transitória anterior, o ciclo real é restaurado.
+      if (currentStatus === "failed") {
+        try {
+          await getDb()
+            .update(botMessages)
+            .set({ status: "queued" })
+            .where(and(eq(botMessages.id, messageId), eq(botMessages.userId, userId)))
+            .returning({ id: botMessages.id });
+        } catch (err) {
+          console.error("[bots/network] restauração de status do inbox falhou", err);
+        }
+      }
+      return { ok: true, queued: false, status: "QUEUED", repaired: false, jobStatus };
+    }
+    // Job FAILED/CANCELLED: o runtime reenfileira com tentativas frescas —
+    // recuperação real, sem segunda fila.
+    console.warn("[bots/network] job do inbox em estado terminal-falha; re-enfileirando", { missionId, jobStatus });
   }
+
   try {
     const queuedJob = await enqueueMissionExecutionJob({
       missionId,
@@ -544,8 +605,8 @@ async function ensureInboxJob(
       requestId: `inbox-${messageId.slice(0, 40)}`,
       maxAttempts: 20,
     });
-    const status = String(queuedJob.job.status ?? "PENDING");
-    if (status.toUpperCase() === "PENDING") {
+    const jobStatus = String(queuedJob.job.status ?? "PENDING");
+    if (jobStatus.toUpperCase() === "PENDING") {
       await publishRuntimeWorkerWake("mission_enqueued");
     }
     // Reparo: restaura o ciclo "queued" (a mensagem podia estar "failed").
@@ -558,8 +619,20 @@ async function ensureInboxJob(
     } catch (err) {
       console.error("[bots/network] reparo de status do inbox falhou", err);
     }
-    return { ok: true, queued: true, status, repaired: true };
+    return { ok: true, queued: true, status: jobStatus, repaired: true, jobStatus };
   } catch (err) {
+    // Corrida de reparo: duas chamadas simultâneas podem competir pelo insert
+    // (`runtime_jobs.execution_id` UNIQUE). Re-verificar: se o vencedor criou
+    // o job, é um reuso legítimo — NÃO marcar a mensagem como failed.
+    try {
+      const winner = await loadMissionJob(userId, missionId);
+      if (winner) {
+        console.warn("[bots/network] reparo concorrente: job criado por outra chamada; reuso", { missionId });
+        return { ok: true, queued: false, status: "QUEUED", repaired: false };
+      }
+    } catch (recheckErr) {
+      console.error("[bots/network] re-checagem pós-conflito falhou", recheckErr);
+    }
     console.error("[bots/network] re-enfileiramento do inbox falhou", err);
     // Falha definitiva: a mensagem não fica "queued" sem job durável.
     await markBotMessageStatus(userId, messageId, "failed");
@@ -622,10 +695,19 @@ export async function enqueueBotInboxProcessing(input: {
     if (!bot) return { ok: false, code: "NOT_FOR_BOT" };
 
     // Anti-loop: profundidade herdada da missão de origem (bot→bot). Mensagem
-    // sem missão de origem (usuário/Nix direto) tem profundidade 0.
-    const parentDepth = message.missionId
-      ? parseDelegationDepth(await loadMissionContextById(input.userId, message.missionId))
-      : 0;
+    // sem missão de origem (usuário/Nix direto) tem profundidade 0. Falha de
+    // consulta NÃO é tratada como profundidade 0 (fail-closed).
+    let parentDepth = 0;
+    if (message.missionId) {
+      let parentContext: string | null;
+      try {
+        parentContext = await loadMissionContextById(input.userId, message.missionId);
+      } catch (err) {
+        console.error("[bots/network] consulta de profundidade da missão de origem falhou", err);
+        return { ok: false, code: "ENQUEUE_FAILED" };
+      }
+      parentDepth = parseDelegationDepth(parentContext);
+    }
     if (parentDepth >= NETWORK_LIMITS.maxDelegationDepth) {
       await markBotMessageStatus(input.userId, input.messageId, "dropped");
       return { ok: false, code: "DEPTH_LIMIT_REACHED" };
@@ -719,17 +801,18 @@ export async function enqueueBotInboxProcessing(input: {
   }
 }
 
+/**
+ * Contexto da missão de origem (ownership obrigatório). FAIL-CLOSED: falha de
+ * consulta PROPAGA — a profundidade anti-loop NUNCA é inferida como 0 por uma
+ * falha de banco (isso deixaria uma cadeia no limite passar como nova).
+ */
 async function loadMissionContextById(userId: string, missionId: string): Promise<string | null> {
-  try {
-    const rows = await getDb()
-      .select({ context: missions.context })
-      .from(missions)
-      .where(and(eq(missions.id, missionId), eq(missions.userId, userId)))
-      .limit(1);
-    return rows[0]?.context ?? null;
-  } catch {
-    return null;
-  }
+  const rows = await getDb()
+    .select({ context: missions.context })
+    .from(missions)
+    .where(and(eq(missions.id, missionId), eq(missions.userId, userId)))
+    .limit(1);
+  return rows[0]?.context ?? null;
 }
 
 /** Marca o ciclo do item de inbox (status + processed_at) de forma idempotente. */
@@ -798,20 +881,33 @@ async function claimInboxMission(userId: string, messageId: string, missionId: s
   }
 }
 
+/**
+ * Job durável da missão — FAIL-CLOSED: falha de consulta PROPAGA (nunca é
+ * confundida com "não existe job", o que dispararia reparo indevido).
+ */
 async function loadMissionJob(
   userId: string,
   missionId: string
-): Promise<{ executionId: string; jobId: string } | null> {
-  try {
-    const rows = await getDb()
-      .select({ id: runtimeJobs.id, executionId: runtimeJobs.executionId })
-      .from(runtimeJobs)
-      .where(and(eq(runtimeJobs.userId, userId), eq(runtimeJobs.missionId, missionId)))
-      .limit(1);
-    return rows[0] ? { executionId: rows[0].executionId ?? "", jobId: rows[0].id } : null;
-  } catch {
-    return null;
-  }
+): Promise<{ executionId: string; jobId: string; status: string } | null> {
+  const rows = await getDb()
+    .select({ id: runtimeJobs.id, executionId: runtimeJobs.executionId, status: runtimeJobs.status })
+    .from(runtimeJobs)
+    .where(and(eq(runtimeJobs.userId, userId), eq(runtimeJobs.missionId, missionId)))
+    .limit(1);
+  const row = rows[0];
+  return row
+    ? { executionId: row.executionId ?? "", jobId: row.id, status: String(row.status ?? "PENDING") }
+    : null;
+}
+
+/** Estado atual da missão (ownership obrigatório); PROPAGA falha de consulta. */
+async function loadMissionStatus(userId: string, missionId: string): Promise<string | null> {
+  const rows = await getDb()
+    .select({ status: missions.status })
+    .from(missions)
+    .where(and(eq(missions.id, missionId), eq(missions.userId, userId)))
+    .limit(1);
+  return rows[0]?.status ?? null;
 }
 
 /** Marca mensagens do bot como lidas (uso pela UI e pelo runtime). */
