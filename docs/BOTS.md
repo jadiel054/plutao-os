@@ -132,6 +132,10 @@ A migration complementar `0038_bot_inbox_processing.sql` (aditiva/idempotente, *
 - `bot_messages.status` (`pending|queued|processed|failed|dropped`, default `pending`), `bot_messages.processing_mission_id` (FK `missions` ON DELETE SET NULL) e `bot_messages.processed_at`;
 - índices `bot_messages_processing_mission_idx` e `bot_messages_inbox_idx (recipient_kind, recipient_id, status)` para o scan do inbox.
 
+A migration complementar `0039_bot_report_unique.sql` (aditiva/idempotente, **aplicação manual no Neon**) garante a deduplicação forte do relatório:
+
+- índice único parcial `bot_messages_report_mission_uidx` em `bot_messages (mission_id) WHERE kind = 'report' AND mission_id IS NOT NULL` — o **banco** assegura no máximo um relatório por missão, mesmo sob dois workers concorrentes.
+
 ### Rede interna e coordenação do Nix
 
 - **Envio de mensagens** (`sendNetworkMessage`): valida corpo, remetente e destinatário **server-side** (bots precisam existir na conta do usuário); destinatário arquivado recusa (`RECIPIENT_ARCHIVED`); teto de 30 mensagens por missão.
@@ -146,10 +150,17 @@ A migration complementar `0038_bot_inbox_processing.sql` (aditiva/idempotente, *
 
 Persistir uma mensagem **não** é entregá-la. Toda mensagem destinada a um bot passa por `enqueueBotInboxProcessing`:
 
-1. item de inbox idempotente: `processing_mission_id` reivindicado com guarda `IS NULL` (uma missão por mensagem);
+1. item de inbox idempotente: `processing_mission_id` reivindicado com guarda `IS NULL` (uma missão por mensagem, compare-and-swap);
 2. missão durável do próprio runtime (`enqueueMissionExecutionJob` + wake do worker) com chave de idempotência `inbox:<message_id>`, contexto contendo a mensagem, o perfil do bot e as memórias ativas;
 3. profundidade anti-loop herdada da missão de origem (bot→bot) — acima do limite a mensagem é marcada `dropped` e NÃO é processada;
 4. ao terminar a missão, o worker fecha o ciclo (`settleInboxForMission`): `processed` em sucesso, `failed` em falha.
+
+**Reconciliação da inbox (nenhuma mensagem fica presa).** O helper `ensureInboxJob` garante que uma mensagem reivindicada sempre tenha job durável ou estado honesto:
+
+- mensagem reivindicada **com job existente** (`runtime_jobs`) → o job é reusado; se o `status` ficou `failed` por falha transitória anterior, o ciclo real é restaurado para `queued`;
+- reivindicada **sem job** (enqueue falhou após o claim) → re-enfileiramento idempotente na re-chamada (`repaired: true`) e status restaurado;
+- **falha definitiva** no enqueue → mensagem marcada `failed` e erro explícito (`ENQUEUE_FAILED`) retornado — nada é reportado como `queued` sem job durável;
+- mensagem já `processed`/`dropped` → `ALREADY_PROCESSED` (nunca volta como `queued`); perdedor da corrida do claim relê o estado real e reconcilia a missão do vencedor.
 
 A API `POST /api/bots/[id]/messages` devolve `delivery: {queued, missionId, status}` — a UI nunca afirma "entregue" quando a mensagem só foi armazenada. `bots.message` do runtime usa o mesmo mecanismo: destinatário bot → "registrada e enfileirada como missão X"; destinatário nix/usuário → "registrada".
 
@@ -159,7 +170,18 @@ A API `POST /api/bots/[id]/messages` devolve `delivery: {queued, missionId, stat
 
 - estado final (`missions.status` + status da execução), resultado, evidências (`missions.evidence`), artefatos do workspace com `mission_id` da missão, ações/decisões e passos concluídos, erros/bloqueios (`missions.errors`) e próximo passo seguro (passos pendentes);
 - persistido na rede interna como `bot_messages.kind='report'`, **idempotente** (um relatório por missão) e à prova de falha (erro de relatório nunca derruba o worker);
+- **independente do limite de mensagens**: o relatório usa `skipMissionLimit` — a política do relatório garantido é separada do teto de 30 mensagens de comunicação por missão (uma missão no limite ainda persiste seu relatório);
+- **deduplicação forte**: além do pre-check, o índice único parcial (0039) rejeita o segundo insert sob concorrência; a violação é tratada como sucesso idempotente (`ALREADY_REPORTED`) após reconsultar o relatório vencedor;
 - destinatário resolvido da origem real: delegação → remetente dela (Nix ou bot); mensagem de inbox → remetente; fallback usuário. Nix consulta via `bots.status`/rede.
+
+### Resolução de remetente fail-closed
+
+`resolveSender` (tools do runtime) distingue quatro casos e **nunca** transforma execução desconhecida em mensagem do Nix:
+
+- contexto legítimo **sem `executionId`** → `nix_caller` (o chamador é realmente o Nix, fora de missão);
+- execução válida de missão **sem bot** → `nix_execution` (Nix em missão própria, com `missionId` vinculado);
+- execução válida de missão **de bot** → remetente bot (id + nome do diretório);
+- `executionId` **inexistente ou de outro usuário** → `SENDER_EXECUTION_NOT_FOUND`; **falha de consulta** → `SENDER_LOOKUP_FAILED`. Nos dois casos a tool falha com erro explícito e **nenhuma mensagem é enviada**.
 
 ### Memória e workspace conectados ao runtime
 
@@ -204,7 +226,8 @@ npx vitest run apps/web/src/lib/bots apps/web/src/app/api/bots \
 | `lib/bots/__tests__/network.test.ts` | guardas de envio (corpo/remetente/destinatário/arquivado/teto por missão), guardas de delegação (objetivo, bot ativo, profundidade), idempotência e persistência |
 | `lib/chat/__tests__/botsToolRunner.test.ts` | detecção de intenção, delegação real com bot do diretório, recusa sem args e sem bots ativos |
 | `app/api/bots/[id]/workspace/__tests__/workspaceRoute.test.ts` | 404 para outro dono, 409 arquivado, traversal recusado, gravação/remoção isolada |
-| `lib/bots/__tests__/botInbox.test.ts` | fluxos integrados: inbox durável idempotente (usuário→bot vira missão `inbox:<id>` enfileirada + wake), anti-loop (drop na profundidade máxima), ciclo processed/failed, autoria de delegação (Nix→bot e bot A→bot B; missão alheia recusada), consulta da rede sinalizando `QUERY_FAILED` (nunca vira lista vazia), relatório do worker em sucesso E falha com idempotência e destinatário correto, isolamento cross-user |
+| `lib/bots/__tests__/botInbox.test.ts` | fluxos integrados: inbox durável idempotente (usuário→bot vira missão `inbox:<id>` enfileirada + wake), anti-loop (drop na profundidade máxima), ciclo processed/failed, autoria de delegação (Nix→bot e bot A→bot B; missão alheia recusada), consulta da rede sinalizando `QUERY_FAILED` (nunca vira lista vazia), relatório do worker em sucesso E falha com idempotência e destinatário correto, isolamento cross-user; **recuperação da inbox**: enqueue falhando após o claim marca `failed` e NUNCA reporta `queued`, re-chamada repara (`repaired`), job existente é reusado sem re-enfileirar, `failed` defasado com job vivo é restaurado, mensagem processada nunca volta a `queued`; **relatório**: persiste com a missão no teto de 30 mensagens e é idempotente sob duas tentativas concorrentes (índice único 0039 simulado) |
+| `lib/runtime/tools/__tests__/botsSenderResolution.test.ts` | resolução de remetente fail-closed: executionId inexistente e execução de outro usuário → `SENDER_EXECUTION_NOT_FOUND` sem envio; falha de consulta → `SENDER_LOOKUP_FAILED` sem envio (nunca vira Nix); sem `executionId` → `nix_caller`; missão sem bot → `nix_execution` com `missionId`; missão de bot → remetente bot do diretório; `bots.status`/workspace falham fechados com execução inválida |
 | `lib/runtime/tools/__tests__/botsWorkspaceTools.test.ts` | workspace durante a missão (leitura, escrita com `source='mission'`+`mission_id`, traversal recusado, isolamento por bot/usuário, `NO_MISSION_BOT`) e `bots.remember` (registro autorizado, `MEMORY_DISABLED`, conteúdo vazio recusado) |
 | `lib/bots/__tests__/runtime.test.ts` (novos blocos) | memórias ativas no contexto quando `memoryEnabled=true`; `memoryEnabled=false` exclui; orçamento (corte em 40); allowlist mapeia `bots.workspace.*`/`bots.remember` e não vaza para bots sem a capability |
 ## Limitações reais

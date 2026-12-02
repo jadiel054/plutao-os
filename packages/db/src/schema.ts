@@ -21,6 +21,7 @@ import {
   index,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -595,6 +596,13 @@ export const botMessages = pgTable(
     index("bot_messages_mission_id_idx").on(t.missionId),
     index("bot_messages_processing_mission_idx").on(t.processingMissionId),
     index("bot_messages_inbox_idx").on(t.recipientKind, t.recipientId, t.status),
+    /**
+     * 0039 — Deduplicação forte do relatório: no máximo um relatório por
+     * missão, garantido pelo banco (violação tratada como ALREADY_REPORTED).
+     */
+    uniqueIndex("bot_messages_report_mission_uidx")
+      .on(t.missionId)
+      .where(sql`"kind" = 'report' AND "mission_id" IS NOT NULL`),
   ]
 );
 

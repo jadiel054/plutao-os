@@ -24,12 +24,15 @@ const state = vi.hoisted(() => ({
   missions: [] as Row[],
   workspaceFiles: [] as Row[],
   executions: [] as Row[],
+  runtimeJobs: [] as Row[],
   missionCreations: [] as Array<{ userId: string; input: Row }>,
   enqueues: [] as Row[],
   wakes: [] as string[],
   memories: [] as Array<{ botId: string; userId: string; input: Row }>,
   recalledMemories: [] as Array<{ botId: string; userId: string }>,
   failQueries: false,
+  /** Simula o índice único parcial 0039 (um relatório por missão). */
+  enforceReportUnique: false,
   seq: 0,
 }));
 
@@ -73,6 +76,15 @@ vi.mock("@/lib/runtime/durableJobs", () => ({
   enqueueMissionExecutionJob: vi.fn(async (opts: Row) => {
     state.enqueues.push(opts);
     state.seq += 1;
+    // Espelha o comportamento real: o job durável é persistido em runtime_jobs
+    // (é isso que a reconciliação da inbox consulta para reusar/reparar).
+    state.runtimeJobs.push({
+      id: `job-${state.seq}`,
+      userId: opts.userId,
+      missionId: opts.missionId,
+      executionId: `exec-${state.seq}`,
+      status: "PENDING",
+    });
     return { execution: { id: `exec-${state.seq}` }, job: { id: `job-${state.seq}`, status: "PENDING" } };
   }),
 }));
@@ -123,7 +135,13 @@ vi.mock("@plutao/db", () => ({
     createdAt: "createdAt",
   },
   missions: { __table: "missions", id: "id", userId: "userId", context: "context", botId: "botId" },
-  runtimeJobs: { __table: "runtimeJobs" },
+  runtimeJobs: {
+    __table: "runtimeJobs",
+    id: "id",
+    userId: "userId",
+    missionId: "missionId",
+    executionId: "executionId",
+  },
   botWorkspaceFiles: { __table: "botWorkspaceFiles" },
   executions: { __table: "executions", id: "id", userId: "userId", status: "status" },
 }));
@@ -142,6 +160,7 @@ vi.mock("@/lib/db", () => {
     if (table.__table === "botWorkspaceFiles") return state.workspaceFiles;
     if (table.__table === "executions") return state.executions;
     if (table.__table === "agents") return state.agents;
+    if (table.__table === "runtimeJobs") return state.runtimeJobs;
     return [];
   };
   const guard = () => {
@@ -163,6 +182,24 @@ vi.mock("@/lib/db", () => {
         values: (values: Row) => ({
           returning: async () => {
             guard();
+            // Simulação do índice único parcial 0039: segundo insert de
+            // relatório para a mesma missão é rejeitado pelo banco. O tick
+            // determina a ordem FIFO dos dois inserts concorrentes.
+            if (
+              state.enforceReportUnique &&
+              table.__table === "botMessages" &&
+              values.kind === "report" &&
+              values.missionId
+            ) {
+              await Promise.resolve();
+              const clash = state.botMessages.some(
+                (row) =>
+                  row.kind === "report" &&
+                  row.missionId === values.missionId &&
+                  row.userId === values.userId
+              );
+              if (clash) throw new Error("bot_messages_report_mission_uidx");
+            }
             state.seq += 1;
             const row = { id: `row-${state.seq}`, ...values };
             storeOf(table).push(row);
@@ -251,12 +288,14 @@ beforeEach(() => {
   state.missions = [];
   state.workspaceFiles = [];
   state.executions = [];
+  state.runtimeJobs = [];
   state.missionCreations = [];
   state.enqueues = [];
   state.wakes = [];
   state.memories = [];
   state.recalledMemories = [];
   state.failQueries = false;
+  state.enforceReportUnique = false;
   state.seq = 0;
   seedActiveBot();
 });
@@ -485,7 +524,6 @@ describe("relatório final operacional garantido pelo worker", () => {
     });
 
     const report = await persistBotMissionReport({ userId: "user-1", missionId, executionId: "exec-1" });
-    console.log("REASON_FLUXO3", JSON.stringify(report));
     expect(report).toMatchObject({ ok: true, skipped: false, recipientKind: "nix" });
 
     const reports = state.botMessages.filter((m) => m.kind === "report");
@@ -594,5 +632,152 @@ describe("isolamento da rede (cross-user)", () => {
     });
     expect(result).toEqual({ ok: false, code: "INVALID_RECIPIENT" });
     expect(state.botMessages).toHaveLength(0);
+  });
+});
+
+describe("recuperação da inbox após falha de enqueue (nunca presa)", () => {
+  it("fluxo 1: enqueue falhando APÓS o claim marca 'failed' e NUNCA reporta queued", async () => {
+    const message = seedUserMessage();
+    const { enqueueMissionExecutionJob } = await import("@/lib/runtime/durableJobs");
+    (enqueueMissionExecutionJob as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      throw new Error("EXECUTION_NOT_CREATED");
+    });
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+
+    // Erro explícito: nada de "queued" sem job durável.
+    expect(result).toEqual({ ok: false, code: "ENQUEUE_FAILED" });
+    expect(state.missionCreations).toHaveLength(1); // missão criada antes do claim
+    expect(state.enqueues).toHaveLength(0);
+    const stored = state.botMessages[0];
+    expect(stored.processingMissionId).toBe(state.missions[0].id); // reivindicada
+    expect(stored.status).toBe("failed"); // estado real: sem job, marcada failed
+  });
+
+  it("fluxo 6: re-chamada posterior RECUPERA a entrega (re-enfileira idempotente e restaura 'queued')", async () => {
+    const message = seedUserMessage();
+    const { enqueueMissionExecutionJob } = await import("@/lib/runtime/durableJobs");
+    (enqueueMissionExecutionJob as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      throw new Error("EXECUTION_NOT_CREATED");
+    });
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(state.botMessages[0].status).toBe("failed");
+
+    // Sem o mock de falha: a reconciliação repara a entrega.
+    const recovered = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(recovered).toMatchObject({
+      ok: true,
+      missionId: state.missions[0].id,
+      queued: true,
+      deduplicated: false,
+      repaired: true,
+    });
+    expect(state.enqueues).toHaveLength(1);
+    expect(state.wakes).toContain("mission_enqueued");
+    expect(state.botMessages[0].status).toBe("queued");
+  });
+
+  it("mensagem reivindicada com job durável EXISTENTE é deduplicada sem novo enqueue", async () => {
+    const message = seedUserMessage();
+    const first = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(first).toMatchObject({ ok: true, queued: true });
+    expect(state.runtimeJobs).toHaveLength(1);
+
+    const second = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(second).toMatchObject({ ok: true, deduplicated: true, queued: false, repaired: false });
+    expect(state.enqueues).toHaveLength(1); // job reusado, nada re-enfileirado
+    expect(state.missionCreations).toHaveLength(1);
+    expect(state.botMessages[0].status).toBe("queued");
+  });
+
+  it("mensagem 'failed' defasada com job durável vivo é restaurada para 'queued' no reuso", async () => {
+    const message = seedUserMessage();
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(state.runtimeJobs).toHaveLength(1);
+    state.botMessages[0].status = "failed"; // defasagem simulada (falha transitória de lookup)
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toMatchObject({ ok: true, deduplicated: true, queued: false });
+    expect(state.enqueues).toHaveLength(1); // job existente reusado
+    expect(state.botMessages[0].status).toBe("queued"); // ciclo real restaurado
+  });
+
+  it("mensagem já processada NUNCA volta como 'queued' (ALREADY_PROCESSED)", async () => {
+    const message = seedUserMessage();
+    await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    state.botMessages[0].status = "processed";
+
+    const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
+    expect(result).toEqual({ ok: false, code: "ALREADY_PROCESSED" });
+    expect(state.enqueues).toHaveLength(1);
+  });
+});
+
+describe("relatório final independente do limite de mensagens", () => {
+  it("fluxo 3: relatório persiste mesmo com a missão já no teto de 30 mensagens", async () => {
+    state.missions.push({
+      id: "mission-cheia",
+      userId: "user-1",
+      botId: "bot-1",
+      objective: "Missão no limite",
+      status: "COMPLETED",
+      evidence: [],
+      errors: [],
+      decisions: [],
+      completedSteps: [],
+      pendingSteps: [],
+    });
+    // 30 mensagens de comunicação já consumidas nesta missão (limite cheio).
+    for (let i = 0; i < NETWORK_LIMITS.maxMessagesPerMission; i += 1) {
+      state.botMessages.push({
+        id: `msg-limit-${i}`,
+        userId: "user-1",
+        senderKind: "user",
+        senderId: null,
+        recipientKind: "bot",
+        recipientId: "bot-1",
+        kind: "message",
+        body: `mensagem ${i}`,
+        missionId: "mission-cheia",
+        status: "processed",
+        createdAt: new Date(),
+      });
+    }
+
+    const report = await persistBotMissionReport({ userId: "user-1", missionId: "mission-cheia" });
+    expect(report).toMatchObject({ ok: true, skipped: false });
+
+    const reports = state.botMessages.filter((m) => m.kind === "report" && m.missionId === "mission-cheia");
+    expect(reports).toHaveLength(1);
+    expect(String(reports[0].body)).toContain("Estado final: COMPLETED");
+  });
+
+  it("fluxo 4: relatório idempotente sob DUAS tentativas concorrentes (índice único 0039)", async () => {
+    state.missions.push({
+      id: "mission-race",
+      userId: "user-1",
+      botId: "bot-1",
+      objective: "Corrida de relatórios",
+      status: "COMPLETED",
+      evidence: [],
+      errors: [],
+      decisions: [],
+      completedSteps: [],
+      pendingSteps: [],
+    });
+    state.enforceReportUnique = true; // banco rejeita o 2º insert de report
+
+    const [a, b] = await Promise.all([
+      persistBotMissionReport({ userId: "user-1", missionId: "mission-race" }),
+      persistBotMissionReport({ userId: "user-1", missionId: "mission-race" }),
+    ]);
+    const results = [a, b];
+
+    // Ambos os workers terminam bem: um persiste, o outro reconhece o vencedor.
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(results.filter((r) => r.ok && !r.skipped)).toHaveLength(1);
+    const loser = results.find((r) => r.ok && r.skipped);
+    expect(loser).toMatchObject({ ok: true, skipped: true, reason: "ALREADY_REPORTED" });
+    expect(state.botMessages.filter((m) => m.kind === "report" && m.missionId === "mission-race")).toHaveLength(1);
   });
 });

@@ -37,38 +37,71 @@ type RunOpts = {
   userId: string;
 };
 
-type ResolvedSender = {
-  missionId: string | null;
-  senderBotId: string | null;
-  senderBotName: string | null;
-};
+/**
+ * Resolução de remetente FAIL-CLOSED: uma execução inválida ou uma falha de
+ * consulta NUNCA é transformada em mensagem atribuída ao Nix.
+ *  - nix_caller: contexto legítimo sem executionId (chamador real é o Nix);
+ *  - nix_execution: execução válida de missão sem bot (Nix);
+ *  - bot: execução válida de missão de bot;
+ *  - execução inexistente/fora da conta ou falha de consulta → erro explícito,
+ *    nenhuma mensagem é enviada.
+ */
+type ResolvedSender =
+  | {
+      ok: true;
+      context: "nix_caller" | "nix_execution" | "bot";
+      missionId: string | null;
+      senderBotId: string | null;
+      senderBotName: string | null;
+    }
+  | { ok: false; code: "SENDER_EXECUTION_NOT_FOUND" | "SENDER_LOOKUP_FAILED" };
 
 async function resolveSender(opts: RunOpts): Promise<ResolvedSender> {
   if (!opts.executionId) {
-    return { missionId: null, senderBotId: null, senderBotName: null };
+    return { ok: true, context: "nix_caller", missionId: null, senderBotId: null, senderBotName: null };
   }
+  let missionId: string | null;
   try {
     const rows = await getDb()
       .select({ missionId: executions.missionId })
       .from(executions)
       .where(and(eq(executions.id, opts.executionId), eq(executions.userId, opts.userId)))
       .limit(1);
-    const missionId = rows[0]?.missionId ?? null;
-    if (!missionId) return { missionId: null, senderBotId: null, senderBotName: null };
+    missionId = rows[0]?.missionId ?? null;
+  } catch (err) {
+    console.error("[bots/tools] consulta da execução falhou", err);
+    return { ok: false, code: "SENDER_LOOKUP_FAILED" };
+  }
+  if (!missionId) {
+    // executionId presente mas sem execução válida desta conta: recusar.
+    return { ok: false, code: "SENDER_EXECUTION_NOT_FOUND" };
+  }
+  let botId: string | null;
+  try {
     const missionRows = await getDb()
       .select({ botId: missions.botId })
       .from(missions)
       .where(and(eq(missions.id, missionId), eq(missions.userId, opts.userId)))
       .limit(1);
-    const botId = missionRows[0]?.botId ?? null;
-    if (!botId) return { missionId, senderBotId: null, senderBotName: null };
-    const directory = await listBotDirectory(opts.userId);
-    const bot = directory.find((entry) => entry.id === botId) ?? null;
-    return { missionId, senderBotId: botId, senderBotName: bot?.name ?? null };
-  } catch {
-    return { missionId: null, senderBotId: null, senderBotName: null };
+    botId = missionRows[0]?.botId ?? null;
+  } catch (err) {
+    console.error("[bots/tools] consulta da missão falhou", err);
+    return { ok: false, code: "SENDER_LOOKUP_FAILED" };
   }
+  if (!botId) {
+    return { ok: true, context: "nix_execution", missionId, senderBotId: null, senderBotName: null };
+  }
+  // Nome é cosmético (listBotDirectory é fail-safe internamente); a identidade
+  // do bot vem da missão resolvida server-side.
+  const directory = await listBotDirectory(opts.userId);
+  const botName = directory.find((entry) => entry.id === botId)?.name ?? null;
+  return { ok: true, context: "bot", missionId, senderBotId: botId, senderBotName: botName };
 }
+
+const SENDER_FAILURE_MESSAGES: Record<string, string> = {
+  SENDER_EXECUTION_NOT_FOUND: "Execução inválida ou fora da sua conta; ação recusada por segurança.",
+  SENDER_LOOKUP_FAILED: "Falha ao validar a execução atual; a ação não foi realizada. Tente novamente.",
+};
 
 function parseJson(input: string): Record<string, unknown> {
   try {
@@ -121,6 +154,9 @@ export async function runBotsSearch(input: string, opts: RunOpts) {
 export async function runBotsStatus(input: string, opts: RunOpts) {
   const parsed = parseJson(input);
   const sender = await resolveSender(opts);
+  if (!sender.ok) {
+    return fail("bots.status", input, sender.code, SENDER_FAILURE_MESSAGES[sender.code]);
+  }
   const targetBotId = typeof parsed.botId === "string" && parsed.botId ? parsed.botId : sender.senderBotId;
   if (!targetBotId) {
     return ok("bots.status", input, "Informe botId para consultar um bot; sem botId, esta missão não pertence a um bot.");
@@ -142,6 +178,9 @@ export async function runBotsStatus(input: string, opts: RunOpts) {
 export async function runBotsMessage(input: string, opts: RunOpts) {
   const parsed = parseJson(input);
   const sender = await resolveSender(opts);
+  if (!sender.ok) {
+    return fail("bots.message", input, sender.code, SENDER_FAILURE_MESSAGES[sender.code]);
+  }
   const to = typeof parsed.to === "string" ? parsed.to.trim().toLowerCase() : "";
   const body = typeof parsed.body === "string" ? parsed.body : "";
   const kind = typeof parsed.kind === "string" ? parsed.kind : "message";
@@ -233,6 +272,9 @@ export async function runBotsMessage(input: string, opts: RunOpts) {
 export async function runBotsDelegate(input: string, opts: RunOpts) {
   const parsed = parseJson(input);
   const sender = await resolveSender(opts);
+  if (!sender.ok) {
+    return fail("bots.delegate", input, sender.code, SENDER_FAILURE_MESSAGES[sender.code]);
+  }
   const botId = typeof parsed.botId === "string" ? parsed.botId.trim() : "";
   const objective = typeof parsed.objective === "string" ? parsed.objective : "";
   if (!botId || !objective) {
@@ -289,16 +331,25 @@ export async function runBotsDelegate(input: string, opts: RunOpts) {
  * nada de filesystem efêmero como armazenamento permanente.
  */
 
-async function requireMissionBot(opts: RunOpts): Promise<{ botId: string; botName: string | null; missionId: string | null } | null> {
+async function requireMissionBot(opts: RunOpts): Promise<
+  | { ok: true; botId: string; botName: string | null; missionId: string | null }
+  | { ok: false; code: "NO_MISSION_BOT" | "SENDER_EXECUTION_NOT_FOUND" | "SENDER_LOOKUP_FAILED" }
+> {
   const sender = await resolveSender(opts);
-  if (!sender.senderBotId) return null;
-  return { botId: sender.senderBotId, botName: sender.senderBotName, missionId: sender.missionId };
+  if (!sender.ok) return sender;
+  if (!sender.senderBotId) return { ok: false, code: "NO_MISSION_BOT" };
+  return { ok: true, botId: sender.senderBotId, botName: sender.senderBotName, missionId: sender.missionId };
 }
+
+const MISSION_BOT_FAILURE_MESSAGES: Record<string, string> = {
+  NO_MISSION_BOT: "Ação restrita a missões de bot com executor válido.",
+  ...SENDER_FAILURE_MESSAGES,
+};
 
 export async function runBotsWorkspaceList(input: string, opts: RunOpts) {
   const bot = await requireMissionBot(opts);
-  if (!bot) {
-    return fail("bots.workspace.list", input, "NO_MISSION_BOT", "Workspace só é acessível por missões de bot com executor válido.");
+  if (!bot.ok) {
+    return fail("bots.workspace.list", input, bot.code, MISSION_BOT_FAILURE_MESSAGES[bot.code]);
   }
   const files = await listBotWorkspaceFiles(bot.botId, opts.userId);
   if (files.length === 0) {
@@ -310,8 +361,8 @@ export async function runBotsWorkspaceList(input: string, opts: RunOpts) {
 
 export async function runBotsWorkspaceRead(input: string, opts: RunOpts) {
   const bot = await requireMissionBot(opts);
-  if (!bot) {
-    return fail("bots.workspace.read", input, "NO_MISSION_BOT", "Workspace só é acessível por missões de bot com executor válido.");
+  if (!bot.ok) {
+    return fail("bots.workspace.read", input, bot.code, MISSION_BOT_FAILURE_MESSAGES[bot.code]);
   }
   const parsed = parseJson(input);
   const path = typeof parsed.path === "string" ? parsed.path : "";
@@ -330,8 +381,8 @@ export async function runBotsWorkspaceRead(input: string, opts: RunOpts) {
 
 export async function runBotsWorkspaceWrite(input: string, opts: RunOpts) {
   const bot = await requireMissionBot(opts);
-  if (!bot) {
-    return fail("bots.workspace.write", input, "NO_MISSION_BOT", "Workspace só é acessível por missões de bot com executor válido.");
+  if (!bot.ok) {
+    return fail("bots.workspace.write", input, bot.code, MISSION_BOT_FAILURE_MESSAGES[bot.code]);
   }
   const parsed = parseJson(input);
   const path = typeof parsed.path === "string" ? parsed.path : "";
@@ -368,8 +419,8 @@ export async function runBotsWorkspaceWrite(input: string, opts: RunOpts) {
  */
 export async function runBotsRemember(input: string, opts: RunOpts) {
   const bot = await requireMissionBot(opts);
-  if (!bot) {
-    return fail("bots.remember", input, "NO_MISSION_BOT", "Memória só é registrável por missões de bot com executor válido.");
+  if (!bot.ok) {
+    return fail("bots.remember", input, bot.code, MISSION_BOT_FAILURE_MESSAGES[bot.code]);
   }
   const profileRows = await getDb()
     .select({ memoryEnabled: agents.memoryEnabled })

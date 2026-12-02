@@ -262,6 +262,8 @@ export async function persistBotMissionReport(input: {
     const body = sections.join("\n").slice(0, MAX_REPORT_CHARS);
 
     const recipient = await resolveReportRecipient(input.userId, input.missionId, botId);
+    // O relatório é política própria do worker: isento do limite de
+    // mensagens de comunicação por missão (skipMissionLimit).
     const result = await sendNetworkMessage({
       userId: input.userId,
       sender: { kind: "bot", id: botId, label: bot.name },
@@ -270,8 +272,31 @@ export async function persistBotMissionReport(input: {
       subject: `Relatório — ${missionStatus}`,
       body,
       missionId: input.missionId,
+      skipMissionLimit: true,
     });
     if (!result.ok) {
+      // Deduplicação forte: sob concorrência, o índice único parcial
+      // (0039) rejeita o segundo insert. Reconsultar: se o relatório
+      // vencedor já existe, é um sucesso idempotente (ALREADY_REPORTED).
+      try {
+        const winner = await getDb()
+          .select({ id: botMessages.id })
+          .from(botMessages)
+          .where(
+            and(
+              eq(botMessages.userId, input.userId),
+              eq(botMessages.missionId, input.missionId),
+              eq(botMessages.kind, "report")
+            )
+          )
+          .limit(1);
+        if (winner.length > 0) {
+          await settleInboxForMission(input.userId, input.missionId, missionOk);
+          return { ok: true, messageId: null, skipped: true, reason: "ALREADY_REPORTED" };
+        }
+      } catch (recheckErr) {
+        console.error("[bots/report] re-checagem pós-conflito falhou", recheckErr);
+      }
       console.error("[bots/report] persist falhou", result.code);
       return { ok: false, code: "PERSIST_FAILED" };
     }

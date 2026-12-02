@@ -114,6 +114,12 @@ export type SendNetworkMessageInput = {
   body: unknown;
   missionId?: string | null;
   taskId?: string | null;
+  /**
+   * Isenta a mensagem do limite de mensagens por missão. Uso restrito ao
+   * relatório final garantido do worker — a política do relatório é
+   * independente do limite de comunicação da conversa.
+   */
+  skipMissionLimit?: boolean;
 };
 
 export type SendNetworkMessageResult =
@@ -138,7 +144,7 @@ export async function sendNetworkMessage(
       : null;
   const kind = input.kind ?? "message";
 
-  if (input.missionId) {
+  if (input.missionId && !input.skipMissionLimit) {
     const limit = await assertMissionMessageBudget(input.userId, input.missionId);
     if (!limit) return { ok: false, code: "MISSION_LIMIT_REACHED" };
   }
@@ -473,7 +479,15 @@ async function loadOwnedParentMission(userId: string, missionId: string): Promis
 }
 
 export type BotInboxDeliveryResult =
-  | { ok: true; missionId: string; status: string; deduplicated: boolean; queued: boolean }
+  | {
+      ok: true;
+      missionId: string;
+      status: string;
+      deduplicated: boolean;
+      queued: boolean;
+      /** true quando um job ausente foi re-enfileirado (recuperação de falha). */
+      repaired?: boolean;
+    }
   | {
       ok: false;
       code:
@@ -483,6 +497,75 @@ export type BotInboxDeliveryResult =
         | "DEPTH_LIMIT_REACHED"
         | "ENQUEUE_FAILED";
     };
+
+/**
+ * Garante que a missão reivindicada tenha um job durável. Uma mensagem
+ * reivindicada NUNCA fica presa:
+ *  - job existente → reuso (nada é re-enfileirado);
+ *  - sem job → re-enfileiramento idempotente (recuperação de falha anterior);
+ *  - falha definitiva no enqueue → mensagem marcada "failed" e erro retornado.
+ * Nenhum caminho devolve "queued" sem job durável ou mecanismo de recuperação.
+ */
+async function ensureInboxJob(
+  userId: string,
+  messageId: string,
+  missionId: string,
+  currentStatus?: string | null
+): Promise<{ ok: true; queued: boolean; status: string; repaired: boolean } | { ok: false; code: "ENQUEUE_FAILED" }> {
+  // Job existente? (consulta própria: falha aqui NÃO dispara re-enfileirar)
+  let existingJob: { executionId: string; jobId: string } | null = null;
+  try {
+    existingJob = await loadMissionJob(userId, missionId);
+  } catch (err) {
+    console.error("[bots/network] verificação de job do inbox falhou", err);
+    return { ok: false, code: "ENQUEUE_FAILED" };
+  }
+  if (existingJob) {
+    // Job durável existe: reuso. Se o status da mensagem ficou "failed" por
+    // uma falha transitória anterior (lookup/enqueue), o ciclo real é
+    // restaurado — a mensagem não permanece "failed" com job vivo.
+    if (currentStatus === "failed") {
+      try {
+        await getDb()
+          .update(botMessages)
+          .set({ status: "queued" })
+          .where(and(eq(botMessages.id, messageId), eq(botMessages.userId, userId)))
+          .returning({ id: botMessages.id });
+      } catch (err) {
+        console.error("[bots/network] restauração de status do inbox falhou", err);
+      }
+    }
+    return { ok: true, queued: false, status: "QUEUED", repaired: false };
+  }
+  try {
+    const queuedJob = await enqueueMissionExecutionJob({
+      missionId,
+      userId,
+      requestId: `inbox-${messageId.slice(0, 40)}`,
+      maxAttempts: 20,
+    });
+    const status = String(queuedJob.job.status ?? "PENDING");
+    if (status.toUpperCase() === "PENDING") {
+      await publishRuntimeWorkerWake("mission_enqueued");
+    }
+    // Reparo: restaura o ciclo "queued" (a mensagem podia estar "failed").
+    try {
+      await getDb()
+        .update(botMessages)
+        .set({ status: "queued" })
+        .where(and(eq(botMessages.id, messageId), eq(botMessages.userId, userId)))
+        .returning({ id: botMessages.id });
+    } catch (err) {
+      console.error("[bots/network] reparo de status do inbox falhou", err);
+    }
+    return { ok: true, queued: true, status, repaired: true };
+  } catch (err) {
+    console.error("[bots/network] re-enfileiramento do inbox falhou", err);
+    // Falha definitiva: a mensagem não fica "queued" sem job durável.
+    await markBotMessageStatus(userId, messageId, "failed");
+    return { ok: false, code: "ENQUEUE_FAILED" };
+  }
+}
 
 /**
  * Entrega REAL de mensagem da rede interna ao bot destinatário.
@@ -510,11 +593,29 @@ export async function enqueueBotInboxProcessing(input: {
     if (message.recipientKind !== "bot" || !message.recipientId) {
       return { ok: false, code: "NOT_FOR_BOT" };
     }
-    if (message.processingMissionId) {
-      return { ok: true, missionId: message.processingMissionId, status: "QUEUED", deduplicated: true, queued: false };
-    }
+    // Mensagem já encerrada: nunca relatar "queued" para algo processado.
     if (message.status && ["processed", "dropped"].includes(message.status)) {
       return { ok: false, code: "ALREADY_PROCESSED" };
+    }
+    if (message.processingMissionId) {
+      // Re-tentativa: a mensagem já tem missão reivindicada. Garantir que ela
+      // tenha job durável — se o enqueue original falhou após o claim, a
+      // entrega é reparada aqui em vez de devolver "deduplicada" mentirosa.
+      const ensured = await ensureInboxJob(
+        input.userId,
+        input.messageId,
+        message.processingMissionId,
+        message.status
+      );
+      if (!ensured.ok) return ensured;
+      return {
+        ok: true,
+        missionId: message.processingMissionId,
+        status: ensured.status,
+        deduplicated: !ensured.queued,
+        queued: ensured.queued,
+        repaired: ensured.repaired,
+      };
     }
 
     const bot = await loadOwnedBot(message.recipientId, input.userId);
@@ -566,34 +667,52 @@ export async function enqueueBotInboxProcessing(input: {
       botId: bot.id,
     });
 
-    // Idempotência do item de inbox: só quem ganha o claim (linha ainda sem
-    // missão de processamento) enfileira; perdedor da corrida reusa a missão.
+    // Idempotência do item de inbox: o claim é compare-and-swap (só quem
+    // encontra a linha sem missão de processamento ganha). O perdedor da
+    // corrida AINDA garante que exista job — nunca devolve "queued" sem job
+    // durável só porque outra execução reivindicou primeiro.
     const claimed = await claimInboxMission(input.userId, input.messageId, created.mission.id);
-
-    let queued = false;
-    let status: string = created.mission.status;
-    if (created.deduplicated || !claimed) {
+    if (!claimed) {
+      // Perdeu a corrida (ou falha transitória): reler o estado REAL do item.
+      const reread = await getDb()
+        .select({ status: botMessages.status, processingMissionId: botMessages.processingMissionId })
+        .from(botMessages)
+        .where(and(eq(botMessages.id, input.messageId), eq(botMessages.userId, input.userId)))
+        .limit(1);
+      const current = reread[0];
+      if (!current?.processingMissionId) {
+        // Claim falhou sem vencedor: falha definitiva desta tentativa.
+        await markBotMessageStatus(input.userId, input.messageId, "failed");
+        return { ok: false, code: "ENQUEUE_FAILED" };
+      }
+      const ensuredLost = await ensureInboxJob(
+        input.userId,
+        input.messageId,
+        current.processingMissionId,
+        current.status
+      );
+      if (!ensuredLost.ok) return ensuredLost;
       return {
         ok: true,
-        missionId: created.mission.id,
-        status: "QUEUED",
+        missionId: current.processingMissionId,
+        status: ensuredLost.status,
         deduplicated: true,
-        queued: false,
+        queued: ensuredLost.queued,
+        repaired: ensuredLost.repaired,
       };
     }
-    const queuedJob = await enqueueMissionExecutionJob({
-      missionId: created.mission.id,
-      userId: input.userId,
-      requestId: `inbox-${input.messageId.slice(0, 40)}`,
-      maxAttempts: 20,
-    });
-    status = String(queuedJob.job.status ?? status);
-    queued = true;
-    if (status.toUpperCase() === "PENDING") {
-      await publishRuntimeWorkerWake("mission_enqueued");
-    }
 
-    return { ok: true, missionId: created.mission.id, status, deduplicated: false, queued };
+    const ensured = await ensureInboxJob(input.userId, input.messageId, created.mission.id, "queued");
+    if (!ensured.ok) return ensured;
+
+    return {
+      ok: true,
+      missionId: created.mission.id,
+      status: ensured.status,
+      deduplicated: !ensured.queued,
+      queued: ensured.queued,
+      repaired: ensured.repaired,
+    };
   } catch (err) {
     console.error("[bots/network] inbox falhou", err);
     return { ok: false, code: "ENQUEUE_FAILED" };

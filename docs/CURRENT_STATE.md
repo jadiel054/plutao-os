@@ -171,6 +171,31 @@ Fechamento das lacunas de integração identificadas na revisão da PR #217: a r
 - [ ] Upload de avatar depende de `BLOB_READ_WRITE_TOKEN` no ambiente (Vercel Blob).
 - [ ] Integrações sociais/comerciais continuam fail-closed (Slack/Meta sem runner real).
 
+## Atualização 2026-12-01c (confiabilidade do ciclo operacional — migration 0039, PR #217)
+
+Fechamento dos pontos de confiabilidade da revisão do commit `702d0b2`, sem reescrever o que já funciona. Mesma branch (`vibe/bot-operadores-f12199`), mesma PR draft.
+
+**Entregue (código + testes locais; migrations 0037/0038/0039 ainda NÃO aplicadas no Neon):**
+
+- **Recuperação da inbox após falha de enqueue**: novo helper `ensureInboxJob` em `lib/bots/network.ts` garante que uma mensagem reivindicada nunca fica presa — job existente é reusado (e `failed` defasado é restaurado para `queued`); sem job, a re-chamada re-enfileira de forma idempotente (`repaired: true`); falha definitiva marca a mensagem `failed` e retorna `ENQUEUE_FAILED`. Perdedor da corrida do claim relê o estado real e reconcilia a missão do vencedor; mensagem `processed`/`dropped` responde `ALREADY_PROCESSED`. Nenhuma mensagem é reportada `queued` sem job durável ou mecanismo de recuperação.
+- **Relatório independente do limite de mensagens**: `sendNetworkMessage` ganhou `skipMissionLimit` (uso exclusivo do relatório do worker); uma missão que já consumiu o teto de 30 mensagens de comunicação ainda persiste seu relatório final garantido.
+- **Deduplicação forte do relatório (0039)**: migration aditiva `0039_bot_report_unique.sql` com índice único parcial `bot_messages_report_mission_uidx (mission_id) WHERE kind='report' AND mission_id IS NOT NULL`; `schema.ts`, journal (idx 34) e README do drizzle atualizados. O worker trata a violação de unicidade como sucesso idempotente (`ALREADY_REPORTED`) após reconsultar o relatório vencedor.
+- **Resolução de remetente fail-closed**: `resolveSender` agora discrimina `nix_caller` (sem `executionId`, contexto legítimo do Nix), `nix_execution` (missão válida sem bot), `bot` (missão de bot) e falhas — `SENDER_EXECUTION_NOT_FOUND` (execução inexistente ou de outro usuário) e `SENDER_LOOKUP_FAILED` (falha de consulta) retornam erro explícito e **nenhuma mensagem é enviada**; nunca mais uma execução desconhecida vira mensagem do Nix. Atualizadas as 4 call sites (`bots.status`, `bots.message`, `bots.delegate`, workspace/memória via `requireMissionBot`).
+
+**Fluxos revalidados por testes** (1 405 testes passando; typecheck/lint/build limpos):
+
+1. claim da inbox + falha de enqueue → `ENQUEUE_FAILED` e mensagem `failed` (nunca `queued` sem job) — verificado (`botInbox.test.ts`);
+2. recuperação posterior → re-enfileiramento idempotente (`repaired: true`) e status restaurado — verificado;
+3. mensagem com job existente deduplicada sem novo enqueue — verificado;
+4. relatório final persistido mesmo com a missão no teto de 30 mensagens — verificado;
+5. relatório idempotente sob duas tentativas concorrentes (índice único simulado; um persiste, o outro `ALREADY_REPORTED`) — verificado;
+6. falha de resolução de remetente não se transforma em Nix (execução inválida, execução alheia e falha de consulta sem envio) — verificado (`botsSenderResolution.test.ts`).
+
+**Pendências explícitas desta frente:**
+
+- [ ] **Migrations 0037, 0038 e 0039 precisam ser revisadas e aplicadas no Neon** (URL direta, nunca pooled), nesta ordem. Nada foi aplicado pelo agente (sem acesso ao banco).
+- [ ] Smoke ponta a ponta com worker real (`CRON_SECRET`) e Neon — **não executado**; depende das migrations.
+
 ---
 
 ## Atualização 2026-12-01 (bots-operadores — migration 0037, PR em abertura)
