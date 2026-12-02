@@ -12,13 +12,14 @@
  *  - delegações são idempotentes (chave determinística por missão do Nix).
  */
 
-import { and, desc, eq, count } from "drizzle-orm";
+import { and, desc, eq, or, count, isNull } from "drizzle-orm";
 import { agents, botMessages, missions, runtimeJobs } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { sanitizeText } from "@/lib/security/sanitize";
 import { BOT_KIND, PRIMARY_AGENT_KIND } from "./constants";
 import { loadOwnedBot } from "./context";
-import { serializeBotMissionContext } from "./runtime";
+import { serializeBotMissionContext, type SerializedBotMemory } from "./runtime";
+import { recallBotMemories } from "./memories";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
@@ -211,12 +212,21 @@ async function resolveParty(
   return { kind: "bot", id: bot.id, label: bot.name };
 }
 
-/** Histórico de comunicação do bot (mensagens enviadas e recebidas). */
+export type ListNetworkMessagesResult =
+  | { ok: true; messages: BotMessageRecord[] }
+  | { ok: false; code: "QUERY_FAILED" };
+
+/**
+ * Histórico de comunicação do bot (mensagens enviadas e recebidas).
+ * O filtro do bot vai no SQL (sender OU recipient) com ordenação por
+ * `createdAt`; falha de consulta é SINALIZADA (ok:false) em vez de virar uma
+ * lista vazia que a UI confundiria com "histórico vazio".
+ */
 export async function listBotNetworkMessages(
   botId: string,
   userId: string,
   limit: number = 50
-): Promise<BotMessageRecord[]> {
+): Promise<ListNetworkMessagesResult> {
   try {
     const rows = await getDb()
       .select()
@@ -224,16 +234,15 @@ export async function listBotNetworkMessages(
       .where(
         and(
           eq(botMessages.userId, userId),
-          desc(botMessages.createdAt),
+          or(eq(botMessages.senderId, botId), eq(botMessages.recipientId, botId))
         )
       )
+      .orderBy(desc(botMessages.createdAt))
       .limit(Math.min(Math.max(1, limit), NETWORK_LIMITS.maxList));
-    return (rows as BotMessageRecord[]).filter(
-      (row) => row.senderId === botId || row.recipientId === botId
-    );
+    return { ok: true, messages: rows as BotMessageRecord[] };
   } catch (err) {
     console.error("[bots/network] list falhou", err);
-    return [];
+    return { ok: false, code: "QUERY_FAILED" };
   }
 }
 
@@ -241,7 +250,7 @@ export async function listBotNetworkMessages(
 export async function listUserNetworkMessages(
   userId: string,
   limit: number = 50
-): Promise<BotMessageRecord[]> {
+): Promise<ListNetworkMessagesResult> {
   try {
     const rows = await getDb()
       .select()
@@ -249,10 +258,10 @@ export async function listUserNetworkMessages(
       .where(eq(botMessages.userId, userId))
       .orderBy(desc(botMessages.createdAt))
       .limit(Math.min(Math.max(1, limit), NETWORK_LIMITS.maxList));
-    return rows as BotMessageRecord[];
+    return { ok: true, messages: rows as BotMessageRecord[] };
   } catch (err) {
     console.error("[bots/network] listUser falhou", err);
-    return [];
+    return { ok: false, code: "QUERY_FAILED" };
   }
 }
 
@@ -299,6 +308,8 @@ export type DelegateToBotResult =
       jobId: string;
       status: string;
       deduplicated: boolean;
+      /** Quem delega de fato (autoria registrada na rede). */
+      sender: { kind: "nix" | "bot"; botId: string | null };
     }
   | {
       ok: false;
@@ -306,6 +317,7 @@ export type DelegateToBotResult =
         | "BOT_NOT_FOUND"
         | "BOT_NOT_ACTIVE"
         | "INVALID_OBJECTIVE"
+        | "PARENT_MISSION_NOT_FOUND"
         | "DEPTH_LIMIT_REACHED"
         | "ENQUEUE_FAILED";
     };
@@ -330,17 +342,36 @@ export async function delegateTaskToBot(
     return { ok: false, code: "BOT_NOT_ACTIVE" };
   }
 
-  const parentContext =
-    input.parentMissionId != null ? await loadMissionContext(input.userId, input.parentMissionId) : null;
-  const parentDepth = parseDelegationDepth(parentContext);
+  // Autoria: a missão de origem define quem delega. Missão do Nix (sem botId)
+  // → Nix; missão de um bot → o bot executor da missão. A missão de origem
+  // precisa pertencer ao usuário (ownership validado na própria consulta).
+  const parent =
+    input.parentMissionId != null
+      ? await loadOwnedParentMission(input.userId, input.parentMissionId)
+      : null;
+  if (input.parentMissionId != null && !parent) {
+    return { ok: false, code: "PARENT_MISSION_NOT_FOUND" };
+  }
+  const parentDepth = parent ? parseDelegationDepth(parent.context) : 0;
   if (parentDepth >= NETWORK_LIMITS.maxDelegationDepth) {
     return { ok: false, code: "DEPTH_LIMIT_REACHED" };
   }
+  const senderBotId = parent?.botId ?? null;
+  const senderParty: { kind: "nix" | "bot"; botId: string | null } = senderBotId
+    ? { kind: "bot", botId: senderBotId }
+    : { kind: "nix", botId: null };
 
-  const userContext = typeof input.context === "string" ? input.context.trim().slice(0, 6000) : "";  const context = serializeBotMissionContext(
-    userContext || null,
-    bot
-  );
+  // Memória durável ativa entra no contexto da missão (respeita memoryEnabled
+  // e o orçamento do recall; nunca grava nada aqui).
+  const memories: SerializedBotMemory[] = bot.memoryEnabled
+    ? (await recallBotMemories(bot.id, input.userId)).map((memory) => ({
+        content: memory.content,
+        kind: memory.kind,
+      }))
+    : [];
+
+  const userContext = typeof input.context === "string" ? input.context.trim().slice(0, 6000) : "";
+  const context = serializeBotMissionContext(userContext || null, bot, { memories });
   const depth = parentDepth + 1;
   const contextWithDepth = withDelegationDepth(context, depth);
 
@@ -388,8 +419,8 @@ export async function delegateTaskToBot(
     if (!created.deduplicated) {
       await sendNetworkMessage({
         userId: input.userId,
-        sender: input.parentMissionId
-          ? { kind: "bot", id: bot.id, label: bot.name }
+        sender: senderParty.botId
+          ? { kind: "bot", id: senderParty.botId, label: parent?.botName ?? null }
           : { kind: "nix", label: "Nix" },
         recipient: { kind: "bot", id: bot.id, label: bot.name },
         kind: "delegation",
@@ -406,6 +437,7 @@ export async function delegateTaskToBot(
       jobId,
       status: jobStatus,
       deduplicated: created.deduplicated,
+      sender: senderParty,
     };
   } catch (err) {
     console.error("[bots/network] delegate falhou", err);
@@ -413,7 +445,162 @@ export async function delegateTaskToBot(
   }
 }
 
-async function loadMissionContext(userId: string, missionId: string): Promise<string | null> {
+type OwnedParentMission = { id: string; botId: string | null; botName: string | null; context: string | null };
+
+/**
+ * Missão de origem da delegação — ownership obrigatório: missão inexistente ou
+ * de outro usuário retorna null e a delegação é recusada (nunca delega com
+ * autoridade emprestada de missão alheia).
+ */
+async function loadOwnedParentMission(userId: string, missionId: string): Promise<OwnedParentMission | null> {
+  try {
+    const rows = await getDb()
+      .select({ id: missions.id, botId: missions.botId, context: missions.context })
+      .from(missions)
+      .where(and(eq(missions.id, missionId), eq(missions.userId, userId)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    let botName: string | null = null;
+    if (row.botId) {
+      const bot = await loadOwnedBot(row.botId, userId, { includeArchived: true });
+      botName = bot?.name ?? null;
+    }
+    return { id: row.id, botId: row.botId ?? null, botName, context: row.context ?? null };
+  } catch {
+    return null;
+  }
+}
+
+export type BotInboxDeliveryResult =
+  | { ok: true; missionId: string; status: string; deduplicated: boolean; queued: boolean }
+  | {
+      ok: false;
+      code:
+        | "MESSAGE_NOT_FOUND"
+        | "NOT_FOR_BOT"
+        | "ALREADY_PROCESSED"
+        | "DEPTH_LIMIT_REACHED"
+        | "ENQUEUE_FAILED";
+    };
+
+/**
+ * Entrega REAL de mensagem da rede interna ao bot destinatário.
+ *
+ * Persistir a mensagem NÃO é entregar: aqui a mensagem vira um item de inbox
+ * idempotente (`processing_mission_id`) processado por uma missão durável do
+ * próprio runtime (mesma fila, mesmos gates, allowlist e limites anti-loop).
+ * A chave de idempotência é `inbox:<message_id>` — reprocessar a mesma
+ * mensagem reusa a missão existente em vez de duplicar trabalho.
+ */
+export async function enqueueBotInboxProcessing(input: {
+  messageId: string;
+  userId: string;
+}): Promise<BotInboxDeliveryResult> {
+  try {
+    const rows = await getDb()
+      .select()
+      .from(botMessages)
+      .where(and(eq(botMessages.id, input.messageId), eq(botMessages.userId, input.userId)))
+      .limit(1);
+    const message = rows[0] as (BotMessageRecord & { status?: string; processingMissionId?: string | null }) | undefined;
+    if (!message || message.userId !== input.userId) {
+      return { ok: false, code: "MESSAGE_NOT_FOUND" };
+    }
+    if (message.recipientKind !== "bot" || !message.recipientId) {
+      return { ok: false, code: "NOT_FOR_BOT" };
+    }
+    if (message.processingMissionId) {
+      return { ok: true, missionId: message.processingMissionId, status: "QUEUED", deduplicated: true, queued: false };
+    }
+    if (message.status && ["processed", "dropped"].includes(message.status)) {
+      return { ok: false, code: "ALREADY_PROCESSED" };
+    }
+
+    const bot = await loadOwnedBot(message.recipientId, input.userId);
+    if (!bot) return { ok: false, code: "NOT_FOR_BOT" };
+
+    // Anti-loop: profundidade herdada da missão de origem (bot→bot). Mensagem
+    // sem missão de origem (usuário/Nix direto) tem profundidade 0.
+    const parentDepth = message.missionId
+      ? parseDelegationDepth(await loadMissionContextById(input.userId, message.missionId))
+      : 0;
+    if (parentDepth >= NETWORK_LIMITS.maxDelegationDepth) {
+      await markBotMessageStatus(input.userId, input.messageId, "dropped");
+      return { ok: false, code: "DEPTH_LIMIT_REACHED" };
+    }
+
+    const objective =
+      (typeof message.subject === "string" && message.subject.trim()
+        ? message.subject.trim()
+        : message.body.trim().split("\n")[0].slice(0, 160)) || "Processar mensagem interna";
+    const memories: SerializedBotMemory[] = bot.memoryEnabled
+      ? (await recallBotMemories(bot.id, input.userId)).map((memory) => ({
+          content: memory.content,
+          kind: memory.kind,
+        }))
+      : [];
+    const inboxContext = [
+      "[MENSAGEM INTERNA RECEBIDA — PROCESSAR COMO TAREFA DO BOT]",
+      `De: ${partyLabel(message.senderKind, message.senderLabel)}`,
+      message.subject ? `Assunto: ${message.subject}` : "",
+      `Mensagem: ${message.body}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const contextWithDepth = withDelegationDepth(
+      serializeBotMissionContext(inboxContext.slice(0, 6000), bot, { memories }),
+      parentDepth + 1
+    );
+
+    const created = await createMissionRecord(input.userId, {
+      objective: objective.slice(0, 500),
+      context: contextWithDepth,
+      constraints:
+        "Processar a mensagem recebida como tarefa do bot; responder via bots.message (kind message/status) e concluir com resultado verificável.",
+      definitionOfDone:
+        "Responder à mensagem na rede interna com o resultado do processamento (ou o bloqueio explícito) e concluir a missão com estado real.",
+      creationSource: "cockpit",
+      conversationId: null,
+      idempotencyKey: `inbox:${input.messageId}`,
+      botId: bot.id,
+    });
+
+    // Idempotência do item de inbox: só quem ganha o claim (linha ainda sem
+    // missão de processamento) enfileira; perdedor da corrida reusa a missão.
+    const claimed = await claimInboxMission(input.userId, input.messageId, created.mission.id);
+
+    let queued = false;
+    let status: string = created.mission.status;
+    if (created.deduplicated || !claimed) {
+      return {
+        ok: true,
+        missionId: created.mission.id,
+        status: "QUEUED",
+        deduplicated: true,
+        queued: false,
+      };
+    }
+    const queuedJob = await enqueueMissionExecutionJob({
+      missionId: created.mission.id,
+      userId: input.userId,
+      requestId: `inbox-${input.messageId.slice(0, 40)}`,
+      maxAttempts: 20,
+    });
+    status = String(queuedJob.job.status ?? status);
+    queued = true;
+    if (status.toUpperCase() === "PENDING") {
+      await publishRuntimeWorkerWake("mission_enqueued");
+    }
+
+    return { ok: true, missionId: created.mission.id, status, deduplicated: false, queued };
+  } catch (err) {
+    console.error("[bots/network] inbox falhou", err);
+    return { ok: false, code: "ENQUEUE_FAILED" };
+  }
+}
+
+async function loadMissionContextById(userId: string, missionId: string): Promise<string | null> {
   try {
     const rows = await getDb()
       .select({ context: missions.context })
@@ -423,6 +610,72 @@ async function loadMissionContext(userId: string, missionId: string): Promise<st
     return rows[0]?.context ?? null;
   } catch {
     return null;
+  }
+}
+
+/** Marca o ciclo do item de inbox (status + processed_at) de forma idempotente. */
+export async function markBotMessageStatus(
+  userId: string,
+  messageId: string,
+  status: "pending" | "queued" | "processed" | "failed" | "dropped"
+): Promise<boolean> {
+  try {
+    const updated = await getDb()
+      .update(botMessages)
+      .set({ status, processedAt: ["processed", "failed", "dropped"].includes(status) ? new Date() : null })
+      .where(and(eq(botMessages.id, messageId), eq(botMessages.userId, userId)))
+      .returning({ id: botMessages.id });
+    return updated.length > 0;
+  } catch (err) {
+    console.error("[bots/network] status falhou", err);
+    return false;
+  }
+}
+
+/**
+ * Fecha o ciclo do inbox no fim da missão de processamento: marca a mensagem
+ * como processed/failed conforme o estado real da missão.
+ */
+export async function settleInboxForMission(
+  userId: string,
+  missionId: string,
+  missionOk: boolean
+): Promise<number> {
+  try {
+    const rows = await getDb()
+      .select({ id: botMessages.id })
+      .from(botMessages)
+      .where(and(eq(botMessages.userId, userId), eq(botMessages.processingMissionId, missionId)));
+    let settled = 0;
+    for (const row of rows) {
+      const done = await markBotMessageStatus(userId, row.id as string, missionOk ? "processed" : "failed");
+      if (done) settled += 1;
+    }
+    return settled;
+  } catch (err) {
+    console.error("[bots/network] settle inbox falhou", err);
+    return 0;
+  }
+}
+
+/** Reivindica o item de inbox para uma missão (uma missão por mensagem). */
+async function claimInboxMission(userId: string, messageId: string, missionId: string): Promise<boolean> {
+  try {
+    const updated = await getDb()
+      .update(botMessages)
+      .set({ status: "queued", processingMissionId: missionId })
+      .where(
+        and(
+          eq(botMessages.id, messageId),
+          eq(botMessages.userId, userId),
+          isNull(botMessages.processingMissionId)
+        )
+      )
+      .returning({ id: botMessages.id });
+    return updated.length > 0;
+  } catch (err) {
+    console.error("[bots/network] claim inbox falhou", err);
+    return false;
   }
 }
 

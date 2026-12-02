@@ -114,14 +114,21 @@ export async function detectAndExecuteBotsTool(opts: {
   }
 
   if (wantsBotsMessages(text)) {
-    const messages = await listUserNetworkMessages(opts.userId, 20);
+    const network = await listUserNetworkMessages(opts.userId, 20);
+    if (!network.ok) {
+      return {
+        executed: false,
+        action: "messages",
+        contextText: "[REDE INTERNA] Falha ao consultar o histórico de mensagens; tente novamente.",
+      };
+    }
     return {
       executed: true,
       action: "messages",
       contextText: [
         "[REDE INTERNA — ÚLTIMAS MENSAGENS]",
-        messages.length
-          ? messages.map((m) => `- (${m.kind}) ${m.senderLabel ?? m.senderKind} → ${m.recipientLabel ?? m.recipientKind}: ${m.body.slice(0, 200)}`).join("\n")
+        network.messages.length
+          ? network.messages.map((m) => `- (${m.kind}) ${m.senderLabel ?? m.senderKind} → ${m.recipientLabel ?? m.recipientKind}: ${m.body.slice(0, 200)}`).join("\n")
           : "Nenhuma comunicação interna registrada ainda.",
       ].join("\n"),
     };

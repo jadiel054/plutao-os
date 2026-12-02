@@ -5,6 +5,10 @@ export type ToolName =
   | "bots.status"
   | "bots.message"
   | "bots.delegate"
+  | "bots.remember"
+  | "bots.workspace.list"
+  | "bots.workspace.read"
+  | "bots.workspace.write"
   | "process"
   | "github"
   | "vercel"
@@ -56,6 +60,10 @@ export const KNOWN_TOOLS: readonly ToolName[] = [
   "bots.status",
   "bots.message",
   "bots.delegate",
+  "bots.remember",
+  "bots.workspace.list",
+  "bots.workspace.read",
+  "bots.workspace.write",
   "process",
   "github",
   "vercel",

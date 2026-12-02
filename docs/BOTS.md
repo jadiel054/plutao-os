@@ -127,6 +127,11 @@ Cada bot é um trabalhador digital com ambiente próprio, não apenas uma person
 - `bot_messages` — comunicação interna real (remetente/destinatário kind+id+label, kind `message|delegation|status|report|approval_request|handoff`, vínculo opcional de missão/tarefa, `read_at`);
 - `bot_memories` — memória durável por bot (`kind` confirmed|inferred, `status` active|superseded, `source`), isolada por bot e controlável pelo usuário.
 
+A migration complementar `0038_bot_inbox_processing.sql` (aditiva/idempotente, **aplicação manual no Neon**) fecha o ciclo de entrega da rede:
+
+- `bot_messages.status` (`pending|queued|processed|failed|dropped`, default `pending`), `bot_messages.processing_mission_id` (FK `missions` ON DELETE SET NULL) e `bot_messages.processed_at`;
+- índices `bot_messages_processing_mission_idx` e `bot_messages_inbox_idx (recipient_kind, recipient_id, status)` para o scan do inbox.
+
 ### Rede interna e coordenação do Nix
 
 - **Envio de mensagens** (`sendNetworkMessage`): valida corpo, remetente e destinatário **server-side** (bots precisam existir na conta do usuário); destinatário arquivado recusa (`RECIPIENT_ARCHIVED`); teto de 30 mensagens por missão.
@@ -135,6 +140,31 @@ Cada bot é um trabalhador digital com ambiente próprio, não apenas uma person
 - **Anti-loop:** profundidade de delegação em cadeia transportada por marcador `<plutao-delegation:v1>{"depth":N}` no contexto da missão; acima de `maxDelegationDepth = 2` a subdelegação é recusada (`DEPTH_LIMIT_REACHED`).
 - **Tools do Nix no chat:** `bots.search` (diretório), `bots.status` (status operacional persistido), `bots.message` (mensagem interna) e `bots.delegate` (delegação real), registradas no capability registry (fail-closed) e sujeitas à allowlist do bot via `TOOL_MAP.network`. No Chat conectado, o runner de bots só executa quando a allowlist do bot inclui `network` (Nix sem allowlist mantém acesso irrestrito histórico).
 - **Bots não se autoelevam:** os runners resolvem o remetente a partir da execução/missão persistida; nenhuma tool aceita identidade do cliente, e a allowlist do bot destino continua valendo para a missão delegada.
+- **Autoria da delegação:** o remetente é resolvido da missão de origem (`loadOwnedParentMission`, ownership obrigatório) — missão do Nix → Nix; missão de um bot → o bot executor. Missão inexistente ou de outro usuário recusa com `PARENT_MISSION_NOT_FOUND`.
+
+### Entrega real de mensagens (inbox durável, 0038)
+
+Persistir uma mensagem **não** é entregá-la. Toda mensagem destinada a um bot passa por `enqueueBotInboxProcessing`:
+
+1. item de inbox idempotente: `processing_mission_id` reivindicado com guarda `IS NULL` (uma missão por mensagem);
+2. missão durável do próprio runtime (`enqueueMissionExecutionJob` + wake do worker) com chave de idempotência `inbox:<message_id>`, contexto contendo a mensagem, o perfil do bot e as memórias ativas;
+3. profundidade anti-loop herdada da missão de origem (bot→bot) — acima do limite a mensagem é marcada `dropped` e NÃO é processada;
+4. ao terminar a missão, o worker fecha o ciclo (`settleInboxForMission`): `processed` em sucesso, `failed` em falha.
+
+A API `POST /api/bots/[id]/messages` devolve `delivery: {queued, missionId, status}` — a UI nunca afirma "entregue" quando a mensagem só foi armazenada. `bots.message` do runtime usa o mesmo mecanismo: destinatário bot → "registrada e enfileirada como missão X"; destinatário nix/usuário → "registrada".
+
+### Relatório final operacional garantido pelo worker
+
+`lib/bots/report.ts` (`persistBotMissionReport`) é invocado pelo runtime worker após o outcome terminal (sucesso OU falha, inclusive no caminho de exceção), com base no estado REAL persistido:
+
+- estado final (`missions.status` + status da execução), resultado, evidências (`missions.evidence`), artefatos do workspace com `mission_id` da missão, ações/decisões e passos concluídos, erros/bloqueios (`missions.errors`) e próximo passo seguro (passos pendentes);
+- persistido na rede interna como `bot_messages.kind='report'`, **idempotente** (um relatório por missão) e à prova de falha (erro de relatório nunca derruba o worker);
+- destinatário resolvido da origem real: delegação → remetente dela (Nix ou bot); mensagem de inbox → remetente; fallback usuário. Nix consulta via `bots.status`/rede.
+
+### Memória e workspace conectados ao runtime
+
+- **Memória:** `recallBotMemories` é injetada no contexto das missões (execução pelo ambiente, delegação Nix→bot, subdelegação bot→bot), respeitando `memoryEnabled` e orçamento (40 memórias / 2 000 caracteres cada). A tool autorizada `bots.remember` permite ao bot registrar fatos úteis de trabalho (`source='mission'`) durante missões — nunca dump de conversa; `memoryEnabled=false` bloqueia leitura e escrita.
+- **Workspace:** as tools `bots.workspace.list/read/write` dão ao bot acesso ao PRÓPRIO workspace durável durante a missão (botId resolvido server-side da execução; sanitização de caminho real contra traversal; ownership `bot_id + user_id`). Escritas durante missão são persistidas com `source='mission'` + `mission_id` e aparecem como artefatos no relatório final — nada de filesystem efêmero como armazenamento permanente.
 
 ### Avatares
 
@@ -174,14 +204,18 @@ npx vitest run apps/web/src/lib/bots apps/web/src/app/api/bots \
 | `lib/bots/__tests__/network.test.ts` | guardas de envio (corpo/remetente/destinatário/arquivado/teto por missão), guardas de delegação (objetivo, bot ativo, profundidade), idempotência e persistência |
 | `lib/chat/__tests__/botsToolRunner.test.ts` | detecção de intenção, delegação real com bot do diretório, recusa sem args e sem bots ativos |
 | `app/api/bots/[id]/workspace/__tests__/workspaceRoute.test.ts` | 404 para outro dono, 409 arquivado, traversal recusado, gravação/remoção isolada |
-
+| `lib/bots/__tests__/botInbox.test.ts` | fluxos integrados: inbox durável idempotente (usuário→bot vira missão `inbox:<id>` enfileirada + wake), anti-loop (drop na profundidade máxima), ciclo processed/failed, autoria de delegação (Nix→bot e bot A→bot B; missão alheia recusada), consulta da rede sinalizando `QUERY_FAILED` (nunca vira lista vazia), relatório do worker em sucesso E falha com idempotência e destinatário correto, isolamento cross-user |
+| `lib/runtime/tools/__tests__/botsWorkspaceTools.test.ts` | workspace durante a missão (leitura, escrita com `source='mission'`+`mission_id`, traversal recusado, isolamento por bot/usuário, `NO_MISSION_BOT`) e `bots.remember` (registro autorizado, `MEMORY_DISABLED`, conteúdo vazio recusado) |
+| `lib/bots/__tests__/runtime.test.ts` (novos blocos) | memórias ativas no contexto quando `memoryEnabled=true`; `memoryEnabled=false` exclui; orçamento (corte em 40); allowlist mapeia `bots.workspace.*`/`bots.remember` e não vaza para bots sem a capability |
 ## Limitações reais
 
 - **Migration manual.** A 0036 não roda no deploy; enquanto não for aplicada no Neon, as rotas falham ao ler colunas novas. O código é compatível com linhas antigas (`kind='primary'` pelo default), mas não há rollback automatizado.
 - **Sem RAG.** O conhecimento é injetado por truncagem simples (orçamento de 6 000 caracteres), sem embeddings nem busca semântica; entradas além do orçamento ficam de fora silenciosamente no prompt (o diagnóstico avisa quando o total estoura).
 - **Migration manual.** A 0037 também é aditiva/idempotente e de aplicação manual; enquanto não for aplicada no Neon, as rotas de workspace/mensagens/memórias/tarefas/avatar falham ao ler as tabelas novas.
-- **Memória de longo prazo nova, ainda não integrada ao prompt das missões.** `bot_memories` (0037) é durável e isolada por bot, mas o recall automático durante a execução de missões ainda não está ligado; hoje é lida/gerenciada via API e UI. `memoryEnabled` continua controlando apenas os turnos da conversa atual.
-- **Workspace é texto.** `bot_workspace_files` guarda conteúdo textual (200 KB por arquivo, 200 arquivos); não há diretório no filesystem efêmero nem execução sobre esses arquivos — o sandbox das missões continua sendo o da conversa/execução.
+- **Memória funcional entre sessões, com orçamento simples.** `recallBotMemories` é injetada no contexto das missões e `bots.remember` registra fatos de trabalho; não há embeddings nem busca semântica — o recall é por recência dentro do orçamento (40 entradas).
+- **Workspace é texto.** `bot_workspace_files` guarda conteúdo textual (200 KB por arquivo, 200 arquivos), acessível durante missões via `bots.workspace.*`; não há execução de código sobre esses arquivos no sandbox.
+- **Migration manual.** A 0038 também é aditiva/idempotente e de aplicação manual; enquanto não for aplicada no Neon, o ciclo de inbox/relatório falha ao ler as colunas novas (`status`, `processing_mission_id`, `processed_at`) e as mensagens continuam sendo apenas persistidas.
+- **Smoke em produção não foi executado.** Os fluxos de inbox/relatório/workspace foram verificados por testes com banco simulado e predicados reais; a validação ponta a ponta com Neon + worker real (`CRON_SECRET`) depende da aplicação das migrations e não foi rodada.
 - **Arquivos enviados por upload:** avatares vão para o Vercel Blob (requer `BLOB_READ_WRITE_TOKEN` em produção); em ambiente sem o token o upload responde erro em vez de simular sucesso.
 - **Um bot por conversa.** Não é possível trocar o bot no meio de um histórico: o Chat abre uma conversa nova. A conversa nunca é reatribuída automaticamente.
 - **Sem credenciais próprias.** Bots usam os conectores OAuth da **conta** do usuário; não há token por bot. Um bot com `github` habilitado age com as credenciais do dono, sob os mesmos gates.

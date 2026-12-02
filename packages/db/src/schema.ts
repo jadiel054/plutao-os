@@ -576,6 +576,16 @@ export const botMessages = pgTable(
     taskId: uuid("task_id"),
     metadata: jsonb("metadata").notNull().default({}),
     readAt: timestamp("read_at", { withTimezone: true }),
+    /**
+     * 0038 — ciclo de processamento do inbox. "pending" | "queued" |
+     * "processed" | "failed" | "dropped" (ex.: limite de cadeia atingido).
+     */
+    status: text("status").notNull().default("pending"),
+    /** Missão durável criada para processar esta mensagem (idempotente). */
+    processingMissionId: uuid("processing_mission_id").references(() => missions.id, {
+      onDelete: "set null",
+    }),
+    processedAt: timestamp("processed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -583,6 +593,8 @@ export const botMessages = pgTable(
     index("bot_messages_recipient_created_idx").on(t.recipientId, t.createdAt),
     index("bot_messages_sender_created_idx").on(t.senderId, t.createdAt),
     index("bot_messages_mission_id_idx").on(t.missionId),
+    index("bot_messages_processing_mission_idx").on(t.processingMissionId),
+    index("bot_messages_inbox_idx").on(t.recipientKind, t.recipientId, t.status),
   ]
 );
 

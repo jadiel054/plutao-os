@@ -8,7 +8,16 @@ import { getOwnedExecution } from "@/lib/runtime/service";
 import { RECOVERABLE, type ExecutionStatus } from "@/lib/runtime/types";
 import { runNote } from "./note";
 import { runFilesystem } from "./filesystem";
-import { runBotsSearch, runBotsStatus, runBotsMessage, runBotsDelegate } from "./botsNetwork";
+import {
+  runBotsSearch,
+  runBotsStatus,
+  runBotsMessage,
+  runBotsDelegate,
+  runBotsRemember,
+  runBotsWorkspaceList,
+  runBotsWorkspaceRead,
+  runBotsWorkspaceWrite,
+} from "./botsNetwork";
 import { runProcess } from "./process";
 import { runGithub } from "./github";
 import { runVercel } from "./vercel";
@@ -83,6 +92,14 @@ async function dispatchLocal(
       return await runBotsMessage(input, opts);
     case "bots.delegate":
       return await runBotsDelegate(input, opts);
+    case "bots.remember":
+      return await runBotsRemember(input, opts);
+    case "bots.workspace.list":
+      return await runBotsWorkspaceList(input, opts);
+    case "bots.workspace.read":
+      return await runBotsWorkspaceRead(input, opts);
+    case "bots.workspace.write":
+      return await runBotsWorkspaceWrite(input, opts);
     case "process":
       return await runProcess(input, opts.executionId, opts.userId);
     case "github":

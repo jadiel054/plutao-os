@@ -41,7 +41,8 @@ export const BOT_TOOL_CATALOG: readonly BotToolDefinition[] = [
   {
     id: "filesystem",
     label: "Arquivos do workspace",
-    description: "Leitura e escrita de arquivos no workspace sandboxado da conversa.",
+    description:
+      "Arquivos do workspace durável do bot (bots.workspace.list/read/write, persistidos no banco) e do sandbox da conversa.",
     risk: "medium",
   },
   {
@@ -54,7 +55,7 @@ export const BOT_TOOL_CATALOG: readonly BotToolDefinition[] = [
     id: "network",
     label: "Rede interna",
     description:
-      "Comunicação interna real com Nix e outros bots autorizados (bots.search/status/message/delegate), com limites anti-loop.",
+      "Comunicação interna real com Nix e outros bots autorizados (bots.search/status/message/delegate/remember), com limites anti-loop.",
     risk: "medium",
   },
   {

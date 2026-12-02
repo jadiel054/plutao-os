@@ -13,11 +13,18 @@
  */
 
 import { and, eq } from "drizzle-orm";
-import { executions, missions } from "@plutao/db";
+import { agents, executions, missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
+import { addBotMemory } from "@/lib/bots/memories";
+import {
+  listBotWorkspaceFiles,
+  readBotWorkspaceFile,
+  writeBotWorkspaceFile,
+} from "@/lib/bots/workspaceFiles";
 import {
   NETWORK_LIMITS,
   delegateTaskToBot,
+  enqueueBotInboxProcessing,
   listBotDirectory,
   sendNetworkMessage,
   type BotDirectoryEntry,
@@ -186,7 +193,41 @@ export async function runBotsMessage(input: string, opts: RunOpts) {
     };
     return fail("bots.message", input, result.code, messages[result.code]);
   }
-  return ok("bots.message", input, `Mensagem entregue a ${recipient.label ?? recipient.kind} (${result.message.id}).`);
+  // Persistir NÃO é entregar: mensagem destinada a um BOT passa pelo inbox
+  // idempotente e é processada como missão durável do runtime.
+  if (recipient.kind === "bot" && recipient.id) {
+    const delivery = await enqueueBotInboxProcessing({ messageId: result.message.id, userId: opts.userId });
+    if (delivery.ok) {
+      const state = delivery.deduplicated ? "já enfileirada (idempotente)" : `enfileirada como missão ${delivery.missionId}`;
+      return ok(
+        "bots.message",
+        input,
+        `Mensagem registrada e ${state}; o bot ${recipient.label ?? recipient.id} processará via runtime durável (${result.message.id}).`
+      );
+    }
+    if (delivery.code === "DEPTH_LIMIT_REACHED") {
+      return fail(
+        "bots.message",
+        input,
+        "DEPTH_LIMIT_REACHED",
+        "Mensagem registrada, mas NÃO processada: profundidade máxima de cadeia atingida (guarda anti-loop)."
+      );
+    }
+    if (delivery.code === "ALREADY_PROCESSED") {
+      return ok("bots.message", input, `Mensagem registrada (${result.message.id}); destinatário já a processou anteriormente.`);
+    }
+    return fail(
+      "bots.message",
+      input,
+      delivery.code,
+      "Mensagem registrada na rede, mas o enfileiramento do processamento falhou; o destinatário NÃO recebeu ainda."
+    );
+  }
+  return ok(
+    "bots.message",
+    input,
+    `Mensagem registrada na rede interna para ${recipient.label ?? recipient.kind} (${result.message.id}).`
+  );
 }
 
 export async function runBotsDelegate(input: string, opts: RunOpts) {
@@ -224,6 +265,7 @@ export async function runBotsDelegate(input: string, opts: RunOpts) {
       BOT_NOT_ACTIVE: "O bot existe mas não está ativo; ative-o antes de delegar.",
       INVALID_OBJECTIVE: "O objetivo deve ter de 3 a 500 caracteres.",
       DEPTH_LIMIT_REACHED: `Profundidade máxima de ${NETWORK_LIMITS.maxDelegationDepth} delegações em cadeia atingida — trate o trabalho nesta missão.`,
+      PARENT_MISSION_NOT_FOUND: "Missão de origem inválida ou fora da sua conta; delegação recusada.",
       ENQUEUE_FAILED: "Falha ao enfileirar a missão do bot.",
     };
     return fail("bots.delegate", input, result.code, messages[result.code]);
@@ -236,4 +278,125 @@ export async function runBotsDelegate(input: string, opts: RunOpts) {
     input,
     `Tarefa delegada a ${target.name}: missão ${result.missionId}, job ${result.jobId || "(em fila)"} status ${result.status}. Consulte bots.status para acompanhar e reporte o resultado via bots.message (kind: report).`
   );
+}
+
+/**
+ * Workspace durável do bot durante a missão (0038).
+ *
+ * O bot só acessa o PRÓPRIO workspace (botId resolvido server-side da missão;
+ * sem bot na missão a tool falha). Caminhos são sanitizados (sem traversal),
+ * escritas são persistidas no Postgres com source "mission" e missionId —
+ * nada de filesystem efêmero como armazenamento permanente.
+ */
+
+async function requireMissionBot(opts: RunOpts): Promise<{ botId: string; botName: string | null; missionId: string | null } | null> {
+  const sender = await resolveSender(opts);
+  if (!sender.senderBotId) return null;
+  return { botId: sender.senderBotId, botName: sender.senderBotName, missionId: sender.missionId };
+}
+
+export async function runBotsWorkspaceList(input: string, opts: RunOpts) {
+  const bot = await requireMissionBot(opts);
+  if (!bot) {
+    return fail("bots.workspace.list", input, "NO_MISSION_BOT", "Workspace só é acessível por missões de bot com executor válido.");
+  }
+  const files = await listBotWorkspaceFiles(bot.botId, opts.userId);
+  if (files.length === 0) {
+    return ok("bots.workspace.list", input, `[WORKSPACE ${bot.botName ?? bot.botId}] Vazio. Use bots.workspace.write para criar arquivos.`);
+  }
+  const lines = files.map((file) => `- ${file.path} (${file.size}B, origem ${file.source}${file.missionId ? ", missão atual" : ""})`);
+  return ok("bots.workspace.list", input, `[WORKSPACE ${bot.botName ?? bot.botId}]\n${lines.join("\n")}`);
+}
+
+export async function runBotsWorkspaceRead(input: string, opts: RunOpts) {
+  const bot = await requireMissionBot(opts);
+  if (!bot) {
+    return fail("bots.workspace.read", input, "NO_MISSION_BOT", "Workspace só é acessível por missões de bot com executor válido.");
+  }
+  const parsed = parseJson(input);
+  const path = typeof parsed.path === "string" ? parsed.path : "";
+  if (!path) return fail("bots.workspace.read", input, "INVALID_PATH", 'Informe "path" do arquivo do seu workspace.');
+  const file = await readBotWorkspaceFile(bot.botId, opts.userId, path);
+  if (!file) {
+    return fail(
+      "bots.workspace.read",
+      input,
+      "NOT_FOUND",
+      `Arquivo "${path}" não existe no seu workspace ou o caminho é inválido (use bots.workspace.list).`
+    );
+  }
+  return ok("bots.workspace.read", input, `[WORKSPACE ${file.path}]\n${file.content}`);
+}
+
+export async function runBotsWorkspaceWrite(input: string, opts: RunOpts) {
+  const bot = await requireMissionBot(opts);
+  if (!bot) {
+    return fail("bots.workspace.write", input, "NO_MISSION_BOT", "Workspace só é acessível por missões de bot com executor válido.");
+  }
+  const parsed = parseJson(input);
+  const path = typeof parsed.path === "string" ? parsed.path : "";
+  const content = typeof parsed.content === "string" ? parsed.content : "";
+  if (!path || !content) {
+    return fail("bots.workspace.write", input, "INVALID_PATH", 'Informe "path" e "content" (texto).');
+  }
+  const result = await writeBotWorkspaceFile(bot.botId, opts.userId, {
+    path,
+    content,
+    source: "mission",
+    missionId: bot.missionId,
+  });
+  if (!result.ok) {
+    const messages: Record<string, string> = {
+      INVALID_PATH: "Caminho inválido (absoluto, traversal ou caracteres não permitidos).",
+      TOO_LARGE: "Conteúdo acima do limite por arquivo.",
+      LIMIT_REACHED: "Teto de arquivos do workspace atingido.",
+      PERSIST_FAILED: "Falha ao persistir o arquivo no workspace.",
+    };
+    return fail("bots.workspace.write", input, result.code, messages[result.code]);
+  }
+  return ok(
+    "bots.workspace.write",
+    input,
+    `Arquivo "${result.file.path}" persistido no workspace${bot.missionId ? " como artefato da missão" : ""}.`
+  );
+}
+
+/**
+ * Memória durável autorizada: o bot registra APENAS conhecimento de trabalho
+ * útil (fatos/decisões), nunca dump de conversa. Respeita memoryEnabled,
+ * limites por bot e orçamento de recall no contexto da próxima missão.
+ */
+export async function runBotsRemember(input: string, opts: RunOpts) {
+  const bot = await requireMissionBot(opts);
+  if (!bot) {
+    return fail("bots.remember", input, "NO_MISSION_BOT", "Memória só é registrável por missões de bot com executor válido.");
+  }
+  const profileRows = await getDb()
+    .select({ memoryEnabled: agents.memoryEnabled })
+    .from(agents)
+    .where(and(eq(agents.id, bot.botId), eq(agents.userId, opts.userId)))
+    .limit(1);
+  if (!profileRows[0]?.memoryEnabled) {
+    return fail("bots.remember", input, "MEMORY_DISABLED", "Este bot tem memória desativada pelo usuário.");
+  }
+  const parsed = parseJson(input);
+  const content = typeof parsed.content === "string" ? parsed.content : "";
+  if (!content.trim()) {
+    return fail("bots.remember", input, "INVALID_CONTENT", 'Informe "content" com o fato/conhecimento útil (não conversa).');
+  }
+  const result = await addBotMemory(bot.botId, opts.userId, {
+    content,
+    kind: typeof parsed.kind === "string" ? parsed.kind : "inferred",
+    source: "mission",
+    missionId: bot.missionId,
+  });
+  if (!result.ok) {
+    const messages: Record<string, string> = {
+      INVALID_CONTENT: "Conteúdo vazio ou acima do limite de memória.",
+      LIMIT_REACHED: "Teto de memórias do bot atingido; peça ao usuário para revisar.",
+      PERSIST_FAILED: "Falha ao persistir a memória.",
+    };
+    return fail("bots.remember", input, result.code, messages[result.code]);
+  }
+  return ok("bots.remember", input, `Memória registrada (${result.memory.kind}): "${result.memory.content.slice(0, 120)}".`);
 }

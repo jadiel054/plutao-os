@@ -1,6 +1,6 @@
 # CURRENT_STATE.md — Plutão
 
-**Última atualização:** bots-operadores (0037) — ambiente operacional individual, workspace persistente em banco, rede interna Nix⇄bot⇄bot, avatares persistentes e delegação durável; implementation e testes locais verdes, **aguardando revisão e aplicação da migration 0037 no Neon antes de qualquer declaração de produção**
+**Última atualização:** bots-operadores (0037+0038) — ambiente operacional individual, workspace persistente em banco acessível durante missões, rede interna com inbox durável (mensagem processada de verdade pelo runtime), memória injetada no contexto das missões, relatório final garantido pelo worker e delegação com autoria correta; testes locais verdes, **aguardando revisão e aplicação das migrations 0037/0038 no Neon antes de qualquer declaração de produção**
 
 Este documento registra o estado observado no repositório e em produção.
 Capacidade só é **VERIFICADA** com evidência de uso real (não só código no `main`).
@@ -136,6 +136,43 @@ Documentação nova: `docs/WORKER_RUNTIME.md`, `docs/BOTS.md`, `docs/PERSONALIZA
 
 ---
 
+## Atualização 2026-12-01b (integração do ciclo operacional — migration 0038, PR #217)
+
+Fechamento das lacunas de integração identificadas na revisão da PR #217: a rede interna agora entrega e processa mensagens de verdade, a memória e o workspace estão ligados ao runtime durável e o relatório final é garantido pelo worker — sem segunda fila, sem worker paralelo, sem "entregue" quando só foi armazenado.
+
+**Entregue (código + testes locais; migrations 0037/0038 ainda NÃO aplicadas no Neon):**
+
+- **Migration `0038_bot_inbox_processing.sql`** (aditiva/idempotente, aplicação manual): `bot_messages.status` (`pending|queued|processed|failed|dropped`), `processing_mission_id` (FK missions, ON DELETE SET NULL), `processed_at` e índices de inbox. `schema.ts`, journal e README do drizzle atualizados.
+- **Inbox durável**: `enqueueBotInboxProcessing` transforma mensagem destinada a bot em missão durável idempotente (`inbox:<message_id>`, claim com guarda `IS NULL`), enfileira no runtime existente (`enqueueMissionExecutionJob` + wake) com profundidade anti-loop herdada; acima do limite a mensagem é `dropped` e não processada. `POST /api/bots/[id]/messages` e a tool `bots.message` devolvem o estado real de entrega (`delivery.queued/missionId/status`) — nunca "entregue" por ter apenas persistido. O worker fecha o ciclo (`settleInboxForMission`: `processed`/`failed`).
+- **Consulta da rede corrigida**: `listBotNetworkMessages` moviu o filtro do bot para o SQL (`or(sender,recipient)`) com `orderBy(desc(createdAt))` adequado; falha de consulta é sinalizada (`{ok:false, code:"QUERY_FAILED"}`) e a UI distingue histórico vazio × falha de carga × carregado (badges de status por mensagem).
+- **Autoria da delegação corrigida**: `delegateTaskToBot` resolve o remetente da missão de origem com ownership obrigatório (Nix→Nix; bot→bot executor); missão alheia recusa com `PARENT_MISSION_NOT_FOUND`.
+- **Memória conectada ao runtime**: memórias ativas entram no contexto das missões (execução pelo ambiente, delegação Nix→bot, subdelegação bot→bot) respeitando `memoryEnabled` e orçamento (40 entradas); nova tool autorizada `bots.remember` registra fatos de trabalho (`source='mission'`) — sem dump de conversa.
+- **Workspace conectado ao runtime**: tools `bots.workspace.list/read/write` dão ao bot acesso ao próprio workspace durável durante a missão (botId resolvido server-side; traversal recusado; ownership duplo); escritas viram artefatos (`source='mission'` + `mission_id`) consultados pelo relatório final.
+- **Relatório final garantido pelo worker**: `persistBotMissionReport` roda no runtime worker após outcome terminal (sucesso, falha e caminho de exceção), idempotente, com estado final, resultado, evidências, artefatos, ações, erros/bloqueios e próximo passo seguro; persistido como `report` na rede com destinatário resolvido da origem real (delegação→Nix/bot; inbox→remetente; fallback usuário).
+- **UI Comunicação com semântica correta**: composer é usuário→bot (remetente real é o usuário, nunca "enviar como bot"), toast distingue enfileirado × apenas registrada × descartada por anti-loop, badges de ciclo da mensagem e estado de falha de carregamento explícito.
+
+**Fluxos verificados por testes** (banco simulado com predicados reais; 1 390 testes passando):
+
+1. usuário→bot: mensagem persistida → missão `inbox:<id>` enfileirada + wake + memórias no contexto — verificado (`botInbox.test.ts`);
+2. bot A→bot B: autoria correta do remetente + subdelegação com profundidade herdada — verificado;
+3. Nix→bot: remetente Nix; missão vinculada ao bot; relatório retorna ao Nix delegante — verificado;
+4. memória ativa no contexto da missão — verificado (`runtime.test.ts`);
+5. `memoryEnabled=false` bloqueia leitura (contexto) e escrita (`MEMORY_DISABLED`) — verificado;
+6. bot lê arquivo do workspace durante a missão — verificado (`botsWorkspaceTools.test.ts`);
+7. bot cria arquivo na missão (`source='mission'`+`mission_id`) e ele permanece no workspace — verificado;
+8. relatório persistido mesmo com missão FAILED (erros + próximo passo) — verificado;
+9. mensagens/arquivos/missões de outro usuário ou bot inacessíveis (404/recusa, isolamento por botId+userId) — verificado;
+10. allowlist (`runtimeToolsForBot` não vaza `bots.workspace.*`/`bots.remember` sem a capability), Write Gates (inalterados, cobertos pela suíte existente) e idempotência (delegação, inbox, relatório) — verificado.
+
+**Pendências explícitas desta frente:**
+
+- [ ] **Migrations 0037 e 0038 precisam ser revisadas e aplicadas no Neon** (URL direta, nunca pooled) — até lá o ciclo de inbox/relatório/workspace falha em produção. Nada foi aplicado pelo agente (sem acesso ao banco).
+- [ ] Smoke ponta a ponta com worker real (`CRON_SECRET`) e Neon: mensagem→missão→relatório na rede. **Não executado** — depende das migrations; nenhum smoke de produção foi declarado.
+- [ ] Upload de avatar depende de `BLOB_READ_WRITE_TOKEN` no ambiente (Vercel Blob).
+- [ ] Integrações sociais/comerciais continuam fail-closed (Slack/Meta sem runner real).
+
+---
+
 ## Atualização 2026-12-01 (bots-operadores — migration 0037, PR em abertura)
 
 Os bots personalizados evoluíram de personas do Chat para trabalhadores digitais com ambiente operacional próprio, evoluindo (não recriando) o hub, o editor, o vínculo `conversations.bot_id`, a allowlist e o runtime durável já em produção.
@@ -159,7 +196,7 @@ Os bots personalizados evoluíram de personas do Chat para trabalhadores digitai
 - [ ] **Migration 0037 precisa ser revisada e aplicada no Neon** (URL direta, nunca pooled) — até lá, as rotas de workspace/mensagens/memórias/tarefas/avatar falham em produção. Nada foi aplicado pelo agente (sem acesso ao banco).
 - [ ] Smoke autenticado em produção dos 14 fluxos do ambiente do bot (criação com avatar, upload persistente, workspace, histórico isolado, tarefa real no runtime, delegação com resultado, mensagens bot↔bot, status/relatórios no Nix, bloqueio de tools não permitidas, Write Gates, bots arquivados, isolamento entre usuários, erros de integração reais).
 - [ ] Upload de avatar depende de `BLOB_READ_WRITE_TOKEN` no ambiente (Vercel Blob); sem o token a rota falha explicitamente.
-- [ ] Memória durável (`bot_memories`) ainda não é injetada automaticamente no prompt das missões — gerenciada via API/UI.
+- [x] Memória durável (`bot_memories`) injetada no contexto das missões e gravável por `bots.remember` — ver 2026-12-01b.
 - [ ] Integrações sociais/comerciais continuam fail-closed: Slack/Meta têm manifestos mas sem runner real; a aba Integrações mostra o estado verdadeiro em vez de simular operação.
 
 **Frentes pendentes fora desta PR (permanecem registradas, sem mistura):** wake word "Hey, Nix" acessível em todas as páginas; Software Factory ponta a ponta (isolamento do `process`); Browser Engine/computador virtual com evidências; smoke em produção do runtime durável (I-01); conectores operacionais reais (Slack/Meta/sociais); central de notificações + tarefas agendadas; experiência desktop premium; polimento de modelos locais Android (preload/unload em device); privacidade/consentimento/licenças/resposta a incidentes.

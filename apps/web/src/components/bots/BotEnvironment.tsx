@@ -79,7 +79,16 @@ type NetworkMessage = {
   subject: string | null;
   body: string;
   missionId: string | null;
+  status?: string | null;
+  processingMissionId?: string | null;
   createdAt: string | null;
+};
+
+type InboxDelivery = {
+  queued: boolean;
+  missionId: string | null;
+  status: string;
+  deduplicated?: boolean;
 };
 
 type BotMemory = {
@@ -123,7 +132,6 @@ export function BotEnvironment({
   onBotChanged: () => void;
   notify: (message: string, type?: "info" | "success" | "error") => void;
 }) {
-  const router = useRouter();
   const [tab, setTab] = useState<EnvironmentTab>("visao");
   return (
     <div className="space-y-4">
@@ -711,41 +719,56 @@ function NetworkPanel({
   notify: (message: string, type?: "info" | "success" | "error") => void;
 }) {
   const [messages, setMessages] = useState<NetworkMessage[]>([]);
-  const [bots, setBots] = useState<Array<{ id: string; name: string; handle: string | null }>>([]);
   const [loading, setLoading] = useState(true);
-  const [toBotId, setToBotId] = useState("");
+  const [loadError, setLoadError] = useState(false);
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [messagesData, botsData] = await Promise.all([
-        fetchJson<{ messages: NetworkMessage[] }>(`/api/bots/${encodeURIComponent(bot.id)}/messages`),
-        fetchJson<{ bots: Array<{ id: string; name: string; handle: string | null }> }>("/api/bots?archived=none"),
-      ]);
-      setMessages(messagesData.messages);
-      setBots(botsData.bots.filter((entry) => entry.id !== bot.id));
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "Falha ao carregar comunicação.", "error");
+      const data = await fetchJson<{ ok: boolean; messages: NetworkMessage[] }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/messages`
+      );
+      if (!data.ok) {
+        // Falha de consulta NUNCA é mostrada como histórico vazio.
+        setLoadError(true);
+        setMessages([]);
+      } else {
+        setLoadError(false);
+        setMessages(data.messages ?? []);
+      }
+    } catch {
+      setLoadError(true);
+      setMessages([]);
     } finally {
       setLoading(false);
     }
-  }, [bot.id, notify]);
+  }, [bot.id]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   const send = async () => {
-    if (sending || !body.trim() || !toBotId) return;
+    if (sending || !body.trim() || bot.isArchived) return;
     setSending(true);
     try {
-      await fetchJson(`/api/bots/${encodeURIComponent(bot.id)}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ toBotId, body: body.trim(), kind: "message" }),
-      });
-      notify("Mensagem registrada na rede interna", "success");
+      const data = await fetchJson<{ message: NetworkMessage; delivery?: InboxDelivery }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/messages`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ body: body.trim(), kind: "message" }),
+        }
+      );
+      const delivery = data.delivery;
+      if (delivery?.queued) {
+        notify("Mensagem registrada; processamento enfileirado no runtime durável.", "success");
+      } else if (delivery?.status === "dropped") {
+        notify("Mensagem registrada, mas NÃO processada: limite anti-loop atingido.", "error");
+      } else {
+        notify("Mensagem registrada na rede interna (aguardando processamento).", "info");
+      }
       setBody("");
       await load();
     } catch (err) {
@@ -755,26 +778,34 @@ function NetworkPanel({
     }
   };
 
+  const statusBadge = (status: string | null | undefined) => {
+    if (!status || status === "pending") {
+      return { label: status === "pending" ? "aguardando" : "", className: "bg-amber-500/15 text-amber-300" };
+    }
+    const map: Record<string, { label: string; className: string }> = {
+      queued: { label: "enfileirada", className: "bg-[var(--selo)]/10 text-[var(--selo)]" },
+      processed: { label: "processada", className: "bg-emerald-500/15 text-emerald-300" },
+      failed: { label: "falhou", className: "bg-rose-500/15 text-rose-300" },
+      dropped: { label: "descartada (anti-loop)", className: "bg-[var(--surface)] text-[var(--text-muted)]" },
+    };
+    return map[status] ?? { label: status, className: "bg-[var(--surface)] text-[var(--text-muted)]" };
+  };
+
   return (
     <div className="space-y-3">
       <div className={panelClass}>
         <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">Comunicação interna</p>
         <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-          Rede corporativa real (tabela bot_messages). O Nix coordena por aqui; bots conversam entre si durante missões autorizadas, com limites anti-loop.
+          Você envia mensagens para {bot.name} (remetente real: você — nunca o bot). Mensagens destinadas ao bot são
+          processadas como missão durável; o resultado volta aqui como resposta/relatório. Bots conversam entre si
+          durante missões autorizadas, com limites anti-loop.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <select value={toBotId} onChange={(e) => setToBotId(e.target.value)} className={`${fieldClass} max-w-56`} disabled={bot.isArchived}>
-            <option value="">Enviar como {bot.name} para…</option>
-            {bots.map((entry) => (
-              <option key={entry.id} value={entry.id}>
-                {entry.name} ({entry.handle ?? "sem handle"})
-              </option>
-            ))}
-          </select>
+          <span className="text-[11px] text-[var(--text-muted)]">Para: {bot.name}</span>
           <button
             type="button"
             onClick={() => void send()}
-            disabled={sending || !body.trim() || !toBotId || bot.isArchived}
+            disabled={sending || !body.trim() || bot.isArchived}
             className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40 cursor-pointer"
           >
             {sending ? "Enviando…" : "Enviar"}
@@ -785,7 +816,7 @@ function NetworkPanel({
           onChange={(e) => setBody(e.target.value)}
           rows={2}
           maxLength={4000}
-          placeholder="Mensagem interna (com vínculo opcional de missão na API)."
+          placeholder="Mensagem para este bot (ele processa via runtime durável)."
           className={`mt-2 ${fieldClass}`}
           disabled={bot.isArchived}
         />
@@ -799,22 +830,31 @@ function NetworkPanel({
           </button>
         </div>
         {loading ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
-        {!loading && messages.length === 0 ? (
+        {!loading && loadError ? (
+          <p className="mt-2 text-[11px] text-rose-300">Falha ao carregar a comunicação. Tente atualizar.</p>
+        ) : null}
+        {!loading && !loadError && messages.length === 0 ? (
           <p className="mt-2 text-[11px] text-[var(--text-muted)]">Nenhuma comunicação registrada.</p>
         ) : null}
         <ul className="mt-2 space-y-1.5" data-testid="bot-network-list">
-          {messages.map((message) => (
-            <li key={message.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
-              <p className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)]">
-                <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[var(--selo)]">{message.kind}</span>
-                {partyLabel(message.senderKind, message.senderLabel)} → {partyLabel(message.recipientKind, message.recipientLabel)}
-                <span>· {when(message.createdAt)}</span>
-                {message.missionId ? <span>· missão {message.missionId.slice(0, 8)}</span> : null}
-              </p>
-              {message.subject ? <p className="mt-1 font-semibold">{message.subject}</p> : null}
-              <p className="mt-0.5 whitespace-pre-wrap text-[var(--text-secondary)]">{message.body}</p>
-            </li>
-          ))}
+          {messages.map((message) => {
+            const badge = statusBadge(message.status);
+            return (
+              <li key={message.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
+                <p className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)]">
+                  <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[var(--selo)]">{message.kind}</span>
+                  {partyLabel(message.senderKind, message.senderLabel)} → {partyLabel(message.recipientKind, message.recipientLabel)}
+                  {badge.label ? (
+                    <span className={`rounded-full px-2 py-0.5 font-semibold ${badge.className}`}>{badge.label}</span>
+                  ) : null}
+                  <span>· {when(message.createdAt)}</span>
+                  {message.missionId ? <span>· missão {message.missionId.slice(0, 8)}</span> : null}
+                </p>
+                {message.subject ? <p className="mt-1 font-semibold">{message.subject}</p> : null}
+                <p className="mt-0.5 whitespace-pre-wrap text-[var(--text-secondary)]">{message.body}</p>
+              </li>
+            );
+          })}
         </ul>
       </div>
     </div>
@@ -909,13 +949,13 @@ function ActivityPanel({ bot }: { bot: BotDetail }) {
     const base = `/api/bots/${encodeURIComponent(bot.id)}`;
     Promise.all([
       fetchJson<{ tasks: BotTask[] }>(`${base}/tasks`),
-      fetchJson<{ messages: NetworkMessage[] }>(`${base}/messages`),
+      fetchJson<{ ok?: boolean; messages: NetworkMessage[] }>(`${base}/messages`),
       fetchJson<{ files: WorkspaceFile[] }>(`${base}/workspace`),
     ])
       .then(([tasksData, messagesData, filesData]) => {
         if (!alive) return;
         setTasks(tasksData.tasks);
-        setMessages(messagesData.messages);
+        setMessages(messagesData.ok === false ? [] : messagesData.messages ?? []);
         setFiles(filesData.files);
       })
       .catch(() => undefined)
