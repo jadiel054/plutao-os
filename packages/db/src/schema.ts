@@ -5,6 +5,8 @@
  * Additive: 0001_executions, 0002_missions_idempotency_key, 0003_artifacts, 0004_connectors.
  * 0012: stripe; 0015: users.preferences jsonb; 0016: conversations & messages.
  * 0036: agents.kind (primary|bot) + campos de bot; conversations.bot_id.
+ * 0037: bots-operadores — avatar_url, handle, autonomy_level, missions.bot_id,
+ *       bot_workspace_files, bot_messages e bot_memories.
  */
 
 import {
@@ -19,6 +21,7 @@ import {
   index,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -206,6 +209,12 @@ export const agents = pgTable(
     description: text("description"),
     /** Emoji ou iniciais curtas exibidas no hub e no cabeçalho do Chat. */
     avatar: text("avatar"),
+    /** Imagem persistida do avatar (URL do Blob) — 0037. null = usa `avatar`. */
+    avatarUrl: text("avatar_url"),
+    /** Endereço interno corporativo (domínio lógico plutao.internal) — 0037. */
+    handle: text("handle"),
+    /** "standard" | "supervised" | "autonomous" (declarativo; gates seguem valendo). */
+    autonomyLevel: text("autonomy_level").notNull().default("standard"),
     instructions: text("instructions"),
     /** IDs de ferramentas permitidas (allowlist em lib/bots/constants.ts). */
     tools: jsonb("tools").notNull().default([]),
@@ -250,6 +259,10 @@ export const missions = pgTable(
     decisions: jsonb("decisions").notNull().default([]),
     idempotencyKey: text("idempotency_key"),
     creationSource: text("creation_source").notNull().default("cockpit"),
+    /** Bot executor da missão (0037). null = missão do agente principal (Nix). */
+    botId: uuid("bot_id").references(() => agents.id, {
+      onDelete: "set null",
+    }),
     conversationId: uuid("conversation_id").references(() => conversations.id, {
       onDelete: "set null",
     }),
@@ -264,6 +277,7 @@ export const missions = pgTable(
     index("missions_status_idx").on(t.status),
     uniqueIndex("missions_user_idempotency_uidx").on(t.userId, t.idempotencyKey),
     index("missions_conversation_id_idx").on(t.conversationId),
+    index("missions_bot_id_idx").on(t.botId),
     uniqueIndex("missions_share_token_uidx").on(t.shareToken),
   ]
 );
@@ -495,6 +509,132 @@ export const runtimeJobs = pgTable(
     index("runtime_jobs_mission_id_idx").on(t.missionId),
     index("runtime_jobs_user_id_idx").on(t.userId),
     index("runtime_jobs_locked_at_idx").on(t.lockedAt),
+  ]
+);
+
+/**
+ * 0037 — Arquivos persistentes do workspace de um bot.
+ *
+ * Armazenamento é o próprio banco (durável), não filesystem efêmero. O conteúdo
+ * é texto (até limites de `lib/bots/workspaceFiles.ts`); binários grandes ficam
+ * em Blob e entram apenas como referência em `metadata`.
+ */
+export const botWorkspaceFiles = pgTable(
+  "bot_workspace_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    botId: uuid("bot_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    /** Caminho relativo confinado (sem `..`, sem absoluto). */
+    path: text("path").notNull(),
+    content: text("content").notNull(),
+    mime: text("mime").notNull().default("text/plain"),
+    size: integer("size").notNull(),
+    /** "user" | "bot" | "mission" — quem produziu o arquivo. */
+    source: text("source").notNull().default("user"),
+    missionId: uuid("mission_id"),
+    metadata: jsonb("metadata").notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("bot_workspace_files_bot_path_uidx").on(t.botId, t.path),
+    index("bot_workspace_files_user_id_idx").on(t.userId),
+  ]
+);
+
+/**
+ * 0037 — Rede interna de comunicação (Nix ⇄ bots ⇄ bots).
+ *
+ * Toda mensagem tem remetente, destinatário, data, conteúdo e vínculo opcional
+ * com missão/tarefa. `sender_id`/`recipient_id` null com kind "nix"/"user";
+ * bots são referenciados por id. Ownership é sempre `user_id` (dono da rede).
+ */
+export const botMessages = pgTable(
+  "bot_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** "nix" | "bot" | "user". */
+    senderKind: text("sender_kind").notNull(),
+    senderId: uuid("sender_id").references(() => agents.id, { onDelete: "set null" }),
+    senderLabel: text("sender_label"),
+    /** "nix" | "bot" | "user". */
+    recipientKind: text("recipient_kind").notNull(),
+    recipientId: uuid("recipient_id").references(() => agents.id, { onDelete: "set null" }),
+    recipientLabel: text("recipient_label"),
+    /** "message" | "delegation" | "status" | "report" | "approval_request" | "handoff". */
+    kind: text("kind").notNull().default("message"),
+    subject: text("subject"),
+    body: text("body").notNull(),
+    missionId: uuid("mission_id"),
+    taskId: uuid("task_id"),
+    metadata: jsonb("metadata").notNull().default({}),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    /**
+     * 0038 — ciclo de processamento do inbox. "pending" | "queued" |
+     * "processed" | "failed" | "dropped" (ex.: limite de cadeia atingido).
+     */
+    status: text("status").notNull().default("pending"),
+    /** Missão durável criada para processar esta mensagem (idempotente). */
+    processingMissionId: uuid("processing_mission_id").references(() => missions.id, {
+      onDelete: "set null",
+    }),
+    processedAt: timestamp("processed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("bot_messages_user_created_idx").on(t.userId, t.createdAt),
+    index("bot_messages_recipient_created_idx").on(t.recipientId, t.createdAt),
+    index("bot_messages_sender_created_idx").on(t.senderId, t.createdAt),
+    index("bot_messages_mission_id_idx").on(t.missionId),
+    index("bot_messages_processing_mission_idx").on(t.processingMissionId),
+    index("bot_messages_inbox_idx").on(t.recipientKind, t.recipientId, t.status),
+    /**
+     * 0039 — Deduplicação forte do relatório: no máximo um relatório por
+     * missão, garantido pelo banco (violação tratada como ALREADY_REPORTED).
+     */
+    uniqueIndex("bot_messages_report_mission_uidx")
+      .on(t.missionId)
+      .where(sql`"kind" = 'report' AND "mission_id" IS NOT NULL`),
+  ]
+);
+
+/**
+ * 0037 — Memória durável por bot (distinta do histórico de conversa).
+ * Isolada por bot e por usuário; controlável pelo usuário (excluir/marcar).
+ */
+export const botMemories = pgTable(
+  "bot_memories",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    botId: uuid("bot_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    content: text("content").notNull(),
+    /** "confirmed" | "inferred". */
+    kind: text("kind").notNull().default("confirmed"),
+    /** "user" | "bot" | "mission". */
+    source: text("source").notNull().default("user"),
+    /** "active" | "superseded". */
+    status: text("status").notNull().default("active"),
+    missionId: uuid("mission_id"),
+    metadata: jsonb("metadata").notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("bot_memories_bot_created_idx").on(t.botId, t.createdAt),
+    index("bot_memories_user_id_idx").on(t.userId),
   ]
 );
 

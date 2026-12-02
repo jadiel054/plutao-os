@@ -4,8 +4,10 @@ import { agents } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/session";
 import { BOT_KIND, BOT_LIMITS } from "@/lib/bots/constants";
+import { allocateBotHandle } from "@/lib/bots/handle";
 import { parseBotTools } from "@/lib/bots/context";
 import { validateBotCreate } from "@/lib/bots/validation";
+import { getBotStatuses } from "@/lib/bots/status";
 
 export const runtime = "nodejs";
 
@@ -14,6 +16,9 @@ type BotListRow = {
   name: string;
   description: string | null;
   avatar: string | null;
+  avatarUrl: string | null;
+  handle: string | null;
+  autonomyLevel: string;
   tools: unknown;
   model: string | null;
   memoryEnabled: boolean;
@@ -31,6 +36,9 @@ function toListItem(row: BotListRow) {
     name: row.name,
     description: row.description,
     avatar: row.avatar,
+    avatarUrl: row.avatarUrl,
+    handle: row.handle,
+    autonomyLevel: row.autonomyLevel,
     tools: parseBotTools(row.tools),
     model: row.model,
     memoryEnabled: row.memoryEnabled,
@@ -62,6 +70,9 @@ export async function GET(req: NextRequest) {
         name: agents.name,
         description: agents.description,
         avatar: agents.avatar,
+        avatarUrl: agents.avatarUrl,
+        handle: agents.handle,
+        autonomyLevel: agents.autonomyLevel,
         tools: agents.tools,
         model: agents.model,
         memoryEnabled: agents.memoryEnabled,
@@ -86,6 +97,16 @@ export async function GET(req: NextRequest) {
         return haystack.includes(query);
       })
       .map(toListItem);
+
+    if (searchParams.get("withStatus") === "1") {
+      const statuses = await getBotStatuses(
+        bots.map((bot) => bot.id),
+        user.id
+      );
+      return NextResponse.json({
+        bots: bots.map((bot) => ({ ...bot, operationalStatus: statuses.get(bot.id) ?? null })),
+      });
+    }
 
     return NextResponse.json({ bots });
   } catch (err) {
@@ -120,6 +141,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Endereço interno corporativo: derivado do nome e único por usuário.
+    const existingHandles = await db
+      .select({ handle: agents.handle })
+      .from(agents)
+      .where(and(eq(agents.userId, user.id), eq(agents.kind, BOT_KIND)));
+    const handle = allocateBotHandle(
+      parsed.value.name,
+      existingHandles.map((row) => row.handle ?? "").filter(Boolean)
+    );
+
     const now = new Date();
     const inserted = await db
       .insert(agents)
@@ -127,6 +158,7 @@ export async function POST(req: NextRequest) {
         userId: user.id,
         kind: BOT_KIND,
         name: parsed.value.name,
+        handle,
         description: parsed.value.description,
         avatar: parsed.value.avatar,
         instructions: parsed.value.instructions,

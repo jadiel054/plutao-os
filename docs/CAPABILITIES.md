@@ -184,6 +184,14 @@ Também avaliadas de forma fail-closed pelo dispatcher (`evaluateInternalTool`).
 | Tool | Controles exigidos |
 | --- | --- |
 | `note` | `capability_allowlist`, `output_sanitization` |
+| `bots.search` | `capability_allowlist`, `output_sanitization`, `audit_trail` |
+| `bots.status` | `capability_allowlist`, `output_sanitization`, `audit_trail` |
+| `bots.message` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `audit_trail` |
+| `bots.delegate` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `audit_trail` |
+| `bots.remember` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `audit_trail` |
+| `bots.workspace.list` | `capability_allowlist`, `output_sanitization`, `path_validation`, `audit_trail` |
+| `bots.workspace.read` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `path_validation`, `audit_trail` |
+| `bots.workspace.write` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `path_validation`, `audit_trail` |
 | `filesystem` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `sandbox_isolation`, `path_validation`, `audit_trail` |
 | `process` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `sandbox_isolation`, `path_validation`, `audit_trail` |
 | `files.export_pdf` | `capability_allowlist`, `output_sanitization`, `sandbox_isolation` |

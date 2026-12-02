@@ -10,6 +10,9 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { useParams, useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
 import { BotAvatar } from "@/components/bots/BotAvatar";
+import { isBotAvatarId } from "@/lib/bots/avatars";
+import { BotAvatarLibraryGrid } from "@/components/bots/robotAvatars";
+import { BotEnvironment } from "@/components/bots/BotEnvironment";
 import { BOT_LIMITS, BOT_TOOL_CATALOG } from "@/lib/bots/constants";
 import {
   cloudModelOptions,
@@ -72,6 +75,8 @@ export default function BotEditorPage() {
   const [missionContext, setMissionContext] = useState("");
   const [runningMission, setRunningMission] = useState(false);
   const [lastMission, setLastMission] = useState<{ id: string; status: string } | null>(null);
+  const [view, setView] = useState<"ambiente" | "personalizacao">("ambiente");
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   const notify = useCallback((message: string, type: Toast["type"] = "info") => {
     const id = crypto.randomUUID();
@@ -221,6 +226,40 @@ export default function BotEditorPage() {
     }
   };
 
+  const uploadAvatar = async (file: File) => {
+    if (!bot || uploadingAvatar) return;
+    if (file.size > 2 * 1024 * 1024) {
+      notify("Imagem deve ter até 2 MB.", "error");
+      return;
+    }
+    setUploadingAvatar(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const data = await fetchJson<{ avatarUrl: string }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/avatar`,
+        { method: "POST", body: form }
+      );
+      update({ avatarUrl: data.avatarUrl } as Partial<BotDetail>);
+      notify("Avatar persistido", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha no upload do avatar.", "error");
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const removeAvatarImage = async () => {
+    if (!bot || !bot.avatarUrl) return;
+    try {
+      await fetchJson(`/api/bots/${encodeURIComponent(bot.id)}/avatar`, { method: "DELETE" });
+      update({ avatarUrl: null } as Partial<BotDetail>);
+      notify("Imagem removida — usando avatar da biblioteca/emoji", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao remover imagem.", "error");
+    }
+  };
+
   const addKnowledge = () => {
     if (!bot) return;
     if (bot.knowledge.length >= BOT_LIMITS.knowledgeItems) {
@@ -277,16 +316,41 @@ export default function BotEditorPage() {
       <main className="mx-auto max-w-5xl space-y-5 px-4 py-8 sm:px-8">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
-            <BotAvatar name={bot.name} avatar={bot.avatar} size={52} />
+            <BotAvatar name={bot.name} avatar={bot.avatar} avatarUrl={bot.avatarUrl} size={52} />
             <div>
-              <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">EDITOR DE BOT</p>
+              <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">AMBIENTE DO BOT</p>
               <h1 className="text-2xl font-black tracking-tight sm:text-3xl">{bot.name || "Bot sem nome"}</h1>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
+              <p className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">{bot.handle ?? "endereço interno pendente"}</p>
+              <p className="text-xs text-[var(--text-muted)]">
                 {bot.isArchived ? "Arquivado — restaure para usar no Chat." : "Disponível no seletor de bot do Chat."}
               </p>
             </div>
           </div>
           <div className="flex flex-wrap gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setView("ambiente")}
+              aria-current={view === "ambiente"}
+              className={`rounded-xl px-3 py-1.5 font-semibold cursor-pointer ${
+                view === "ambiente"
+                  ? "bg-[var(--selo)] text-[var(--base)]"
+                  : "border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Ambiente
+            </button>
+            <button
+              type="button"
+              onClick={() => setView("personalizacao")}
+              aria-current={view === "personalizacao"}
+              className={`rounded-xl px-3 py-1.5 font-semibold cursor-pointer ${
+                view === "personalizacao"
+                  ? "bg-[var(--selo)] text-[var(--base)]"
+                  : "border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Personalização
+            </button>
             <button
               type="button"
               onClick={() => router.push("/bots")}
@@ -326,30 +390,74 @@ export default function BotEditorPage() {
           </div>
         </div>
 
+{view === "ambiente" ? (
+          <BotEnvironment bot={bot} onBotChanged={loadBot} notify={notify} />
+        ) : (
+        <>
         <Section title="Identidade" hint="Como o bot aparece no hub e no cabeçalho do Chat.">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[6rem_1fr]">
-            <label className="block space-y-1">
-              <span className="text-[11px] text-[var(--text-muted)]">Avatar</span>
-              <input
-                type="text"
-                value={bot.avatar ?? ""}
-                onChange={(e) => update({ avatar: e.target.value })}
-                maxLength={BOT_LIMITS.avatar}
-                placeholder="🧭"
-                className={fieldClass}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-[11px] text-[var(--text-muted)]">Nome</span>
-              <input
-                type="text"
-                value={bot.name}
-                onChange={(e) => update({ name: e.target.value })}
-                maxLength={BOT_LIMITS.name}
-                className={fieldClass}
-              />
-            </label>
+          <div className="flex items-center gap-3">
+            <BotAvatar name={bot.name} avatar={bot.avatar} avatarUrl={bot.avatarUrl} size={56} />
+            <div className="flex flex-wrap gap-2 text-xs">
+              <label
+                className={`rounded-xl border border-[var(--border)] px-3 py-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${
+                  uploadingAvatar ? "pointer-events-none opacity-40" : "cursor-pointer"
+                }`}
+              >
+                {uploadingAvatar ? "Enviando…" : "Enviar imagem"}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  disabled={uploadingAvatar || bot.isArchived}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void uploadAvatar(file);
+                  }}
+                />
+              </label>
+              {bot.avatarUrl ? (
+                <button
+                  type="button"
+                  onClick={() => void removeAvatarImage()}
+                  className="rounded-xl border border-rose-500/40 px-3 py-1.5 text-rose-300 hover:text-rose-200 cursor-pointer"
+                >
+                  Remover imagem
+                </button>
+              ) : null}
+            </div>
           </div>
+          <BotAvatarLibraryGrid
+            value={isBotAvatarId(bot.avatar) ? bot.avatar : null}
+            onSelect={(avatarId) => update({ avatar: avatarId })}
+            disabled={bot.isArchived}
+          />
+          <label className="block space-y-1">
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Emoji alternativo (usado se nenhum avatar da biblioteca estiver selecionado)
+            </span>
+            <input
+              type="text"
+              value={isBotAvatarId(bot.avatar ?? "") ? "" : bot.avatar ?? ""}
+              onChange={(e) => update({ avatar: e.target.value })}
+              maxLength={BOT_LIMITS.avatar}
+              placeholder="🫽"
+              className={fieldClass}
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-[var(--text-muted)]">Nome</span>
+            <input
+              type="text"
+              value={bot.name}
+              onChange={(e) => update({ name: e.target.value })}
+              maxLength={BOT_LIMITS.name}
+              className={fieldClass}
+            />
+          </label>
+          <p className="font-mono text-[11px] text-[var(--text-muted)]">
+            Endereço interno: {bot.handle ?? "será atribuído ao salvar"}
+          </p>
           <label className="block space-y-1">
             <span className="text-[11px] text-[var(--text-muted)]">Descrição ({bot.description?.length ?? 0}/{BOT_LIMITS.description})</span>
             <textarea
@@ -629,6 +737,8 @@ export default function BotEditorPage() {
             </div>
           ) : null}
         </Section>
+        </>
+        )}
       </main>
 
       <div className="pointer-events-none fixed bottom-4 right-4 z-[110] space-y-2">

@@ -10,6 +10,10 @@ export type BotListItem = {
   name: string;
   description: string | null;
   avatar: string | null;
+  avatarUrl?: string | null;
+  handle?: string | null;
+  autonomyLevel?: string;
+  operationalStatus?: BotOperationalStatusDTO | null;
   tools: string[];
   model: string | null;
   memoryEnabled: boolean;
@@ -19,6 +23,22 @@ export type BotListItem = {
   status: BotStatus | string;
   createdAt?: string | null;
   updatedAt?: string | null;
+};
+
+export type BotOperationalStatusDTO = {
+  botId: string;
+  availability: "busy" | "available";
+  runningMissions: number;
+  pendingApprovalMissions: number;
+  failedMissions: number;
+  completedMissions: number;
+  totalMissions: number;
+  lastReport: {
+    id: string;
+    body: string;
+    missionId: string | null;
+    createdAt: string | null;
+  } | null;
 };
 
 export type BotKnowledgeEntryDTO = { id: string; title: string; content: string };

@@ -1,6 +1,6 @@
 # CURRENT_STATE.md — Plutão
 
-**Última atualização:** prova local I-01 adicionada (dois nós dependentes ponta a ponta até `execution COMPLETED` / `job SUCCEEDED`); smoke em produção de I-01 continua pendente
+**Última atualização:** bots-operadores (0037+0038+0039) — ambiente operacional individual, workspace persistente em banco acessível durante missões, rede interna com inbox durável e **máquina de estados completa de recuperação** (nenhuma mensagem presa sem job ou mecanismo de reparo), memória injetada no contexto das missões, relatório final garantido pelo worker (fora do limite de mensagens, truncado por campo, deduplicado pelo banco) e delegação com autoria correta; testes locais verdes (1 417 passando), **aguardando revisão e aplicação das migrations 0037/0038/0039 no Neon antes de qualquer declaração de produção**
 
 Este documento registra o estado observado no repositório e em produção.
 Capacidade só é **VERIFICADA** com evidência de uso real (não só código no `main`).
@@ -133,6 +133,119 @@ Foi criada a experiência dedicada `/conectores`, com catálogo, busca, filtros,
 Limitações preservadas: não houve smoke autenticado em produção nem aplicação de migrations no banco compartilhado; Slack/Meta não executam ferramentas sem configuração e implementação específica; o navegador depende do provedor de computer sessions; memória de bots permanece limitada à conversa atual, sem RAG ou credenciais por bot; o browser workspace não substitui o fluxo completo de automação. A build local passou após instalar o binding nativo opcional do Tailwind para ARM; isso é uma limitação do ambiente de validação, não uma dependência adicionada ao produto. Typecheck e testes focados passaram; o lint ficou sem erros, com warnings preexistentes.
 
 Documentação nova: `docs/WORKER_RUNTIME.md`, `docs/BOTS.md`, `docs/PERSONALIZACAO.md`, `docs/NAVEGADOR.md`, `docs/CONECTORES_VISAO.md` e `docs/AUTH_RECOVERY.md`.
+
+---
+
+## Atualização 2026-12-01b (integração do ciclo operacional — migration 0038, PR #217)
+
+Fechamento das lacunas de integração identificadas na revisão da PR #217: a rede interna agora entrega e processa mensagens de verdade, a memória e o workspace estão ligados ao runtime durável e o relatório final é garantido pelo worker — sem segunda fila, sem worker paralelo, sem "entregue" quando só foi armazenado.
+
+**Entregue (código + testes locais; migrations 0037/0038 ainda NÃO aplicadas no Neon):**
+
+- **Migration `0038_bot_inbox_processing.sql`** (aditiva/idempotente, aplicação manual): `bot_messages.status` (`pending|queued|processed|failed|dropped`), `processing_mission_id` (FK missions, ON DELETE SET NULL), `processed_at` e índices de inbox. `schema.ts`, journal e README do drizzle atualizados.
+- **Inbox durável**: `enqueueBotInboxProcessing` transforma mensagem destinada a bot em missão durável idempotente (`inbox:<message_id>`, claim com guarda `IS NULL`), enfileira no runtime existente (`enqueueMissionExecutionJob` + wake) com profundidade anti-loop herdada; acima do limite a mensagem é `dropped` e não processada. `POST /api/bots/[id]/messages` e a tool `bots.message` devolvem o estado real de entrega (`delivery.queued/missionId/status`) — nunca "entregue" por ter apenas persistido. O worker fecha o ciclo (`settleInboxForMission`: `processed`/`failed`).
+- **Consulta da rede corrigida**: `listBotNetworkMessages` moviu o filtro do bot para o SQL (`or(sender,recipient)`) com `orderBy(desc(createdAt))` adequado; falha de consulta é sinalizada (`{ok:false, code:"QUERY_FAILED"}`) e a UI distingue histórico vazio × falha de carga × carregado (badges de status por mensagem).
+- **Autoria da delegação corrigida**: `delegateTaskToBot` resolve o remetente da missão de origem com ownership obrigatório (Nix→Nix; bot→bot executor); missão alheia recusa com `PARENT_MISSION_NOT_FOUND`.
+- **Memória conectada ao runtime**: memórias ativas entram no contexto das missões (execução pelo ambiente, delegação Nix→bot, subdelegação bot→bot) respeitando `memoryEnabled` e orçamento (40 entradas); nova tool autorizada `bots.remember` registra fatos de trabalho (`source='mission'`) — sem dump de conversa.
+- **Workspace conectado ao runtime**: tools `bots.workspace.list/read/write` dão ao bot acesso ao próprio workspace durável durante a missão (botId resolvido server-side; traversal recusado; ownership duplo); escritas viram artefatos (`source='mission'` + `mission_id`) consultados pelo relatório final.
+- **Relatório final garantido pelo worker**: `persistBotMissionReport` roda no runtime worker após outcome terminal (sucesso, falha e caminho de exceção), idempotente, com estado final, resultado, evidências, artefatos, ações, erros/bloqueios e próximo passo seguro; persistido como `report` na rede com destinatário resolvido da origem real (delegação→Nix/bot; inbox→remetente; fallback usuário).
+- **UI Comunicação com semântica correta**: composer é usuário→bot (remetente real é o usuário, nunca "enviar como bot"), toast distingue enfileirado × apenas registrada × descartada por anti-loop, badges de ciclo da mensagem e estado de falha de carregamento explícito.
+
+**Fluxos verificados por testes** (banco simulado com predicados reais; 1 390 testes passando):
+
+1. usuário→bot: mensagem persistida → missão `inbox:<id>` enfileirada + wake + memórias no contexto — verificado (`botInbox.test.ts`);
+2. bot A→bot B: autoria correta do remetente + subdelegação com profundidade herdada — verificado;
+3. Nix→bot: remetente Nix; missão vinculada ao bot; relatório retorna ao Nix delegante — verificado;
+4. memória ativa no contexto da missão — verificado (`runtime.test.ts`);
+5. `memoryEnabled=false` bloqueia leitura (contexto) e escrita (`MEMORY_DISABLED`) — verificado;
+6. bot lê arquivo do workspace durante a missão — verificado (`botsWorkspaceTools.test.ts`);
+7. bot cria arquivo na missão (`source='mission'`+`mission_id`) e ele permanece no workspace — verificado;
+8. relatório persistido mesmo com missão FAILED (erros + próximo passo) — verificado;
+9. mensagens/arquivos/missões de outro usuário ou bot inacessíveis (404/recusa, isolamento por botId+userId) — verificado;
+10. allowlist (`runtimeToolsForBot` não vaza `bots.workspace.*`/`bots.remember` sem a capability), Write Gates (inalterados, cobertos pela suíte existente) e idempotência (delegação, inbox, relatório) — verificado.
+
+**Pendências explícitas desta frente:**
+
+- [ ] **Migrations 0037 e 0038 precisam ser revisadas e aplicadas no Neon** (URL direta, nunca pooled) — até lá o ciclo de inbox/relatório/workspace falha em produção. Nada foi aplicado pelo agente (sem acesso ao banco).
+- [ ] Smoke ponta a ponta com worker real (`CRON_SECRET`) e Neon: mensagem→missão→relatório na rede. **Não executado** — depende das migrations; nenhum smoke de produção foi declarado.
+- [ ] Upload de avatar depende de `BLOB_READ_WRITE_TOKEN` no ambiente (Vercel Blob).
+- [ ] Integrações sociais/comerciais continuam fail-closed (Slack/Meta sem runner real).
+
+## Atualização 2026-12-01c (confiabilidade do ciclo operacional — migration 0039, PR #217)
+
+Fechamento dos pontos de confiabilidade da revisão do commit `702d0b2`, sem reescrever o que já funciona. Mesma branch (`vibe/bot-operadores-f12199`), mesma PR draft.
+
+**Entregue (código + testes locais; migrations 0037/0038/0039 ainda NÃO aplicadas no Neon):**
+
+- **Recuperação da inbox após falha de enqueue**: novo helper `ensureInboxJob` em `lib/bots/network.ts` garante que uma mensagem reivindicada nunca fica presa — job existente é reusado (e `failed` defasado é restaurado para `queued`); sem job, a re-chamada re-enfileira de forma idempotente (`repaired: true`); falha definitiva marca a mensagem `failed` e retorna `ENQUEUE_FAILED`. Perdedor da corrida do claim relê o estado real e reconcilia a missão do vencedor; mensagem `processed`/`dropped` responde `ALREADY_PROCESSED`. Nenhuma mensagem é reportada `queued` sem job durável ou mecanismo de recuperação.
+- **Relatório independente do limite de mensagens**: `sendNetworkMessage` ganhou `skipMissionLimit` (uso exclusivo do relatório do worker); uma missão que já consumiu o teto de 30 mensagens de comunicação ainda persiste seu relatório final garantido.
+- **Deduplicação forte do relatório (0039)**: migration aditiva `0039_bot_report_unique.sql` com índice único parcial `bot_messages_report_mission_uidx (mission_id) WHERE kind='report' AND mission_id IS NOT NULL`; `schema.ts`, journal (idx 34) e README do drizzle atualizados. O worker trata a violação de unicidade como sucesso idempotente (`ALREADY_REPORTED`) após reconsultar o relatório vencedor.
+- **Resolução de remetente fail-closed**: `resolveSender` agora discrimina `nix_caller` (sem `executionId`, contexto legítimo do Nix), `nix_execution` (missão válida sem bot), `bot` (missão de bot) e falhas — `SENDER_EXECUTION_NOT_FOUND` (execução inexistente ou de outro usuário) e `SENDER_LOOKUP_FAILED` (falha de consulta) retornam erro explícito e **nenhuma mensagem é enviada**; nunca mais uma execução desconhecida vira mensagem do Nix. Atualizadas as 4 call sites (`bots.status`, `bots.message`, `bots.delegate`, workspace/memória via `requireMissionBot`).
+
+**Fluxos revalidados por testes** (1 405 testes passando; typecheck/lint/build limpos):
+
+1. claim da inbox + falha de enqueue → `ENQUEUE_FAILED` e mensagem `failed` (nunca `queued` sem job) — verificado (`botInbox.test.ts`);
+2. recuperação posterior → re-enfileiramento idempotente (`repaired: true`) e status restaurado — verificado;
+3. mensagem com job existente deduplicada sem novo enqueue — verificado;
+4. relatório final persistido mesmo com a missão no teto de 30 mensagens — verificado;
+5. relatório idempotente sob duas tentativas concorrentes (índice único simulado; um persiste, o outro `ALREADY_REPORTED`) — verificado;
+6. falha de resolução de remetente não se transforma em Nix (execução inválida, execução alheia e falha de consulta sem envio) — verificado (`botsSenderResolution.test.ts`).
+
+**Pendências explícitas desta frente:**
+
+- [ ] **Migrations 0037, 0038 e 0039 precisam ser revisadas e aplicadas no Neon** (URL direta, nunca pooled), nesta ordem. Nada foi aplicado pelo agente (sem acesso ao banco).
+- [ ] Smoke ponta a ponta com worker real (`CRON_SECRET`) e Neon — **não executado**; depende das migrations.
+
+---
+
+## Atualização 2026-12-01d (auditoria de encerramento da PR #217)
+
+Auditoria técnica de toda a implementação (migrations 0037–0039, APIs, runtime, worker, UI e contratos), seguindo o fluxo da ação até a persistência/processamento/resultado/exibição. Defeitos encontrados e corrigidos nesta rodada:
+
+1. **Consulta do estado da missão no fechamento do inbox podia ocultar falha**: `ensureInboxJob` agora distingue missão não terminal (reconciliação pendente → permanece `queued`) de falha de consulta (propagada → `ENQUEUE_FAILED`, nada é alterado — sem `failed` falso e sem re-enfileiramento cego).
+2. **Corrida de reparo podia marcar `failed` indevidamente**: quando o enqueue falha porque outra chamada venceu a corrida (`runtime_jobs.execution_id` UNIQUE), a re-verificação reusa o job do vencedor e restaura o ciclo — nunca `failed` com job válido existente.
+3. **Truncamento por campo do relatório**: `summarizeEvidence`/`summarizeError`/`summarizeDecision` não truncavam campos individuais — uma evidência gigante consumia todo o orçamento do corpo (6 000 chars) e engolia as seções seguintes (erros/próximo passo). Agora cada campo é truncado antes do cap global; todas as seções essenciais preservadas.
+4. **Job `SUCCEEDED` com mensagem defasada** não fechava o ciclo pela máquina de estados — agora `COMPLETED`→`processed`, `FAILED`/`CANCELLED`/`INCONCLUSIVE`→`failed`, não terminal→permanece `queued` (nunca `processed` adiantado); job `FAILED`/`CANCELLED` é re-enfileirado com tentativas frescas.
+
+**Validação completa desta rodada:** 1 417 testes passando, 38 skipped (integração PostgreSQL que exige `DATABASE_URL` — não disponível no ambiente; exatamente o que não foi validado: `localMessages.pg.integration.test.ts` e `runtimeJobs.pg.integration.test.ts`); typecheck `apps/web` + `packages/db` limpos; lint 0 erros (39 warnings preexistentes na `main`); build Next.js OK.
+
+**Fluxos novos verificados por testes** (`botInbox.test.ts`, 38 testes): job `RUNNING`/`WAITING_APPROVAL` reusado; job `SUCCEEDED` + missão `COMPLETED`/`FAILED`/não terminal fecha o ciclo corretamente; job `FAILED`/`CANCELLED` re-enfileirado; falha de consulta do job sinalizada sem tocar no estado; corrida de reparo reusa o vencedor; `dropped` nunca reaberto; relatório truncado por campo com todas as seções; `PERSIST_FAILED` em falha temporária de banco com retry recuperando; relatório de missão `CANCELLED`/`INCONCLUSIVE` com estado real.
+
+**Pendências explícitas desta frente:**
+
+- [ ] **Migrations 0037, 0038 e 0039 precisam ser revisadas e aplicadas no Neon** (URL direta, nunca pooled), nesta ordem. Nada foi aplicado pelo agente (sem acesso ao banco).
+- [ ] Smoke ponta a ponta com worker real (`CRON_SECRET`) e Neon — **não executado**; depende das migrations.
+- [ ] Testes de integração PostgreSQL (38 skipped) exigem `DATABASE_URL` real para execução.
+
+---
+
+## Atualização 2026-12-01 (bots-operadores — migration 0037, PR em abertura)
+
+Os bots personalizados evoluíram de personas do Chat para trabalhadores digitais com ambiente operacional próprio, evoluindo (não recriando) o hub, o editor, o vínculo `conversations.bot_id`, a allowlist e o runtime durável já em produção.
+
+**Entregue (código + testes locais, migration ainda NÃO aplicada no Neon):**
+
+- **Migration `0037_bot_operators.sql`** (aditiva/idempotente, aplicação manual): `agents.avatar_url/handle/autonomy_level` + índice único de handle por usuário; `missions.bot_id` (FK + índice); tabelas `bot_workspace_files`, `bot_messages`, `bot_memories`. `schema.ts`, journal e tipos atualizados.
+- **Workspace persistente em banco** (não no filesystem efêmero): até 200 arquivos de 200 KB por bot, caminhos validados fail-closed, rotas `GET/POST/DELETE /api/bots/[id]/workspace`.
+- **Rede interna real e persistida** (`bot_messages`): envio com validação server-side de remetente/destinatário, recusa de destinatário arquivado, teto de 30 mensagens por missão; Nix⇄bot e bot⇄bot com trilha completa (sender/recipient/kind/missionId).
+- **Delegação durável Nix→bot→bot**: missão criada com `botId` do executor e perfil do bot congelado no contexto (modelo/instruções/ferramentas preservados mesmo com edição durante a missão), enfileirada no runtime existente, idempotente por `bot:<botId>:<chave>`; guardas anti-loop (profundidade máxima 2 via marcador no contexto) e teto por missão.
+- **Tools `bots.search/status/message/delegate`** no dispatcher/registry/mission prompt, executáveis pelo Nix no chat e sujeitas à allowlist do bot (`network`); runner de chat executa delegação por linguagem natural sem simular nada.
+- **Avatares persistentes**: biblioteca local de 14 robôs (7 femininos/7 masculinos) em SVG paramétrico; upload da galeria (PNG/JPEG/WebP por magic bytes, ≤2 MB) para o Vercel Blob com remoção do anterior; exibição no hub, ambiente, chat e tarefas; Nix mantém identidade própria.
+- **UI integrada**: `/bots/[id]` agora abre o Ambiente do bot (Visão geral, Chat, Tarefas, Workspace, Memória, Comunicação, Integrações, Atividade) pelo mesmo `botId`, com estados reais (ocupado/disponível, missões, último relatório, erros de integração), além da aba Personalização com o editor existente. Hub mostra handle e status operacional (`?withStatus=1`).
+- **Status operacional derivado só de dados persistidos** (`lib/bots/status.ts`); bot arquivado bloqueia execução/escrita em todas as rotas novas (409) e a delegação (`BOT_NOT_FOUND`).
+- **Isolamento**: todas as rotas novas exigem sessão, ownership por `userId` e `botId` validado server-side; recurso de terceiro responde 404.
+
+**Testes:** 1 357 testes passando (antes: 1 315). Novos: `avatars`, `handle`, `workspaceFiles`, `network` (guardas de envio/delegação/idempotência/profundidade), `botsToolRunner`, `workspaceRoute` (404/409/traversal). Typecheck `apps/web` + `packages/db` limpos; lint 0 erros (39 warnings preexistentes); build Next.js passou.
+
+**Pendências explícitas desta frente:**
+
+- [ ] **Migration 0037 precisa ser revisada e aplicada no Neon** (URL direta, nunca pooled) — até lá, as rotas de workspace/mensagens/memórias/tarefas/avatar falham em produção. Nada foi aplicado pelo agente (sem acesso ao banco).
+- [ ] Smoke autenticado em produção dos 14 fluxos do ambiente do bot (criação com avatar, upload persistente, workspace, histórico isolado, tarefa real no runtime, delegação com resultado, mensagens bot↔bot, status/relatórios no Nix, bloqueio de tools não permitidas, Write Gates, bots arquivados, isolamento entre usuários, erros de integração reais).
+- [ ] Upload de avatar depende de `BLOB_READ_WRITE_TOKEN` no ambiente (Vercel Blob); sem o token a rota falha explicitamente.
+- [x] Memória durável (`bot_memories`) injetada no contexto das missões e gravável por `bots.remember` — ver 2026-12-01b.
+- [ ] Integrações sociais/comerciais continuam fail-closed: Slack/Meta têm manifestos mas sem runner real; a aba Integrações mostra o estado verdadeiro em vez de simular operação.
+
+**Frentes pendentes fora desta PR (permanecem registradas, sem mistura):** wake word "Hey, Nix" acessível em todas as páginas; Software Factory ponta a ponta (isolamento do `process`); Browser Engine/computador virtual com evidências; smoke em produção do runtime durável (I-01); conectores operacionais reais (Slack/Meta/sociais); central de notificações + tarefas agendadas; experiência desktop premium; polimento de modelos locais Android (preload/unload em device); privacidade/consentimento/licenças/resposta a incidentes.
 
 ---
 

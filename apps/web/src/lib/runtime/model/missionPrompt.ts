@@ -182,6 +182,14 @@ export function buildSystemPrompt(
 - playwright — validação web/deployment em browser isolado, assíncrona e protegida por Write Gate
 - androidworld — benchmark Android read-only para medir qualidade do agente
 - files.export_pdf | files.export_xlsx | files.export_markdown | files.export_html — file exports
+- bots.search — locate the user's specialist bots (input JSON {query?}: name, handle, description or tool)
+- bots.status — operational status of a bot (input JSON {botId?}; without botId, reports this mission's bot)
+- bots.message — REAL internal message (input JSON {to: "nix"|"user"|botId/handle/name, body, kind?: message|status|report|approval_request|handoff, subject?}); persisted in bot_messages
+- bots.delegate — delegate a sub-task to another bot within this mission (input JSON {botId, objective, context?, idempotencyKey?}); delegation depth is capped by the runtime
+- bots.remember — register ONE durable work memory for this bot when allowed (input JSON {content, kind?: confirmed|inferred}); facts/decisions only, never conversation dumps
+- bots.workspace.list — list files of YOUR durable workspace (no input: {})
+- bots.workspace.read — read a file from YOUR durable workspace (input JSON {path})
+- bots.workspace.write — create/update a file in YOUR durable workspace, persisted as a mission artifact (input JSON {path, content})
 
 GitHub actions: repos_list | repo_get | issues_list | issues_get | pulls_list | actions_list | branches_list | code_search | tree (reads) — and repo_create | push_files | branches_create | prs_create (writes, gated)
 Vercel actions: projects_list | deployments_list | deployment_get (reads) — and project_create | deploy_create (writes, gated)`;

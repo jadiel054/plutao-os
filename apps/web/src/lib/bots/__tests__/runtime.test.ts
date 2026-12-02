@@ -58,3 +58,57 @@ describe("durable bot runtime context", () => {
     expect(parseBotMissionContext("contexto\n<plutao-bot-runtime:v1>{broken</plutao-bot-runtime>")).toEqual({ missionContext: "contexto", bot: null });
   });
 });
+
+describe("memória durável no contexto de missão (integração com runtime)", () => {
+  const botComMemoria = {
+    id: "bot-mem",
+    name: "Analista",
+    description: null,
+    instructions: "Registre apenas fatos úteis.",
+    model: null,
+    tools: ["note", "filesystem", "network"],
+    knowledge: [],
+    memoryEnabled: true,
+  };
+  const memories = [
+    { content: "Cliente prefere relatórios semanais às sextas.", kind: "confirmed" },
+    { content: "Planilha de vendas fica em dados/vendas.csv.", kind: "inferred" },
+  ];
+
+  it("inclui memórias ativas no contexto quando memoryEnabled=true", () => {
+    const parsed = parseBotMissionContext(serializeBotMissionContext("Objetivo", botComMemoria, { memories }));
+    expect(parsed.bot?.memories).toHaveLength(2);
+    expect(parsed.bot?.memories?.[0]).toMatchObject({
+      content: "Cliente prefere relatórios semanais às sextas.",
+      kind: "confirmed",
+    });
+    const prompt = buildDurableBotPrompt(parsed.bot!);
+    expect(prompt).toContain("MEMÓRIA DURÁVEL");
+    expect(prompt).toContain("relatórios semanais");
+  });
+
+  it("memoryEnabled=false exclui memórias do contexto (não usa memória)", () => {
+    const parsed = parseBotMissionContext(serializeBotMissionContext("Objetivo", { ...botComMemoria, memoryEnabled: false }, { memories }));
+    expect(parsed.bot?.memories ?? []).toHaveLength(0);
+    expect(buildDurableBotPrompt(parsed.bot!)).not.toContain("MEMÓRIA DURÁVEL");
+  });
+
+  it("orçamento de contexto: memórias são cortadas no limite e normalizadas", () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({ content: `fato ${i}`, kind: "outro" }));
+    const parsed = parseBotMissionContext(serializeBotMissionContext(null, botComMemoria, { memories: many }));
+    expect(parsed.bot?.memories).toHaveLength(40);
+    expect(parsed.bot?.memories?.every((m) => m.kind === "inferred" || m.kind === "confirmed")).toBe(true);
+  });
+});
+
+describe("allowlist do bot cobre as novas tools de workspace e memória", () => {
+  it("capability filesystem mapeia bots.workspace.*; network mapeia bots.remember", () => {
+    expect(runtimeToolsForBot(["filesystem"])).toEqual(
+      expect.arrayContaining(["bots.workspace.list", "bots.workspace.read", "bots.workspace.write"])
+    );
+    expect(runtimeToolsForBot(["network"])).toEqual(expect.arrayContaining(["bots.remember"]));
+    // bot sem filesystem/network não ganha as tools
+    expect(runtimeToolsForBot(["note"])).not.toContain("bots.workspace.read");
+    expect(runtimeToolsForBot(["note"])).not.toContain("bots.remember");
+  });
+});

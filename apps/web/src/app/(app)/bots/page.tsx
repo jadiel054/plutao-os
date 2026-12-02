@@ -47,7 +47,7 @@ function BotsPageInner() {
   const loadBots = useCallback(async () => {
     setError(null);
     try {
-      const data = await fetchJson<{ bots: BotListItem[] }>("/api/bots");
+      const data = await fetchJson<{ bots: BotListItem[] }>("/api/bots?withStatus=1");
       setBots(data.bots ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao carregar bots.");
@@ -234,7 +234,7 @@ function BotsPageInner() {
                   className="flex flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm"
                 >
                   <div className="flex items-start gap-3">
-                    <BotAvatar name={bot.name} avatar={bot.avatar} size={44} />
+                    <BotAvatar name={bot.name} avatar={bot.avatar} avatarUrl={bot.avatarUrl} size={44} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">{bot.name}</h2>
@@ -244,6 +244,9 @@ function BotsPageInner() {
                           </span>
                         ) : null}
                       </div>
+                      {bot.handle ? (
+                        <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">{bot.handle}</p>
+                      ) : null}
                       <p className="mt-0.5 line-clamp-2 text-xs text-[var(--text-muted)]">
                         {bot.description || "Sem descrição."}
                       </p>
@@ -251,6 +254,32 @@ function BotsPageInner() {
                   </div>
 
                   <div className="flex flex-wrap gap-1 text-[10px] font-mono">
+                    {bot.operationalStatus ? (
+                      <span
+                        className={`rounded-md border px-1.5 py-0.5 ${
+                          bot.operationalStatus.availability === "busy"
+                            ? "border-amber-500/40 text-amber-300"
+                            : "border-emerald-500/40 text-emerald-300"
+                        }`}
+                        title={
+                          bot.operationalStatus.availability === "busy"
+                            ? `${bot.operationalStatus.runningMissions} missão(ões) em execução`
+                            : "Sem missões em execução"
+                        }
+                      >
+                        {bot.operationalStatus.availability === "busy"
+                          ? `Ocupado (${bot.operationalStatus.runningMissions})`
+                          : "Disponível"}
+                      </span>
+                    ) : null}
+                    {bot.operationalStatus && bot.operationalStatus.failedMissions > 0 ? (
+                      <span
+                        className="rounded-md border border-rose-500/40 px-1.5 py-0.5 text-rose-300"
+                        title={`${bot.operationalStatus.failedMissions} missão(ões) falharam`}
+                      >
+                        {bot.operationalStatus.failedMissions} falha(s)
+                      </span>
+                    ) : null}
                     <span className="rounded-md border border-[var(--border)] px-1.5 py-0.5 text-[var(--text-secondary)]">
                       {modelLabel(bot.model)}
                     </span>

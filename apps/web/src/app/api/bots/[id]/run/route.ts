@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { loadOwnedBot } from "@/lib/bots/context";
-import { serializeBotMissionContext } from "@/lib/bots/runtime";
+import { serializeBotMissionContext, type SerializedBotMemory } from "@/lib/bots/runtime";
+import { recallBotMemories } from "@/lib/bots/memories";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
@@ -45,14 +46,22 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   try {
     await ensureExecutionsTable();
+    // Memória durável do bot injetada no contexto (respeita memoryEnabled + orçamento).
+    const memories: SerializedBotMemory[] = bot.memoryEnabled
+      ? (await recallBotMemories(bot.id, user.id)).map((memory) => ({
+          content: memory.content,
+          kind: memory.kind,
+        }))
+      : [];
     const created = await createMissionRecord(user.id, {
       objective,
-      context: serializeBotMissionContext(context || null, bot),
+      context: serializeBotMissionContext(context || null, bot, { memories }),
       constraints: "O bot só pode usar as ferramentas habilitadas em seu perfil. Escritas externas continuam sujeitas às permissões do usuário e ao Write Gate.",
       definitionOfDone: "Concluir o objetivo com resultados e evidências verificáveis; se bloqueado, registrar exatamente o impedimento e o próximo passo seguro.",
       creationSource: "cockpit",
       conversationId: null,
       idempotencyKey: `bot:${id}:${idempotencyKey}`,
+      botId: bot.id,
     });
 
     if (created.deduplicated) {

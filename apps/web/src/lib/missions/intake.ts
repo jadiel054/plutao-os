@@ -9,6 +9,8 @@ export type MissionIntakeInput = {
   creationSource: MissionCreationSource;
   conversationId: string | null;
   idempotencyKey: string | null;
+  /** Bot executor (0037). Opcional; validado como bot do dono pelo chamador. */
+  botId?: string | null;
 };
 
 export type MissionIntakeParseResult =

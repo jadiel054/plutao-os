@@ -29,6 +29,7 @@ import { ensurePersistedMissionGraph } from "@/lib/missions/graphPersistence";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { CHAT_BUILD_JOB_KIND } from "@/lib/chat/buildJobs";
 import { processChatBuildJob } from "@/lib/chat/chatBuildJobRunner";
+import { persistBotMissionReport } from "@/lib/bots/report";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -265,6 +266,21 @@ export async function POST(req: NextRequest) {
 
       const outcome = resolveRuntimeJobOutcome(null, finalExecution?.status, finalMission?.status);
 
+      // Relatório final operacional do bot: garantido pelo worker após outcome
+      // terminal (sucesso OU falha). Idempotente; nunca derruba o worker.
+      if (job.missionId && (outcome.action === "succeed" || outcome.action === "cancel" || outcome.action === "fail")) {
+        try {
+          await persistBotMissionReport({
+            userId: job.userId,
+            missionId: job.missionId,
+            executionId: job.executionId ?? null,
+            note: outcome.action === "fail" ? outcome.reason : null,
+          });
+        } catch (reportError) {
+          console.error("[runtime-worker] relatório de bot falhou (não bloqueia)", reportError);
+        }
+      }
+
       if (outcome.action === "succeed") {
         const completed = await completeRuntimeJob(job.id, job.lockToken ?? "", "SUCCEEDED");
         const processedStatus = completed?.status ?? "SUCCEEDED";
@@ -353,6 +369,22 @@ export async function POST(req: NextRequest) {
         ? await getOwnedMission(job.missionId, job.userId).catch(() => null)
         : null;
       const outcome = resolveRuntimeJobOutcome({ error: message }, finalExecution?.status, finalMission?.status);
+      // Relatório garantido também no caminho de exceção (outcome terminal).
+      if (
+        job.missionId &&
+        (outcome.action === "succeed" || outcome.action === "cancel" || outcome.action === "fail")
+      ) {
+        try {
+          await persistBotMissionReport({
+            userId: job.userId,
+            missionId: job.missionId,
+            executionId: job.executionId ?? null,
+            note: message,
+          });
+        } catch (reportError) {
+          console.error("[runtime-worker] relatório de bot falhou (catch path)", reportError);
+        }
+      }
       if (outcome.action === "cancel") {
         await completeRuntimeJob(job.id, job.lockToken ?? "", "CANCELLED", outcome.reason);
       } else if (outcome.action === "fail") {

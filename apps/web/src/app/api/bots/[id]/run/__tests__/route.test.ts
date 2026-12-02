@@ -24,6 +24,9 @@ vi.mock("@/lib/runtime/ensure", () => ({ ensureExecutionsTable: mocks.ensure }))
 vi.mock("@/lib/runtime/durableJobs", () => ({ enqueueMissionExecutionJob: mocks.enqueue }));
 vi.mock("@/lib/runtime/workerQueue", () => ({ publishRuntimeWorkerWake: mocks.wake }));
 vi.mock("@/lib/runtime/model/resolveUserConfig", () => ({ resolveUserBotCloudModelConfig: mocks.resolveModel }));
+vi.mock("@/lib/bots/memories", () => ({
+  recallBotMemories: vi.fn(async () => [{ id: "mem-1", content: "fato útil", kind: "confirmed" }]),
+}));
 
 import { POST } from "../route";
 
@@ -64,7 +67,7 @@ describe("POST /api/bots/:id/run", () => {
     }), { params: Promise.resolve({ id: "bot-1" }) });
     expect(response.status).toBe(202);
     expect(mocks.resolveModel).toHaveBeenCalledWith("u-1", "openai/gpt-4o");
-    expect(mocks.serialize).toHaveBeenCalledWith(null, expect.objectContaining({ model: "openai/gpt-4o" }));
+    expect(mocks.serialize).toHaveBeenCalledWith(null, expect.objectContaining({ model: "openai/gpt-4o" }), expect.objectContaining({ memories: expect.any(Array) }));
   });
 
   it("blocks a bot model that the account plan does not allow", async () => {
