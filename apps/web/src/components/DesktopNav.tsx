@@ -14,6 +14,7 @@ export type NavItem = {
 export const PRIMARY_NAV: NavItem[] = [
   { href: "/chat", label: "Chat", tour: "open-chat" },
   { href: "/bots", label: "Bots" },
+  { href: "/escritorio", label: "Escritório", description: "Equipe digital: salas, computadores e missões" },
   { href: "/cockpit", label: "Cockpit", tour: "open-cockpit" },
   { href: "/navegador", label: "Navegador" },
 ];

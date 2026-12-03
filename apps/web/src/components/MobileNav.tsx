@@ -8,6 +8,7 @@ import { SECONDARY_NAV } from "@/components/DesktopNav";
 const primaryItems = [
   { href: "/chat", label: "Chat", kind: "chat" as const },
   { href: "/bots", label: "Bots", kind: "bots" as const },
+  { href: "/escritorio", label: "Escritório", kind: "escritorio" as const },
   { href: "/cockpit", label: "Cockpit", kind: "cockpit" as const },
   { href: "/navegador", label: "Navegador", kind: "navegador" as const },
 ];
@@ -99,7 +100,7 @@ export function MobileNav() {
                 }`}
               >
                 <span className="text-[11px] font-semibold tracking-wide uppercase opacity-90 h-5 flex items-center">
-                  {item.kind === "chat" ? "Chat" : item.kind === "bots" ? "Bots" : item.kind === "cockpit" ? "Ckpt" : "Nav"}
+                  {item.kind === "chat" ? "Chat" : item.kind === "bots" ? "Bots" : item.kind === "escritorio" ? "Esc." : item.kind === "cockpit" ? "Ckpt" : "Nav"}
                 </span>
                 <span className="text-[10px] font-medium">{item.label}</span>
               </Link>
