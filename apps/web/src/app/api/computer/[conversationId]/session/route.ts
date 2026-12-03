@@ -1,7 +1,10 @@
 /**
  * Fases 3+4 — ROTAS DO NAVEGADOR REAL (sessão do Computador do Plutão).
  *
- * POST   — cria/reserva a sessão (1 por instalação; fail-closed por cota).
+ * POST   — cria/reserva a sessão (exclusividade garantida por índices
+ *          parciais únicos no PostgreSQL: 1 sessão genérica viva por
+ *          instalação; 1 sessão viva por usuário+bot quando a conversa
+ *          pertence a um bot — bots distintos em paralelo; fail-closed por cota).
  * GET    — view saneada do estado (nunca token/endpoint do provedor).
  * DELETE — encerra a sessão da conversa (ação crítica confirmada na UI).
  *
@@ -11,6 +14,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { checkConversationOwnership } from "@/app/api/conversations/[id]/route";
+import { loadOwnedBot } from "@/lib/bots/context";
 import {
   emitComputerState,
   getComputerController,
@@ -122,12 +126,38 @@ export async function POST(
     return NextResponse.json({ error: "Conversa não encontrada" }, { status: 404 });
   }
 
-  const result = await computerSessions.reserve({ conversationId, userId: user.id });
+  // 0041 — Escritório Digital: a conversa pode pertencer a um bot. Nesse
+  // caso a sessão nasce identificada PELO BOT (computer_sessions.bot_id) e
+  // a exclusividade é por (usuário, bot) — bots diferentes do mesmo usuário
+  // trabalham em paralelo. Conversa sem bot → política genérica da 0031.
+  // Bot arquivado NÃO liga computador (fail-closed, coerente com o runtime).
+  const botId = check.conversation?.botId ?? null;
+  if (botId) {
+    const bot = await loadOwnedBot(botId, user.id, { includeArchived: true });
+    if (!bot) return NextResponse.json({ error: "BOT_NOT_FOUND" }, { status: 404 });
+    if (bot.isArchived || bot.status === "archived") {
+      return NextResponse.json(
+        {
+          error: "BOT_ARCHIVED",
+          message: "Bot arquivado: o computador permanece desligado até a restauração.",
+        },
+        { status: 409, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+  }
+
+  const result = await computerSessions.reserve({ conversationId, userId: user.id, botId });
   if (!result.ok) {
     const code: { code: SessionErrorCode; message: string } =
       result.reason === "PROVIDER_UNAVAILABLE"
         ? { code: "PROVIDER_UNAVAILABLE", message: "Falha ao conectar ao Chromium remoto." }
         : RESERVE_MESSAGES[result.reason as Exclude<SessionErrorCode, "PROVIDER_UNAVAILABLE">];
+    const message =
+      result.reason === "SESSION_LIMIT"
+        ? botId
+          ? "Este bot já tem uma sessão de computador ativa. Encerre-a para iniciar outra."
+          : RESERVE_MESSAGES.SESSION_LIMIT.message
+        : code.message;
     const status =
       result.reason === "SESSION_LIMIT"
         ? 409
@@ -137,7 +167,7 @@ export async function POST(
     return NextResponse.json(
       {
         error: code.code,
-        message: code.message,
+        message,
         session: computerSessions.view(conversationId, user.id),
       },
       { status, headers: { "Cache-Control": "no-store" } }

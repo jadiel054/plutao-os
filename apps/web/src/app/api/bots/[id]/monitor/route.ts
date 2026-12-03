@@ -15,17 +15,16 @@ const RUNNING_STATES = new Set(["RUNNING", "EXECUTING", "IN_PROGRESS"]);
  * GET /api/bots/:id/monitor — estado REAL do "computador" do bot na sala.
  *
  * Sem simulação: devolve
- *  - a conversa de chat mais recente do bot (dono da sessão de computador);
- *  - a view durável da sessão de computador DESSA conversa (control plane
- *    persistido em `computer_sessions` — reutiliza a infraestrutura existente);
+ *  - a sessão de computador identificada PELO BOT (0041:
+ *    `computer_sessions.bot_id`, exclusividade por usuário+bot garantida
+ *    no PostgreSQL — não pela "conversa mais recente");
+ *  - a conversa de chat do bot (contexto de chat da sala);
  *  - a missão em execução (id, objetivo, papel da delegação, pai);
- *  - contagem de submissões ativas (dependências) e do workspace.
+ *  - as missões-filhas da missão corrente (árvore de delegação 0040).
  *
  * Isolamento: bot precisa pertencer ao usuário (404 para terceiros). A sessão
  * é consultada SEMPRE com o userId da sessão — um bot nunca vê a sessão de
- * outro usuário. Quando a sessão está viva em OUTRA conversa (limite atual do
- * control plane: 1 sessão viva por usuário), o campo `activeElsewhere`
- * comunicará isso honestamente — a UI NUNCA inventa atividade.
+ * outro usuário ou de outro bot. A UI NUNCA inventa atividade.
  */
 export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
@@ -35,8 +34,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   if (!bot) return NextResponse.json({ error: "BOT_NOT_FOUND" }, { status: 404 });
 
   try {
-    // Conversa de chat do bot (a mais recente) — é por conversa que a sessão
-    // de computador existe hoje (infra atual). Sem conversa, não há sessão.
+    // Conversa de chat do bot (contexto da sala). A sessão de computador
+    // NÃO depende dela: é identificada pelo bot (0041).
     const chatRows = await getDb()
       .select({ id: conversations.id, title: conversations.title, updatedAt: conversations.updatedAt })
       .from(conversations)
@@ -65,16 +64,38 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
       RUNNING_STATES.has(String(row.currentState ?? row.status).toUpperCase())
     );
 
-    let session: Awaited<ReturnType<typeof computerSessions.durableView>> | null = null;
+    // 0041 — o computador é identificado PELO BOT: a exclusividade é por
+    // (usuário, bot) no PostgreSQL; a sessão não é "da conversa mais recente".
+    let session: Awaited<ReturnType<typeof computerSessions.durableViewForBot>> | null = null;
     let sessionError: string | null = null;
-    if (chat) {
-      try {
-        session = await computerSessions.durableView(chat.id, user.id);
-      } catch (err) {
-        console.error("[api/bots/monitor] sessão indisponível", err);
-        sessionError = "SESSION_LOOKUP_FAILED";
-      }
+    try {
+      session = await computerSessions.durableViewForBot(user.id, id);
+    } catch (err) {
+      console.error("[api/bots/monitor] sessão indisponível", err);
+      sessionError = "SESSION_LOOKUP_FAILED";
     }
+
+    // Árvore de delegação (0040): missões-filhas da missão corrente do bot.
+    let childMissions: Array<{
+      id: string;
+      objective: string;
+      currentState: string;
+      delegationRole: string | null;
+    }> = [];
+    if (running) {
+      const { listChildMissions } = await import("@/lib/bots/office");
+      const children = await listChildMissions(user.id, running.id);
+      childMissions = children.map((child) => ({
+        id: child.id,
+        objective: child.objective,
+        currentState: String(child.currentState ?? child.status),
+        delegationRole: child.delegationRole,
+      }));
+    }
+
+    const live =
+      session !== null && (session.status === "ready" || session.status === "reconnecting");
+    const conversationId = live ? (session!.conversationId ?? chat?.id ?? null) : null;
 
     return NextResponse.json(
       {
@@ -87,17 +108,22 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
               status: session.status,
               controller: session.controller,
               sessionId: session.sessionId,
+              conversationId,
+              botId: session.botId,
               activeElsewhere: session.activeElsewhere,
               unitsUsed: session.unitsUsed,
               unitsBudget: session.unitsBudget,
               error: session.error,
               persist: session.persist,
-              // URL do stream REAL de tela — só quando a sessão está viva AQUI.
+              // URL do stream REAL de tela — pela conversa real da sessão,
+              // só quando a sessão está viva.
               streamUrl:
-                session.status === "ready" || session.status === "reconnecting"
-                  ? `/api/computer/${encodeURIComponent(chat!.id)}/screen/stream`
+                live && conversationId
+                  ? `/api/computer/${encodeURIComponent(conversationId)}/screen/stream`
                   : null,
-              sessionUrl: `/api/computer/${encodeURIComponent(chat!.id)}/session`,
+              sessionUrl: conversationId
+                ? `/api/computer/${encodeURIComponent(conversationId)}/session`
+                : null,
             }
           : null,
         sessionError,
@@ -111,6 +137,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
               updatedAt: running.updatedAt,
             }
           : null,
+        childMissions,
       },
       { headers: { "Cache-Control": "no-store" } }
     );
