@@ -8,6 +8,17 @@ Reflects the Neon database **plutao** as of 2026-09-09:
 - Already applied and verified on Neon (operator)
 - SQL uses `IF NOT EXISTS` / exception handlers — non-destructive if re-run by mistake
 
+### Pre-baseline tables (fresh installs)
+
+One production table predates the baseline and is not created by any migration:
+`chat_messages` (referenced only by `0005_messages_edited`, which adds `edited_at`).
+It has no Drizzle model and no application queries (vestigial). The full chain
+0000→0041 applies cleanly on a fresh database once a minimal `chat_messages`
+bootstrap exists — `officeMigrations.pg.integration.test.ts` reproduces exactly
+this state (CI `integration` job): it creates the table, applies the whole chain
+in journal order and asserts the final 0040/0041 structure. Production Neon
+already has the real table, so nothing needs to be applied there.
+
 ## Additive migrations
 
 | Tag | Purpose | Notes |
