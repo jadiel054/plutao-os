@@ -201,6 +201,24 @@ A API `POST /api/bots/[id]/messages` devolve `delivery: {queued, missionId, stat
 - Prioridade de exibição em `BotAvatar`: imagem enviada > avatar da biblioteca > emoji/iniciais. O Nix mantém identidade visual própria (`NixAvatar`).
 - Visível no hub, editor, cabeçalho do ambiente, seletor do Chat e tarefas.
 
+### Computador independente por bot (0041)
+
+Cada bot tem seu **próprio computador persistente**, identificado por `computer_sessions.bot_id` (FK `agents`, `ON DELETE SET NULL`). A exclusividade vive no **PostgreSQL**, não em condicionais no TypeScript:
+
+- `computer_sessions_bot_live_uidx (user_id, bot_id) WHERE closed_at IS NULL AND bot_id IS NOT NULL` — no máximo **uma sessão viva por usuário+bot**; bots diferentes do mesmo usuário (e instâncias Vercel diferentes) reservam em paralelo;
+- `computer_sessions_single_generic_uidx ((1)) WHERE closed_at IS NULL AND bot_id IS NULL` — sessões genéricas do Navegador mantêm a política da 0031 (1 viva por instalação), separada da equipe;
+- `computer_sessions_bot_idx (bot_id, user_id)` para consultas por bot.
+
+O `store.ts` (Memory/Neon/Resilient) reproduz exatamente essa semântica, e `sessionManager` ganhou `localForBot`, `durableViewForBot` e `closeForBot` — o `botId` acompanha todo o ciclo (reserva, canal, heartbeat, cota GREATEST sem duplicidade, fechamento, sweep). Fechar o computador de um bot não afeta os outros. A 0041 é **aditiva** com preflight de sessões vivas e rollback documentado no header do SQL; **não foi aplicada no Neon** (responsabilidade do dono do banco).
+
+| Método e rota | Comportamento |
+|---|---|
+| `GET /api/bots/[id]/computer` | View **durável** da sessão do bot (`durableViewForBot` por userId+botId), chat do bot e `streamUrl` real (só com sessão viva e conversa real). 404 para bot de outro usuário. |
+| `POST /api/bots/[id]/computer` | Reserva **atômica por usuário+bot**; cria a conversa de chat REAL do bot se ainda não existir (a sessão é sempre vinculada a uma conversa do dono — o stream de tela valida ownership pela tabela `conversations`; nunca id sintético). `SESSION_LIMIT`→409 ("Este bot já tem uma sessão ativa"), `QUOTA_EXHAUSTED`→402, `PROVIDER_UNCONFIGURED`/`PERSISTENCE_UNAVAILABLE`/`PROVIDER_UNAVAILABLE`→503 (fail-closed: nenhum navegador sem control plane durável). Bot arquivado→409. |
+| `DELETE /api/bots/[id]/computer` | Encerra **APENAS** a sessão deste bot (por userId+botId); nenhuma outra sessão (de outro bot ou genérica) é afetada. Sem sessão ativa→404. |
+
+A rota `POST /api/computer/[conversationId]/session` resolve o `botId` a partir da conversa, bloqueia bot arquivado e reserva com `botId`. O monitor `GET /api/bots/[id]/monitor` identifica o computador **pelo bot** (nunca pela "conversa mais recente") e devolve também as missões-filhas da missão corrente (árvore 0040). Na sala (`/escritorio/[id]`), os controles de ligar/desligar do computador chamam `/api/bots/[id]/computer`.
+
 ### Ambiente do bot (UI)
 
 `/bots/[id]` abre o **Ambiente do bot** (`BotEnvironment`) com navegação integrada pelo mesmo `botId`: Visão geral, Chat (conversas do bot), Tarefas (missões + itens com estados reais do runtime durável), Workspace (arquivos persistentes com preview/exclusão confirmada), Memória (confirmada/inferida com supersession), Comunicação (rede interna com histórico real), Integrações (cruzamento allowlist × estado real dos conectores, com `lastError`) e Atividade (timeline mesclada). A aba **Personalização** mantém o editor existente, agora com grade de avatares, upload e remoção de imagem. Ações têm estados de carregamento/erro/sucesso, proteção contra clique duplicado e confirmação para exclusões.
@@ -236,6 +254,10 @@ npx vitest run apps/web/src/lib/bots apps/web/src/app/api/bots \
 | `lib/runtime/tools/__tests__/botsSenderResolution.test.ts` | resolução de remetente fail-closed: executionId inexistente e execução de outro usuário → `SENDER_EXECUTION_NOT_FOUND` sem envio; falha de consulta → `SENDER_LOOKUP_FAILED` sem envio (nunca vira Nix); sem `executionId` → `nix_caller`; missão sem bot → `nix_execution` com `missionId`; missão de bot → remetente bot do diretório; `bots.status`/workspace falham fechados com execução inválida |
 | `lib/runtime/tools/__tests__/botsWorkspaceTools.test.ts` | workspace durante a missão (leitura, escrita com `source='mission'`+`mission_id`, traversal recusado, isolamento por bot/usuário, `NO_MISSION_BOT`) e `bots.remember` (registro autorizado, `MEMORY_DISABLED`, conteúdo vazio recusado) |
 | `lib/bots/__tests__/runtime.test.ts` (novos blocos) | memórias ativas no contexto quando `memoryEnabled=true`; `memoryEnabled=false` exclui; orçamento (corte em 40); allowlist mapeia `bots.workspace.*`/`bots.remember` e não vaza para bots sem a capability |
+| `lib/computer/__tests__/botSessions.test.ts` | 0041 ponta a ponta (store+manager): 3 bots reservam simultâneos; mesmo bot 2× tem exatamente 1 vencedor (sequencial e concorrente); duas instâncias no mesmo store; usuários distintos com mesmo bot id; expiração de lease→sweep→nova reserva; política genérica separada (bot não bloqueia genérica e vice-versa); fechar um bot não encerra outros; `closeForBot` cross-user=false; `durableViewForBot` cross-user=offline; `findLiveByBot` filtrado; controle humano por sessão; sobrevive a "reinício"; cota GREATEST sem duplicidade (5+7=12) e `QUOTA_EXHAUSTED`; fail-closed `PersistenceUnavailableError` em produção; Neon simulado: INSERT persiste `bot_id`, 2ª do mesmo bot→23505→`SESSION_LIMIT`, genérica única, `findLiveByBot` propaga falha, Resilient fail-closed |
+| `lib/computer/__tests__/neonStore.test.ts` | control plane Neon com semântica 0041: INSERT grava `bot_id`, conflito por escopo (bot vs genérico), `findLiveByBot` |
+| `app/api/bots/[id]/computer/__tests__/route.test.ts` | rota do computador: 401/404 (nunca 403), arquivado→409 sem reservar, reserva com botId + criação/reuso da conversa real, `SESSION_LIMIT`→409 contextual, `QUOTA_EXHAUSTED`→402, persistência indisponível→503 sem abrir navegador, DELETE encerra só a sessão do bot e 404 sem sessão |
+| `app/api/bots/[id]/monitor/__tests__/route.test.ts` | monitor da sala: sessão consultada sempre por (userId, botId), computador pelo bot com `streamUrl` pela conversa da sessão, offline sem tela falsa, `sessionError` explícito sem derrubar o monitor, missão corrente + childMissions (0040), missões de outro bot não aparecem, falha de banco→503 `MONITOR_FAILED` |
 ## Limitações reais
 
 - **Migration manual.** A 0036 não roda no deploy; enquanto não for aplicada no Neon, as rotas falham ao ler colunas novas. O código é compatível com linhas antigas (`kind='primary'` pelo default), mas não há rollback automatizado.
@@ -244,6 +266,7 @@ npx vitest run apps/web/src/lib/bots apps/web/src/app/api/bots \
 - **Memória funcional entre sessões, com orçamento simples.** `recallBotMemories` é injetada no contexto das missões e `bots.remember` registra fatos de trabalho; não há embeddings nem busca semântica — o recall é por recência dentro do orçamento (40 entradas).
 - **Workspace é texto.** `bot_workspace_files` guarda conteúdo textual (200 KB por arquivo, 200 arquivos), acessível durante missões via `bots.workspace.*`; não há execução de código sobre esses arquivos no sandbox.
 - **Migration manual.** A 0038 também é aditiva/idempotente e de aplicação manual; enquanto não for aplicada no Neon, o ciclo de inbox/relatório falha ao ler as colunas novas (`status`, `processing_mission_id`, `processed_at`) e as mensagens continuam sendo apenas persistidas.
+- **Migration manual.** A 0041 também é aditiva e de aplicação manual; enquanto não for aplicada no Neon, `bot_id` não existe em `computer_sessions` e as rotas de computador por bot falham ao reservar (fail-closed: nenhuma sessão real sem control plane durável).
 - **Smoke em produção não foi executado.** Os fluxos de inbox/relatório/workspace foram verificados por testes com banco simulado e predicados reais; a validação ponta a ponta com Neon + worker real (`CRON_SECRET`) depende da aplicação das migrations e não foi rodada.
 - **Arquivos enviados por upload:** avatares vão para o Vercel Blob (requer `BLOB_READ_WRITE_TOKEN` em produção); em ambiente sem o token o upload responde erro em vez de simular sucesso.
 - **Um bot por conversa.** Não é possível trocar o bot no meio de um histórico: o Chat abre uma conversa nova. A conversa nunca é reatribuída automaticamente.

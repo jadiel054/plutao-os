@@ -23,6 +23,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Db } from "@plutao/db";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
   EXPIRE_TOLERANCE_MS,
   MemorySessionStore,
@@ -373,7 +374,7 @@ describe("0041 — persistência entre instâncias e cotas sem duplicidade", () 
  */
 function makeNeonMock0041(options: { failInsert?: boolean; failSelect?: boolean } = {}) {
   const rows = new Map<string, Record<string, unknown>>();
-  const dialect = new (require("drizzle-orm/pg-core") as typeof import("drizzle-orm/pg-core")).PgDialect();
+  const dialect = new PgDialect();
   const LIVE = ["creating", "ready", "reconnecting"];
   const isLive = (row: Record<string, unknown>) => row.closed_at === null && LIVE.includes(String(row.status));
 

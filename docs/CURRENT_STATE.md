@@ -1,6 +1,8 @@
 # CURRENT_STATE.md — Plutão
 
-**Última atualização:** bots-operadores (0037+0038+0039) — ambiente operacional individual, workspace persistente em banco acessível durante missões, rede interna com inbox durável e **máquina de estados completa de recuperação** (nenhuma mensagem presa sem job ou mecanismo de reparo), memória injetada no contexto das missões, relatório final garantido pelo worker (fora do limite de mensagens, truncado por campo, deduplicado pelo banco) e delegação com autoria correta; testes locais verdes (1 417 passando), **aguardando revisão e aplicação das migrations 0037/0038/0039 no Neon antes de qualquer declaração de produção**
+**Última atualização:** Escritório Digital — computador independente por bot (0041): `computer_sessions.bot_id` com exclusividade garantida por índices parciais únicos no PostgreSQL (1 sessão viva por usuário+bot; política genérica da 0031 preservada e separada), store/manager com botId no ciclo completo, rotas `/api/bots/[id]/computer` e monitor da sala identificando o computador PELO BOT, hierarquia 0040 exibida (missões-filhas); migrations 0040/0041 aguardando aplicação no Neon pelo dono do banco
+
+**Atualização anterior:** bots-operadores (0037+0038+0039) — ambiente operacional individual, workspace persistente em banco acessível durante missões, rede interna com inbox durável e **máquina de estados completa de recuperação** (nenhuma mensagem presa sem job ou mecanismo de reparo), memória injetada no contexto das missões, relatório final garantido pelo worker (fora do limite de mensagens, truncado por campo, deduplicado pelo banco) e delegação com autoria correta; testes locais verdes (1 417 passando), **aguardando revisão e aplicação das migrations 0037/0038/0039 no Neon antes de qualquer declaração de produção**
 
 Este documento registra o estado observado no repositório e em produção.
 Capacidade só é **VERIFICADA** com evidência de uso real (não só código no `main`).
@@ -65,6 +67,20 @@ Capacidade só é **VERIFICADA** com evidência de uso real (não só código no
 | Durable execution gerenciado (Inngest etc.) | **DESIGNED** | Worker local `runtime_jobs` é o fechamento atual. |
 | PWA / APK debug | **IMPLEMENTED (debug)** / lojas **PLANEJADO** | `android-debug.yml` + Capacitor; lojas após V1 web. |
 | TypeScript monorepo | **ALIGNED** | |
+
+---
+
+## Atualização 2026-12-02 (Escritório Digital — computador independente por bot, migration 0041, PR #218)
+
+**Feito (verificado por testes locais; sem aplicação no Neon):**
+
+- **Causa estrutural resolvida no PostgreSQL:** o índice global `computer_sessions_single_live_uidx` da 0031 impedia mais de uma sessão viva em toda a instalação. A migration **0041** (aditiva, com preflight de sessões vivas, reconciliação determinística e rollback documentados no header do SQL) adiciona `computer_sessions.bot_id` (FK `agents` ON DELETE SET NULL), faz drop do índice global e cria `computer_sessions_bot_live_uidx (user_id, bot_id) WHERE closed_at IS NULL AND bot_id IS NOT NULL` + `computer_sessions_single_generic_live_uidx ((1)) WHERE closed_at IS NULL AND bot_id IS NULL` + `computer_sessions_bot_idx`. A concorrência é garantida pelo banco, entre instâncias Vercel, não por condicionais no TypeScript. `schema.ts`, journal e README do drizzle atualizados. **Não aplicada no Neon** (responsabilidade do dono do banco).
+- **Control/data plane completo com botId:** `store.ts` (Memory/Neon/Resilient) e `sessionManager.ts` carregam `botId` em todo o ciclo (tryReserve, get, findLiveByConversation, **findLiveByBot**, listByUser, attachChannel, renewChannel, releaseChannel, heartbeat, ensureSession, durableView, close, sweepExpired, monthlyUnitsUsed). O Memory reproduz a semântica dos índices; o Resilient permanece fail-closed em produção (`PersistenceUnavailableError`, degradação só fora de produção). Cotas via `GREATEST` sem duplicidade (testado 5+7=12 e bloqueio com budget 12).
+- **Rotas e salas:** nova `GET/POST/DELETE /api/bots/[id]/computer` (reserva atômica por usuário+bot; cria a **conversa de chat real** do bot quando não existe — decisão: nada de id de conversa sintético, porque o stream de tela valida ownership pela tabela `conversations`; SESSION_LIMIT→409, QUOTA→402, PROVIDER/PERSISTENCE→503; DELETE encerra só a sessão do bot; 404 cross-user, 409 arquivado). `POST /api/computer/[conversationId]/session` resolve o botId da conversa e bloqueia bot arquivado. O monitor `/api/bots/[id]/monitor` identifica o computador PELO BOT (`durableViewForBot` por userId+botId) e expõe as missões-filhas da missão corrente (árvore 0040, hoje leitura na UI; consumo em runtime/coordenação do Nix fica para a próxima iteração). `BotMonitor.tsx` liga/desliga via `/api/bots/[id]/computer` e renderiza childMissions.
+
+**Testes executados (locais, reais):** suíte completa `npm test` → **1 474 passando, 38 skipped** (os 38 são testes de integração PostgreSQL que exigem `DATABASE_URL` — não executados, não aprovados); `tsc --noEmit` apps/web e packages/db → 0 erros; `eslint` → 0 erros (43 warnings pré-existentes na main); `npm run build` → OK. Novos: `botSessions.test.ts` (19 — concorrência 3 bots/mesmo bot 2×/duas instâncias/expiração de lease, políticas separadas, isolamento cross-bot/cross-user, persistência, cotas, fail-closed Neon), `route.test.ts` do computer (14) e do monitor (9), `neonStore.test.ts` atualizado à semântica 0041.
+
+**Limitações reais:** migrations 0040/0041 **não aplicadas no Neon** (sem acesso; instruções/preflight/rollback no header dos SQL e no README do drizzle); nenhum smoke em produção; Browserless Free abre navegador novo na reconexão entre instâncias (limitação do provedor); unidade de cota do provedor é a unidade de billing existente; sweep/billing seguem o comportamento da 0031; UI 2D priorizada (3D/avatares móveis são etapa futura, fora do escopo).
 
 ---
 
