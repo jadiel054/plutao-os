@@ -23,7 +23,10 @@
     "postcss": "8.5.29",
     "gel": {
       "shell-quote": "1.11.0"
-    }
+    },
+    "@huggingface/transformers": "^4.3.2",
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
   },
   "dependencies": {
     "shell-quote": "1.11.0"
