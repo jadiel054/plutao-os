@@ -327,7 +327,9 @@ export class LocalProvider {
     
     const output = await this.pipeline(prompt, {
       temperature: this.temperature,
-      max_length: this.maxTokens,
+      // Transformers.js depreca `max_length` em favor de `max_new_tokens` —
+      // mesmo comportamento (teto de tokens gerados), API atual (v4).
+      max_new_tokens: this.maxTokens,
       num_return_sequences: 1,
     });
 
