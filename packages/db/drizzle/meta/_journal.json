@@ -253,6 +253,13 @@
       "when": 1796290800000,
       "tag": "0040_bot_office_hierarchy",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796377200000,
+      "tag": "0041_bot_computer_sessions",
+      "breakpoints": true
     }
   ]
 }

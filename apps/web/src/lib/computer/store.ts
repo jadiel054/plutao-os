@@ -18,8 +18,11 @@
  *     degrada para memória (ResilientSessionStore) e o schema real fica a
  *     cargo do ChatGPT (ver docs/DB_PROPOSTA_COMPUTER_SESSIONS.md).
  *
- * Garantia da tabela (índice único parcial): UMA linha viva por instalação
- * (`((1)) WHERE closed_at IS NULL`), independente do status.
+ * Garantia da tabela (0041 — índices parciais únicos no PostgreSQL):
+ *   - Sessão de bot (bot_id NOT NULL): UMA linha viva por (user_id, bot_id).
+ *   - Sessão genérica (bot_id NULL): UMA linha viva por instalação
+ *     (`((1)) WHERE closed_at IS NULL AND bot_id IS NULL`) — política da
+ *     0031 preservada e separada da equipe de bots.
  */
 import { sql } from "drizzle-orm";
 import type { Db } from "@plutao/db";
@@ -58,6 +61,8 @@ export type SessionRecord = {
   /** FENCING TOKEN da ação humana em voo — só o dono deste token renova/libera. */
   humanActionToken: string | null;
   error: string | null;
+  /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
+  botId: string | null;
   createdAt: number;
   closedAt: number | null;
 };
@@ -70,6 +75,14 @@ export type StoreReserveInput = {
   leaseExpiresAt: number;
   /** Number.POSITIVE_INFINITY = sem cota monetária (self-hosted). */
   monthlyBudgetUnits: number;
+  /**
+   * 0041 — Escritório Digital: bot dono da sessão. NULL = sessão genérica
+   * do navegador (política da 0031 preservada: 1 viva por instalação).
+   * Bot definido → exclusividade por (user_id, bot_id) no PostgreSQL
+   * (`computer_sessions_bot_live_uidx`): bots distintos do mesmo usuário
+   * trabalham em paralelo.
+   */
+  botId?: string | null;
 };
 
 export type StoreReserveOutcome =
@@ -101,6 +114,8 @@ export type UserSessionSummary = {
   leaseExpiresAt: number;
   unitsUsed: number;
   error: string | null;
+  /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
+  botId: string | null;
   closedAt: number | null;
 };
 
@@ -116,6 +131,7 @@ function toUserSessionSummary(record: SessionRecord): UserSessionSummary {
     leaseExpiresAt: record.leaseExpiresAt,
     unitsUsed: record.unitsUsed,
     error: record.error,
+    botId: record.botId,
     closedAt: record.closedAt,
   };
 }
@@ -123,10 +139,19 @@ function toUserSessionSummary(record: SessionRecord): UserSessionSummary {
 export type SessionStore = {
   readonly mode: "memory" | "neon";
   describe(): StoreDescribe;
-  /** Gate atômico de reserva: 0 linhas vivas por instalação + cota mensal. */
+  /**
+   * Gate atômico de reserva + cota mensal (exclusividade garantida pelos
+   * índices parciais únicos do PostgreSQL — 0041; a memória reproduz a
+   * MESMA semântica para testes/fallback).
+   */
   tryReserve(input: StoreReserveInput): Promise<StoreReserveOutcome>;
   get(id: string): Promise<SessionRecord | null>;
   findLiveByConversation(conversationId: string): Promise<SessionRecord | null>;
+  /**
+   * 0041 — Sessão viva de um bot específico (dono user_id+bot_id).
+   * Fonte de recuperação entre instâncias para a sala do bot no Escritório.
+   */
+  findLiveByBot(userId: string, botId: string): Promise<SessionRecord | null>;
   /**
    * Sessões do usuário (vivas e histórico), mais recentes primeiro.
    * Usado pelo workspace de Navegador — nunca expõe canal nem segredo.
@@ -219,8 +244,19 @@ export class MemorySessionStore implements SessionStore {
 
   async tryReserve(input: StoreReserveInput): Promise<StoreReserveOutcome> {
     this.sweep();
+    // MESMA SEMÂNTICA DOS ÍNDICES PARCIAIS ÚNICOS DO POSTGRESQL (0041):
+    //   - botId definido → `computer_sessions_bot_live_uidx`: conflita APENAS
+    //     com a sessão viva do MESMO (user_id, bot_id); bots distintos (e
+    //     usuários distintos) reservam em paralelo.
+    //   - botId NULL → `computer_sessions_single_generic_live_uidx`: conflita
+    //     com QUALQUER sessão viva genérica (1 por instalação).
     for (const row of this.rows.values()) {
-      if (row.closedAt === null && isLiveStatus(row.status)) {
+      if (row.closedAt !== null || !isLiveStatus(row.status)) continue;
+      if (input.botId != null) {
+        if (row.botId !== null && row.botId === input.botId && row.userId === input.userId) {
+          return { ok: false, reason: "SESSION_LIMIT" };
+        }
+      } else if (row.botId === null) {
         return { ok: false, reason: "SESSION_LIMIT" };
       }
     }
@@ -248,6 +284,7 @@ export class MemorySessionStore implements SessionStore {
       humanActionUntil: null,
       humanActionToken: null,
       error: null,
+      botId: input.botId ?? null,
       createdAt: now,
       closedAt: null,
     });
@@ -264,6 +301,21 @@ export class MemorySessionStore implements SessionStore {
     this.sweep();
     for (const row of this.rows.values()) {
       if (row.closedAt === null && isLiveStatus(row.status) && row.conversationId === conversationId) {
+        return { ...row };
+      }
+    }
+    return null;
+  }
+
+  async findLiveByBot(userId: string, botId: string): Promise<SessionRecord | null> {
+    this.sweep();
+    for (const row of this.rows.values()) {
+      if (
+        row.closedAt === null &&
+        isLiveStatus(row.status) &&
+        row.userId === userId &&
+        row.botId === botId
+      ) {
         return { ...row };
       }
     }
@@ -446,6 +498,8 @@ function toRecord(row: Row): SessionRecord {
         ? null
         : String(row.human_action_token),
     error: row.error === null || row.error === undefined ? null : String(row.error),
+    botId:
+      row.bot_id === null || row.bot_id === undefined ? null : String(row.bot_id),
     createdAt: toMs(row.created_at),
     closedAt: row.closed_at === null || row.closed_at === undefined ? null : toMs(row.closed_at),
   };
@@ -481,17 +535,22 @@ export class NeonSessionStore implements SessionStore {
     await this.sweepExpired();
     const nowMs = Date.now();
     try {
-      // GATE ATÔMICO: o índice único parcial ((1)) WHERE closed_at IS NULL
-      // recusa a 2ª linha viva de qualquer instância (23505 → SESSION_LIMIT).
+      // GATE ATÔMICO (0041): a exclusividade vive no POSTGRESQL, via índices
+      // parciais únicos — 23505 → SESSION_LIMIT de QUALQUER instância Vercel:
+      //   - bot_id definido → `computer_sessions_bot_live_uidx (user_id, bot_id)`:
+      //     apenas a 2ª sessão viva do MESMO bot é recusada; bots distintos do
+      //     mesmo usuário reservam em paralelo.
+      //   - bot_id NULL → `computer_sessions_single_generic_live_uidx ((1))`:
+      //     política genérica da 0031 preservada (1 viva por instalação).
       await this.db().execute(sql`
         INSERT INTO computer_sessions
           (id, conversation_id, user_id, status, provider, controller,
-           lease_expires_at, last_seen_at, units_used, billing_month, created_at)
+           lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
         VALUES (
           ${input.sessionId}, ${input.conversationId}, ${input.userId},
           'creating', ${input.provider}, 'agent',
           ${new Date(input.leaseExpiresAt)}, ${new Date(nowMs)}, 0,
-          ${monthKeyOf(nowMs)}, ${new Date(nowMs)}
+          ${monthKeyOf(nowMs)}, ${input.botId ?? null}, ${new Date(nowMs)}
         )
       `);
     } catch (error) {
@@ -521,6 +580,18 @@ export class NeonSessionStore implements SessionStore {
     const result = (await this.db().execute(sql`
       SELECT * FROM computer_sessions
       WHERE conversation_id = ${conversationId} AND closed_at IS NULL
+        AND status IN ('creating', 'ready', 'reconnecting')
+      ORDER BY created_at DESC LIMIT 1
+    `)) as unknown as { rows: Row[] };
+    const row = result.rows?.[0];
+    return row ? toRecord(row) : null;
+  }
+
+  async findLiveByBot(userId: string, botId: string): Promise<SessionRecord | null> {
+    await this.sweepExpired();
+    const result = (await this.db().execute(sql`
+      SELECT * FROM computer_sessions
+      WHERE user_id = ${userId} AND bot_id = ${botId} AND closed_at IS NULL
         AND status IN ('creating', 'ready', 'reconnecting')
       ORDER BY created_at DESC LIMIT 1
     `)) as unknown as { rows: Row[] };
@@ -818,6 +889,13 @@ export class ResilientSessionStore implements SessionStore {
     return this.run(
       (store) => store.findLiveByConversation(conversationId),
       (fallback) => fallback.findLiveByConversation(conversationId)
+    );
+  }
+
+  findLiveByBot(userId: string, botId: string) {
+    return this.run(
+      (store) => store.findLiveByBot(userId, botId),
+      (fallback) => fallback.findLiveByBot(userId, botId)
     );
   }
 

@@ -7,6 +7,8 @@
  * 0036: agents.kind (primary|bot) + campos de bot; conversations.bot_id.
  * 0037: bots-operadores — avatar_url, handle, autonomy_level, missions.bot_id,
  *       bot_workspace_files, bot_messages e bot_memories.
+ * 0041: computador por bot — computer_sessions.bot_id + índices parciais
+ *       únicos (sessão genérica vs sessão por usuário+bot).
  */
 
 import {
@@ -697,5 +699,62 @@ export const agenticCapabilitySnapshots = pgTable(
   },
   (t) => [
     index("agentic_capability_snapshots_user_created_idx").on(t.userId, t.createdAt),
+  ]
+);
+
+/**
+ * 0031 + 0041 — Control plane durável do Computador (sessões de navegador).
+ *
+ * A tabela é criada pela migration 0031 e consumida principalmente via SQL
+ * cru em `apps/web/src/lib/computer/store.ts` (gate atômico por índice
+ * parcial único + CAS de controle/canal). Aqui está a definição Drizzle de
+ * referência (contrato com o banco; leituras de histórico/consultas).
+ *
+ * 0041 — Escritório Digital: `bot_id` identifica o bot dono da sessão.
+ *   - Sessões de bot: no máximo UMA viva por (user_id, bot_id)
+ *     (`computer_sessions_bot_live_uidx`, índice parcial único).
+ *   - Sessões genéricas (bot_id NULL): no máximo UMA viva por instalação
+ *     (`computer_sessions_single_generic_live_uidx`, política da 0031
+ *     preservada e separada da equipe).
+ */
+export const computerSessions = pgTable(
+  "computer_sessions",
+  {
+    id: text("id").primaryKey(),
+    conversationId: text("conversation_id").notNull(),
+    userId: text("user_id").notNull(),
+    /** "creating" | "ready" | "reconnecting" vivos; "closed" | "expired" | "error". */
+    status: text("status").notNull(),
+    /** "agent" | "human". */
+    controller: text("controller").notNull().default("agent"),
+    controllerChangedAt: timestamp("controller_changed_at", { withTimezone: true }),
+    humanActionUntil: timestamp("human_action_until", { withTimezone: true }),
+    humanActionToken: text("human_action_token"),
+    provider: text("provider").notNull(),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+    unitsUsed: integer("units_used").notNull().default(0),
+    channelInstance: text("channel_instance"),
+    channelExpiresAt: timestamp("channel_expires_at", { withTimezone: true }),
+    billingMonth: text("billing_month").notNull(),
+    error: text("error"),
+    /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
+    botId: uuid("bot_id").references(() => agents.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("computer_sessions_user_conversation_idx").on(t.userId, t.conversationId),
+    index("computer_sessions_lease_idx").on(t.leaseExpiresAt),
+    index("computer_sessions_billing_month_idx").on(t.billingMonth),
+    index("computer_sessions_bot_idx").on(t.botId, t.userId),
+    /** Uma sessão viva genérica por instalação (política da 0031 preservada). */
+    uniqueIndex("computer_sessions_single_generic_live_uidx")
+      .on(sql`1`)
+      .where(sql`"closed_at" IS NULL AND "bot_id" IS NULL`),
+    /** Uma sessão viva por usuário+bot (bots distintos trabalham em paralelo). */
+    uniqueIndex("computer_sessions_bot_live_uidx")
+      .on(t.userId, t.botId)
+      .where(sql`"closed_at" IS NULL AND "bot_id" IS NOT NULL`),
   ]
 );

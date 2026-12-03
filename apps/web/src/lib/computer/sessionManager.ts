@@ -84,6 +84,8 @@ export type SessionManagerOptions = {
 export type SessionView = {
   sessionId: string | null;
   conversationId: string | null;
+  /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
+  botId: string | null;
   provider: ComputerProviderKind | null;
   status: ComputerSessionSnapshot["status"] | "offline";
   controller: ComputerController;
@@ -127,6 +129,8 @@ type ManagedEntry = {
   session: ComputerSession;
   conversationId: string;
   userId: string;
+  /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
+  botId: string | null;
 };
 
 export class ComputerSessionManager {
@@ -221,6 +225,8 @@ export class ComputerSessionManager {
   async reserve(opts: {
     conversationId: string;
     userId: string;
+    /** 0041 — bot dono da sessão; ausente/NULL = sessão genérica. */
+    botId?: string | null;
   }): Promise<{ ok: true; session: ComputerSession } | { ok: false; reason: ReserveReason }> {
     const provider = this.getProvider();
     if (!provider.isConfigured()) return { ok: false, reason: "PROVIDER_UNCONFIGURED" };
@@ -236,6 +242,7 @@ export class ComputerSessionManager {
         provider: provider.kind,
         leaseExpiresAt: this.now() + limits.maxSessionMs,
         monthlyBudgetUnits: limits.monthlyBudgetUnits,
+        botId: opts.botId ?? null,
       });
     } catch (error) {
       if (error instanceof PersistenceUnavailableError) {
@@ -273,7 +280,12 @@ export class ComputerSessionManager {
       return { ok: false, reason: toReserveReason(error) };
     }
     this.creating -= 1;
-    this.localSessions.set(session.id, { session, conversationId: opts.conversationId, userId: opts.userId });
+    this.localSessions.set(session.id, {
+      session,
+      conversationId: opts.conversationId,
+      userId: opts.userId,
+      botId: opts.botId ?? null,
+    });
     await this.syncSnapshot(session).catch(() => undefined);
     return { ok: true, session };
   }
@@ -330,7 +342,7 @@ export class ComputerSessionManager {
     if (record.controller === "human") {
       session.compareAndSetController("agent", "human");
     }
-    this.localSessions.set(session.id, { session, conversationId, userId });
+    this.localSessions.set(session.id, { session, conversationId, userId, botId: record.botId });
     await this.syncSnapshot(session).catch(() => undefined);
     return session;
   }
@@ -427,6 +439,117 @@ export class ComputerSessionManager {
     if (record && record.userId === userId) {
       // Canal vivo em outra instância: encerra o control plane; o navegador
       // remoto morre pelo TTL do provedor (Free: 2 min).
+      await this.store.close(record.id, "closed");
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 0041 — Escritório Digital: sessão do bot é identificada PELO BOT (não
+   * pela "conversa mais recente"). Entrada local desta instância cujo
+   * (userId, botId) casa — independente da conversa associada.
+   */
+  private localForBot(userId: string, botId: string): ManagedEntry | null {
+    for (const entry of this.localSessions.values()) {
+      if (entry.userId === userId && entry.botId === botId) return entry;
+    }
+    return null;
+  }
+
+  /**
+   * 0041 — view DURÁVEL da sessão de computador de UM bot.
+   * Fonte entre instâncias: lê o control plane persistido por (user, bot).
+   * A sessão genérica (Navegador) NUNCA aparece aqui — políticas separadas.
+   */
+  async durableViewForBot(userId: string, botId: string): Promise<SessionView> {
+    const provider = this.getProvider();
+    const limits = provider.limits();
+    const persist = this.store.describe();
+    const unconfigured = !provider.isConfigured() ? computeUnconfiguredMessage() : null;
+    const local = this.localForBot(userId, botId);
+    if (local) {
+      await this.heartbeat(local.session).catch(() => undefined);
+      const snap = local.session.snapshot();
+      const record = await this.store.get(snap.sessionId);
+      return {
+        sessionId: snap.sessionId,
+        conversationId: local.conversationId,
+        botId,
+        provider: snap.provider,
+        status: snap.status,
+        controller: record?.controller ?? snap.controller,
+        createdAt: snap.createdAt,
+        leaseExpiresAt: record?.leaseExpiresAt ?? snap.leaseExpiresAt,
+        lastSeenAt: snap.lastSeenAt,
+        unitsUsed: record?.unitsUsed ?? this.unitsFromSnapshot(snap),
+        unitsBudget: toBudget(limits.monthlyBudgetUnits),
+        error: snap.error ?? record?.error ?? unconfigured,
+        activeElsewhere: false,
+        channelOwner: "here",
+        persist,
+        limits,
+      };
+    }
+    const record = await this.store.findLiveByBot(userId, botId);
+    if (record && record.userId === userId) {
+      const channelLive = record.channelInstance !== null && (record.channelExpiresAt ?? 0) > this.now();
+      return {
+        sessionId: record.id,
+        conversationId: record.conversationId,
+        botId: record.botId,
+        provider: record.provider,
+        status: record.status,
+        controller: record.controller,
+        createdAt: record.createdAt,
+        leaseExpiresAt: record.leaseExpiresAt,
+        lastSeenAt: record.lastSeenAt,
+        unitsUsed: record.unitsUsed,
+        unitsBudget: toBudget(limits.monthlyBudgetUnits),
+        error: record.error ?? unconfigured,
+        activeElsewhere: false,
+        channelOwner: channelLive ? (record.channelInstance === this.channelInstance ? "here" : "elsewhere") : "free",
+        persist,
+        limits,
+      };
+    }
+    // Sem sessão viva DESTE bot. `activeElsewhere` é falso por definição:
+    // o índice (user_id, bot_id) impede outra sessão viva do mesmo bot, e
+    // sessões genéricas/de outros bots têm política separada (não bloqueiam).
+    return {
+      sessionId: null,
+      conversationId: null,
+      botId: null,
+      provider: null,
+      status: "offline",
+      controller: "agent",
+      createdAt: null,
+      leaseExpiresAt: null,
+      lastSeenAt: null,
+      unitsUsed: 0,
+      unitsBudget: toBudget(limits.monthlyBudgetUnits),
+      error: unconfigured,
+      activeElsewhere: false,
+      channelOwner: null,
+      persist,
+      limits,
+    };
+  }
+
+  /**
+   * 0041 — encerra APENAS a sessão viva deste bot: nenhuma outra sessão
+   * (de outro bot ou genérica) é afetada.
+   */
+  async closeForBot(userId: string, botId: string): Promise<boolean> {
+    const local = this.localForBot(userId, botId);
+    if (local) {
+      await this.closeLocal(local.session, "closed");
+      return true;
+    }
+    const record = await this.store.findLiveByBot(userId, botId);
+    if (record && record.userId === userId) {
+      // Canal vivo em outra instância: encerra o control plane; o navegador
+      // remoto morre pelo TTL do provedor.
       await this.store.close(record.id, "closed");
       return true;
     }
@@ -618,6 +741,7 @@ export class ComputerSessionManager {
       return {
         sessionId: null,
         conversationId: null,
+        botId: null,
         provider: null,
         status: "offline",
         controller: "agent",
@@ -637,6 +761,7 @@ export class ComputerSessionManager {
     return {
       sessionId: snap.sessionId,
       conversationId: entry.conversationId,
+      botId: entry.botId,
       provider: snap.provider,
       status: snap.status,
       controller: snap.controller,
@@ -667,6 +792,7 @@ export class ComputerSessionManager {
       return {
         sessionId: snap.sessionId,
         conversationId: conversationId ?? null,
+        botId: this.localSessions.get(local.id)?.botId ?? null,
         provider: snap.provider,
         status: snap.status,
         controller: record?.controller ?? snap.controller,
@@ -688,6 +814,7 @@ export class ComputerSessionManager {
       return {
         sessionId: record.id,
         conversationId: conversationId ?? null,
+        botId: record.botId,
         provider: record.provider,
         status: record.status,
         controller: record.controller,
@@ -706,6 +833,7 @@ export class ComputerSessionManager {
     return {
       sessionId: null,
       conversationId: null,
+      botId: null,
       provider: null,
       status: "offline",
       controller: "agent",

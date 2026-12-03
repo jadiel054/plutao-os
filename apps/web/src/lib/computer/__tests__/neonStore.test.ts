@@ -66,9 +66,19 @@ function makeNeonHttpMock(state: MockState): Db {
         error.code = "42P01";
         throw error;
       }
+      // 0041 — MESMA semântica dos índices parciais únicos do PostgreSQL:
+      //   bot_id definido → conflita só com a linha viva do MESMO (user_id,
+      //   bot_id); bot_id NULL → conflita com qualquer linha viva genérica.
+      const inputBotId = (params[7] ?? null) as string | null;
       for (const row of rows.values()) {
-        if (isLiveRow(row)) {
-          const error = new Error('duplicate key value violates unique constraint "computer_sessions_single_live_uidx"') as Error & {
+        if (!isLiveRow(row)) continue;
+        const conflicts =
+          inputBotId !== null
+            ? row.bot_id !== null && row.bot_id === inputBotId && row.user_id === String(params[2])
+            : row.bot_id === null;
+        if (conflicts) {
+          const index = inputBotId !== null ? "computer_sessions_bot_live_uidx" : "computer_sessions_single_generic_live_uidx";
+          const error = new Error(`duplicate key value violates unique constraint "${index}"`) as Error & {
             code?: string;
           };
           error.code = "23505";
@@ -77,8 +87,8 @@ function makeNeonHttpMock(state: MockState): Db {
       }
       // Literais ('creating', 'agent', 0) são INLINE no texto compilado —
       // params só carregam os valores que vieram do JS.
-      const [id, conversationId, userId, provider, lease, seen, month, created] = params as [
-        string, string, string, string, Date, Date, string, Date,
+      const [id, conversationId, userId, provider, lease, seen, month, botId, created] = params as [
+        string, string, string, string, Date, Date, string, string | null, Date,
       ];
       rows.set(id, {
         id,
@@ -97,10 +107,20 @@ function makeNeonHttpMock(state: MockState): Db {
         human_action_until: null,
         human_action_token: null,
         error: null,
+        bot_id: botId,
         created_at: created,
         closed_at: null,
       });
       return { rows: [], rowCount: 1, command: "INSERT" };
+    }
+
+    if (text.startsWith("SELECT * FROM computer_sessions WHERE user_id = $1 AND bot_id = $2")) {
+      const userId = String(params[0]);
+      const botId = String(params[1]);
+      const live = [...rows.values()]
+        .filter((row) => row.user_id === userId && row.bot_id === botId && isLiveRow(row))
+        .sort((a, b) => dateParam(b.created_at).getTime() - dateParam(a.created_at).getTime());
+      return { rows: live, rowCount: live.length };
     }
 
     if (text === "SELECT * FROM computer_sessions WHERE id = $1 LIMIT 1") {
@@ -319,6 +339,7 @@ function seedRow(state: MockState, overrides: Partial<FakeRow> = {}): FakeRow {
     human_action_until: null,
     human_action_token: null,
     error: null,
+    bot_id: null,
     created_at: new Date(state.now()),
     closed_at: null,
     ...overrides,
