@@ -63,6 +63,12 @@ export type SessionRecord = {
   error: string | null;
   /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
   botId: string | null;
+  /**
+   * 0043 — geração do ciclo de vida que AUTORIZOU a reserva (NULL = sessão
+   * genérica ou pré-protocolo). Gravada NO MESMO statement do gate; a
+   * confirmação pós-createSession exige igualdade com a geração atual do bot.
+   */
+  authorizedGeneration: number | null;
   createdAt: number;
   closedAt: number | null;
 };
@@ -86,7 +92,14 @@ export type StoreReserveInput = {
 };
 
 export type StoreReserveOutcome =
-  | { ok: true }
+  | {
+      ok: true;
+      /**
+       * 0043 — geração que autorizou a reserva (bot) já persistida NO MESMO
+       * statement do gate; `null` para sessão genérica.
+       */
+      authorizedGeneration: number | null;
+    }
   | {
       ok: false;
       reason: "SESSION_LIMIT" | "QUOTA_EXHAUSTED" | "BOT_ARCHIVED";
@@ -104,6 +117,21 @@ export type BotLifecycle = {
   status: string;
   generation: number;
 };
+
+/**
+ * 0042/0043 — resultado do FENCING ATÔMICO de fechamento
+ * (`closeBotSessionFenced`): a verificação da geração e a escrita durável do
+ * fechamento são O MESMO statement SQL (sem janela TOCTOU). Falha de
+ * persistência NÃO é um resultado — PROPAGA (nunca é declarada como
+ * fechamento confirmado).
+ */
+export type FencedCloseOutcome =
+  /** Fechamento durável confirmado neste statement. */
+  | "closed"
+  /** Registro já encerrado (sweep/operação concorrente) ou inexistente/alheio — idempotente. */
+  | "already_closed"
+  /** FENCING: a geração do bot mudou — uma transição concorrente venceu e é a dona da higiene. */
+  | "fencing_refused";
 
 export type AttachOutcome = "ok" | "BUSY" | "NOT_FOUND";
 
@@ -168,6 +196,19 @@ export type SessionStore = {
    * como "autorizado".
    */
   getBotLifecycle(userId: string, botId: string): Promise<BotLifecycle | null>;
+  /**
+   * 0042/0043 — FENCING ATÔMICO de fechamento: fecha a sessão SOMENTE quando,
+   * no MESMO statement SQL: a sessão pertence ao (userId, botId), ainda está
+   * viva E `agents.lifecycle_generation = expectedGeneration`. Sem consulta
+   * de geração seguida de UPDATE separado — sem janela TOCTOU. Falha de
+   * persistência PROPAGA.
+   */
+  closeBotSessionFenced(
+    userId: string,
+    botId: string,
+    sessionId: string,
+    expectedGeneration: number
+  ): Promise<FencedCloseOutcome>;
   get(id: string): Promise<SessionRecord | null>;
   findLiveByConversation(conversationId: string): Promise<SessionRecord | null>;
   /**
@@ -308,9 +349,12 @@ export class MemorySessionStore implements SessionStore {
     // ANTES da verificação de exclusividade — a corrida arquivamento ×
     // reserva é decidida no gate, não em checagens de rota. `null` (bot
     // inexistente/alheio) também recusa — nunca autoriza por omissão.
+    // 0043 — a geração que autoriza fica vinculada à reserva NO GATE.
+    let authorizedGeneration: number | null = null;
     if (input.botId != null) {
       const life = await this.getBotLifecycle(input.userId, input.botId);
       if (!life || life.archived) return { ok: false, reason: "BOT_ARCHIVED" };
+      authorizedGeneration = life.generation;
     }
     // MESMA SEMÂNTICA DOS ÍNDICES PARCIAIS ÚNICOS DO POSTGRESQL (0041):
     //   - botId definido → `computer_sessions_bot_live_uidx`: conflita APENAS
@@ -353,10 +397,11 @@ export class MemorySessionStore implements SessionStore {
       humanActionToken: null,
       error: null,
       botId: input.botId ?? null,
+      authorizedGeneration,
       createdAt: now,
       closedAt: null,
     });
-    return { ok: true };
+    return { ok: true, authorizedGeneration };
   }
 
   async get(id: string): Promise<SessionRecord | null> {
@@ -503,6 +548,29 @@ export class MemorySessionStore implements SessionStore {
     if (error) row.error = error;
   }
 
+  /**
+   * 0042/0043 — FENCING de fechamento no Memory store (mesma semântica do
+   * statement único do Neon; em memória o par consulta+escrita é atômico
+   * dentro do event loop). Falha de `getBotLifecycle` PROPAGA.
+   */
+  async closeBotSessionFenced(
+    userId: string,
+    botId: string,
+    sessionId: string,
+    expectedGeneration: number
+  ): Promise<FencedCloseOutcome> {
+    this.sweep();
+    const row = this.rows.get(sessionId);
+    if (!row || row.userId !== userId || row.botId !== botId) return "already_closed";
+    if (row.closedAt !== null) return "already_closed";
+    if (botId != null) {
+      const life = await this.getBotLifecycle(userId, botId);
+      if (!life || life.generation !== expectedGeneration) return "fencing_refused";
+    }
+    await this.close(sessionId, "closed");
+    return "closed";
+  }
+
   async monthlyUnitsUsed(monthKey: string): Promise<number> {
     this.sweep();
     return this.sumMonth(monthKey);
@@ -568,6 +636,10 @@ function toRecord(row: Row): SessionRecord {
     error: row.error === null || row.error === undefined ? null : String(row.error),
     botId:
       row.bot_id === null || row.bot_id === undefined ? null : String(row.bot_id),
+    authorizedGeneration:
+      row.authorized_generation === null || row.authorized_generation === undefined
+        ? null
+        : Number(row.authorized_generation),
     createdAt: toMs(row.created_at),
     closedAt: row.closed_at === null || row.closed_at === undefined ? null : toMs(row.closed_at),
   };
@@ -624,6 +696,8 @@ export class NeonSessionStore implements SessionStore {
     await this.assertTable();
     await this.sweepExpired();
     const nowMs = Date.now();
+    // 0043 — geração que autorizou a reserva (bot); `null` = genérica.
+    let authorizedGeneration: number | null = null;
     try {
       if (input.botId != null) {
         // GATE DE BOT (0041 + 0042) — exclusividade E validade do bot em UMA
@@ -651,26 +725,35 @@ export class NeonSessionStore implements SessionStore {
         //      close → revert da rota de bots).
         // Nenhuma transação fica aberta durante chamada ao provedor: este é
         // um statement único em autocommit — o lock só vive o tempo do INSERT.
+        // 0043 — a geração que AUTORIZA a reserva é gravada NO MESMO
+        // statement (`authorized_generation` = a.lifecycle_generation): fica
+        // vinculada duravelmente à reserva; a confirmação pós-createSession
+        // exige igualdade com a geração ATUAL do bot.
         const result = (await this.db().execute(sql`
           INSERT INTO computer_sessions
             (id, conversation_id, user_id, status, provider, controller,
-             lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
+             lease_expires_at, last_seen_at, units_used, billing_month, bot_id,
+             authorized_generation, created_at)
           SELECT
             ${input.sessionId}, ${input.conversationId}, ${input.userId},
             'creating', ${input.provider}, 'agent',
             ${new Date(input.leaseExpiresAt)}, ${new Date(nowMs)}, 0,
-            ${monthKeyOf(nowMs)}, a.id, ${new Date(nowMs)}
+            ${monthKeyOf(nowMs)}, a.id, a.lifecycle_generation, ${new Date(nowMs)}
           FROM agents a
           WHERE a.id = ${input.botId}::uuid
             AND a.user_id = ${input.userId}::uuid
             AND a.is_archived = false
             AND a.status = 'active'
           FOR UPDATE OF a
-          RETURNING id
+          -- PostgreSQL nao permite referenciar a tabela-fonte no RETURNING de
+          -- INSERT...SELECT; a coluna-destino authorized_generation ja contem
+          -- exatamente a.lifecycle_generation da linha inserida.
+          RETURNING id, authorized_generation
         `)) as unknown as { rows: Row[] };
         if (Number(result.rows?.length ?? 0) === 0) {
           return { ok: false, reason: "BOT_ARCHIVED" };
         }
+        authorizedGeneration = Number(result.rows[0].authorized_generation ?? 0);
       } else {
         // GATE GENÉRICO (0041) — política da 0031 preservada (1 viva por
         // instalação), garantida pelo índice parcial único: 23505 →
@@ -699,7 +782,7 @@ export class NeonSessionStore implements SessionStore {
         return { ok: false, reason: "QUOTA_EXHAUSTED" };
       }
     }
-    return { ok: true };
+    return { ok: true, authorizedGeneration };
   }
 
   async get(id: string): Promise<SessionRecord | null> {
@@ -885,6 +968,83 @@ export class NeonSessionStore implements SessionStore {
     return Number(result.rows?.[0]?.used ?? 0);
   }
 
+  /**
+   * 0042/0043 — FENCING ATÔMICO de fechamento. UM ÚNICO statement SQL
+   * (CTE com SELECT...FOR UPDATE + UPDATE — ver comentário no corpo):
+   *
+   *   WITH gate AS (SELECT ... FROM agents WHERE gen = expected FOR UPDATE)
+   *   UPDATE computer_sessions cs ... FROM gate WHERE cs viva E do bot
+   *
+   * A verificação da geração e a escrita durável do fechamento são A MESMA
+   * operação — sem janela TOCTOU entre "consultar geração" e "fechar". Sob
+   * READ COMMITTED, uma transição que comita antes do snapshot do statement
+   * é vista (fencing recusa); se comitar DEPOIS, o FOR UPDATE da CTE BLOQUEIA
+   * e o EvalPlanQual reavalia a geração com a versão mais recente — geração
+   * divergente → 0 linhas (fencing_refused), e a transição nova captura/fecha
+   * as sessões dela com a própria geração (protocolo commit → captura →
+   * strict close). Contabilização de cotas idêntica ao `close()` (GREATEST
+   * wall-clock). 0 linhas → leitura de apoio apenas para DISTINGUIR o motivo
+   * (nada aqui autoriza escrita). Falha de persistência PROPAGA.
+   */
+  async closeBotSessionFenced(
+    userId: string,
+    botId: string,
+    sessionId: string,
+    expectedGeneration: number
+  ): Promise<FencedCloseOutcome> {
+    await this.assertTable();
+    // CTE com FOR UPDATE (rodada 8, corrigido): um UPDATE...FROM simples NAO
+    // bloqueia nem reavalia a linha de `agents` alterada por uma transicao
+    // concorrente — o fence poderia fechar com geracao STALE (provo em teste
+    // pg com barreira). O SELECT ... FOR UPDATE dentro da CTE BLOQUEIA no
+    // lock de linha da transicao e, ao adquira-lo, o EvalPlanQual REAVALIA
+    // `a.lifecycle_generation = expected` com a versao mais recente: se a
+    // geracao mudou, a CTE fica vazia e o UPDATE aplica 0 linhas. Statement
+    // unico em autocommit — nenhuma transacao aberta durante I/O externo.
+    const result = (await this.db().execute(sql`
+      WITH gate AS (
+        SELECT a.id
+        FROM agents a
+        WHERE a.id = ${botId}::uuid
+          AND a.user_id = ${userId}::uuid
+          AND a.lifecycle_generation = ${expectedGeneration}
+        FOR UPDATE
+      )
+      UPDATE computer_sessions cs
+      SET status = 'closed', closed_at = now(), human_action_until = NULL,
+          human_action_token = NULL,
+          channel_instance = NULL, channel_expires_at = NULL,
+          units_used = GREATEST(
+            units_used,
+            CEIL(EXTRACT(EPOCH FROM (now() - cs.created_at)) / ${UNIT_MS / 1000})::int
+          )
+      FROM gate
+      WHERE cs.id = ${sessionId}
+        AND cs.user_id = ${userId}
+        AND cs.bot_id = ${botId}
+        AND cs.closed_at IS NULL
+        AND cs.status IN ('creating', 'ready', 'reconnecting')
+        AND gate.id = cs.bot_id::uuid
+      RETURNING cs.id
+    `)) as unknown as { rows: Row[] };
+    if (Number(result.rows?.length ?? 0) > 0) return "closed";
+    // 0 linhas: distinguir (leitura de apoio — nunca autoriza escrita).
+    const probe = (await this.db().execute(sql`
+      SELECT cs.closed_at, a.lifecycle_generation
+      FROM computer_sessions cs
+      LEFT JOIN agents a ON a.id = cs.bot_id::uuid AND a.user_id = cs.user_id::uuid
+      WHERE cs.id = ${sessionId} AND cs.user_id = ${userId} AND cs.bot_id = ${botId}
+      LIMIT 1
+    `)) as unknown as { rows: Row[] };
+    const row = probe.rows?.[0];
+    if (!row) return "already_closed"; // inexistente/alheio: nada a fazer
+    if (row.closed_at !== null && row.closed_at !== undefined) return "already_closed";
+    if (Number(row.lifecycle_generation ?? 0) !== expectedGeneration) return "fencing_refused";
+    // Viva com geração igual, mas 0 linhas no UPDATE: fechada por concorrência
+    // estreita entre o UPDATE e o probe — idempotente.
+    return "already_closed";
+  }
+
   async sweepExpired(): Promise<number> {
     // Mesma contabilidade do close(): a sessão abandonada entra no ledger
     // mensal com o tempo de parede consumido antes de perder o status vivo.
@@ -1018,6 +1178,19 @@ export class ResilientSessionStore implements SessionStore {
     return this.run(
       (store) => store.getBotLifecycle(userId, botId),
       (fallback) => fallback.getBotLifecycle(userId, botId)
+    );
+  }
+
+  /** 0042/0043 — fencing atômico de fechamento; falha PROPAGA. */
+  closeBotSessionFenced(
+    userId: string,
+    botId: string,
+    sessionId: string,
+    expectedGeneration: number
+  ) {
+    return this.run(
+      (store) => store.closeBotSessionFenced(userId, botId, sessionId, expectedGeneration),
+      (fallback) => fallback.closeBotSessionFenced(userId, botId, sessionId, expectedGeneration)
     );
   }
 

@@ -476,6 +476,9 @@ function makeNeonMock0041(options: { failInsert?: boolean; failSelect?: boolean 
               throw error;
             }
           }
+          const agent = botId !== null ? agents.get(botId) : undefined;
+          // 0043 — a geração que autoriza é gravada NO GATE (a.lifecycle_generation).
+          const authorizedGeneration = botId !== null && agent ? agent.lifecycle_generation : null;
           rows.set(id, {
             id,
             conversation_id: conversationId,
@@ -494,13 +497,14 @@ function makeNeonMock0041(options: { failInsert?: boolean; failSelect?: boolean 
             human_action_token: null,
             error: null,
             bot_id: botId,
+            authorized_generation: authorizedGeneration,
             created_at: created,
             closed_at: null,
           });
-          // Rodada 6 — o gate agora é INSERT ... SELECT ... RETURNING id:
-          // sucesso devolve a linha inserida; 0 linhas = bot não reservável
-          // (arquivado/outro dono/inexistente) → BOT_ARCHIVED no store.
-          return { rows: [{ id }], rowCount: 1, command: "INSERT" };
+          // Rodada 6/8 — o gate é INSERT ... SELECT ... RETURNING id +
+          // authorized_generation: sucesso devolve a linha inserida; 0 linhas =
+          // bot não reservável (arquivado/outro dono/inexistente) → BOT_ARCHIVED.
+          return { rows: [{ id, authorized_generation: authorizedGeneration }], rowCount: 1, command: "INSERT" };
         }
         if (text === "SELECT * FROM computer_sessions WHERE id = $1 LIMIT 1") {
           const row = rows.get(String(params[0]));
@@ -572,7 +576,7 @@ describe("0041 — NeonSessionStore: bot_id no ciclo de vida (SQL real)", () => 
       monthlyBudgetUnits: Number.POSITIVE_INFINITY,
       botId: "bot-a",
     });
-    expect(reserved).toEqual({ ok: true });
+    expect(reserved).toEqual({ ok: true, authorizedGeneration: 0 });
 
     const record = await store.get("cmp-bot-a");
     expect(record?.botId).toBe("bot-a");
@@ -597,7 +601,7 @@ describe("0041 — NeonSessionStore: bot_id no ciclo de vida (SQL real)", () => 
         monthlyBudgetUnits: Number.POSITIVE_INFINITY,
         botId,
       });
-      expect(outcome).toEqual({ ok: true });
+      expect(outcome).toEqual({ ok: true, authorizedGeneration: 0 });
     }
   });
 
@@ -613,7 +617,7 @@ describe("0041 — NeonSessionStore: bot_id no ciclo de vida (SQL real)", () => 
       monthlyBudgetUnits: Number.POSITIVE_INFINITY,
       botId: "bot-a",
     };
-    expect(await store.tryReserve({ ...input, sessionId: "cmp-1" })).toEqual({ ok: true });
+    expect(await store.tryReserve({ ...input, sessionId: "cmp-1" })).toEqual({ ok: true, authorizedGeneration: 0 });
     expect(await store.tryReserve({ ...input, sessionId: "cmp-2" })).toEqual({ ok: false, reason: "SESSION_LIMIT" });
   });
 
@@ -627,11 +631,11 @@ describe("0041 — NeonSessionStore: bot_id no ciclo de vida (SQL real)", () => 
       leaseExpiresAt: Date.now() + 110_000,
       monthlyBudgetUnits: Number.POSITIVE_INFINITY,
     };
-    expect(await store.tryReserve({ ...base, sessionId: "cmp-gen-1", conversationId: "conv-1" })).toEqual({ ok: true });
+    expect(await store.tryReserve({ ...base, sessionId: "cmp-gen-1", conversationId: "conv-1" })).toEqual({ ok: true, authorizedGeneration: null });
     // Bot reservado normalmente com a genérica viva.
     expect(
       await store.tryReserve({ ...base, sessionId: "cmp-bot", conversationId: "conv-b", botId: "bot-a" })
-    ).toEqual({ ok: true });
+    ).toEqual({ ok: true, authorizedGeneration: 0 });
     // 2ª genérica → 23505.
     expect(
       await store.tryReserve({ ...base, sessionId: "cmp-gen-2", conversationId: "conv-2" })

@@ -752,6 +752,11 @@ export const computerSessions = pgTable(
      *  motivo) antes de o NULL ser gravado — nenhum órfão vivo, nenhum
      *  conflito com o índice único genérico, histórico preservado. */
     botId: uuid("bot_id").references(() => agents.id, { onDelete: "set null" }),
+    /** 0043 — geração do ciclo de vida que AUTORIZOU a reserva (NULL =
+     *  sessão genérica ou pré-protocolo). Gravada NO MESMO statement do gate
+     *  (`INSERT ... SELECT ... FROM agents ... FOR UPDATE`); a confirmação
+     *  pós-createSession exige igualdade com `agents.lifecycle_generation`. */
+    authorizedGeneration: integer("authorized_generation"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     closedAt: timestamp("closed_at", { withTimezone: true }),
   },

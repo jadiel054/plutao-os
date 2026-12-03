@@ -32,11 +32,12 @@ const state = vi.hoisted(() => ({
   liveSessionId: null as string | null,
 }));
 
-/** 0042 — métodos do manager usados pelo protocolo da rota. */
+/** 0042/0043 — métodos do manager usados pelo protocolo da rota. */
 const computerSessionsMock = vi.hoisted(() => ({
   botLifecycleFor: vi.fn(),
   liveSessionIdForBot: vi.fn(),
   closeBotSessionByRecord: vi.fn(),
+  closeBotSessionFenced: vi.fn(),
 }));
 
 vi.mock("@/lib/computer/sessionManager", () => ({
@@ -194,6 +195,19 @@ beforeEach(() => {
       return Boolean(sessionId) && botId === "bot-1";
     }
   );
+
+  // 0043 — FENCING ATÔMICO (rodada 8): a geração é verificada NO MESMO
+  // "statement" (mesma chamada) da escrita durável do fechamento — sem
+  // consulta separada de geração.
+  computerSessionsMock.closeBotSessionFenced.mockImplementation(
+    async (userId: string, botId: string, sessionId: string, expectedGeneration: number) => {
+      state.events.push("strict-close");
+      const row = state.rows.find((r) => r.id === botId && r.userId === userId);
+      if (!row) return "already_closed";
+      if (Number(row.lifecycleGeneration ?? 0) !== expectedGeneration) return "fencing_refused";
+      return sessionId && botId === "bot-1" ? "closed" : "already_closed";
+    }
+  );
 });
 
 describe("0042 — arquivar: commit CAS → captura por id → strict close com fencing", () => {
@@ -206,7 +220,7 @@ describe("0042 — arquivar: commit CAS → captura por id → strict close com 
     expect(state.events).toEqual(["set:archived", "capture", "strict-close"]);
     expect(computerSessionsMock.liveSessionIdForBot).toHaveBeenCalledWith("user-1", "bot-1");
     // FENCING POR ID: só a sessão capturada é fechada (ownership dupla).
-    expect(computerSessionsMock.closeBotSessionByRecord).toHaveBeenCalledWith("user-1", "bot-1", "sess-janela");
+    expect(computerSessionsMock.closeBotSessionFenced).toHaveBeenCalledWith("user-1", "bot-1", "sess-janela", 1);
     const body = (await res.json()) as { archived?: boolean };
     expect(body.archived).toBe(true);
     // A geração avançou exatamente 1 (uma transição legítima).
@@ -217,20 +231,20 @@ describe("0042 — arquivar: commit CAS → captura por id → strict close com 
     const res = await DELETE(req("DELETE"), params("bot-1"));
     expect(res.status).toBe(200);
     expect(state.events).toEqual(["set:archived", "capture"]);
-    expect(computerSessionsMock.closeBotSessionByRecord).not.toHaveBeenCalled();
+    expect(computerSessionsMock.closeBotSessionFenced).not.toHaveBeenCalled();
   });
 
   it("não arquiva bot de outro usuário (404) e NUNCA toca o control plane", async () => {
     const res = await DELETE(req("DELETE"), params("bot-alien"));
     expect(res.status).toBe(404);
     expect(computerSessionsMock.liveSessionIdForBot).not.toHaveBeenCalled();
-    expect(computerSessionsMock.closeBotSessionByRecord).not.toHaveBeenCalled();
+    expect(computerSessionsMock.closeBotSessionFenced).not.toHaveBeenCalled();
     expect(state.events).toEqual([]);
   });
 
   it("FAIL-CLOSED: falha do control plane REVERTE via CAS de geração (503) e o bot volta a ATIVO", async () => {
     state.liveSessionId = "sess-1";
-    computerSessionsMock.closeBotSessionByRecord.mockImplementation(async () => {
+    computerSessionsMock.closeBotSessionFenced.mockImplementation(async () => {
       state.events.push("strict-close");
       throw new Error("control plane off");
     });
@@ -258,7 +272,7 @@ describe("0042 — arquivar: commit CAS → captura por id → strict close com 
   it("REVERT CAS de 0 linhas: transição concorrente venceu e NÃO é sobrescrita (503 sem estado contraditório)", async () => {
     state.liveSessionId = "sess-1";
     let closeCalls = 0;
-    computerSessionsMock.closeBotSessionByRecord.mockImplementation(async () => {
+    computerSessionsMock.closeBotSessionFenced.mockImplementation(async () => {
       closeCalls += 1;
       state.events.push("strict-close");
       if (closeCalls === 3) {
@@ -292,11 +306,11 @@ describe("0042 — arquivar: commit CAS → captura por id → strict close com 
   it("falha transitória é RECUPERADA: retries até fechar, e o arquivamento prossegue", async () => {
     state.liveSessionId = "sess-1";
     let calls = 0;
-    computerSessionsMock.closeBotSessionByRecord.mockImplementation(async () => {
+    computerSessionsMock.closeBotSessionFenced.mockImplementation(async () => {
       calls += 1;
       state.events.push("strict-close");
       if (calls < 3) throw new Error("control plane instável");
-      return true;
+      return "closed";
     });
     const res = await DELETE(req("DELETE"), params("bot-1"));
     expect(res.status).toBe(200);
@@ -315,27 +329,46 @@ describe("0042 — arquivar: commit CAS → captura por id → strict close com 
     // Caminho idempotente: CAS de origem devolve 0 linhas → SEM nova
     // transição; higiene idempotente (captura null → nada a fechar).
     expect(state.events).toEqual(["capture"]);
-    expect(computerSessionsMock.closeBotSessionByRecord).not.toHaveBeenCalled();
+    expect(computerSessionsMock.closeBotSessionFenced).not.toHaveBeenCalled();
     expect(state.rows.find((r) => r.id === "bot-1")?.lifecycleGeneration).toBe(1);
   });
 
-  it("FENCING: geração mudou → operação antiga ABORTA sem fechar a sessão de geração mais recente", async () => {
+  it("FENCING ATÔMICO (0043): geração mudou → o statement único RECUSA (`fencing_refused`) e a operação antiga ABORTA sem fechar geração alheia", async () => {
     state.liveSessionId = "sess-janela";
-    // Uma transição concorrente comita entre o commit e o fence: a geração
-    // observada pelo fence difere da capturada.
-    computerSessionsMock.botLifecycleFor.mockImplementationOnce(async () => ({
-      archived: false,
-      status: "active",
-      generation: 99,
-    }));
+    // Uma RESTAURAÇÃO concorrente comita antes do statement de fechamento:
+    // a geração atual (2) difere da capturada (1) — o fence atômico recusa.
+    computerSessionsMock.closeBotSessionFenced.mockImplementationOnce(
+      async (userId: string, botId: string, sessionId: string, expectedGeneration: number) => {
+        state.events.push("strict-close");
+        expect(expectedGeneration).toBe(1); // geração capturada no commit CAS
+        const row = state.rows.find((r) => r.id === "bot-1") as Row;
+        row.isArchived = false;
+        row.status = "active";
+        row.lifecycleGeneration = 2; // restauração concorrente venceu
+        return "fencing_refused";
+      }
+    );
     const res = await DELETE(req("DELETE"), params("bot-1"));
     // A operação antiga não é dona da higiene: aborta SEM fechar nada e SEM
     // reverter o estado da transição concorrente.
     expect(res.status).toBe(200);
-    expect(state.events).toEqual(["set:archived", "capture"]);
-    expect(computerSessionsMock.closeBotSessionByRecord).not.toHaveBeenCalled();
-    // Nenhum revert: a transição concorrente (geração 99) permanece dona.
-    expect(state.rows.find((r) => r.id === "bot-1")?.lifecycleGeneration).toBe(1);
+    expect(state.events).toEqual(["set:archived", "capture", "strict-close"]);
+    // Nenhum revert: a transição concorrente (geração 2) permanece dona.
+    expect(state.rows.find((r) => r.id === "bot-1")?.lifecycleGeneration).toBe(2);
+    expect(state.rows.find((r) => r.id === "bot-1")?.isArchived).toBe(false);
+  });
+
+  it("ALREADY_CLOSED: fechamento idempotente — registro já encerrado é sucesso, sem revert", async () => {
+    state.liveSessionId = "sess-1";
+    computerSessionsMock.closeBotSessionFenced.mockImplementationOnce(async () => {
+      state.events.push("strict-close");
+      return "already_closed";
+    });
+    const res = await DELETE(req("DELETE"), params("bot-1"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { archived?: boolean };
+    expect(body.archived).toBe(true);
+    expect(state.rows.find((r) => r.id === "bot-1")?.isArchived).toBe(true);
   });
 
   it("arquivar um bot NÃO afeta os computadores dos demais (isolation)", async () => {
@@ -346,8 +379,8 @@ describe("0042 — arquivar: commit CAS → captura por id → strict close com 
     // Captura e close chamados APENAS para o bot arquivado.
     expect(computerSessionsMock.liveSessionIdForBot).toHaveBeenCalledTimes(1);
     expect(computerSessionsMock.liveSessionIdForBot).toHaveBeenCalledWith("user-1", "bot-1");
-    expect(computerSessionsMock.closeBotSessionByRecord).toHaveBeenCalledTimes(1);
-    expect(computerSessionsMock.closeBotSessionByRecord).toHaveBeenCalledWith("user-1", "bot-1", "sess-1");
+    expect(computerSessionsMock.closeBotSessionFenced).toHaveBeenCalledTimes(1);
+    expect(computerSessionsMock.closeBotSessionFenced).toHaveBeenCalledWith("user-1", "bot-1", "sess-1", 1);
     expect(state.rows.find((r) => r.id === "bot-2")?.isArchived).toBe(false);
     expect(state.rows.find((r) => r.id === "bot-2")?.lifecycleGeneration).toBe(0);
   });
@@ -363,7 +396,7 @@ describe("0042 — restaurar: captura ANTES do commit → commit CAS → strict 
     // CAPTURA ANTES do commit: uma reserva criada DEPOIS do commit (nova
     // geração legítima) teria outro id e nunca entra na captura.
     expect(state.events).toEqual(["capture", "set:active", "strict-close"]);
-    expect(computerSessionsMock.closeBotSessionByRecord).toHaveBeenCalledWith("user-1", "bot-1", "sess-orfa");
+    expect(computerSessionsMock.closeBotSessionFenced).toHaveBeenCalledWith("user-1", "bot-1", "sess-orfa", 1);
     const body = (await res.json()) as { bot?: { isArchived?: boolean } };
     expect(body.bot?.isArchived).toBe(false);
   });
@@ -385,7 +418,7 @@ describe("0042 — restaurar: captura ANTES do commit → commit CAS → strict 
     state.rows[0].isArchived = true;
     state.rows[0].status = "archived";
     state.liveSessionId = "sess-orfa";
-    computerSessionsMock.closeBotSessionByRecord.mockImplementation(async () => {
+    computerSessionsMock.closeBotSessionFenced.mockImplementation(async () => {
       state.events.push("strict-close");
       throw new Error("control plane off");
     });
@@ -416,7 +449,7 @@ describe("0042 — restaurar: captura ANTES do commit → commit CAS → strict 
     const second = await PATCH(req("PATCH", { isArchived: false }), params("bot-1"));
     expect(second.status).toBe(200);
     expect(state.events).toEqual(["capture"]);
-    expect(computerSessionsMock.closeBotSessionByRecord).not.toHaveBeenCalled();
+    expect(computerSessionsMock.closeBotSessionFenced).not.toHaveBeenCalled();
     expect(state.rows.find((r) => r.id === "bot-1")?.lifecycleGeneration).toBe(1);
   });
 
@@ -425,12 +458,12 @@ describe("0042 — restaurar: captura ANTES do commit → commit CAS → strict 
     const res = await PATCH(req("PATCH", { isArchived: true }), params("bot-1"));
     expect(res.status).toBe(200);
     expect(state.events).toEqual(["set:archived", "capture", "strict-close"]);
-    expect(computerSessionsMock.closeBotSessionByRecord).toHaveBeenCalledWith("user-1", "bot-1", "sess-1");
+    expect(computerSessionsMock.closeBotSessionFenced).toHaveBeenCalledWith("user-1", "bot-1", "sess-1", 1);
   });
 
   it("via status:'archived' também exige o control plane (fail-closed com revert CAS)", async () => {
     state.liveSessionId = "sess-1";
-    computerSessionsMock.closeBotSessionByRecord.mockImplementation(async () => {
+    computerSessionsMock.closeBotSessionFenced.mockImplementation(async () => {
       state.events.push("strict-close");
       throw new Error("control plane off");
     });
@@ -450,13 +483,13 @@ describe("0042 — restaurar: captura ANTES do commit → commit CAS → strict 
   it("RECUPERAÇÃO de transição interrompida: tentativa falha (revert) e a seguinte converge", async () => {
     state.liveSessionId = "sess-1";
     let calls = 0;
-    computerSessionsMock.closeBotSessionByRecord.mockImplementation(async () => {
+    computerSessionsMock.closeBotSessionFenced.mockImplementation(async () => {
       state.events.push("strict-close");
       calls += 1;
       // Esgota os 3 retries da 1ª requisição; as chamadas seguintes (2ª
       // requisição) já encontram o control plane saudável.
       if (calls <= 3) throw new Error("control plane fora (1ª requisição)");
-      return true;
+      return "closed";
     });
 
     // 1ª requisição: 503, arquivamento revertido — nada bloqueado.

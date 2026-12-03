@@ -28,7 +28,7 @@ type Harness = {
   manager: ComputerSessionManager;
   store: MemorySessionStore;
   /** Estado do ciclo de vida do bot (a MESMA fonte do gate e da confirmação). */
-  agent: { archived: boolean };
+  agent: { archived: boolean; generation: number };
   /** Barreira: segura `createSession` em voo até o teste resolver. */
   releaseCreate: () => void;
   waitCreate: () => Promise<void>;
@@ -39,10 +39,10 @@ type Harness = {
 };
 
 function makeHarness(over: {
-  agent?: { archived: boolean };
+  agent?: { archived: boolean; generation: number };
   legacyIsBotArchived?: (input: { userId: string; botId: string }) => boolean;
 } = {}): Harness {
-  const agent = over.agent ?? { archived: false };
+  const agent = over.agent ?? { archived: false, generation: 7 };
   const store = new MemorySessionStore({
     now: () => NOW,
     ...(over.legacyIsBotArchived
@@ -50,7 +50,7 @@ function makeHarness(over: {
       : {
           botLifecycle: async ({ userId, botId }) =>
             botId === "bot-1" && userId === "user-1"
-              ? { archived: agent.archived, status: agent.archived ? "archived" : "active", generation: 7 }
+              ? { archived: agent.archived, status: agent.archived ? "archived" : "active", generation: agent.generation }
               : null,
         }),
   });
@@ -236,7 +236,7 @@ describe("0042 — confirmação da reserva pós-createSession (criação assín
       monthlyBudgetUnits: Number.POSITIVE_INFINITY,
       botId: "bot-1",
     });
-    expect(gate).toEqual({ ok: true });
+    expect(gate).toEqual({ ok: true, authorizedGeneration: 7 });
 
     const pending = h.waitCreate();
     const reattach = h.manager.ensureSession("conv-a", "user-1");
@@ -291,5 +291,78 @@ describe("0042 — confirmação da reserva pós-createSession (criação assín
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("BOT_ARCHIVED");
     expect(h.created()).toBe(0);
+  });
+
+  it("IGUALDADE DE GERAÇÃO (0043): reserva autorizada na geração 7 é RECUSADA se o bot avançou para a geração 9 (arquivou + restaurou) durante createSession", async () => {
+    const h = makeHarness();
+    const pending = h.waitCreate();
+
+    const reserving = h.manager.reserve({ conversationId: "conv-a", userId: "user-1", botId: "bot-1" });
+    await pending;
+
+    // Enquanto o navegador é criado: arquivamento comita (geração 8) e a
+    // restauração comita (geração 9). O registro ainda está vivo (strict
+    // close de outra instância em andamento) — `archived=false` sozinho NÃO
+    // autoriza: a reserva da geração 7 não pode ser confirmada na geração 9.
+    h.agent.archived = true;
+    h.agent.generation = 8;
+    h.agent.archived = false;
+    h.agent.generation = 9;
+    h.releaseCreate();
+
+    const result = await reserving;
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("RESERVATION_CANCELLED");
+    // Navegador recém-criado descartado; NADA fica ativo; nada ressuscita.
+    expect(h.manager.activeFor("conv-a", "user-1")).toBeNull();
+    expect(h.created()).toBe(1);
+    expect(h.closed()).toBe(1);
+    // O registro durável segue como estava: vivo, com o vínculo da geração 7
+    // (a recusa NÃO escreve no control plane — nada ressuscita nem altera).
+    const record = await h.store.findLiveByConversation("conv-a");
+    expect(record).not.toBeNull();
+    expect(record?.authorizedGeneration).toBe(7);
+  });
+
+  it("IGUALDADE DE GERAÇÃO no ensureSession (re-attach): reserva da geração antiga → null + navegador descartado", async () => {
+    const h = makeHarness();
+
+    // Reserva durável criada na geração 7 (outra instância).
+    const gate = await h.store.tryReserve({
+      sessionId: "cmp-reattach-gen",
+      conversationId: "conv-a",
+      userId: "user-1",
+      provider: "browserless",
+      leaseExpiresAt: NOW + 110_000,
+      monthlyBudgetUnits: Number.POSITIVE_INFINITY,
+      botId: "bot-1",
+    });
+    expect(gate).toEqual({ ok: true, authorizedGeneration: 7 });
+
+    const pending = h.waitCreate();
+    const reattach = h.manager.ensureSession("conv-a", "user-1");
+    await pending;
+
+    // Restauração concorrente avança a geração para 9 enquanto o navegador
+    // é recriado (registro vivo, bot ativo — só a geração diverge).
+    h.agent.generation = 9;
+    h.releaseCreate();
+
+    const session = await reattach;
+    expect(session).toBeNull();
+    expect(h.manager.activeFor("conv-a", "user-1")).toBeNull();
+    expect(h.closed()).toBe(1); // navegador novo NUNCA fica utilizável
+  });
+
+  it("IGUALDADE DE GERAÇÃO confirmada: reserva da MESMA geração em que foi autorizada é ACEITA", async () => {
+    const h = makeHarness();
+    const pending = h.waitCreate();
+    const reserving = h.manager.reserve({ conversationId: "conv-a", userId: "user-1", botId: "bot-1" });
+    await pending;
+    h.releaseCreate();
+    const result = await reserving;
+    expect(result.ok).toBe(true);
+    expect(h.manager.activeFor("conv-a", "user-1")).not.toBeNull();
+    expect(h.closed()).toBe(0);
   });
 });

@@ -48,6 +48,7 @@ import {
   PersistenceUnavailableError,
   ResilientSessionStore,
   type BotLifecycle,
+  type FencedCloseOutcome,
   type SessionRecord,
   type SessionStore,
   type StoreDescribe,
@@ -345,6 +346,25 @@ export class ComputerSessionManager {
       if (botId != null) {
         const life = await this.store.getBotLifecycle(userId, botId);
         if (!life || life.archived) return { ok: false, reason: "BOT_ARCHIVED" };
+        // 0043 — IGUALDADE DE GERAÇÃO: a reserva só é confirmada na MESMA
+        // geração em que foi autorizada (vínculo durável gravado NO GATE).
+        // `archived=false` sozinho não basta: uma criação iniciada na geração
+        // 10 não pode ser aceita depois de arquivar (11) e restaurar (12).
+        // NULL (pré-protocolo) também recusa — fail-closed, re-reserva com
+        // vínculo correto. Divergência → navegador descartado, nada é
+        // registrado e NADA reabre a reserva.
+        if (record.authorizedGeneration === null || record.authorizedGeneration !== life.generation) {
+          console.warn(
+            "[computer/sessionManager] reserva recusada por divergência de geração (0043): o bot mudou de ciclo de vida durante a criação",
+            {
+              sessionId,
+              botId,
+              authorizedGeneration: record.authorizedGeneration,
+              currentGeneration: life.generation,
+            }
+          );
+          return { ok: false, reason: "RESERVATION_CANCELLED" };
+        }
       }
       return { ok: true };
     } catch (error) {
@@ -745,6 +765,41 @@ export class ComputerSessionManager {
     if (!isLiveRecord(record)) return false; // já encerrada (sweep/operação concorrente): idempotente
     await this.store.close(sessionId, "closed");
     return true;
+  }
+
+  /**
+   * 0042/0043 — FENCING ATÔMICO de fechamento (usado pelo strict close da
+   * rota de ciclo de vida): a verificação da geração e a escrita durável são
+   * O MESMO statement SQL do store (`closeBotSessionFenced`) — sem janela
+   * TOCTOU entre consultar a geração e fechar. Ordem coerente com a rodada 6:
+   * o commit DURÁVEL vem primeiro (rejeita/recusa antes de qualquer efeito
+   * local); o encerramento FÍSICO do navegador local acontece DEPOIS, como
+   * best-effort — a falha física não desfaz o fechamento durável (TTL do
+   * provedor cobre) e nunca deixa a sessão local utilizável após a perda de
+   * autorização. `fencing_refused` não toca em nada: a transição concorrente
+   * que venceu é a dona da higiene.
+   */
+  async closeBotSessionFenced(
+    userId: string,
+    botId: string,
+    sessionId: string,
+    expectedGeneration: number
+  ): Promise<FencedCloseOutcome> {
+    const outcome = await this.store.closeBotSessionFenced(userId, botId, sessionId, expectedGeneration);
+    if (outcome !== "fencing_refused") {
+      const local = this.localSessions.get(sessionId);
+      if (local && local.userId === userId && local.botId === botId) {
+        try {
+          await this.closeLocal(local.session, "closed");
+        } catch (error) {
+          console.error(
+            "[computer/sessionManager] fechamento físico local pós-fencing falhou (registro durável JÁ fechado; TTL do provedor cobre):",
+            error
+          );
+        }
+      }
+    }
+    return outcome;
   }
 
   /**

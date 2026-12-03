@@ -1,0 +1,78 @@
+-- 0043 — Vínculo DURÁVEL entre RESERVA de computador e a GERAÇÃO que a autorizou.
+--
+-- Causa estrutural corrigida (rodada 8, PR #218 — fechamento do protocolo
+-- 0042): `confirmReservation()` verificava se o bot estava ativo, mas não
+-- verificava se a GERAÇÃO atual era a mesma que autorizou a reserva. Uma
+-- criação iniciada na geração 10 podia ser aceita depois de o bot passar
+-- pelas gerações 11 (arquivamento) e 12 (restauração) enquanto o provedor
+-- de navegador trabalhava — `archived=false` sozinho não basta.
+--
+-- Solução: cada reserva de bot grava, NO MESMO statement do gate
+-- (`INSERT ... SELECT ... FROM agents ... FOR UPDATE` do store), a
+-- `agents.lifecycle_generation` vigente no momento da autorização:
+--
+--   INSERT INTO computer_sessions (..., authorized_generation)
+--   SELECT ..., a.lifecycle_generation FROM agents a WHERE ... FOR UPDATE OF a
+--
+-- A CONFIRMAÇÃO DE RESERVA (sessionManager.confirmReservation) passa a EXIGIR
+-- igualdade: `computer_sessions.authorized_generation = agents.lifecycle_generation`
+-- (além de registro vivo, ownership e bot não arquivado). Divergência →
+-- navegador recém-criado é descartado (`discardUnconfirmedSession`), nada é
+-- registrado como sessão ativa (zero escritas duráveis) e o resultado é
+-- `RESERVATION_CANCELLED` — sem reabrir ou ressuscitar o registro. A mesma
+-- garantia vale para `ensureSession()` (re-attach entre instâncias), que
+-- confirma sobre o MESMO registro durável.
+--
+-- FENCING ATÔMICO do fechamento (rodada 8): o strict close da rota de ciclo
+-- de vida passa a usar `closeBotSessionFenced(userId, botId, sessionId,
+-- expectedGeneration)` — UM ÚNICO statement com CTE:
+--
+--   WITH gate AS (
+--     SELECT a.id FROM agents a
+--     WHERE a.id = bot AND a.user_id = usuário
+--       AND a.lifecycle_generation = expectedGeneration
+--     FOR UPDATE
+--   )
+--   UPDATE computer_sessions cs ... FROM gate
+--   WHERE cs pertence ao (usuário, bot) AND cs viva AND gate.id = cs.bot_id
+--
+-- O `SELECT ... FOR UPDATE` da CTE BLOQUEIA na linha do bot durante uma
+-- transição concorrente não-commitada e, ao adquirir o lock, o EvalPlanQual
+-- REAVALIA a geração com a versão mais recente: geração divergente → CTE
+-- vazia → 0 linhas. (Um `UPDATE ... FROM agents` simples NÃO bloqueia nem
+-- reavalia a linha de `agents` — provado em teste pg com barreira — e fecharia
+-- com geração STALE; daí a CTE.) Sem janela TOCTOU entre "consultar geração"
+-- e "fechar": a verificação e a escrita durável são a mesma operação SQL.
+-- Resultados: `closed`, `already_closed` (idempotente), `fencing_refused`
+-- (geração mudou — uma transição concorrente venceu e é a dona da higiene) e
+-- falha de persistência PROPAGA (nunca é declarada como fechamento confirmado).
+--
+-- Compatibilidade:
+--  - Coluna NOVA e NULLABLE (sem NOT NULL/DEFAULT): o `ALTER TABLE` é
+--    metadado apenas (PostgreSQL 11+), sem reescrita de tabela e sem lock
+--    longo; nenhuma linha existente é alterada.
+--  - Linhas criadas ANTES desta migration ficam com `authorized_generation
+--    IS NULL` (sessões de bot pré-protocolo). O confirmador é FAIL-CLOSED
+--    para bot: NULL ≠ geração atual → a confirmação é recusada e a reserva
+--    é refeita sob o protocolo completo (uma nova reserva grava a geração).
+--    Sessões GENÉRICAS (bot_id IS NULL) não têm bot e continuam com NULL —
+--    o confirmador não exige geração para elas.
+--  - `agents.lifecycle_generation` (0042) deve existir ANTES desta migration
+--    (ordem do journal: 0042 → 0043). Nenhuma migration anterior é alterada.
+--
+-- PREFLIGHT (defensivo, executar antes no Neon se houver sessões vivas):
+--   SELECT count(*) FROM computer_sessions
+--   WHERE bot_id IS NOT NULL AND closed_at IS NULL;
+-- Linhas vivas pré-0043 serão recusadas na próxima confirmação (fail-closed)
+-- e re-reservadas com o vínculo correto — nenhum dado é apagado.
+--
+-- Aplicação manual no Neon pelo dono do banco (URL direta, nunca pooled).
+-- Ordem: ... 0040 → 0041 → 0042 → 0043.
+--
+-- ROLLBACK (se necessário):
+--   ALTER TABLE "computer_sessions" DROP COLUMN IF EXISTS "authorized_generation";
+-- O código da rodada 8 espera a coluna em leituras do registro; com a coluna
+-- removida o confirmador trata como NULL e recusa reservas de bot (fail-
+-- closed) — rollback só é seguro voltando o código para a rodada 7.
+
+ALTER TABLE "computer_sessions" ADD COLUMN IF NOT EXISTS "authorized_generation" integer;

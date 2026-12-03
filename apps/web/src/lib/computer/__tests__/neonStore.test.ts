@@ -120,11 +120,14 @@ function makeNeonHttpMock(state: MockState): Db {
       }
       // Literais ('creating', 'agent', 0) são INLINE no texto compilado —
       // params só carregam os valores que vieram do JS. Caminho de bot:
-      // params[7] = created e params[8] = bot_id (a.id é coluna, não param).
+      // params[7] = created e params[8] = bot_id (a.id e a.lifecycle_generation
+      // são colunas, não params).
       const [id, conversationId, userId, provider, lease, seen, month, created] = params as [
         string, string, string, string, Date, Date, string, Date,
       ];
       const botId = botPath ? (params[8] as string | null) : null;
+      // 0043 — a geração que autoriza fica gravada NO GATE (a.lifecycle_generation).
+      const authorizedGeneration = botPath ? state.agents.get(botId!)!.lifecycle_generation : null;
       rows.set(id, {
         id,
         conversation_id: conversationId,
@@ -143,12 +146,49 @@ function makeNeonHttpMock(state: MockState): Db {
         human_action_token: null,
         error: null,
         bot_id: botId,
+        authorized_generation: authorizedGeneration,
         created_at: created,
         closed_at: null,
       });
-      // RETURNING id: o driver real devolve a linha inserida (0 linhas =
-      // WHERE falso = bot não reservável → BOT_ARCHIVED no store).
-      return { rows: [{ id }], rowCount: 1, command: "INSERT" };
+      // RETURNING id + authorized_generation: o driver real devolve a linha
+      // inserida (0 linhas = WHERE falso = bot não reservável → BOT_ARCHIVED).
+      return { rows: [{ id, authorized_generation: authorizedGeneration }], rowCount: 1, command: "INSERT" };
+    }
+
+    if (text.startsWith("UPDATE computer_sessions cs")) {
+      // 0042/0043 — FENCING ATÔMICO de fechamento: UPDATE ... FROM agents
+      // com `a.lifecycle_generation = expectedGeneration` no MESMO statement.
+      // Probe PgDialect do gate: params = [sessionId, userId, botId, botId::uuid,
+      // userId::uuid, expectedGeneration].
+      const [sessionId, userId, botId, , , expectedGeneration] = params as [
+        string, string, string, string, string, number,
+      ];
+      const row = rows.get(sessionId);
+      const agent = state.agents.get(botId);
+      const owned = row !== undefined && row.user_id === userId && row.bot_id === botId;
+      const fenced =
+        owned &&
+        isLiveRow(row) &&
+        agent !== undefined &&
+        agent.user_id === userId &&
+        agent.lifecycle_generation === expectedGeneration;
+      if (fenced) {
+        row.status = "closed";
+        row.closed_at = new Date(state.now());
+        row.human_action_until = null;
+        row.human_action_token = null;
+        row.channel_instance = null;
+        row.channel_expires_at = null;
+        row.units_used = Math.max(Number(row.units_used ?? 0), unitsWallClock(row));
+        return { rows: [{ id: sessionId }], rowCount: 1, command: "UPDATE" };
+      }
+      // Probe de distinção (0 linhas no UPDATE).
+      if (!owned || !row) return { rows: [], rowCount: 0 };
+      if (!isLiveRow(row)) return { rows: [{ closed_at: row.closed_at }], rowCount: 1 };
+      return {
+        rows: [{ closed_at: null, lifecycle_generation: agent?.lifecycle_generation ?? null }],
+        rowCount: 1,
+      };
     }
 
     if (text.startsWith("SELECT * FROM computer_sessions WHERE user_id = $1 AND bot_id = $2")) {
@@ -581,7 +621,7 @@ describe("Gate condicional de reserva — corrida arquivamento × reserva (0041)
     const state = makeState();
     seedAgent(state, { id: "bot-1", userId: "user-1" });
     const store = new NeonSessionStore(() => makeNeonHttpMock(state));
-    await expect(store.tryReserve(RESERVE_INPUT("bot-1"))).resolves.toEqual({ ok: true });
+    await expect(store.tryReserve(RESERVE_INPUT("bot-1"))).resolves.toEqual({ ok: true, authorizedGeneration: 0 });
     // A linha existe no control plane.
     expect(await store.get("cmp-race-1")).not.toBeNull();
   });
@@ -623,7 +663,7 @@ describe("Gate condicional de reserva — corrida arquivamento × reserva (0041)
     const store = new NeonSessionStore(() => makeNeonHttpMock(state));
 
     // 1. Reserva que passou ANTES do commit do arquivamento: ok.
-    await expect(store.tryReserve({ ...RESERVE_INPUT("bot-1"), sessionId: "cmp-window" })).resolves.toEqual({ ok: true });
+    await expect(store.tryReserve({ ...RESERVE_INPUT("bot-1"), sessionId: "cmp-window" })).resolves.toEqual({ ok: true, authorizedGeneration: 0 });
 
     // 2. Arquivamento comita (rota: UPDATE agents SET is_archived = true).
     seedAgent(state, { id: "bot-1", userId: "user-1", isArchived: true, status: "archived" });
@@ -645,7 +685,7 @@ describe("Gate condicional de reserva — corrida arquivamento × reserva (0041)
   it("reserva GENÉRICA (botId NULL) não é afetada pelo gate de bots", async () => {
     const state = makeState();
     const store = new NeonSessionStore(() => makeNeonHttpMock(state));
-    await expect(store.tryReserve(RESERVE_INPUT(null))).resolves.toEqual({ ok: true });
+    await expect(store.tryReserve(RESERVE_INPUT(null))).resolves.toEqual({ ok: true, authorizedGeneration: null });
   });
 });
 

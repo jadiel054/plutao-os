@@ -30,12 +30,19 @@ export const runtime = "nodejs";
  *    strict close COM FENCING do órfão capturado → REVERT CAS (bot volta a
  *    arquivado) em falha definitiva.
  *
- * FENCING do strict close (duas camadas, determinístico):
+ * FENCING do strict close (rodada 8 — ATÔMICO):
  *  1. POR ID: só sessões capturadas são fechadas — uma sessão de geração
  *     mais recente tem outro id e nunca é tocada por operação antiga;
- *  2. POR GERAÇÃO: antes de cada tentativa, `botLifecycleFor` deve devolver
- *     a geração capturada — se mudou, uma transição concorrente venceu e é
- *     a dona da higiene; a operação antiga aborta sem fechar nada.
+ *  2. POR GERAÇÃO, NO MESMO STATEMENT SQL: `closeBotSessionFenced` só fecha
+ *     quando `agents.lifecycle_generation = geração capturada` DENTRO do
+ *     próprio `UPDATE ... FROM agents` — sem a janela TOCTOU entre consultar
+ *     a geração e fechar (rodada 7). Geração mudou → `fencing_refused`: a
+ *     transição concorrente venceu e é a dona da higiene.
+ *  3. RESERVA × GERAÇÃO (0043): a reserva grava no gate a geração que a
+ *     autorizou (`authorized_generation`); a confirmação pós-createSession
+ *     exige IGUALDADE com a geração atual — uma criação da geração 10 não é
+ *     aceita após arquivar (11) e restaurar (12): navegador descartado,
+ *     `RESERVATION_CANCELLED`, nada registrado.
  *
  * RECUPERAÇÃO de transição interrompida (queda de instância/timeout/falha):
  * determinística — o sweep por lease encerra sessões vivas remanescentes e
@@ -166,12 +173,20 @@ async function captureLiveBotSessionId(userId: string, id: string): Promise<stri
 }
 
 /**
- * STRICT CLOSE COM FENCING (0042) da sessão CAPTURADA (por id):
- *  - FENCE por geração: antes de cada tentativa, a geração do bot deve
- *    continuar a capturada — se mudou, uma transição concorrente venceu e é
- *    a dona da higiene; a operação antiga aborta SEM fechar gerações alheias;
- *  - Idempotente: registro já encerrado (sweep/concorrência) → sucesso;
- *  - A confirmação durável (`store.close`) PROPAGA — 3 retries com backoff.
+ * STRICT CLOSE COM FENCING ATÔMICO (0042 + 0043 — rodada 8) da sessão
+ * CAPTURADA (por id):
+ *  - FENCE ATÔMICO: a verificação da geração e a escrita durável do
+ *    fechamento são O MESMO statement SQL (`closeBotSessionFenced`:
+ *    `UPDATE computer_sessions ... FROM agents WHERE lifecycle_generation =
+ *    esperada`) — sem a janela TOCTOU da rodada 7 (consultar geração e
+ *    depois fechar em statements separados). Se uma restauração comitar
+ *    antes do statement, o fencing RECUSA (0 linhas → `fencing_refused`) e a
+ *    operação antiga aborta SEM fechar gerações alheias; se comitar depois,
+ *    a escrita aconteceu com a geração ainda válida e a transição nova é
+ *    dona das sessões dela (captura pós-commit + own fenced close).
+ *  - Idempotente: `already_closed` (sweep/concorrência/inexistente) é sucesso;
+ *  - Falha de persistência PROPAGA (nunca é declarada como fechamento
+ *    confirmado) — 3 retries com backoff.
  */
 async function closeCapturedBotSessionStrict(
   userId: string,
@@ -184,19 +199,26 @@ async function closeCapturedBotSessionStrict(
   let lastError: unknown;
   for (let attempt = 1; attempt <= CLOSE_RETRY_ATTEMPTS; attempt++) {
     try {
-      if (expectedGeneration !== null) {
-        const life = await computerSessions.botLifecycleFor(userId, id);
-        if (!life || life.generation !== expectedGeneration) {
-          console.warn(
-            "[api/bots/[id]] fencing de geração: transição concorrente venceu — a higiene é dela; nenhuma sessão de geração alheia é fechada",
-            { botId: id, expectedGeneration, observed: life?.generation ?? null }
-          );
-          return;
-        }
+      if (expectedGeneration === null) {
+        // Geração desconhecida (0042 não aplicada / caminho legado):
+        // fechamento por id com ownership dupla (sem fence de geração).
+        await computerSessions.closeBotSessionByRecord(userId, id, sessionId);
+        return;
       }
-      const closed = await computerSessions.closeBotSessionByRecord(userId, id, sessionId);
-      if (!closed) return; // já encerrada (sweep/operação concorrente): idempotente
-      return;
+      const outcome = await computerSessions.closeBotSessionFenced(
+        userId,
+        id,
+        sessionId,
+        expectedGeneration
+      );
+      if (outcome === "fencing_refused") {
+        console.warn(
+          "[api/bots/[id]] fencing de geração (ATÔMICO): transição concorrente venceu — a higiene é dela; nenhuma sessão de geração alheia é fechada",
+          { botId: id, expectedGeneration }
+        );
+        return;
+      }
+      return; // closed | already_closed (idempotente)
     } catch (err) {
       lastError = err;
       console.error(

@@ -1,7 +1,8 @@
 /**
- * Integração REAL com PostgreSQL — cadeia de migrations 0000→0042 + semântica
+ * Integração REAL com PostgreSQL — cadeia de migrations 0000→0043 + semântica
  * do Escritório Digital (0040 hierarquia, 0041 computador por bot, 0042 geração
- * de ciclo de vida + gate FOR UPDATE).
+ * de ciclo de vida + gate FOR UPDATE, 0043 vínculo reserva↔geração + fencing
+ * atômico de fechamento).
  *
  * Diferente dos demais arquivos pg (que bootstrappam tabelas mínimas no banco
  * compartilhado do CI), este arquivo cria um BANCO PRÓPRIO efêmero e aplica a
@@ -94,7 +95,7 @@ async function insertSession(over: Record<string, unknown> = {}): Promise<void> 
   );
 }
 
-d("cadeia de migrations + Escritório Digital (PostgreSQL real)", () => {
+d("cadeia de migrations 0000→0043 + Escritório Digital (PostgreSQL real)", () => {
   beforeAll(async () => {
     if (!RUN) return;
     admin = new Pool({ connectionString: parseAdminUrl() });
@@ -122,6 +123,7 @@ d("cadeia de migrations + Escritório Digital (PostgreSQL real)", () => {
       ["missions_parent_mission_idx", "SELECT 1 FROM pg_indexes WHERE indexname='missions_parent_mission_idx'", 1],
       ["missions_parent_user_idx", "SELECT 1 FROM pg_indexes WHERE indexname='missions_parent_user_idx'", 1],
       ["agents.lifecycle_generation (0042)", "SELECT 1 FROM information_schema.columns WHERE table_name='agents' AND column_name='lifecycle_generation'", 1],
+      ["computer_sessions.authorized_generation (0043)", "SELECT 1 FROM information_schema.columns WHERE table_name='computer_sessions' AND column_name='authorized_generation'", 1],
       ["computer_sessions.bot_id", "SELECT 1 FROM information_schema.columns WHERE table_name='computer_sessions' AND column_name='bot_id'", 1],
       ["computer_sessions_bot_live_uidx", "SELECT 1 FROM pg_indexes WHERE indexname='computer_sessions_bot_live_uidx'", 1],
       ["computer_sessions_single_generic_live_uidx", "SELECT 1 FROM pg_indexes WHERE indexname='computer_sessions_single_generic_live_uidx'", 1],
@@ -368,18 +370,100 @@ d("cadeia de migrations + Escritório Digital (PostgreSQL real)", () => {
   const gateSql = `
     INSERT INTO computer_sessions
       (id, conversation_id, user_id, status, provider, controller,
-       lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
+       lease_expires_at, last_seen_at, units_used, billing_month, bot_id,
+       authorized_generation, created_at)
     SELECT
       $1, $2, $3, 'creating', $4, 'agent',
-      $5, $6, 0, $7, a.id, $8
+      $5, $6, 0, $7, a.id, a.lifecycle_generation, $8
     FROM agents a
     WHERE a.id = $9::uuid
       AND a.user_id = $10::uuid
       AND a.is_archived = false
       AND a.status = 'active'
     FOR UPDATE OF a
-    RETURNING id
+    -- RETURNING nao pode referenciar a fonte: usa a coluna-destino.
+    RETURNING id, authorized_generation
   `;
+
+  /**
+   * MESMO statement de NeonSessionStore.closeBotSessionFenced (rodada 8):
+   * CTE com SELECT...FOR UPDATE na linha do bot + UPDATE — um único statement
+   * que só fecha quando a geração atual do bot é EXATAMENTE a esperada,
+   * BLOQUEANDO na transição concorrente e reavaliando o fence após o commit
+   * (EvalPlanQual) — sem janela TOCTOU entre consultar e fechar.
+   */
+  const fencedClose = (client: PoolClient | Pool, sessionId: string, botId: string, userId: string, expectedGeneration: number) =>
+    client.query(
+      // $1 session, $2 userId (cs.user_id é TEXT), $3 botId (cs.bot_id é UUID),
+      // $4 geração, $5/$6 repetições com cast ::uuid para a tabela agents.
+      `WITH gate AS (
+         SELECT a.id FROM agents a
+         WHERE a.id = $6::uuid AND a.user_id = $5::uuid AND a.lifecycle_generation = $4
+         FOR UPDATE
+       )
+       UPDATE computer_sessions cs
+       SET status = 'closed', closed_at = now(), human_action_until = NULL,
+           human_action_token = NULL,
+           channel_instance = NULL, channel_expires_at = NULL,
+           units_used = GREATEST(
+             units_used,
+             CEIL(EXTRACT(EPOCH FROM (now() - cs.created_at)) / 60)::int
+           )
+       FROM gate
+       WHERE cs.id = $1
+         AND cs.user_id = $2
+         AND cs.bot_id = $3
+         AND cs.closed_at IS NULL
+         AND cs.status IN ('creating', 'ready', 'reconnecting')
+         AND gate.id = cs.bot_id::uuid
+       RETURNING cs.id`,
+      [sessionId, userId, botId, expectedGeneration, userId, botId]
+    );
+
+  /**
+   * Probe de CONFIRMAÇÃO espelhando sessionManager.confirmReservation (0043):
+   * exige registro VIVO + ownership + geração AUTORIZADA (gravada no gate)
+   * IGUAL à geração ATUAL do bot. `null` (pré-protocolo) também recusa.
+   */
+  const confirmProbe = async (sessionId: string, userId: string) => {
+    const rec = await pool.query(
+      "SELECT id, user_id, bot_id, closed_at, authorized_generation FROM computer_sessions WHERE id = $1",
+      [sessionId]
+    );
+    if (rec.rows.length === 0) return { ok: false as const, why: "no-record" };
+    const row = rec.rows[0];
+    if (String(row.user_id) !== userId) return { ok: false as const, why: "ownership" };
+    if (row.closed_at !== null) return { ok: false as const, why: "not-live" };
+    if (row.bot_id === null) return { ok: true as const }; // genérica: sem exigência de geração
+    const life = await pool.query(
+      "SELECT is_archived, lifecycle_generation FROM agents WHERE id = $1::uuid",
+      [String(row.bot_id)]
+    );
+    if (life.rows.length === 0) return { ok: false as const, why: "no-bot" };
+    if (life.rows[0].is_archived) return { ok: false as const, why: "bot-archived" };
+    const authorized = row.authorized_generation === null ? null : Number(row.authorized_generation);
+    const current = Number(life.rows[0].lifecycle_generation);
+    if (authorized === null || authorized !== current) {
+      return { ok: false as const, why: "generation-mismatch", authorized, current };
+    }
+    return { ok: true as const, authorized, current };
+  };
+
+  /** Cria usuário + bot de teste e retorna ids; `generation` fixa a geração inicial. */
+  const seedBot = async (email: string, name: string, generation?: number) => {
+    await pool.query("INSERT INTO users (email) VALUES ($1) ON CONFLICT DO NOTHING", [email]);
+    const u = await pool.query("SELECT id FROM users WHERE email=$1", [email]);
+    const userId = String(u.rows[0].id);
+    const bot = await pool.query(
+      "INSERT INTO agents (user_id, name, kind) VALUES ($1,$2,'bot') RETURNING id, lifecycle_generation",
+      [userId, name]
+    );
+    const botId = String(bot.rows[0].id);
+    if (generation !== undefined && Number(bot.rows[0].lifecycle_generation) !== generation) {
+      await pool.query("UPDATE agents SET lifecycle_generation = $2 WHERE id = $1", [botId, generation]);
+    }
+    return { userId, botId };
+  };
   const gateReserve = (client: PoolClient | Pool, id: string, conv: string, botId: string, userId: string) =>
     client.query(gateSql, [
       id, conv, userId, "browserless",
@@ -571,5 +655,294 @@ d("cadeia de migrations + Escritório Digital (PostgreSQL real)", () => {
       [botId]
     );
     expect(live.rows[0].n).toBe(1);
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Rodada 8 — 0043: fencing atômico + vínculo reserva↔geração        */
+  /* ---------------------------------------------------------------- */
+
+  it("CENÁRIO A — fencing ATÔMICO: arquivamento não-commitado bloqueia o fechamento; ao COMMITAR, EvalPlanQual recusa (0 linhas) e a sessão permanece VIVA", async () => {
+    const { userId, botId } = await seedBot("office-fence-a@test.local", "Bot Fence A");
+    const gen0 = await pool.query("SELECT lifecycle_generation FROM agents WHERE id = $1::uuid", [botId]);
+    const gen = Number(gen0.rows[0].lifecycle_generation); // 0
+
+    // Sessão viva autorizada na geração atual.
+    const res = await gateReserve(pool, "s-fa-1", "conv-fa-1", botId, userId);
+    expect(res.rows).toHaveLength(1);
+    expect(Number(res.rows[0].authorized_generation)).toBe(gen);
+
+    const a = await newClient();
+    const b = await newClient();
+    try {
+      // BARRIEIRA REAL: TX A inicia a transição (arquivamento, geração +1)
+      // e segura o lock de linha do bot SEM commitar.
+      await a.query("BEGIN");
+      await a.query(
+        "UPDATE agents SET is_archived = true, status = 'archived', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1",
+        [botId]
+      );
+
+      // A operação antiga (client B) tenta fechar com a geração que ELA vê.
+      // O UPDATE...FROM agents BLOQUEIA no lock de linha — sem TOCTOU: a
+      // verificação e a escrita são a mesma operação.
+      const closePromise = fencedClose(b, "s-fa-1", botId, userId, gen).then(
+        (r) => ({ done: true as const, rows: r.rows.length }),
+        (err) => Promise.reject(err)
+      );
+      const blocked = await Promise.race([
+        closePromise.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 500)),
+      ]);
+      expect(blocked, "fenced close deve BLOQUEAR no lock da transição não-commitada").toBe(true);
+
+      // A transição comita (geração virou gen+1): EvalPlanQual reavalia o
+      // predicado `a.lifecycle_generation = gen` → FALHA → 0 linhas.
+      await a.query("COMMIT");
+      const result = await closePromise;
+      expect(result.done).toBe(true);
+      expect(result.rows, "fencing recusado: geração divergiu no momento da escrita").toBe(0);
+
+      // A sessão permanece VIVA (operação antiga NÃO fechou nada)…
+      const stillLive = await pool.query(
+        "SELECT count(*)::int AS n FROM computer_sessions WHERE id = 's-fa-1' AND closed_at IS NULL"
+      );
+      expect(stillLive.rows[0].n).toBe(1);
+      // …e o probe do store DISTINGUE o motivo como fencing_refused.
+      const probe = await pool.query(
+        `SELECT cs.closed_at, a.lifecycle_generation
+         FROM computer_sessions cs
+         LEFT JOIN agents a ON a.id = cs.bot_id::uuid AND a.user_id = cs.user_id::uuid
+         WHERE cs.id = 's-fa-1'`
+      );
+      expect(probe.rows[0].closed_at).toBeNull();
+      expect(Number(probe.rows[0].lifecycle_generation)).toBe(gen + 1);
+    } finally {
+      a.release();
+      b.release();
+    }
+  });
+
+  it("CENÁRIO A (positivo) — geração VÁLIDA fecha na mesma operação; fechamento é idempotente; probe distingue already_closed de fencing_refused; outros bots NÃO são tocados", async () => {
+    const { userId, botId } = await seedBot("office-fence-b@test.local", "Bot Fence B");
+    const gen0 = await pool.query("SELECT lifecycle_generation FROM agents WHERE id = $1::uuid", [botId]);
+    const gen = Number(gen0.rows[0].lifecycle_generation);
+
+    // Dois bots do mesmo usuário: o fechamento do primeiro NÃO afeta o outro.
+    const other = await pool.query(
+      "INSERT INTO agents (user_id, name, kind) VALUES ($1,'Bot Fence B2','bot') RETURNING id",
+      [userId]
+    );
+    const otherBotId = String(other.rows[0].id);
+    await gateReserve(pool, "s-fb-other", "conv-fb-other", otherBotId, userId);
+
+    // Sessão vivendo há tempo suficiente para contabilizar unidades.
+    await pool.query(
+      `INSERT INTO computer_sessions
+         (id, conversation_id, user_id, status, provider, controller,
+          lease_expires_at, last_seen_at, units_used, billing_month, bot_id,
+          authorized_generation, created_at)
+       VALUES ('s-fb-1','conv-fb-1',$1,'ready','browserless','agent',
+               now()+interval '60 seconds', now(), 0, '2026-12', $2,
+               $3, now() - interval '10 minutes')`,
+      [userId, botId, gen]
+    );
+
+    // Fechamento com a geração CORRETA → 1 linha, fechado, units ≥ 1.
+    const closed = await fencedClose(pool, "s-fb-1", botId, userId, gen);
+    expect(closed.rows).toHaveLength(1);
+    const row = await pool.query(
+      "SELECT status, closed_at, units_used FROM computer_sessions WHERE id = 's-fb-1'"
+    );
+    expect(row.rows[0].status).toBe("closed");
+    expect(row.rows[0].closed_at).not.toBeNull();
+    expect(Number(row.rows[0].units_used)).toBeGreaterThanOrEqual(1);
+
+    // Idempotência: fechar de novo → already_closed (0 linhas, sem erro).
+    const again = await fencedClose(pool, "s-fb-1", botId, userId, gen);
+    expect(again.rows).toHaveLength(0);
+    // Probe: registro fechado → already_closed (NÃO fencing_refused).
+    const probeClosed = await pool.query(
+      `SELECT cs.closed_at, a.lifecycle_generation FROM computer_sessions cs
+       LEFT JOIN agents a ON a.id = cs.bot_id::uuid AND a.user_id = cs.user_id::uuid
+       WHERE cs.id = 's-fb-1'`
+    );
+    expect(probeClosed.rows[0].closed_at).not.toBeNull();
+
+    // Registro INEXISTENTE/alheio → already_closed (no-op seguro).
+    const missing = await fencedClose(pool, "s-fb-inexistente", botId, userId, gen);
+    expect(missing.rows).toHaveLength(0);
+
+    // Isolamento: o computador do OUTRO bot permanece vivo.
+    const otherLive = await pool.query(
+      "SELECT count(*)::int AS n FROM computer_sessions WHERE id = 's-fb-other' AND closed_at IS NULL"
+    );
+    expect(otherLive.rows[0].n).toBe(1);
+  });
+
+  it("CENÁRIO B — reserva autorizada na geração 10: arquivamento→11, restauração→12; confirmação RECUSA a reserva antiga e NADA ressuscita o registro", async () => {
+    const { userId, botId } = await seedBot("office-genb@test.local", "Bot Gen B", 10);
+    const gen0 = await pool.query("SELECT lifecycle_generation FROM agents WHERE id = $1::uuid", [botId]);
+    expect(Number(gen0.rows[0].lifecycle_generation)).toBe(10);
+
+    // 1. Reserva autorizada na geração 10 — o gate grava o vínculo NO MESMO
+    //    statement (authorized_generation = 10).
+    const res = await gateReserve(pool, "s-gb-1", "conv-gb-1", botId, userId);
+    expect(res.rows).toHaveLength(1);
+    expect(Number(res.rows[0].authorized_generation)).toBe(10);
+
+    // 2. ARQUIVAR (commit CAS por geração, +1 → 11) e a higiene da transição
+    //    fecha a sessão viva com a PRÓPRIA geração nova (strict close).
+    const archive = await pool.query(
+      "UPDATE agents SET is_archived = true, status = 'archived', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1::uuid AND lifecycle_generation = 10 RETURNING lifecycle_generation",
+      [botId]
+    );
+    expect(archive.rows).toHaveLength(1);
+    const strictClose = await fencedClose(pool, "s-gb-1", botId, userId, 11);
+    expect(strictClose.rows, "higiene do arquivamento fecha a reserva da geração anterior").toHaveLength(1);
+
+    // 3. RESTAURAR (commit CAS, +1 → 12).
+    const restore = await pool.query(
+      "UPDATE agents SET is_archived = false, status = 'active', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1::uuid AND lifecycle_generation = 11 RETURNING lifecycle_generation",
+      [botId]
+    );
+    expect(restore.rows).toHaveLength(1);
+    expect(Number(restore.rows[0].lifecycle_generation)).toBe(12);
+
+    // 4. O `provider.createSession()` (demorado) TERMINA AGORA. A confirmação
+    //    pós-criação espelha `confirmReservation`: registro vivo + ownership +
+    //    igualdade authorized_generation = geração atual.
+    const refused = await confirmProbe("s-gb-1", userId);
+    expect(refused.ok, "reserva da geração 10 não pode ser confirmada após 11/12").toBe(false);
+    expect((refused as { why: string }).why, "registro foi duravelmente fechado pela higiene").toBe("not-live");
+
+    // 5. Mesmo que a higiene não tivesse fechado (registro vivo), a IGUALDADE
+    //    de geração recusa: simula uma linha viva com vínculo antigo.
+    await pool.query(
+      "UPDATE computer_sessions SET status = 'ready', closed_at = NULL WHERE id = 's-gb-1'"
+    );
+    const mismatch = await confirmProbe("s-gb-1", userId);
+    expect(mismatch.ok).toBe(false);
+    expect(mismatch).toMatchObject({ why: "generation-mismatch", authorized: 10, current: 12 });
+
+    // 6. FAIL-CLOSED para linhas PRÉ-0043 (authorized_generation NULL): a
+    //    confirmação também recusa — `archived=false` sozinho não basta.
+    await pool.query(
+      "UPDATE computer_sessions SET authorized_generation = NULL WHERE id = 's-gb-1'"
+    );
+    const nullGen = await confirmProbe("s-gb-1", userId);
+    expect(nullGen.ok).toBe(false);
+    expect((nullGen as { why: string }).why).toBe("generation-mismatch");
+
+    // 6b. O resíduo vivo pré-0043 é fechado SOMENTE pela geração VIGENTE
+    //     (higiene da rodada 8) — a higiene é o caminho de recuperação.
+    const hygiene = await fencedClose(pool, "s-gb-1", botId, userId, 12);
+    expect(hygiene.rows, "geração vigente fecha o resíduo pré-0043").toHaveLength(1);
+
+    // 7. Uma NOVA reserva na geração atual (12) grava o vínculo correto e é
+    //    confirmada — recuperação determinística, sem ressurreição.
+    const fresh = await gateReserve(pool, "s-gb-2", "conv-gb-2", botId, userId);
+    expect(fresh.rows).toHaveLength(1);
+    expect(Number(fresh.rows[0].authorized_generation)).toBe(12);
+    const confirmed = await confirmProbe("s-gb-2", userId);
+    expect(confirmed.ok, "reserva da geração ATUAL é confirmada").toBe(true);
+  });
+
+  it("CENÁRIO B (barreira) — createSession bloqueado enquanto o arquivamento está em andamento: após COMMIT+RESTAURAR, o gate reavalia e RECUSA (0 linhas)", async () => {
+    const { userId, botId } = await seedBot("office-genb2@test.local", "Bot Gen B2", 10);
+
+    const a = await newClient();
+    const b = await newClient();
+    try {
+      await a.query("BEGIN");
+      await a.query(
+        "UPDATE agents SET is_archived = true, status = 'archived', lifecycle_generation = 11 WHERE id = $1::uuid AND lifecycle_generation = 10",
+        [botId]
+      );
+      const gatePromise = gateReserve(b, "s-gb2-1", "conv-gb2-1", botId, userId);
+      const blocked = await Promise.race([
+        gatePromise.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 500)),
+      ]);
+      expect(blocked, "reserva bloqueada no lock do arquivamento em andamento").toBe(true);
+      await a.query("COMMIT");
+      const result = await gatePromise;
+      expect(result.rows, "EvalPlanQual: bot arquivado → 0 linhas").toHaveLength(0);
+
+      // A restauração reautoriza o gate — e a NOVA reserva já nasce vinculada
+      // à geração nova (12), não à antiga (10).
+      const restore = await pool.query(
+        "UPDATE agents SET is_archived = false, status = 'active', lifecycle_generation = 12 WHERE id = $1::uuid AND lifecycle_generation = 11 RETURNING lifecycle_generation",
+        [botId]
+      );
+      expect(restore.rows).toHaveLength(1);
+      const after = await gateReserve(pool, "s-gb2-2", "conv-gb2-2", botId, userId);
+      expect(after.rows).toHaveLength(1);
+      expect(Number(after.rows[0].authorized_generation), "vínculo nasce com a geração que autorizou").toBe(12);
+    } finally {
+      a.release();
+      b.release();
+    }
+  });
+
+  it("CENÁRIO C — duas instâncias intercalam reserva/arquivamento/restauração: operação ANTIGA não fecha nem valida sessão de geração NOVA", async () => {
+    const { userId, botId } = await seedBot("office-r8c@test.local", "Bot R8 C", 20);
+
+    // Instância 1 (antiga): reserva na geração 20.
+    const old = await gateReserve(pool, "s-c-old", "conv-c-old", botId, userId);
+    expect(old.rows).toHaveLength(1);
+    expect(Number(old.rows[0].authorized_generation)).toBe(20);
+
+    // Instância 2 (nova): arquivamento (21) + restauração (22), cada commit
+    // com CAS por geração — exatamente o commitLifecycleTransition da rota.
+    const archive = await pool.query(
+      "UPDATE agents SET is_archived = true, status = 'archived', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1::uuid AND lifecycle_generation = 20 RETURNING lifecycle_generation",
+      [botId]
+    );
+    expect(archive.rows).toHaveLength(1);
+    // Higiene da transição (protocolo commit → strict close): a instância 2
+    // fecha a sessão viva da geração anterior COM A PRÓPRIA geração nova.
+    const hygiene21 = await fencedClose(pool, "s-c-old", botId, userId, 21);
+    expect(hygiene21.rows, "higiene gen 21 fecha a reserva da geração 20").toHaveLength(1);
+    const restore = await pool.query(
+      "UPDATE agents SET is_archived = false, status = 'active', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1::uuid AND lifecycle_generation = 21 RETURNING lifecycle_generation",
+      [botId]
+    );
+    expect(restore.rows).toHaveLength(1);
+
+    // Instância 2 (geração 22): reserva NOVA.
+    const fresh = await gateReserve(pool, "s-c-new", "conv-c-new", botId, userId);
+    expect(fresh.rows).toHaveLength(1);
+    expect(Number(fresh.rows[0].authorized_generation)).toBe(22);
+
+    // INVARIANTE 1: a operação antiga (geração 20) tenta fechar a sessão NOVA
+    // (da geração 22) → fencing recusa; a sessão nova permanece VIVA.
+    const staleClose = await fencedClose(pool, "s-c-new", botId, userId, 20);
+    expect(staleClose.rows, "operação antiga NÃO fecha sessão de geração nova").toHaveLength(0);
+    const newLive = await pool.query(
+      "SELECT count(*)::int AS n FROM computer_sessions WHERE id = 's-c-new' AND closed_at IS NULL"
+    );
+    expect(newLive.rows[0].n).toBe(1);
+
+    // INVARIANTE 2: a confirmação antiga (createSession da geração 20 que
+    // terminou tarde) é RECUSADA — o registro foi duravelmente encerrado pela
+    // higiene da geração 21 (e mesmo vivo, a igualdade de geração recusaria:
+    // provado no CENÁRIO B, passo 5). A recusa não escreve no control plane.
+    const oldConfirm = await confirmProbe("s-c-old", userId);
+    expect(oldConfirm.ok, "reserva antiga não é confirmada após restauração").toBe(false);
+    expect(oldConfirm).toMatchObject({ why: "not-live" });
+
+    // INVARIANTE 3: a confirmação NOVA (geração 22) é aceita.
+    const newConfirm = await confirmProbe("s-c-new", userId);
+    expect(newConfirm.ok).toBe(true);
+
+    // INVARIANTE 4: o resíduo da geração 20 (já encerrado pela higiene 21)
+    // NÃO é reaberto nem re-fechado por nenhuma geração antiga — e uma
+    // operação com a geração vigente mantém o fechamento idempotente.
+    const staleCloseOld = await fencedClose(pool, "s-c-old", botId, userId, 20);
+    expect(staleCloseOld.rows, "geração antiga não atua sobre o resíduo").toHaveLength(0);
+    const oldRow = await pool.query(
+      "SELECT closed_at FROM computer_sessions WHERE id = 's-c-old'"
+    );
+    expect(oldRow.rows[0].closed_at).not.toBeNull();
   });
 });

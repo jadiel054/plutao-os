@@ -267,6 +267,13 @@
       "when": 1796463600000,
       "tag": "0042_bot_lifecycle_generation",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796550000000,
+      "tag": "0043_session_authorized_generation",
+      "breakpoints": true
     }
   ]
 }
