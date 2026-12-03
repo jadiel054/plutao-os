@@ -122,12 +122,13 @@ beforeEach(() => {
   closeForBot.mockImplementation(async () => true);
 });
 
-describe("computador por bot — encerramento no arquivamento (0041)", () => {
-  it("arquivar o bot encerra a SESSÃO VIVA do computador dele", async () => {
+describe("computador por bot — ciclo de vida fail-closed (0041)", () => {
+  it("arquivar o bot encerra a SESSÃO VIVA do computador dele (antes de persistir)", async () => {
     const res = await DELETE(req("DELETE"), params("bot-1"));
     expect(res.status).toBe(200);
-    expect(closeForBot).toHaveBeenCalledTimes(1);
     expect(closeForBot).toHaveBeenCalledWith("user-1", "bot-1");
+    const body = (await res.json()) as { archived?: boolean };
+    expect(body.archived).toBe(true);
   });
 
   it("não arquiva bot de outro usuário (404) e NUNCA encerra a sessão alheia", async () => {
@@ -136,14 +137,64 @@ describe("computador por bot — encerramento no arquivamento (0041)", () => {
     expect(closeForBot).not.toHaveBeenCalled();
   });
 
-  it("falha do control plane do computador não bloqueia o arquivamento (best-effort)", async () => {
+  it("FAIL-CLOSED: falha do control plane RECUSA o arquivamento (503) e o bot NÃO é arquivado", async () => {
     closeForBot.mockImplementation(async () => {
       throw new Error("control plane off");
     });
     const res = await DELETE(req("DELETE"), params("bot-1"));
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { code?: string; archived?: boolean };
+    expect(body.code).toBe("COMPUTER_CONTROL_PLANE_UNAVAILABLE");
+    expect(body.archived).toBeUndefined();
+    // Estado consistente: o bot permanece ATIVO (nenhum computador órfão).
+    expect(state.rows.find((r) => r.id === "bot-1")?.isArchived).toBe(false);
+  });
+
+  it("falha transitória é RECUPERADA: retries até fechar, e o arquivamento prossegue", async () => {
+    let calls = 0;
+    closeForBot.mockImplementation(async () => {
+      calls += 1;
+      if (calls < 3) throw new Error("control plane instável");
+      return true;
+    });
+    const res = await DELETE(req("DELETE"), params("bot-1"));
     expect(res.status).toBe(200);
+    expect(calls).toBe(3);
     const body = (await res.json()) as { archived?: boolean };
     expect(body.archived).toBe(true);
+  });
+
+  it("PATCH isArchived:true também encerra a sessão viva do bot", async () => {
+    const res = await PATCH(req("PATCH", { isArchived: true }), params("bot-1"));
+    expect(res.status).toBe(200);
+    expect(closeForBot).toHaveBeenCalledWith("user-1", "bot-1");
+  });
+
+  it("PATCH isArchived:false (RESTAURAR) limpa qualquer sessão órfã antiga — nunca herda", async () => {
+    state.rows[0].isArchived = true;
+    state.rows[0].status = "archived";
+    const res = await PATCH(req("PATCH", { isArchived: false }), params("bot-1"));
+    expect(res.status).toBe(200);
+    expect(closeForBot).toHaveBeenCalledWith("user-1", "bot-1");
+  });
+
+  it("restaurar com control plane falho é RECUSADO (503) — bot não é restaurado com sessão órfã", async () => {
+    state.rows[0].isArchived = true;
+    state.rows[0].status = "archived";
+    closeForBot.mockImplementation(async () => {
+      throw new Error("control plane off");
+    });
+    const res = await PATCH(req("PATCH", { isArchived: false }), params("bot-1"));
+    expect(res.status).toBe(503);
+    expect((state.rows.find((r) => r.id === "bot-1") as Row).isArchived).toBe(true);
+  });
+
+  it("via status:'archived' também exige o control plane (fail-closed)", async () => {
+    closeForBot.mockImplementation(async () => {
+      throw new Error("control plane off");
+    });
+    const res = await PATCH(req("PATCH", { status: "archived" }), params("bot-1"));
+    expect(res.status).toBe(503);
   });
 });
 
