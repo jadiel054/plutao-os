@@ -185,7 +185,8 @@ export function buildSystemPrompt(
 - bots.search — locate the user's specialist bots (input JSON {query?}: name, handle, description or tool)
 - bots.status — operational status of a bot (input JSON {botId?}; without botId, reports this mission's bot)
 - bots.message — REAL internal message (input JSON {to: "nix"|"user"|botId/handle/name, body, kind?: message|status|report|approval_request|handoff, subject?}); persisted in bot_messages
-- bots.delegate — delegate a sub-task to another bot within this mission (input JSON {botId, objective, context?, idempotencyKey?}); delegation depth is capped by the runtime
+- bots.delegate — delegate a sub-task to another bot within this mission (input JSON {botId, objective, context?, role?, idempotencyKey?}; role = the responsibility you assign this bot, e.g. "pesquisa de mercado"); delegation depth is capped by the runtime
+- bots.overview — consolidated status of the user's bot team (input JSON {}): who is busy/available, running missions, pending approvals, failures, recent reports and active delegations — use it to coordinate and re-assign work
 - bots.remember — register ONE durable work memory for this bot when allowed (input JSON {content, kind?: confirmed|inferred}); facts/decisions only, never conversation dumps
 - bots.workspace.list — list files of YOUR durable workspace (no input: {})
 - bots.workspace.read — read a file from YOUR durable workspace (input JSON {path})

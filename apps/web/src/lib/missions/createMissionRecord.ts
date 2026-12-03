@@ -58,6 +58,8 @@ export async function createMissionRecord(userId: string, input: MissionIntakeIn
         creationSource: input.creationSource,
         conversationId: input.conversationId,
         botId: input.botId ?? null,
+        parentMissionId: input.parentMissionId ?? null,
+        delegationRole: input.delegationRole ?? null,
         graphVersion: missionGraph.version,
         missionGraph,
         status: "CREATED",

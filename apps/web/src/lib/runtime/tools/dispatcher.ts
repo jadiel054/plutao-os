@@ -13,6 +13,7 @@ import {
   runBotsStatus,
   runBotsMessage,
   runBotsDelegate,
+  runBotsOverview,
   runBotsRemember,
   runBotsWorkspaceList,
   runBotsWorkspaceRead,
@@ -92,6 +93,8 @@ async function dispatchLocal(
       return await runBotsMessage(input, opts);
     case "bots.delegate":
       return await runBotsDelegate(input, opts);
+    case "bots.overview":
+      return await runBotsOverview(input, opts);
     case "bots.remember":
       return await runBotsRemember(input, opts);
     case "bots.workspace.list":

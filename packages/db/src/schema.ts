@@ -263,6 +263,10 @@ export const missions = pgTable(
     botId: uuid("bot_id").references(() => agents.id, {
       onDelete: "set null",
     }),
+    /** Missão de origem de uma delegação (0040). null = missão raiz. */
+    parentMissionId: uuid("parent_mission_id"),
+    /** Responsabilidade definida pelo coordenador na delegação (0040). */
+    delegationRole: text("delegation_role"),
     conversationId: uuid("conversation_id").references(() => conversations.id, {
       onDelete: "set null",
     }),
@@ -278,6 +282,8 @@ export const missions = pgTable(
     uniqueIndex("missions_user_idempotency_uidx").on(t.userId, t.idempotencyKey),
     index("missions_conversation_id_idx").on(t.conversationId),
     index("missions_bot_id_idx").on(t.botId),
+    index("missions_parent_mission_idx").on(t.parentMissionId),
+    index("missions_parent_user_idx").on(t.parentMissionId, t.userId),
     uniqueIndex("missions_share_token_uidx").on(t.shareToken),
   ]
 );

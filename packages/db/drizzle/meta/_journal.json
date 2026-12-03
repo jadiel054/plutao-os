@@ -246,6 +246,13 @@
       "when": 1796204400000,
       "tag": "0039_bot_report_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796290800000,
+      "tag": "0040_bot_office_hierarchy",
+      "breakpoints": true
     }
   ]
 }
