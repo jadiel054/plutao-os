@@ -286,3 +286,79 @@ export async function countActiveChildMissions(userId: string, parentMissionId: 
     RUNNING_STATES.has(String(row.currentState ?? row.status).toUpperCase())
   ).length;
 }
+
+export type ChildMissionSummaryState =
+  | "RUNNING"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED"
+  | "PENDING"
+  | "OTHER";
+
+export type ChildMissionSummaryEntry = {
+  id: string;
+  botId: string | null;
+  objective: string;
+  state: ChildMissionSummaryState;
+  delegationRole: string | null;
+  updatedAt: Date | null;
+};
+
+export type ChildMissionSummary = {
+  children: ChildMissionSummaryEntry[];
+  counts: { total: number; running: number; completed: number; failed: number; cancelled: number };
+  /** true quando TODAS as filhas terminaram (base para consolidar a principal). */
+  allTerminal: boolean;
+  /** Filhas FAILED/CANCELLED — candidatas a recuperação/redistribuição. */
+  needsAttention: ChildMissionSummaryEntry[];
+};
+
+function classifyChildState(row: { currentState: unknown; status: unknown }): ChildMissionSummaryState {
+  const raw = String(row.currentState ?? row.status).toUpperCase();
+  if (RUNNING_STATES.has(raw)) return "RUNNING";
+  if (raw.startsWith("FAIL")) return "FAILED";
+  if (raw.startsWith("CANCEL")) return "CANCELLED";
+  if (raw.startsWith("COMPLET") || raw === "DONE") return "COMPLETED";
+  if (raw.startsWith("PENDING") || raw.startsWith("CREATED") || raw.startsWith("QUEUED")) return "PENDING";
+  return "OTHER";
+}
+
+/**
+ * Resumo consolidado das missões-filhas de uma missão (0040) — estado REAL
+ * do runtime, para o Nix acompanhar, redistribuir falhas e saber quando a
+ * missão principal pode ser consolidada. Ownership por userId (a consulta é
+ * sempre filtrada pelo dono).
+ */
+export async function getChildMissionSummary(
+  userId: string,
+  parentMissionId: string
+): Promise<ChildMissionSummary> {
+  const rows = await listChildMissions(userId, parentMissionId);
+  const children: ChildMissionSummaryEntry[] = rows.map((row) => ({
+    id: row.id,
+    botId: row.botId ?? null,
+    objective: String(row.objective ?? ""),
+    state: classifyChildState(row),
+    delegationRole: row.delegationRole ?? null,
+    updatedAt: row.updatedAt ?? null,
+  }));
+  const counts = {
+    total: children.length,
+    running: children.filter((c) => c.state === "RUNNING").length,
+    completed: children.filter((c) => c.state === "COMPLETED").length,
+    failed: children.filter((c) => c.state === "FAILED").length,
+    cancelled: children.filter((c) => c.state === "CANCELLED").length,
+  };
+  // Terminal de verdade: COMPLETED/FAILED/CANCELLED (PENDING/OTHER não são).
+  const allTerminal =
+    counts.total > 0 &&
+    children.every(
+      (c) => c.state === "COMPLETED" || c.state === "FAILED" || c.state === "CANCELLED"
+    );
+  return {
+    children,
+    counts,
+    allTerminal,
+    needsAttention: children.filter((c) => c.state === "FAILED" || c.state === "CANCELLED"),
+  };
+}

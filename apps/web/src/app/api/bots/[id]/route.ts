@@ -8,6 +8,21 @@ import { archivePatch, validateBotUpdate } from "@/lib/bots/validation";
 
 export const runtime = "nodejs";
 
+/**
+ * 0041 — arquivar/excluir (lógico) um bot encerra a SESSÃO VIVA do computador
+ * dele: bots arquivados não executam, então nenhum computador pode continuar
+ * rodando. Best-effort — falha de control plane não bloqueia o arquivamento
+ * (o sweep da 0031 fecha a sessão por lease expirado como rede de segurança).
+ */
+async function closeBotComputerSession(userId: string, botId: string): Promise<void> {
+  try {
+    const { computerSessions } = await import("@/lib/computer/sessionManager");
+    await computerSessions.closeForBot(userId, botId);
+  } catch (err) {
+    console.error("[api/bots/[id]] falha ao encerrar sessão do computador no arquivamento", err);
+  }
+}
+
 /** Normaliza jsonb (tools/knowledge) antes de sair para o editor. */
 function serializeBot<T extends { tools: unknown; knowledge: unknown }>(bot: T) {
   return { ...bot, tools: parseBotTools(bot.tools), knowledge: parseBotKnowledge(bot.knowledge) };
@@ -73,6 +88,7 @@ export async function PATCH(
         .set({ ...archivePatch(record.isArchived), updatedAt: new Date() })
         .where(and(eq(agents.id, id), eq(agents.userId, user.id)))
         .returning();
+      if (record.isArchived) await closeBotComputerSession(user.id, id);
       return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null });
     }
 
@@ -92,6 +108,7 @@ export async function PATCH(
       .set(patch)
       .where(and(eq(agents.id, id), eq(agents.userId, user.id)))
       .returning();
+    if (patch.isArchived === true) await closeBotComputerSession(user.id, id);
     return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null });
   } catch (err) {
     console.error("[PATCH /api/bots/[id]]", err);
@@ -121,6 +138,7 @@ export async function DELETE(
       .set({ ...archivePatch(true), updatedAt: new Date() })
       .where(and(eq(agents.id, id), eq(agents.userId, user.id)))
       .returning();
+    await closeBotComputerSession(user.id, id);
     return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null, archived: true });
   } catch (err) {
     console.error("[DELETE /api/bots/[id]]", err);

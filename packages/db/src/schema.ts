@@ -738,7 +738,11 @@ export const computerSessions = pgTable(
     channelExpiresAt: timestamp("channel_expires_at", { withTimezone: true }),
     billingMonth: text("billing_month").notNull(),
     error: text("error"),
-    /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
+    /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador).
+     *  ON DELETE SET NULL + trigger `computer_sessions_close_on_bot_unlink`:
+     *  o desvínculo do bot FECHA qualquer sessão viva dele (expired, com
+     *  motivo) antes de o NULL ser gravado — nenhum órfão vivo, nenhum
+     *  conflito com o índice único genérico, histórico preservado. */
     botId: uuid("bot_id").references(() => agents.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     closedAt: timestamp("closed_at", { withTimezone: true }),

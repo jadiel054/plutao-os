@@ -14,6 +14,7 @@ import {
   runBotsMessage,
   runBotsDelegate,
   runBotsOverview,
+  runBotsChildren,
   runBotsRemember,
   runBotsWorkspaceList,
   runBotsWorkspaceRead,
@@ -48,7 +49,6 @@ import {
   retryDecision,
   successExperienceFor,
   summarizeKnownIssues,
-  TIMEOUT_UNCERTAIN_NOTE,
 } from "@/lib/agentic/dispatch-recovery";
 import type { OperationalKnowledge } from "@/lib/agentic/operational-knowledge";
 import { isToolAllowedBySpecialist } from "@/lib/missions/specialistProfiles";
@@ -95,6 +95,8 @@ async function dispatchLocal(
       return await runBotsDelegate(input, opts);
     case "bots.overview":
       return await runBotsOverview(input, opts);
+    case "bots.children":
+      return await runBotsChildren(input, opts);
     case "bots.remember":
       return await runBotsRemember(input, opts);
     case "bots.workspace.list":

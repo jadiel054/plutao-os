@@ -426,6 +426,7 @@ export const INTERNAL_TOOL_CONTROLS: Record<string, CapabilityControl[]> = {
   "bots.search": ["capability_allowlist", "output_sanitization", "audit_trail"],
   "bots.status": ["capability_allowlist", "output_sanitization", "audit_trail"],
   "bots.overview": ["capability_allowlist", "output_sanitization", "audit_trail"],
+  "bots.children": ["capability_allowlist", "output_sanitization", "audit_trail"],
   "bots.message": [
     "capability_allowlist",
     "input_sanitization",

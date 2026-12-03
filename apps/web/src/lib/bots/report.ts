@@ -224,10 +224,25 @@ export async function persistBotMissionReport(input: {
     const completedSteps = Array.isArray(mission.completedSteps) ? (mission.completedSteps as unknown[]) : [];
     const pendingSteps = Array.isArray(mission.pendingSteps) ? (mission.pendingSteps as unknown[]) : [];
 
+    const parentMissionId =
+      typeof mission.parentMissionId === "string" && mission.parentMissionId
+        ? mission.parentMissionId
+        : null;
     const sections: string[] = [
       "[RELATÓRIO FINAL DA MISSÃO]",
       `Missão: ${String(mission.objective ?? "").slice(0, 200)}`,
       `Estado final: ${missionStatus}${executionStatus ? ` (execução: ${executionStatus})` : ""}`,
+      // 0040 — rastreabilidade da árvore de delegação: o coordenador recebe o
+      // relatório sabendo a qual missão principal esta filha pertencia.
+      ...(parentMissionId
+        ? [
+            `Missão-filha de: ${parentMissionId}${
+              typeof mission.delegationRole === "string" && mission.delegationRole
+                ? ` (papel: ${mission.delegationRole.slice(0, 120)})`
+                : ""
+            }`,
+          ]
+        : []),
       "",
       "RESULTADO:",
       missionOk

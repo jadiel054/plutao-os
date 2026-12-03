@@ -6,6 +6,7 @@ export type ToolName =
   | "bots.message"
   | "bots.delegate"
   | "bots.overview"
+  | "bots.children"
   | "bots.remember"
   | "bots.workspace.list"
   | "bots.workspace.read"
@@ -62,6 +63,7 @@ export const KNOWN_TOOLS: readonly ToolName[] = [
   "bots.message",
   "bots.delegate",
   "bots.overview",
+  "bots.children",
   "bots.remember",
   "bots.workspace.list",
   "bots.workspace.read",

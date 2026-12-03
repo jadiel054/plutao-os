@@ -15,6 +15,13 @@ const state = vi.hoisted(() => ({
   user: { id: "user-1" } as { id: string } | null,
 }));
 
+/** 0041 — encerramento da sessão de computador no arquivamento do bot. */
+const closeForBot = vi.hoisted(() => vi.fn(async () => true));
+
+vi.mock("@/lib/computer/sessionManager", () => ({
+  computerSessions: { closeForBot },
+}));
+
 vi.mock("@/lib/auth/session", () => ({
   getSessionUser: async () => state.user,
 }));
@@ -111,6 +118,33 @@ function req(method: string, body?: unknown) {
 beforeEach(() => {
   state.rows = [botRow()];
   state.user = { id: "user-1" };
+  closeForBot.mockClear();
+  closeForBot.mockImplementation(async () => true);
+});
+
+describe("computador por bot — encerramento no arquivamento (0041)", () => {
+  it("arquivar o bot encerra a SESSÃO VIVA do computador dele", async () => {
+    const res = await DELETE(req("DELETE"), params("bot-1"));
+    expect(res.status).toBe(200);
+    expect(closeForBot).toHaveBeenCalledTimes(1);
+    expect(closeForBot).toHaveBeenCalledWith("user-1", "bot-1");
+  });
+
+  it("não arquiva bot de outro usuário (404) e NUNCA encerra a sessão alheia", async () => {
+    const res = await DELETE(req("DELETE"), params("bot-alien"));
+    expect(res.status).toBe(404);
+    expect(closeForBot).not.toHaveBeenCalled();
+  });
+
+  it("falha do control plane do computador não bloqueia o arquivamento (best-effort)", async () => {
+    closeForBot.mockImplementation(async () => {
+      throw new Error("control plane off");
+    });
+    const res = await DELETE(req("DELETE"), params("bot-1"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { archived?: boolean };
+    expect(body.archived).toBe(true);
+  });
 });
 
 describe("GET /api/bots/[id]", () => {
