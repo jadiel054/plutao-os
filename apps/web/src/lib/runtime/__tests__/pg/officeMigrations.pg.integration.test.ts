@@ -1,6 +1,7 @@
 /**
- * Integração REAL com PostgreSQL — cadeia de migrations 0000→0041 + semântica
- * do Escritório Digital (0040 hierarquia, 0041 computador por bot).
+ * Integração REAL com PostgreSQL — cadeia de migrations 0000→0042 + semântica
+ * do Escritório Digital (0040 hierarquia, 0041 computador por bot, 0042 geração
+ * de ciclo de vida + gate FOR UPDATE).
  *
  * Diferente dos demais arquivos pg (que bootstrappam tabelas mínimas no banco
  * compartilhado do CI), este arquivo cria um BANCO PRÓPRIO efêmero e aplica a
@@ -113,13 +114,14 @@ d("cadeia de migrations + Escritório Digital (PostgreSQL real)", () => {
     await admin?.end();
   });
 
-  it("a cadeia 0000→0041 aplica na ordem do journal com a estrutura final correta", async () => {
+  it("a cadeia 0000→0042 aplica na ordem do journal com a estrutura final correta", async () => {
     // 0040 — hierarquia
     for (const [name, q, expectRows] of [
       ["missions.parent_mission_id", "SELECT 1 FROM information_schema.columns WHERE table_name='missions' AND column_name='parent_mission_id'", 1],
       ["missions.delegation_role", "SELECT 1 FROM information_schema.columns WHERE table_name='missions' AND column_name='delegation_role'", 1],
       ["missions_parent_mission_idx", "SELECT 1 FROM pg_indexes WHERE indexname='missions_parent_mission_idx'", 1],
       ["missions_parent_user_idx", "SELECT 1 FROM pg_indexes WHERE indexname='missions_parent_user_idx'", 1],
+      ["agents.lifecycle_generation (0042)", "SELECT 1 FROM information_schema.columns WHERE table_name='agents' AND column_name='lifecycle_generation'", 1],
       ["computer_sessions.bot_id", "SELECT 1 FROM information_schema.columns WHERE table_name='computer_sessions' AND column_name='bot_id'", 1],
       ["computer_sessions_bot_live_uidx", "SELECT 1 FROM pg_indexes WHERE indexname='computer_sessions_bot_live_uidx'", 1],
       ["computer_sessions_single_generic_live_uidx", "SELECT 1 FROM pg_indexes WHERE indexname='computer_sessions_single_generic_live_uidx'", 1],
@@ -355,74 +357,219 @@ d("cadeia de migrations + Escritório Digital (PostgreSQL real)", () => {
     expect(orphan.rows[0].parent_mission_id).toBeNull();
   });
 
-  it("gate condicional de reserva (rodada 6): INSERT...SELECT com EXISTS recusa bot arquivado e serializa a corrida com o arquivamento", async () => {
-    await pool.query("INSERT INTO users (email) VALUES ('office-gate@test.local') ON CONFLICT DO NOTHING");
-    const u = await pool.query("SELECT id FROM users WHERE email='office-gate@test.local'");
+  /**
+   * MESMO gate da rodada 7 em NeonSessionStore.tryReserve (0042):
+   * INSERT ... SELECT ... FROM agents ... FOR UPDATE OF a + RETURNING.
+   * Params espelham o store (probe PgDialect): [sessionId, conversationId,
+   * userId, provider, lease, seen, month, created, botId, userId] —
+   * `a.id` é coluna, não param; casts ::uuid apenas no gate
+   * (computer_sessions.user_id/bot_id são TEXT; agents são UUID).
+   */
+  const gateSql = `
+    INSERT INTO computer_sessions
+      (id, conversation_id, user_id, status, provider, controller,
+       lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
+    SELECT
+      $1, $2, $3, 'creating', $4, 'agent',
+      $5, $6, 0, $7, a.id, $8
+    FROM agents a
+    WHERE a.id = $9::uuid
+      AND a.user_id = $10::uuid
+      AND a.is_archived = false
+      AND a.status = 'active'
+    FOR UPDATE OF a
+    RETURNING id
+  `;
+  const gateReserve = (client: PoolClient | Pool, id: string, conv: string, botId: string, userId: string) =>
+    client.query(gateSql, [
+      id, conv, userId, "browserless",
+      new Date(Date.now() + 60_000), new Date(), "2026-12", new Date(),
+      botId, userId,
+    ]);
+
+  it("gate 0042 (FOR UPDATE): arquivamento NÃO COMMITADO bloqueia a reserva; ao COMMITAR, EvalPlanQual reavalia e RECUSA (0 linhas, nada inserido)", async () => {
+    await pool.query("INSERT INTO users (email) VALUES ('office-gate42@test.local') ON CONFLICT DO NOTHING");
+    const u = await pool.query("SELECT id FROM users WHERE email='office-gate42@test.local'");
     const userId = String(u.rows[0].id);
     const bot = await pool.query(
-      "INSERT INTO agents (user_id, name, kind) VALUES ($1,'Bot Gate','bot') RETURNING id",
+      "INSERT INTO agents (user_id, name, kind) VALUES ($1,'Bot Gate 42','bot') RETURNING id, lifecycle_generation",
+      [userId]
+    );
+    const botId = String(bot.rows[0].id);
+    expect(Number(bot.rows[0].lifecycle_generation)).toBe(0);
+
+    const a = await newClient();
+    const b = await newClient();
+    try {
+      // BARRIEIRA REAL: TX A segura o lock de linha do bot (arquivamento em
+      // andamento, não commitado).
+      await a.query("BEGIN");
+      await a.query(
+        "UPDATE agents SET is_archived = true, status = 'archived', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1",
+        [botId]
+      );
+
+      // A reserva (client B, statement único em autocommit) BLOQUEIA no lock.
+      const gatePromise = gateReserve(b, "s-g42-1", "conv-g42-1", botId, userId).then(
+        (r) => ({ done: true as const, rows: r.rows.length }),
+        (err) => Promise.reject(err)
+      );
+      const blocked = await Promise.race([
+        gatePromise.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 500)),
+      ]);
+      expect(blocked, "reserva deve BLOQUEAR no lock de linha do arquivamento").toBe(true);
+
+      // O arquivamento comita: o PostgreSQL reavalia a linha (EvalPlanQual) —
+      // `is_archived = false` agora falha e a reserva termina com 0 linhas.
+      await a.query("COMMIT");
+      const result = await gatePromise;
+      expect(result.done).toBe(true);
+      expect(result.rows, "EvalPlanQual: bot arquivado → 0 linhas (BOT_ARCHIVED)").toBe(0);
+      const orphan = await pool.query("SELECT id FROM computer_sessions WHERE id = 's-g42-1'");
+      expect(orphan.rows, "nenhuma sessão é criada sem autorização durável").toHaveLength(0);
+    } finally {
+      a.release();
+      b.release();
+    }
+
+    // RESTAURAR (commit CAS por geração) reautoriza o gate — recuperação
+    // determinística: a próxima transição repara o estado.
+    const restore = await pool.query(
+      "UPDATE agents SET is_archived = false, status = 'active', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1 AND lifecycle_generation = 1 RETURNING lifecycle_generation",
+      [botId]
+    );
+    expect(restore.rows).toHaveLength(1);
+    expect(Number(restore.rows[0].lifecycle_generation)).toBe(2);
+
+    const ok = await gateReserve(pool, "s-g42-2", "conv-g42-2", botId, userId);
+    expect(ok.rows, "bot restaurado (geração 2) volta a reservar").toHaveLength(1);
+  });
+
+  it("gate 0042: arquivamento ROLLBACK → a reserva bloqueada PROSSEGUE com a linha original (lock libera, predicado vale)", async () => {
+    await pool.query("INSERT INTO users (email) VALUES ('office-g42b@test.local') ON CONFLICT DO NOTHING");
+    const u = await pool.query("SELECT id FROM users WHERE email='office-g42b@test.local'");
+    const userId = String(u.rows[0].id);
+    const bot = await pool.query(
+      "INSERT INTO agents (user_id, name, kind) VALUES ($1,'Bot Gate 42b','bot') RETURNING id",
       [userId]
     );
     const botId = String(bot.rows[0].id);
 
-    // MESMO gate da rodada 6 em NeonSessionStore.tryReserve (INSERT...SELECT
-    // com EXISTS em agents + RETURNING, placeholders distintos por ocorrência
-    // — computer_sessions.user_id/bot_id são TEXT, agents.id/user_id são
-    // UUID): a exclusividade E a validade do bot são decididas em UMA
-    // instrução atômica no PostgreSQL.
-    const reserveSql = `
-      INSERT INTO computer_sessions
-        (id, conversation_id, user_id, status, provider,
-         lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
-      SELECT $1, $2, $3, 'creating', 'browserless', $4, $5, 0, $6, $7, $8
-      WHERE $9::uuid IS NULL
-         OR EXISTS (
-           SELECT 1 FROM agents a
-           WHERE a.id = $10::uuid
-             AND a.user_id = $11::uuid
-             AND a.is_archived = false
-             AND a.status = 'active'
-         )
-      RETURNING id
-    `;
-    const reserve = (id: string, conv: string, bot: string = botId) =>
-      pool.query(reserveSql, [
-        id, conv, userId,
-        new Date(Date.now() + 60_000), new Date(), "2026-12", bot, new Date(),
-        bot, bot, userId,
+    const a = await newClient();
+    const b = await newClient();
+    try {
+      await a.query("BEGIN");
+      await a.query("UPDATE agents SET is_archived = true WHERE id = $1", [botId]);
+      const gatePromise = gateReserve(b, "s-g42b-1", "conv-g42b-1", botId, userId);
+      const blocked = await Promise.race([
+        gatePromise.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 500)),
       ]);
+      expect(blocked).toBe(true);
+      // Arquivamento ABORTA: a linha original (ativa) permanece — a reserva
+      // adquire o lock, reavalia (predicado vale) e INSERE.
+      await a.query("ROLLBACK");
+      const result = await gatePromise;
+      expect(result.rows).toHaveLength(1);
+      const live = await pool.query(
+        "SELECT bot_id, status FROM computer_sessions WHERE id = 's-g42b-1'"
+      );
+      expect(live.rows).toHaveLength(1);
+      expect(String(live.rows[0].bot_id)).toBe(botId);
+    } finally {
+      a.release();
+      b.release();
+    }
+  });
 
-    // 1. Bot ativo → reserva conclui (1 linha retornada).
-    const ok = await reserve("s-gate-1", "conv-gate-1");
-    expect(ok.rows).toHaveLength(1);
-
-    // 2. Mesmo bot de novo → índice parcial único recusa (23505).
-    await expect(reserve("s-gate-2", "conv-gate-2")).rejects.toMatchObject({ code: "23505" });
-
-    // 3. CORRIDA: a reserva da janela (s-gate-1) está viva quando o
-    //    arquivamento comita; qualquer reserva seguinte é recusada
-    //    ATOMICAMENTE — 0 linhas, sem 23505, sem linha inserida.
-    await pool.query("UPDATE agents SET is_archived = true, status = 'archived' WHERE id = $1", [botId]);
-    const refused = await reserve("s-gate-3", "conv-gate-3");
-    expect(refused.rows).toHaveLength(0);
-    const orphan = await pool.query("SELECT id FROM computer_sessions WHERE id = 's-gate-3'");
-    expect(orphan.rows).toHaveLength(0);
-
-    // 4. Bots DIFERENTES do mesmo usuário continuam reservando em paralelo
-    //    (o gate não ampliou o escopo da recusa).
-    const other = await pool.query(
-      "INSERT INTO agents (user_id, name, kind) VALUES ($1,'Bot Gate 2','bot') RETURNING id",
+  it("CORRIDA inversa: reserva vence o lock → arquivamento comita depois → novas reservas 0 linhas e o revert CAS não sobrescreve transição concorrente", async () => {
+    await pool.query("INSERT INTO users (email) VALUES ('office-g42c@test.local') ON CONFLICT DO NOTHING");
+    const u = await pool.query("SELECT id FROM users WHERE email='office-g42c@test.local'");
+    const userId = String(u.rows[0].id);
+    const bot = await pool.query(
+      "INSERT INTO agents (user_id, name, kind) VALUES ($1,'Bot Gate 42c','bot') RETURNING id",
       [userId]
     );
-    const otherId = String(other.rows[0].id);
-    // Mesmo gate, bot DIFERENTE do mesmo usuário → reserva conclui.
-    const okOther = await reserve("s-gate-4", "conv-gate-4", otherId);
-    expect(okOther.rows).toHaveLength(1);
+    const botId = String(bot.rows[0].id);
 
-    // 5. A sessão da janela ainda existe (histórico) até a strict close da
-    //    rota de ciclo de vida — o gate não apaga nada silenciosamente.
-    const window = await pool.query("SELECT closed_at FROM computer_sessions WHERE id = 's-gate-1'");
-    expect(window.rows).toHaveLength(1);
-    expect(window.rows[0].closed_at).toBeNull();
+    // 1. A reserva vence a fila: sessão viva criada (janela da corrida).
+    const won = await gateReserve(pool, "s-g42c-1", "conv-g42c-1", botId, userId);
+    expect(won.rows).toHaveLength(1);
+
+    // 2. O arquivamento comita DEPOIS (commit CAS por geração, +1 no mesmo
+    //    UPDATE — exatamente o commitLifecycleTransition da rota).
+    const commit = await pool.query(
+      "UPDATE agents SET is_archived = true, status = 'archived', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1 AND (is_archived = false OR status <> 'archived') RETURNING lifecycle_generation",
+      [botId]
+    );
+    expect(commit.rows).toHaveLength(1);
+    const gen1 = Number(commit.rows[0].lifecycle_generation);
+    expect(gen1).toBe(1);
+
+    // 3. A partir do commit, QUALQUER nova reserva → 0 linhas (gate), mesmo
+    //    com a sessão da janela ainda viva (a strict close da rota a encerra).
+    const refused = await gateReserve(pool, "s-g42c-2", "conv-g42c-2", botId, userId);
+    expect(refused.rows).toHaveLength(0);
+
+    // 4. A sessão da janela existe e é CAPTURÁVEL por id (insumo do strict
+    //    close com fencing da rota).
+    const window = await pool.query(
+      "SELECT id FROM computer_sessions WHERE bot_id = $1 AND closed_at IS NULL",
+      [botId]
+    );
+    expect(window.rows.map((r) => String(r.id))).toEqual(["s-g42c-1"]);
+
+    // 5. REVERT CAS: uma transição concorrente (restaurar) comita primeiro;
+    //    o revert da operação antiga com a geração STALE aplica 0 linhas —
+    //    nunca sobrescreve a transição legítima.
+    const concurrent = await pool.query(
+      "UPDATE agents SET is_archived = false, status = 'active', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1 AND lifecycle_generation = $2 RETURNING lifecycle_generation",
+      [botId, gen1]
+    );
+    expect(concurrent.rows).toHaveLength(1);
+    const gen2 = Number(concurrent.rows[0].lifecycle_generation);
+    const staleRevert = await pool.query(
+      "UPDATE agents SET is_archived = true, status = 'archived', lifecycle_generation = lifecycle_generation + 1 WHERE id = $1 AND lifecycle_generation = $2 RETURNING id",
+      [botId, gen1] // geração capturada pela operação antiga — já não é a atual
+    );
+    expect(staleRevert.rows, "revert CAS com geração stale NÃO aplica").toHaveLength(0);
+    const final = await pool.query(
+      "SELECT is_archived, status, lifecycle_generation FROM agents WHERE id = $1",
+      [botId]
+    );
+    expect(final.rows[0].is_archived).toBe(false); // estado da vencedora preservado
+    expect(Number(final.rows[0].lifecycle_generation)).toBe(gen2);
+  });
+
+  it("exclusividade 0041 continua no gate 0042: mesma reserva concorrente → exatamente um vencedor (23505)", async () => {
+    await pool.query("INSERT INTO users (email) VALUES ('office-g42d@test.local') ON CONFLICT DO NOTHING");
+    const u = await pool.query("SELECT id FROM users WHERE email='office-g42d@test.local'");
+    const userId = String(u.rows[0].id);
+    const bot = await pool.query(
+      "INSERT INTO agents (user_id, name, kind) VALUES ($1,'Bot Gate 42d','bot') RETURNING id",
+      [userId]
+    );
+    const botId = String(bot.rows[0].id);
+
+    const [c1, c2] = await Promise.all([newClient(), newClient()]);
+    const attempt = (client: PoolClient, id: string) =>
+      gateReserve(client, id, "conv-g42d", botId, userId)
+        .then(() => "ok" as const)
+        .catch((err: { code?: string }) =>
+          err.code === "23505" ? ("rejected" as const) : Promise.reject(err)
+        );
+    try {
+      const results = await Promise.all([attempt(c1, "s-g42d-1"), attempt(c2, "s-g42d-2")]);
+      expect(results.sort()).toEqual(["ok", "rejected"]);
+    } finally {
+      c1.release();
+      c2.release();
+    }
+    const live = await pool.query(
+      "SELECT count(*)::int AS n FROM computer_sessions WHERE bot_id = $1 AND closed_at IS NULL",
+      [botId]
+    );
+    expect(live.rows[0].n).toBe(1);
   });
 });

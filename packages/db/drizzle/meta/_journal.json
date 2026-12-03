@@ -260,6 +260,13 @@
       "when": 1796377200000,
       "tag": "0041_bot_computer_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796463600000,
+      "tag": "0042_bot_lifecycle_generation",
+      "breakpoints": true
     }
   ]
 }

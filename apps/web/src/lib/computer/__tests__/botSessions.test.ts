@@ -48,7 +48,7 @@ function fakeProviderFactory(counter: Counters, monthlyBudgetUnits = 1000): () =
     kind: "browserless",
     isConfigured: () => true,
     limits: () => ({ maxSessionMs: 110_000, maxConcurrentSessions: 99, monthlyBudgetUnits, notes: [] }),
-    createSession: async ({ conversationId, userId, sessionId }): Promise<ComputerSession> => {
+    createSession: async ({ sessionId }): Promise<ComputerSession> => {
       counter.created += 1;
       let controller: "agent" | "human" = "agent";
       const snap = {
@@ -91,11 +91,16 @@ function fakeProviderFactory(counter: Counters, monthlyBudgetUnits = 1000): () =
   });
 }
 
-function makeManager(store: SessionStore, providerFactory: () => ComputerProvider, channelInstance?: string) {
+function makeManager(
+  store: SessionStore,
+  providerFactory: () => ComputerProvider,
+  channelInstance?: string,
+  now?: () => number
+) {
   return new ComputerSessionManager({
     store,
     providerFactory,
-    now: () => NOW,
+    now: now ?? (() => NOW),
     channelInstance: channelInstance ?? `instance-${Math.random().toString(36).slice(2, 8)}`,
   });
 }
@@ -186,7 +191,10 @@ describe("0041 — computador por bot: concorrência (gate no store, semântica 
     let now = NOW;
     const store = new MemorySessionStore({ now: () => now });
     const counter = { created: 0 };
-    const manager = makeManager(store, fakeProviderFactory(counter));
+    // Manager no MESMO relógio mutável do store: no tempo real ambos avançam
+    // juntos; fixar o manager em NOW faria a nova reserva nascer com lease
+    // já expirado (attachChannel → NOT_FOUND), um artefato de teste.
+    const manager = makeManager(store, fakeProviderFactory(counter), undefined, () => now);
 
     const first = await manager.reserve({ conversationId: "conv-a", userId: "user-1", botId: "bot-a" });
     expect(first.ok).toBe(true);
@@ -370,16 +378,34 @@ describe("0041 — persistência entre instâncias e cotas sem duplicidade", () 
 
 /**
  * Simulador mínimo do driver Neon HTTP (mesmo contrato de neonStore.test.ts)
- * focado nas statements da 0041: INSERT com bot_id e findLiveByBot.
+ * focado nas statements da 0041/0042: INSERT com bot_id (gate condicional
+ * `FROM agents ... FOR UPDATE`), findLiveByBot e getBotLifecycle.
  */
 function makeNeonMock0041(options: { failInsert?: boolean; failSelect?: boolean } = {}) {
   const rows = new Map<string, Record<string, unknown>>();
+  const agents = new Map<
+    string,
+    { user_id: string; is_archived: boolean; status: string; lifecycle_generation: number }
+  >();
   const dialect = new PgDialect();
   const LIVE = ["creating", "ready", "reconnecting"];
   const isLive = (row: Record<string, unknown>) => row.closed_at === null && LIVE.includes(String(row.status));
+  const seedAgent = (
+    botId: string,
+    over: { userId?: string; archived?: boolean; status?: string; generation?: number } = {}
+  ) => {
+    agents.set(botId, {
+      user_id: over.userId ?? "user-1",
+      is_archived: over.archived ?? false,
+      status: over.status ?? "active",
+      lifecycle_generation: over.generation ?? 0,
+    });
+  };
 
   return {
     rows,
+    agents,
+    seedAgent,
     db: {
       async execute(query: unknown) {
         const compiled = dialect.sqlToQuery(query as never);
@@ -387,6 +413,21 @@ function makeNeonMock0041(options: { failInsert?: boolean; failSelect?: boolean 
         const params = compiled.params as unknown[];
         if (text === "SELECT to_regclass('public.computer_sessions') AS reg") {
           return { rows: [{ reg: "computer_sessions" }], rowCount: 1 };
+        }
+        if (text.startsWith("SELECT is_archived, status, lifecycle_generation")) {
+          // 0042 — getBotLifecycle: null (0 linhas) = bot inexistente/alheio.
+          const agent = agents.get(String(params[0]));
+          if (!agent || agent.user_id !== String(params[1])) return { rows: [], rowCount: 0 };
+          return {
+            rows: [
+              {
+                is_archived: agent.is_archived,
+                status: agent.status,
+                lifecycle_generation: agent.lifecycle_generation,
+              },
+            ],
+            rowCount: 1,
+          };
         }
         if (text.startsWith("UPDATE computer_sessions SET status = 'expired'")) {
           const tolerance = Number(params[0]);
@@ -403,9 +444,26 @@ function makeNeonMock0041(options: { failInsert?: boolean; failSelect?: boolean 
         }
         if (text.startsWith("INSERT INTO computer_sessions")) {
           if (options.failInsert) throw new Error("connection refused");
-          const [id, conversationId, userId, provider, lease, seen, month, botId, created] = params as [
-            string, string, string, string, Date, Date, string, string | null, Date,
+          // 0042 — MESMA semântica do gate real: caminho de bot é
+          // INSERT ... SELECT ... FROM agents ... FOR UPDATE (0 linhas = bot
+          // inexistente/alheio/arquivado → BOT_ARCHIVED); genérico é
+          // INSERT ... VALUES (sem param de bot). Probe PgDialect confirmou:
+          // no caminho de bot, bot_id é params[8] (o `a.id` do SELECT não é
+          // param); no genérico, params[7] = created.
+          const botPath = text.includes("FROM agents");
+          const botId = botPath ? (params[8] as string | null) : null;
+          const [id, conversationId, userId, provider, lease, seen, month, created] = params as [
+            string, string, string, string, Date, Date, string, Date,
           ];
+          if (botId !== null) {
+            const agent = agents.get(botId);
+            const botReservable =
+              agent !== undefined &&
+              agent.user_id === userId &&
+              agent.is_archived === false &&
+              agent.status === "active";
+            if (!botReservable) return { rows: [], rowCount: 0, command: "INSERT" };
+          }
           for (const row of rows.values()) {
             if (!isLive(row)) continue;
             const conflicts =
@@ -502,6 +560,7 @@ function makeNeonMock0041(options: { failInsert?: boolean; failSelect?: boolean 
 describe("0041 — NeonSessionStore: bot_id no ciclo de vida (SQL real)", () => {
   it("INSERT persiste bot_id e findLiveByBot recupera a sessão do bot pelo par (user, bot)", async () => {
     const mock = makeNeonMock0041();
+    mock.seedAgent("bot-a");
     const store = new NeonSessionStore(() => mock.db);
 
     const reserved = await store.tryReserve({
@@ -526,6 +585,7 @@ describe("0041 — NeonSessionStore: bot_id no ciclo de vida (SQL real)", () => 
 
   it("INSERT de 3 bots distintos do mesmo usuário é aceito (índice por bot)", async () => {
     const mock = makeNeonMock0041();
+    for (const botId of ["bot-a", "bot-b", "bot-c"]) mock.seedAgent(botId);
     const store = new NeonSessionStore(() => mock.db);
     for (const botId of ["bot-a", "bot-b", "bot-c"]) {
       const outcome = await store.tryReserve({
@@ -543,6 +603,7 @@ describe("0041 — NeonSessionStore: bot_id no ciclo de vida (SQL real)", () => 
 
   it("2ª sessão viva do MESMO bot → 23505 → SESSION_LIMIT (gate do banco)", async () => {
     const mock = makeNeonMock0041();
+    mock.seedAgent("bot-a");
     const store = new NeonSessionStore(() => mock.db);
     const input = {
       conversationId: "conv-a",
@@ -558,6 +619,7 @@ describe("0041 — NeonSessionStore: bot_id no ciclo de vida (SQL real)", () => 
 
   it("sessão genérica (bot_id NULL) continua 1 por instalação e independente dos bots", async () => {
     const mock = makeNeonMock0041();
+    mock.seedAgent("bot-a");
     const store = new NeonSessionStore(() => mock.db);
     const base = {
       userId: "user-1",

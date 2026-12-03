@@ -186,6 +186,15 @@ export async function POST(_req: Request, ctx: { params: Promise<{ id: string }>
         status: 409,
         message: "Bot arquivado: o computador permanece desligado até a restauração.",
       },
+      // 0042 — CONFIRMAÇÃO DE RESERVA: o navegador chegou a ser criado, mas
+      // a reserva durável foi encerrada durante a criação (arquivamento de
+      // outra instância, sweep ou fechamento explícito). O navegador é
+      // descartado e nada fica ativo.
+      RESERVATION_CANCELLED: {
+        status: 409,
+        message:
+          "A reserva do computador foi encerrada durante a inicialização (estado do bot mudou ou a sessão foi encerrada). Tente novamente.",
+      },
       QUOTA_EXHAUSTED: {
         status: 402,
         message:

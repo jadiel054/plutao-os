@@ -47,6 +47,7 @@ import {
   UNIT_MS,
   PersistenceUnavailableError,
   ResilientSessionStore,
+  type BotLifecycle,
   type SessionRecord,
   type SessionStore,
   type StoreDescribe,
@@ -67,11 +68,19 @@ export type ReserveReason =
   | "PERSISTENCE_UNAVAILABLE"
   /**
    * 0041 — corrida arquivamento × reserva: o gate ATÔMICO no banco (INSERT
-   * ...SELECT com EXISTS em `agents`) recusa a reserva de um bot arquivado
-   * (ou em processo de arquivamento) MESMO quando a checagem de rota viu o
-   * bot ativo. Nunca é apenas verificação em TypeScript.
+   * ...SELECT ... FROM agents ... FOR UPDATE) recusa a reserva de um bot
+   * arquivado (ou em processo de arquivamento) MESMO quando a checagem de
+   * rota viu o bot ativo. Nunca é apenas verificação em TypeScript.
    */
-  | "BOT_ARCHIVED";
+  | "BOT_ARCHIVED"
+  /**
+   * 0042 — CONFIRMAÇÃO DE RESERVA: a reserva durável foi encerrada por outra
+   * operação (arquivamento de outra instância, sweep, fechamento explícito)
+   * ENQUANTO `provider.createSession()` estava em andamento. O navegador
+   * recém-criado é descartado (best-effort físico) e a operação NUNCA é
+   * registrada como sessão ativa — nada ressuscita uma reserva encerrada.
+   */
+  | "RESERVATION_CANCELLED";
 
 export type SessionManagerOptions = {
   now?: () => number;
@@ -283,10 +292,23 @@ export class ComputerSessionManager {
       });
     } catch (error) {
       this.creating -= 1;
-      await this.store.close(sessionId, "error", errorMessage(error)).catch(() => undefined);
+      await this.store.close(sessionId, "error", errorMessage(error)).catch((closeErr) => {
+        console.error("[computer/sessionManager] store.close pós-falha de criação falhou (sweep por lease cobre):", closeErr);
+      });
       return { ok: false, reason: toReserveReason(error) };
     }
     this.creating -= 1;
+    // CONFIRMAÇÃO DE RESERVA (0042): a criação física pode levar segundos —
+    // nesse intervalo o bot pode ter sido ARQUIVADO por outra instância (o
+    // arquivamento fecha o registro durável via strict close). Registrar a
+    // sessão sem revalidar deixaria um computador ativo para um bot sem
+    // autorização durável. Antes de declarar sucesso: registro vivo + bot
+    // autorizado — senão o navegador recém-criado é descartado.
+    const confirmation = await this.confirmReservation(sessionId, opts.userId, opts.botId ?? null);
+    if (!confirmation.ok) {
+      await this.discardUnconfirmedSession(session, sessionId);
+      return { ok: false, reason: confirmation.reason };
+    }
     this.localSessions.set(session.id, {
       session,
       conversationId: opts.conversationId,
@@ -295,6 +317,66 @@ export class ComputerSessionManager {
     });
     await this.syncSnapshot(session).catch(() => undefined);
     return { ok: true, session };
+  }
+
+  /**
+   * 0042 — CONFIRMAÇÃO DE RESERVA: valida que a reserva continua autorizada
+   * DEPOIS da criação física do navegador.
+   *  1. Registro durável ainda vivo (não foi encerrado por arquivamento/
+   *     sweep/fechamento explícito durante a criação);
+   *  2. Para sessões de bot: ciclo de vida lido DO BANCO (`getBotLifecycle`)
+   *     ainda autorizado — cobre a janela em que o arquivamento COMITOU mas o
+   *     strict close ainda não fechou o registro;
+   *  3. Falha de consulta PROPAGA como fail-closed (`PERSISTENCE_UNAVAILABLE`):
+   *     quem não consegue confirmar a autorização NÃO declara sucesso.
+   * Nunca escreve no control plane — nada aqui pode reabrir ou ressuscitar
+   * uma reserva duravelmente encerrada.
+   */
+  private async confirmReservation(
+    sessionId: string,
+    userId: string,
+    botId: string | null
+  ): Promise<{ ok: true } | { ok: false; reason: ReserveReason }> {
+    try {
+      const record = await this.store.get(sessionId);
+      if (!isLiveRecord(record) || record.userId !== userId) {
+        return { ok: false, reason: "RESERVATION_CANCELLED" };
+      }
+      if (botId != null) {
+        const life = await this.store.getBotLifecycle(userId, botId);
+        if (!life || life.archived) return { ok: false, reason: "BOT_ARCHIVED" };
+      }
+      return { ok: true };
+    } catch (error) {
+      console.error(
+        "[computer/sessionManager] confirmação da reserva falhou (fail-closed: nada é registrado sem autorização confirmada):",
+        error
+      );
+      return { ok: false, reason: "PERSISTENCE_UNAVAILABLE" };
+    }
+  }
+
+  /**
+   * 0042 — Descarte IDEMPOTENTE de um navegador cuja reserva perdeu a
+   * autorização durável durante a criação. APENAS best-effort FÍSICO:
+   * nenhuma escrita no control plane (a reserva já foi encerrada pela
+   * operação concorrente — escrever aqui poderia ressuscitá-la). Falha da
+   * limpeza física é coberta pelo TTL do provedor e NUNCA reabre a reserva.
+   */
+  private async discardUnconfirmedSession(session: ComputerSession, sessionId: string): Promise<void> {
+    try {
+      await session.close();
+    } catch (error) {
+      console.error(
+        "[computer/sessionManager] fechamento físico do navegador não-confirmado falhou (TTL do provedor cobre; reserva durável permanece encerrada):",
+        error
+      );
+    }
+    try {
+      await this.store.releaseChannel(sessionId, this.channelInstance);
+    } catch (error) {
+      console.error("[computer/sessionManager] releaseChannel do navegador não-confirmado falhou (best-effort):", error);
+    }
   }
 
   /** Sessão com canal vivo NESTA instância, só para o dono (usuário+conversa). */
@@ -354,6 +436,16 @@ export class ComputerSessionManager {
     }
     if (record.controller === "human") {
       session.compareAndSetController("agent", "human");
+    }
+    // CONFIRMAÇÃO DE RESERVA (0042) — re-attach entre instâncias: o registro
+    // foi lido vivo ANTES da criação; o arquivamento pode ter fechado o
+    // registro (ou comitado) enquanto `createSession` rodava. Mesma regra:
+    // sem autorização durável confirmada, o navegador é descartado e nada é
+    // registrado localmente.
+    const confirmation = await this.confirmReservation(record.id, userId, record.botId);
+    if (!confirmation.ok) {
+      await this.discardUnconfirmedSession(session, record.id);
+      return null;
     }
     this.localSessions.set(session.id, { session, conversationId, userId, botId: record.botId });
     await this.syncSnapshot(session).catch(() => undefined);
@@ -609,6 +701,50 @@ export class ComputerSessionManager {
       return true;
     }
     return false;
+  }
+
+  /**
+   * 0042 — Ciclo de vida do bot lido DO BANCO (fencing do ciclo de vida na
+   * rota de bots). `null` = bot inexistente/alheio. Falha PROPAGA.
+   */
+  async botLifecycleFor(userId: string, botId: string): Promise<BotLifecycle | null> {
+    return this.store.getBotLifecycle(userId, botId);
+  }
+
+  /**
+   * 0042 — CAPTURA da sessão viva do bot (por id) para o strict close com
+   * fencing: a rota de ciclo de vida captura os ids ANTES de encerrar e só
+   * fecha esses ids — uma sessão criada por uma GERAÇÃO mais recente do bot
+   * (restauração concorrente) tem outro id e NUNCA é tocada por uma
+   * operação antiga. Após o commit do arquivamento o gate de reserva recusa
+   * novas sessões, então o conjunto capturado é completo e estável.
+   */
+  async liveSessionIdForBot(userId: string, botId: string): Promise<string | null> {
+    const local = this.localForBot(userId, botId);
+    if (local) return local.session.snapshot().sessionId;
+    const record = await this.store.findLiveByBot(userId, botId);
+    return record && record.userId === userId ? record.id : null;
+  }
+
+  /**
+   * 0042 — Fecha UMA sessão específica de um bot (por id, com validação de
+   * ownership dupla userId+botId). Base do strict close COM FENCING:
+   *  - idempotente: registro já fechado → `false` (nada a fazer, sem erro);
+   *  - fail-closed: a confirmação durável (`store.close`) PROPAGA;
+   *  - isolado: só toca na sessão informada, se pertencer ao (userId, botId).
+   */
+  async closeBotSessionByRecord(userId: string, botId: string, sessionId: string): Promise<boolean> {
+    const local = this.localSessions.get(sessionId);
+    if (local) {
+      if (local.userId !== userId || local.botId !== botId) return false;
+      await this.closeLocal(local.session, "closed");
+      return true;
+    }
+    const record = await this.store.get(sessionId);
+    if (!record || record.userId !== userId || record.botId !== botId) return false;
+    if (!isLiveRecord(record)) return false; // já encerrada (sweep/operação concorrente): idempotente
+    await this.store.close(sessionId, "closed");
+    return true;
   }
 
   /**

@@ -230,6 +230,14 @@ export const agents = pgTable(
     isArchived: boolean("is_archived").notNull().default(false),
     /** "draft" | "active" | "archived" (arquivar também marca isArchived). */
     status: text("status").notNull().default("active"),
+    /**
+     * 0042 — Token MONOTÔNICO do ciclo de vida (fencing/CAS). Cada transição
+     * concluída (arquivar/restaurar) incrementa no mesmo UPDATE do commit.
+     * Alimenta: revert CAS (reversão não sobrescreve transição concorrente),
+     * fencing do strict close (operação antiga nunca fecha sessão de geração
+     * mais recente) e idempotência das transições.
+     */
+    lifecycleGeneration: integer("lifecycle_generation").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

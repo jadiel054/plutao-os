@@ -25,8 +25,8 @@ type MockState = {
   rows: Map<string, FakeRow>;
   tableExists: boolean;
   now: () => number;
-  /** Linhas de `agents` para o EXISTS do gate condicional (0041). */
-  agents: Map<string, { user_id: string; is_archived: boolean; status: string }>;
+  /** Linhas de `agents` para o gate condicional (0041) e getBotLifecycle (0042). */
+  agents: Map<string, { user_id: string; is_archived: boolean; status: string; lifecycle_generation: number }>;
 };
 
 const LIVE = ["creating", "ready", "reconnecting"];
@@ -62,16 +62,36 @@ function makeNeonHttpMock(state: MockState): Db {
       return { rows: [{ reg: state.tableExists ? "computer_sessions" : null }], rowCount: 1 };
     }
 
+    if (text.startsWith("SELECT is_archived, status, lifecycle_generation")) {
+      // 0042 — getBotLifecycle: null = bot inexistente/alheio.
+      const agent = state.agents.get(String(params[0]));
+      if (!agent || agent.user_id !== String(params[1])) return { rows: [], rowCount: 0 };
+      return {
+        rows: [
+          {
+            is_archived: agent.is_archived,
+            status: agent.status,
+            lifecycle_generation: agent.lifecycle_generation,
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+
     if (text.startsWith("INSERT INTO computer_sessions")) {
       if (!state.tableExists) {
         const error = new Error('relation "computer_sessions" does not exist') as Error & { code?: string };
         error.code = "42P01";
         throw error;
       }
-      // 0041 — MESMA semântica do gate condicional real (INSERT ... SELECT
-      // com EXISTS em `agents`): bot inexistente, de outro usuário ou
-      // arquivado → 0 linhas (o store traduz em BOT_ARCHIVED).
-      const inputBotId = (params[7] ?? null) as string | null;
+      // 0041/0042 — MESMA semântica do gate real (INSERT ... SELECT ... FROM
+      // agents ... FOR UPDATE para bots; VALUES para genérica): bot
+      // inexistente, de outro usuário ou arquivado → 0 linhas (o store
+      // traduz em BOT_ARCHIVED). Probe PgDialect confirmou: no caminho de
+      // bot, bot_id é params[8] (o `a.id` do SELECT não é param); no
+      // genérico não há param de bot.
+      const botPath = text.includes("FROM agents");
+      const inputBotId = botPath ? (params[8] as string) : null;
       if (inputBotId !== null) {
         const agent = state.agents.get(inputBotId);
         const botReservable =
@@ -99,10 +119,12 @@ function makeNeonHttpMock(state: MockState): Db {
         }
       }
       // Literais ('creating', 'agent', 0) são INLINE no texto compilado —
-      // params só carregam os valores que vieram do JS.
-      const [id, conversationId, userId, provider, lease, seen, month, botId, created] = params as [
-        string, string, string, string, Date, Date, string, string | null, Date,
+      // params só carregam os valores que vieram do JS. Caminho de bot:
+      // params[7] = created e params[8] = bot_id (a.id é coluna, não param).
+      const [id, conversationId, userId, provider, lease, seen, month, created] = params as [
+        string, string, string, string, Date, Date, string, Date,
       ];
+      const botId = botPath ? (params[8] as string | null) : null;
       rows.set(id, {
         id,
         conversation_id: conversationId,
@@ -367,15 +389,16 @@ function makeState(overrides: Partial<MockState> = {}): MockState {
   return { rows: new Map(), tableExists: true, now: Date.now, agents: new Map(), ...overrides };
 }
 
-/** Semeia um bot em `agents` para o gate condicional de reserva (0041). */
+/** Semeia um bot em `agents` para o gate condicional de reserva (0041/0042). */
 function seedAgent(
   state: MockState,
-  over: { id: string; userId: string; isArchived?: boolean; status?: string }
+  over: { id: string; userId: string; isArchived?: boolean; status?: string; generation?: number }
 ) {
   state.agents.set(over.id, {
     user_id: over.userId,
     is_archived: over.isArchived ?? false,
     status: over.status ?? "active",
+    lifecycle_generation: over.generation ?? 0,
   });
 }
 

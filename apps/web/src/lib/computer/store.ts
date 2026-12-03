@@ -92,6 +92,19 @@ export type StoreReserveOutcome =
       reason: "SESSION_LIMIT" | "QUOTA_EXHAUSTED" | "BOT_ARCHIVED";
     };
 
+/**
+ * 0042 — Estado do CICLO DE VIDA do bot lido do banco (fencing).
+ * `generation` é o token monotônico incrementado a cada transição concluída
+ * (arquivar/restaurar); `null` de `getBotLifecycle` = bot inexistente ou de
+ * outro usuário. Usado pela CONFIRMAÇÃO DE RESERVA (sessionManager) e pelo
+ * FENCING do strict close (rota de ciclo de vida).
+ */
+export type BotLifecycle = {
+  archived: boolean;
+  status: string;
+  generation: number;
+};
+
 export type AttachOutcome = "ok" | "BUSY" | "NOT_FOUND";
 
 export type StoreDescribe = { mode: "memory" | "neon"; degraded: boolean };
@@ -148,6 +161,13 @@ export type SessionStore = {
    * MESMA semântica para testes/fallback).
    */
   tryReserve(input: StoreReserveInput): Promise<StoreReserveOutcome>;
+  /**
+   * 0042 — Ciclo de vida do bot lido do banco (isArchived/status/generation).
+   * `null` = bot inexistente ou de outro usuário (fail-closed no chamador).
+   * Falha de consulta PROPAGA — nunca é interpretada como "arquivado" nem
+   * como "autorizado".
+   */
+  getBotLifecycle(userId: string, botId: string): Promise<BotLifecycle | null>;
   get(id: string): Promise<SessionRecord | null>;
   findLiveByConversation(conversationId: string): Promise<SessionRecord | null>;
   /**
@@ -206,21 +226,44 @@ export class MemorySessionStore implements SessionStore {
   private rows = new Map<string, SessionRecord>();
   private now: () => number;
   /**
-   * Guard INJETÁVEL de bot arquivado (testes/fallback): replica o EXISTS em
-   * `agents` do NeonSessionStore — MESMA semântica nos dois planos. NULL =
-   * sem consulta a bots (comportamento padrão: nenhum bot arquivado).
+   * Guard INJETÁVEL de ciclo de vida do bot (testes/fallback): replica o gate
+   * SQL (`FROM agents ... FOR UPDATE` + getBotLifecycle) do NeonSessionStore —
+   * MESMA semântica nos dois planos. NULL = sem consulta a bots (comportamento
+   * padrão: nenhum bot arquivado, generation 0). A forma antiga `isBotArchived`
+   * (boolean) continua aceita por compatibilidade e é normalizada para
+   * `{archived, generation: 0}`.
    */
-  private isBotArchived: ((input: { userId: string; botId: string }) => boolean | Promise<boolean>) | null;
+  private botLifecycle:
+    | ((input: { userId: string; botId: string }) => BotLifecycle | null | Promise<BotLifecycle | null>)
+    | null;
 
   constructor(
     options: {
       now?: () => number;
-      /** Replica a checagem durável de bot arquivado do gate SQL (0041). */
+      /** Forma nova (0042): devolve o ciclo de vida completo ou null (inexistente/alheio). */
+      botLifecycle?: (input: {
+        userId: string;
+        botId: string;
+      }) => BotLifecycle | null | Promise<BotLifecycle | null>;
+      /** Forma antiga (rodada 6) — mantida por compatibilidade; vira generation 0. */
       isBotArchived?: (input: { userId: string; botId: string }) => boolean | Promise<boolean>;
     } = {}
   ) {
     this.now = options.now ?? Date.now;
-    this.isBotArchived = options.isBotArchived ?? null;
+    if (options.botLifecycle) {
+      this.botLifecycle = options.botLifecycle;
+    } else if (options.isBotArchived) {
+      const legacy = options.isBotArchived;
+      this.botLifecycle = async (input) => ({ archived: await legacy(input), status: "active", generation: 0 });
+    } else {
+      this.botLifecycle = null;
+    }
+  }
+
+  /** Ciclo de vida do bot pela MESMA fonte do gate (nunca leitura separada). */
+  async getBotLifecycle(userId: string, botId: string): Promise<BotLifecycle | null> {
+    if (!this.botLifecycle) return { archived: false, status: "active", generation: 0 };
+    return this.botLifecycle({ userId, botId });
   }
 
   describe(): StoreDescribe {
@@ -260,13 +303,14 @@ export class MemorySessionStore implements SessionStore {
 
   async tryReserve(input: StoreReserveInput): Promise<StoreReserveOutcome> {
     this.sweep();
-    // MESMA SEMÂNTICA DO GATE SQL DO NEON (INSERT ... SELECT com EXISTS em
-    // `agents`): reserva de bot arquivado (ou em arquivamento) é recusada
+    // MESMA SEMÂNTICA DO GATE SQL DO NEON (INSERT ... SELECT ... FROM agents
+    // ... FOR UPDATE): reserva de bot inexistente/alheio/arquivado é recusada
     // ANTES da verificação de exclusividade — a corrida arquivamento ×
-    // reserva é decidida no gate, não em checagens de rota.
-    if (input.botId != null && this.isBotArchived) {
-      const archived = await this.isBotArchived({ userId: input.userId, botId: input.botId });
-      if (archived) return { ok: false, reason: "BOT_ARCHIVED" };
+    // reserva é decidida no gate, não em checagens de rota. `null` (bot
+    // inexistente/alheio) também recusa — nunca autoriza por omissão.
+    if (input.botId != null) {
+      const life = await this.getBotLifecycle(input.userId, input.botId);
+      if (!life || life.archived) return { ok: false, reason: "BOT_ARCHIVED" };
     }
     // MESMA SEMÂNTICA DOS ÍNDICES PARCIAIS ÚNICOS DO POSTGRESQL (0041):
     //   - botId definido → `computer_sessions_bot_live_uidx`: conflita APENAS
@@ -554,43 +598,95 @@ export class NeonSessionStore implements SessionStore {
     }
   }
 
+  /**
+   * 0042 — Ciclo de vida do bot lido do banco. Falha PROPAGA (fail-closed):
+   * nunca é interpretada como "arquivado" nem como "autorizado". Retorna
+   * `null` para bot inexistente ou de outro usuário.
+   */
+  async getBotLifecycle(userId: string, botId: string): Promise<BotLifecycle | null> {
+    await this.assertTable();
+    const result = (await this.db().execute(sql`
+      SELECT is_archived, status, lifecycle_generation
+      FROM agents
+      WHERE id = ${botId}::uuid AND user_id = ${userId}::uuid
+      LIMIT 1
+    `)) as unknown as { rows: Row[] };
+    const row = result.rows?.[0];
+    if (!row) return null;
+    return {
+      archived: row.is_archived === true,
+      status: String(row.status ?? ""),
+      generation: Number(row.lifecycle_generation ?? 0),
+    };
+  }
+
   async tryReserve(input: StoreReserveInput): Promise<StoreReserveOutcome> {
     await this.assertTable();
     await this.sweepExpired();
     const nowMs = Date.now();
     try {
-      // GATE ATÔMICO (0041) — a exclusividade E a validade do bot vivem no
-      // POSTGRESQL, em UMA única instrução:
-      //   1. Índices parciais únicos — 23505 → SESSION_LIMIT de qualquer
-      //      instância Vercel (bot: (user_id, bot_id); genérica: (1)).
-      //   2. `EXISTS (agents ...)`: a linha só é inserida se o bot existe,
-      //      pertence ao usuário e NÃO está arquivado — avaliado no instante
-      //      do INSERT. A corrida arquivamento × reserva é serializada AQUI:
-      //      se o arquivamento comitou antes, a reserva recusa (0 linhas →
-      //      BOT_ARCHIVED); se a reserva comitou antes, o arquivamento fecha
-      //      a sessão na segunda passada da rota de ciclo de vida. Nenhuma
-      //      checagem em TypeScript decide isso.
-      const result = (await this.db().execute(sql`
-        INSERT INTO computer_sessions
-          (id, conversation_id, user_id, status, provider, controller,
-           lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
-        SELECT
-          ${input.sessionId}, ${input.conversationId}, ${input.userId},
-          'creating', ${input.provider}, 'agent',
-          ${new Date(input.leaseExpiresAt)}, ${new Date(nowMs)}, 0,
-          ${monthKeyOf(nowMs)}, ${input.botId ?? null}, ${new Date(nowMs)}
-        WHERE ${input.botId ?? null}::uuid IS NULL
-           OR EXISTS (
-             SELECT 1 FROM agents a
-             WHERE a.id = ${input.botId}::uuid
-               AND a.user_id = ${input.userId}::uuid
-               AND a.is_archived = false
-               AND a.status = 'active'
-           )
-        RETURNING id
-      `)) as unknown as { rows: Row[] };
-      if (Number(result.rows?.length ?? 0) === 0) {
-        return { ok: false, reason: "BOT_ARCHIVED" };
+      if (input.botId != null) {
+        // GATE DE BOT (0041 + 0042) — exclusividade E validade do bot em UMA
+        // instrução atômica COM LOCK DE LINHA:
+        //
+        //   INSERT ... SELECT ... FROM agents a
+        //     WHERE a.id = bot AND a.user_id = usuário
+        //       AND a.is_archived = false AND a.status = 'active'
+        //     FOR UPDATE OF a
+        //
+        // Por que `FOR UPDATE` e não apenas o WHERE (rodada 7): sob READ
+        // COMMITTED, um EXISTS/WHERE sem lock avalia o SNAPSHOT do statement —
+        // um `UPDATE agents SET is_archived=true` concorrente que comita no
+        // meio não é visto e a reserva seria autorizada com leitura ANTIGA do
+        // estado do bot. Com `FOR UPDATE`:
+        //   1. o SELECT BLOQUEIA no lock de linha do arquivamento (e vice-
+        //      versa: o arquivamento bloqueia no lock da reserva) — as duas
+        //      operações se serializam na MESMA fila do PostgreSQL;
+        //   2. ao adquirir o lock, o PostgreSQL REAVALIA a linha com a versão
+        //      mais recente (EvalPlanQual) — se o arquivamento comitou, o
+        //      predicado `is_archived = false` falha e a linha some: 0 linhas
+        //      → BOT_ARCHIVED, nenhuma sessão criada;
+        //   3. se a reserva venceu a fila, o arquivamento captura a sessão
+        //      viva DEPOIS do commit e a encerra (protocolo commit → strict
+        //      close → revert da rota de bots).
+        // Nenhuma transação fica aberta durante chamada ao provedor: este é
+        // um statement único em autocommit — o lock só vive o tempo do INSERT.
+        const result = (await this.db().execute(sql`
+          INSERT INTO computer_sessions
+            (id, conversation_id, user_id, status, provider, controller,
+             lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
+          SELECT
+            ${input.sessionId}, ${input.conversationId}, ${input.userId},
+            'creating', ${input.provider}, 'agent',
+            ${new Date(input.leaseExpiresAt)}, ${new Date(nowMs)}, 0,
+            ${monthKeyOf(nowMs)}, a.id, ${new Date(nowMs)}
+          FROM agents a
+          WHERE a.id = ${input.botId}::uuid
+            AND a.user_id = ${input.userId}::uuid
+            AND a.is_archived = false
+            AND a.status = 'active'
+          FOR UPDATE OF a
+          RETURNING id
+        `)) as unknown as { rows: Row[] };
+        if (Number(result.rows?.length ?? 0) === 0) {
+          return { ok: false, reason: "BOT_ARCHIVED" };
+        }
+      } else {
+        // GATE GENÉRICO (0041) — política da 0031 preservada (1 viva por
+        // instalação), garantida pelo índice parcial único: 23505 →
+        // SESSION_LIMIT de qualquer instância Vercel. Sem interação com
+        // `agents` — sessões genéricas não têm bot.
+        await this.db().execute(sql`
+          INSERT INTO computer_sessions
+            (id, conversation_id, user_id, status, provider, controller,
+             lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
+          VALUES (
+            ${input.sessionId}, ${input.conversationId}, ${input.userId},
+            'creating', ${input.provider}, 'agent',
+            ${new Date(input.leaseExpiresAt)}, ${new Date(nowMs)}, 0,
+            ${monthKeyOf(nowMs)}, NULL, ${new Date(nowMs)}
+          )
+        `);
       }
     } catch (error) {
       if (pgCode(error) === "23505") return { ok: false, reason: "SESSION_LIMIT" };
@@ -914,6 +1010,14 @@ export class ResilientSessionStore implements SessionStore {
     return this.run(
       (store) => store.tryReserve(input),
       (fallback) => fallback.tryReserve(input)
+    );
+  }
+
+  /** 0042 — falha PROPAGA (fail-closed): nunca vira "arquivado" nem "autorizado". */
+  getBotLifecycle(userId: string, botId: string) {
+    return this.run(
+      (store) => store.getBotLifecycle(userId, botId),
+      (fallback) => fallback.getBotLifecycle(userId, botId)
     );
   }
 

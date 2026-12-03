@@ -33,7 +33,9 @@ type SessionErrorCode =
   | "PROVIDER_UNAVAILABLE"
   | "PERSISTENCE_UNAVAILABLE"
   /** 0041 — corrida arquivamento × reserva decidida no gate do banco. */
-  | "BOT_ARCHIVED";
+  | "BOT_ARCHIVED"
+  /** 0042 — reserva encerrada durante a criação do navegador (confirmação). */
+  | "RESERVATION_CANCELLED";
 
 const RESERVE_MESSAGES: Record<Exclude<SessionErrorCode, "PROVIDER_UNAVAILABLE">, { code: SessionErrorCode; message: string }> = {
   PROVIDER_UNCONFIGURED: {
@@ -54,6 +56,11 @@ const RESERVE_MESSAGES: Record<Exclude<SessionErrorCode, "PROVIDER_UNAVAILABLE">
   BOT_ARCHIVED: {
     code: "BOT_ARCHIVED",
     message: "Bot arquivado: o computador permanece desligado até a restauração.",
+  },
+  RESERVATION_CANCELLED: {
+    code: "RESERVATION_CANCELLED",
+    message:
+      "A reserva do computador foi encerrada durante a inicialização (estado do bot mudou ou a sessão foi encerrada). Tente novamente.",
   },
   QUOTA_EXHAUSTED: {
     code: "QUOTA_EXHAUSTED",
@@ -165,7 +172,9 @@ export async function POST(
           : RESERVE_MESSAGES.SESSION_LIMIT.message
         : code.message;
     const status =
-      result.reason === "SESSION_LIMIT" || result.reason === "BOT_ARCHIVED"
+      result.reason === "SESSION_LIMIT" ||
+      result.reason === "BOT_ARCHIVED" ||
+      result.reason === "RESERVATION_CANCELLED"
         ? 409
         : result.reason === "QUOTA_EXHAUSTED"
           ? 402

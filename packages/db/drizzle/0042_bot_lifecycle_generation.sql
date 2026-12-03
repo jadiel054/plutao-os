@@ -1,0 +1,48 @@
+-- 0042 — Token de GERAÇÃO do ciclo de vida do bot (fencing/CAS).
+--
+-- Causa estrutural corrigida (rodada 7, PR #218 — protocolo de concorrência
+-- do computador por bot): arquivar/restaurar eram last-writer-wins sobre
+-- `is_archived`/`status`. Sob requisições concorrentes (mesma instância ou
+-- instâncias Vercel distintas):
+--   - A REVERSÃO de um arquivamento que falhou poderia sobrescrever uma
+--     transição legítima posterior (ex.: revert antigo desfazendo um
+--     arquivamento novo que comitou durante a reversão);
+--   - Uma operação ANTIGA de arquivamento não tinha como saber que o bot
+--     mudou de geração (restaurado) e podia continuar fechando sessões que
+--     não eram mais dela;
+--   - "Arquivar duas vezes" não era idempotente por garantia do banco.
+--
+-- Solução: contador MONOTÔNICO por bot. Cada transição de ciclo de vida
+-- concluída (arquivar OU restaurar) incrementa `lifecycle_generation` no
+-- MESMO UPDATE do commit (atômico, um só statement). O token capturado
+-- alimenta:
+--   1. REVERT CAS: a reversão só vale se `lifecycle_generation` ainda for o
+--      valor capturado — `UPDATE ... WHERE lifecycle_generation = $capturado`
+--      com 0 linhas = uma transição concorrente venceu e a reversão NÃO
+--      sobrescreve (recuperação: sweep por lease + próxima transição);
+--   2. FENCING do strict close: a operação só encerra sessões que ela mesma
+--      capturou (por id) e somente enquanto a geração não mudou — uma
+--      operação antiga NUNCA fecha a sessão de uma geração mais recente;
+--   3. IDEMPOTÊNCIA: arquivar/restaurar um bot já no estado-alvo não repete
+--      a transição (o CAS do commit exige o estado de origem).
+--
+-- O gate de RESERVA continua no PostgreSQL por lock de linha: o
+-- `INSERT ... SELECT ... FROM agents ... FOR UPDATE` (store.ts) bloqueia na
+-- transição concorrente e reavalia a linha mais recente (EvalPlanQual) —
+-- nenhuma reserva é autorizada com leitura antiga do estado do bot.
+--
+-- Aditivo e seguro com dados existentes: DEFAULT 0 para todos os bots já
+-- criados; nenhuma linha é alterada além do default; nenhum índice/lock
+-- longo (ALTER TABLE com default não reescreve a tabela no PostgreSQL 11+).
+-- NÃO altera migrations anteriores. Aplicação manual no Neon pelo dono do
+-- banco (URL direta, nunca pooled). Ordem: ... 0040 → 0041 → 0042.
+--
+-- PREFLIGHT (defensivo): nenhuma ação necessária — a coluna não existia.
+--
+-- ROLLBACK (se necessário): reverte o protocolo para last-writer-wins
+-- (não recomendado enquanto o código da rodada 7 estiver em deploy):
+--   ALTER TABLE "agents" DROP COLUMN IF EXISTS "lifecycle_generation";
+-- O código antigo (rodada 6) funciona sem a coluna: nenhum SELECT obrigatório
+-- a referencia (o store lê a coluna apenas em getBotLifecycle, que degrada).
+
+ALTER TABLE "agents" ADD COLUMN IF NOT EXISTS "lifecycle_generation" integer NOT NULL DEFAULT 0;
