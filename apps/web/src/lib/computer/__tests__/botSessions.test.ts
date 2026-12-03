@@ -439,7 +439,10 @@ function makeNeonMock0041(options: { failInsert?: boolean; failSelect?: boolean 
             created_at: created,
             closed_at: null,
           });
-          return { rows: [], rowCount: 1, command: "INSERT" };
+          // Rodada 6 — o gate agora é INSERT ... SELECT ... RETURNING id:
+          // sucesso devolve a linha inserida; 0 linhas = bot não reservável
+          // (arquivado/outro dono/inexistente) → BOT_ARCHIVED no store.
+          return { rows: [{ id }], rowCount: 1, command: "INSERT" };
         }
         if (text === "SELECT * FROM computer_sessions WHERE id = $1 LIMIT 1") {
           const row = rows.get(String(params[0]));

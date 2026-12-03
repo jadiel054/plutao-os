@@ -31,7 +31,9 @@ type SessionErrorCode =
   | "SESSION_LIMIT"
   | "QUOTA_EXHAUSTED"
   | "PROVIDER_UNAVAILABLE"
-  | "PERSISTENCE_UNAVAILABLE";
+  | "PERSISTENCE_UNAVAILABLE"
+  /** 0041 — corrida arquivamento × reserva decidida no gate do banco. */
+  | "BOT_ARCHIVED";
 
 const RESERVE_MESSAGES: Record<Exclude<SessionErrorCode, "PROVIDER_UNAVAILABLE">, { code: SessionErrorCode; message: string }> = {
   PROVIDER_UNCONFIGURED: {
@@ -48,6 +50,10 @@ const RESERVE_MESSAGES: Record<Exclude<SessionErrorCode, "PROVIDER_UNAVAILABLE">
     code: "SESSION_LIMIT",
     message:
       "Já existe uma sessão do computador em andamento (limite do plano gratuito: 1 por instalação). Encerre-a para iniciar outra.",
+  },
+  BOT_ARCHIVED: {
+    code: "BOT_ARCHIVED",
+    message: "Bot arquivado: o computador permanece desligado até a restauração.",
   },
   QUOTA_EXHAUSTED: {
     code: "QUOTA_EXHAUSTED",
@@ -159,7 +165,7 @@ export async function POST(
           : RESERVE_MESSAGES.SESSION_LIMIT.message
         : code.message;
     const status =
-      result.reason === "SESSION_LIMIT"
+      result.reason === "SESSION_LIMIT" || result.reason === "BOT_ARCHIVED"
         ? 409
         : result.reason === "QUOTA_EXHAUSTED"
           ? 402
@@ -196,7 +202,24 @@ export async function DELETE(
   if (check.status === 404) {
     return NextResponse.json({ error: "Conversa não encontrada" }, { status: 404 });
   }
-  const closed = await computerSessions.closeConversation(conversationId, user.id);
+  // Fail-closed honesto: falha de control plane no encerramento NÃO é
+  // sucesso nem 500 genérico — o usuário vê o motivo e pode tentar de novo
+  // (idempotente; o navegador remoto é coberto pelo TTL do provedor).
+  let closed: boolean;
+  try {
+    closed = await computerSessions.closeConversation(conversationId, user.id);
+  } catch (error) {
+    if (error instanceof PersistenceUnavailableError) {
+      return NextResponse.json(
+        {
+          error: "PERSISTENCE_UNAVAILABLE",
+          message: "Control plane durável indisponível — o encerramento não foi confirmado. Tente novamente.",
+        },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    throw error;
+  }
   if (!closed) {
     return NextResponse.json(
       { error: "SESSION_NOT_FOUND", message: "Nenhuma sessão ativa desta conversa." },

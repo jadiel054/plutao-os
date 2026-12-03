@@ -64,7 +64,14 @@ export type ReserveReason =
   | "SESSION_LIMIT"
   | "QUOTA_EXHAUSTED"
   | "PROVIDER_UNAVAILABLE"
-  | "PERSISTENCE_UNAVAILABLE";
+  | "PERSISTENCE_UNAVAILABLE"
+  /**
+   * 0041 — corrida arquivamento × reserva: o gate ATÔMICO no banco (INSERT
+   * ...SELECT com EXISTS em `agents`) recusa a reserva de um bot arquivado
+   * (ou em processo de arquivamento) MESMO quando a checagem de rota viu o
+   * bot ativo. Nunca é apenas verificação em TypeScript.
+   */
+  | "BOT_ARCHIVED";
 
 export type SessionManagerOptions = {
   now?: () => number;
@@ -296,7 +303,11 @@ export class ComputerSessionManager {
     for (const entry of this.localSessions.values()) {
       if (entry.conversationId !== conversationId || entry.userId !== userId) continue;
       if (this.localExpired(entry)) {
-        void this.closeLocal(entry.session, "expired").catch(() => undefined);
+        // Varredura preguiçosa fire-and-forget: não falha a leitura, mas a
+        // falha de control plane é REGISTRADA (não engolida em silêncio).
+        void this.closeLocal(entry.session, "expired").catch((error) => {
+          console.error("[computer/sessionManager] sweep local de sessão expirada falhou (retry no próximo acesso):", error);
+        });
         return null;
       }
       return entry.session;
@@ -318,7 +329,9 @@ export class ComputerSessionManager {
   async ensureSession(conversationId: string, userId: string): Promise<ComputerSession | null> {
     const local = this.activeFor(conversationId, userId);
     if (local) {
-      await this.heartbeat(local).catch(() => undefined);
+      await this.heartbeat(local).catch((error) => {
+        console.error("[computer/sessionManager] heartbeat na re-attach falhou (sessão segue; próximo heartbeat reconcilia):", error);
+      });
       return local;
     }
     const record = await this.store.findLiveByConversation(conversationId);
@@ -375,15 +388,55 @@ export class ComputerSessionManager {
     });
   }
 
+  /**
+   * Fechamento LOCAL do canal vivo desta instância.
+   *
+   * SEMÂNTICA (auditoria da rodada 6 — sem falha silenciosa):
+   *  - BEST-EFFORT (com log, nunca mascarado): última contabilidade de
+   *    unidades (`renew` — `store.close` também contabiliza, então uma falha
+   *    aqui não perde o ledger), fechamento FÍSICO do navegador remoto
+   *    (`session.close` — se falhar, o TTL do provedor derruba o navegador
+   *    órfão; o fechamento DURÁVEL abaixo é autoritativo) e liberação do
+   *    canal (`releaseChannel` — `store.close` também zera o canal).
+   *  - STRICT: `store.close` é a CONFIRMAÇÃO DURÁVEL no control plane. A
+   *    falha PROPAGA — nenhum chamador pode tratar como encerrado algo que
+   *    o banco não confirmou (`closeForBot`/`closeBotComputerSessionStrict`
+   *    recusam o arquivamento; heartbeat/log registram; retry é seguro e
+   *    idempotente pois `close` só age em linha viva).
+   *  - O estado local só é descartado DEPOIS do commit durável: enquanto o
+   *    store não confirmar, a sessão continua endereçável localmente e um
+   *    retry encontra a mesma sessão (não vira órfã invisível).
+   */
   private async closeLocal(session: ComputerSession, status: ComputerSessionStatus): Promise<void> {
     const snap = session.snapshot();
     await this.store
       .renew(snap.sessionId, { unitsUsed: this.unitsFromSnapshot(snap), lastSeenAt: snap.lastSeenAt })
-      .catch(() => undefined);
+      .catch((error) => {
+        console.error(
+          "[computer/sessionManager] contabilidade pré-fechamento falhou (best-effort; store.close contabiliza):",
+          error
+        );
+      });
+    try {
+      await session.close();
+    } catch (error) {
+      // Navegador remoto: falha física não invalida o encerramento — o TTL
+      // do provedor cobre o processo órfão; o control plane manda.
+      console.error(
+        "[computer/sessionManager] fechamento físico do navegador falhou (TTL do provedor cobre):",
+        error
+      );
+    }
+    await this.store.releaseChannel(snap.sessionId, this.channelInstance).catch((error) => {
+      console.error(
+        "[computer/sessionManager] releaseChannel falhou (best-effort; store.close zera o canal):",
+        error
+      );
+    });
+    // STRICT — confirmação DURÁVEL: propaga falha de control plane.
+    await this.store.close(snap.sessionId, status);
+    // Só DEPOIS do commit durável: descarta o estado local.
     this.localSessions.delete(snap.sessionId);
-    await session.close().catch(() => undefined);
-    await this.store.releaseChannel(snap.sessionId, this.channelInstance).catch(() => undefined);
-    await this.store.close(snap.sessionId, status).catch(() => undefined);
   }
 
   /** Apenas testes: descarta estado local sem rede (store injetado é do teste). */
@@ -469,7 +522,9 @@ export class ComputerSessionManager {
     const unconfigured = !provider.isConfigured() ? computeUnconfiguredMessage() : null;
     const local = this.localForBot(userId, botId);
     if (local) {
-      await this.heartbeat(local.session).catch(() => undefined);
+      await this.heartbeat(local.session).catch((error) => {
+        console.error("[computer/sessionManager] heartbeat da sala do bot falhou (view segue; próximo acesso reconcilia):", error);
+      });
       const snap = local.session.snapshot();
       const record = await this.store.get(snap.sessionId);
       return {
@@ -556,9 +611,21 @@ export class ComputerSessionManager {
     return false;
   }
 
+  /**
+   * Shutdown da instância — BEST-EFFORT EXPLÍCITO: a falha de um fechamento
+   * não impede os demais (isolation entre sessões) nem derruba o shutdown;
+   * o sweep por lease da 0031 cobre o que ficar para trás.
+   */
   async closeAll(): Promise<void> {
     for (const entry of [...this.localSessions.values()]) {
-      await this.closeLocal(entry.session, "closed");
+      try {
+        await this.closeLocal(entry.session, "closed");
+      } catch (error) {
+        console.error(
+          "[computer/sessionManager] closeAll: falha ao encerrar sessão no shutdown (sweep por lease cobre):",
+          error
+        );
+      }
     }
   }
 
@@ -786,7 +853,9 @@ export class ComputerSessionManager {
     const unconfigured = !provider.isConfigured() ? computeUnconfiguredMessage() : null;
     const local = this.activeFor(conversationId, userId);
     if (local) {
-      await this.heartbeat(local).catch(() => undefined);
+      await this.heartbeat(local).catch((error) => {
+        console.error("[computer/sessionManager] heartbeat da view durável falhou (view segue; próximo acesso reconcilia):", error);
+      });
       const snap = local.snapshot();
       const record = await this.store.get(snap.sessionId);
       return {

@@ -9,18 +9,26 @@ import { archivePatch, validateBotUpdate } from "@/lib/bots/validation";
 export const runtime = "nodejs";
 
 /**
- * 0041 — transições de ciclo de vida (arquivar/restaurar) exigem o control
- * plane do computador saudável. FAIL-CLOSED: a sessão viva do bot é encerrada
- * ANTES da transição persistir; se o encerramento falhar (mesmo após retries),
- * a transição é RECUSADA (503) e o estado permanece consistente:
- *  - arquivar sem conseguir fechar deixaria um computador rodando para um bot
- *    que "não executa" (órfão até o sweep por lease — inaceitável);
- *  - restaurar sem conseguir limpar faria o bot herdar uma sessão órfã
- *    antiga — que além de indevida BLOQUEIA a reserva de um computador novo
- *    (índice único por usuário+bot) até o sweep.
- * Isolamento preservado: `closeForBot` só toca em sessões de (userId, botId).
- * O sweep por lease da 0031 segue como rede de segurança para órfãos
- * pré-existentes; aqui a garantia é que NENHUMA nova transição os crie.
+ * 0041 — transições de ciclo de vida (arquivar/restaurar) serializadas com a
+ * reserva de computador POR GARANTIA COMPARTILHADA NO BANCO, não por checagens
+ * independentes em TypeScript:
+ *  - ARQUIVAR = commit do arquivamento PRIMEIRO → encerramento ESTRITO depois
+ *    → REVERTER em falha definitiva. Uma vez comitado, o gate de reserva
+ *    (INSERT ... SELECT com EXISTS em `agents`) recusa QUALQUER nova sessão
+ *    para o bot — a janela de corrida fecha no PostgreSQL. A strict close
+ *    em seguida encerra qualquer sessão criada na janela (reserva que passou
+ *    antes do commit). Se o encerramento falhar definitivamente (3 retries),
+ *    o arquivamento é REVERTIDO: o bot volta a ativo com a sessão que tinha
+ *    antes — estado consistente, nada órfão, nada bloqueado; nova tentativa
+ *    é idempotente e auto-cura.
+ *  - RESTAURAR = encerramento ESTRITO ANTES do commit (higiene): o bot nunca
+ *    herda sessão órfã antiga — que além de indevida BLOQUEIA a reserva de
+ *    um computador novo (índice único por usuário+bot) até o sweep.
+ *
+ * Invariante pós-sucesso do arquivamento: nenhuma sessão viva do bot existe
+ * e nenhuma pode ser criada. Isolamento preservado: `closeForBot` só toca em
+ * sessões de (userId, botId). O sweep por lease da 0031 segue como rede de
+ * segurança para órfãos pré-existentes.
  */
 const CLOSE_RETRY_ATTEMPTS = 3;
 const CLOSE_RETRY_DELAY_MS = 150;
@@ -65,6 +73,59 @@ function controlPlaneUnavailableResponse(err: unknown) {
     },
     { status: 503 }
   );
+}
+
+async function updateBotRow(userId: string, id: string, patch: Record<string, unknown>) {
+  return getDb()
+    .update(agents)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(eq(agents.id, id), eq(agents.userId, userId)))
+    .returning();
+}
+
+/**
+ * ARQUIVAR: commit → strict close → reverter em falha definitiva.
+ * `extraPatch` carrega os demais campos do PATCH (aplicados no commit;
+ * a reversão desfaz APENAS o ciclo de vida). Retorna as linhas atualizadas;
+ * lança `ComputerControlPlaneUnavailable` quando o encerramento falha
+ * (estado do ciclo de vida já REVERTIDO para ativo).
+ */
+async function archiveBotWithDurableClose(userId: string, id: string, extraPatch: Record<string, unknown> = {}) {
+  // 1. COMMIT do arquivamento: a partir daqui o gate de reserva no banco
+  //    recusa novas sessões deste bot (EXISTS is_archived = false falha).
+  const updated = await updateBotRow(userId, id, { ...archivePatch(true), ...extraPatch });
+  try {
+    // 2. STRICT CLOSE: encerra a sessão viva (inclusive a criada na janela
+    //    de corrida antes do commit). Idempotente (false = nada vivo: ok).
+    await closeBotComputerSessionStrict(userId, id);
+  } catch (err) {
+    // 3. REVERT: sem confirmação durável do encerramento, o bot volta a
+    //    ativo — a sessão (se ainda viva) pertence a um bot ativo, como
+    //    antes da transição. Nada fica bloqueado; retry auto-cura.
+    try {
+      await updateBotRow(userId, id, archivePatch(false));
+    } catch (revertErr) {
+      // Reversão também falhou (banco instável): estado recuperável —
+      // o sweep por lease encerra a sessão remanescente e a PRÓXIMA
+      // transição (arquivar de novo ou restaurar) passa pelo strict close
+      // e repara o estado. Registrado, nunca mascarado.
+      console.error(
+        "[api/bots/[id]] FALHA AO REVERTER arquivamento — recuperação: sweep por lease + próxima transição (strict close idempotente)",
+        { cause: err, revertErr }
+      );
+    }
+    throw new ComputerControlPlaneUnavailable(err);
+  }
+  return updated;
+}
+
+/**
+ * RESTAURAR: strict close ANTES do commit (higiene) — nunca herda sessão
+ * órfã. Lança `ComputerControlPlaneUnavailable` sem alterar o bot.
+ */
+async function restoreBotWithHygiene(userId: string, id: string, extraPatch: Record<string, unknown> = {}) {
+  await closeBotComputerSessionStrict(userId, id);
+  return updateBotRow(userId, id, { ...archivePatch(false), ...extraPatch });
 }
 
 /** Normaliza jsonb (tools/knowledge) antes de sair para o editor. */
@@ -125,22 +186,22 @@ export async function PATCH(
       return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null });
     }
 
-    // Arquivar/restaurar também é ação isolada (soft delete). Ambas as
-    // direções passam pelo encerramento ESTRITO da sessão do computador:
-    // arquivar fecha a sessão viva; restaurar limpa qualquer sessão órfã
-    // antiga (nunca herdar). Falha do control plane recusa a transição (503).
+    // Arquivar/restaurar também é ação isolada (soft delete). As direções
+    // seguem protocolos distintos: arquivar = commit → close → reverter em
+    // falha (invariante no banco); restaurar = close de higiene antes do
+    // commit (nunca herdar órfã). Falha do control plane recusa (503).
     if (typeof record.isArchived === "boolean" && Object.keys(record).length === 1) {
       try {
-        await closeBotComputerSessionStrict(user.id, id);
+        const updated = record.isArchived
+          ? await archiveBotWithDurableClose(user.id, id)
+          : await restoreBotWithHygiene(user.id, id);
+        return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null });
       } catch (err) {
-        return controlPlaneUnavailableResponse(err);
+        if (err instanceof ComputerControlPlaneUnavailable) {
+          return controlPlaneUnavailableResponse(err);
+        }
+        throw err;
       }
-      const updated = await getDb()
-        .update(agents)
-        .set({ ...archivePatch(record.isArchived), updatedAt: new Date() })
-        .where(and(eq(agents.id, id), eq(agents.userId, user.id)))
-        .returning();
-      return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null });
     }
 
     const parsed = validateBotUpdate(body);
@@ -154,13 +215,23 @@ export async function PATCH(
       patch.isArchived = parsed.value.status === "archived";
     }
 
-    // Mesma política da via isArchived: transição de ciclo de vida exige o
-    // control plane saudável (fechar antes de persistir; nunca herdar órfã).
+    // Mesma política da via isArchived isolada: os dois protocolos de ciclo
+    // de vida (arquivar com reverter; restaurar com higiene prévia).
     if (typeof patch.isArchived === "boolean") {
+      // Campos extras do PATCH acompanham o commit do ciclo de vida; a
+      // reversão (arquivar) desfaz apenas o ciclo de vida.
+      const extraPatch: Record<string, unknown> = { ...patch };
+      delete extraPatch.isArchived;
       try {
-        await closeBotComputerSessionStrict(user.id, id);
+        const updated = patch.isArchived
+          ? await archiveBotWithDurableClose(user.id, id, extraPatch)
+          : await restoreBotWithHygiene(user.id, id, extraPatch);
+        return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null });
       } catch (err) {
-        return controlPlaneUnavailableResponse(err);
+        if (err instanceof ComputerControlPlaneUnavailable) {
+          return controlPlaneUnavailableResponse(err);
+        }
+        throw err;
       }
     }
 
@@ -193,19 +264,18 @@ export async function DELETE(
     const bot = await loadOwnedBot(id, user.id, { includeArchived: true });
     if (!bot) return NextResponse.json({ error: "Bot não encontrado." }, { status: 404 });
 
-    // Fail-closed: encerra a sessão viva ANTES de arquivar; se o control
-    // plane falhar, o arquivamento é recusado (nenhum órfão criado).
+    // Fail-closed com garantia no banco: commit do arquivamento → strict
+    // close (fecha inclusive sessões criadas na janela) → reverter em falha
+    // definitiva (nenhum estado inconsistente ou bloqueado).
     try {
-      await closeBotComputerSessionStrict(user.id, id);
+      const updated = await archiveBotWithDurableClose(user.id, id);
+      return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null, archived: true });
     } catch (err) {
-      return controlPlaneUnavailableResponse(err);
+      if (err instanceof ComputerControlPlaneUnavailable) {
+        return controlPlaneUnavailableResponse(err);
+      }
+      throw err;
     }
-    const updated = await getDb()
-      .update(agents)
-      .set({ ...archivePatch(true), updatedAt: new Date() })
-      .where(and(eq(agents.id, id), eq(agents.userId, user.id)))
-      .returning();
-    return NextResponse.json({ bot: updated[0] ? serializeBot(updated[0]) : null, archived: true });
   } catch (err) {
     console.error("[DELETE /api/bots/[id]]", err);
     return NextResponse.json({ error: "Erro ao arquivar bot." }, { status: 500 });

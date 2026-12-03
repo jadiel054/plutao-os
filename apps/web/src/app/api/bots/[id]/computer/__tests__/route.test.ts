@@ -287,6 +287,18 @@ describe("POST /api/bots/[id]/computer", () => {
     expect(data.message).toContain("bot");
   });
 
+  it("CORRIDA arquivamento × reserva: gate do banco recusa com BOT_ARCHIVED → 409 (a checagem de rota viu o bot ativo)", async () => {
+    // Simula a interleaving real: a rota leu o bot como ativo, mas o
+    // arquivamento comitou antes do INSERT — o gate condicional (INSERT...
+    // SELECT com EXISTS em agents) devolve 0 linhas → BOT_ARCHIVED.
+    state.failReserve = "BOT_ARCHIVED";
+    const res = await call("POST", "bot-1");
+    expect(res.status).toBe(409);
+    const data = (await res.json()) as { error: string; message: string };
+    expect(data.error).toBe("BOT_ARCHIVED");
+    expect(data.message).toContain("arquivado");
+  });
+
   it("QUOTA_EXHAUSTED → 402", async () => {
     state.failReserve = "QUOTA_EXHAUSTED";
     const res = await call("POST", "bot-1");

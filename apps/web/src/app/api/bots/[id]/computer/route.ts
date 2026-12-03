@@ -179,6 +179,13 @@ export async function POST(_req: Request, ctx: { params: Promise<{ id: string }>
         status: 409,
         message: "Este bot já tem uma sessão de computador ativa. Encerre-a para iniciar outra.",
       },
+      // Corrida arquivamento × reserva decidida NO GATE DO BANCO (INSERT...
+      // SELECT com EXISTS em agents): a checagem de rota viu o bot ativo,
+      // mas o arquivamento comitou antes do INSERT — recusado atomicamente.
+      BOT_ARCHIVED: {
+        status: 409,
+        message: "Bot arquivado: o computador permanece desligado até a restauração.",
+      },
       QUOTA_EXHAUSTED: {
         status: 402,
         message:

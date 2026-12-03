@@ -307,3 +307,53 @@ describe("Fail-closed em produção — allowDegraded=false", () => {
     expect(await store.renewHumanAction("s1", now + HUMAN_ACTION_TTL_MS, "act-x")).toBe(true);
   });
 });
+
+describe("Gate condicional de reserva — guard de bot arquivado (Memory, 0041)", () => {
+  const input = (botId: string | null) => ({
+    sessionId: "s-guard",
+    conversationId: "conv-guard",
+    userId: "user-1",
+    provider: "browserless" as const,
+    leaseExpiresAt: NOW + 110_000,
+    monthlyBudgetUnits: 1000,
+    botId,
+  });
+
+  it("guard injetado: bot arquivado → BOT_ARCHIVED e NADA é inserido", async () => {
+    const store = new MemorySessionStore({
+      now: () => NOW,
+      isBotArchived: ({ userId, botId }) => botId === "bot-off" && userId === "user-1",
+    });
+    await expect(store.tryReserve(input("bot-off"))).resolves.toEqual({
+      ok: false,
+      reason: "BOT_ARCHIVED",
+    });
+    expect(await store.get("s-guard")).toBeNull();
+  });
+
+  it("guard injetado: bot ativo → reserva conclui (sem mudança de semântica)", async () => {
+    const store = new MemorySessionStore({
+      now: () => NOW,
+      isBotArchived: () => false,
+    });
+    await expect(store.tryReserve(input("bot-on"))).resolves.toEqual({ ok: true });
+    expect((await store.get("s-guard"))?.botId).toBe("bot-on");
+  });
+
+  it("sem guard (default): reserva de bot segue o índice de exclusividade", async () => {
+    const store = new MemorySessionStore({ now: () => NOW });
+    await expect(store.tryReserve(input("bot-1"))).resolves.toEqual({ ok: true });
+    // Mesmo bot de novo → exclusividade (não BOT_ARCHIVED).
+    await expect(
+      store.tryReserve({ ...input("bot-1"), sessionId: "s-guard-2" })
+    ).resolves.toEqual({ ok: false, reason: "SESSION_LIMIT" });
+  });
+
+  it("reserva genérica (botId NULL) ignora o guard de bots", async () => {
+    const store = new MemorySessionStore({
+      now: () => NOW,
+      isBotArchived: () => true,
+    });
+    await expect(store.tryReserve(input(null))).resolves.toEqual({ ok: true });
+  });
+});

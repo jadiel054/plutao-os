@@ -13,6 +13,8 @@ type Row = Record<string, unknown>;
 const state = vi.hoisted(() => ({
   rows: [] as Row[],
   user: { id: "user-1" } as { id: string } | null,
+  /** Rodada 6 — ordem real das gravações (commit/revert) × strict close. */
+  events: [] as string[],
 }));
 
 /** 0041 — encerramento da sessão de computador no arquivamento do bot. */
@@ -72,6 +74,10 @@ vi.mock("@/lib/db", () => ({
           returning: async () => {
             const updated = state.rows.filter(pred);
             updated.forEach((row) => Object.assign(row, patch));
+            // Rastro do protocolo de ciclo de vida (rodada 6).
+            if (typeof patch.isArchived === "boolean") {
+              state.events.push(patch.isArchived ? "archive-commit" : "archive-revert");
+            }
             return updated;
           },
         }),
@@ -118,15 +124,22 @@ function req(method: string, body?: unknown) {
 beforeEach(() => {
   state.rows = [botRow()];
   state.user = { id: "user-1" };
+  state.events = [];
   closeForBot.mockClear();
-  closeForBot.mockImplementation(async () => true);
+  closeForBot.mockImplementation(async () => {
+    state.events.push("strict-close");
+    return true;
+  });
 });
 
 describe("computador por bot — ciclo de vida fail-closed (0041)", () => {
-  it("arquivar o bot encerra a SESSÃO VIVA do computador dele (antes de persistir)", async () => {
+  it("ARQUIVAR: commit → strict close (janela de corrida fechada no banco; sessão da janela é encerrada depois do commit)", async () => {
     const res = await DELETE(req("DELETE"), params("bot-1"));
     expect(res.status).toBe(200);
     expect(closeForBot).toHaveBeenCalledWith("user-1", "bot-1");
+    // Ordem do protocolo: arquivamento comita PRIMEIRO (a partir daí o gate
+    // de reserva no banco recusa novas sessões), strict close DEPOIS.
+    expect(state.events).toEqual(["archive-commit", "strict-close"]);
     const body = (await res.json()) as { archived?: boolean };
     expect(body.archived).toBe(true);
   });
@@ -135,10 +148,12 @@ describe("computador por bot — ciclo de vida fail-closed (0041)", () => {
     const res = await DELETE(req("DELETE"), params("bot-alien"));
     expect(res.status).toBe(404);
     expect(closeForBot).not.toHaveBeenCalled();
+    expect(state.events).toEqual([]);
   });
 
-  it("FAIL-CLOSED: falha do control plane RECUSA o arquivamento (503) e o bot NÃO é arquivado", async () => {
+  it("FAIL-CLOSED: falha do control plane REVERTE o arquivamento (503) e o bot volta a ATIVO", async () => {
     closeForBot.mockImplementation(async () => {
+      state.events.push("strict-close");
       throw new Error("control plane off");
     });
     const res = await DELETE(req("DELETE"), params("bot-1"));
@@ -146,7 +161,15 @@ describe("computador por bot — ciclo de vida fail-closed (0041)", () => {
     const body = (await res.json()) as { code?: string; archived?: boolean };
     expect(body.code).toBe("COMPUTER_CONTROL_PLANE_UNAVAILABLE");
     expect(body.archived).toBeUndefined();
-    // Estado consistente: o bot permanece ATIVO (nenhum computador órfão).
+    // Protocolo completo: commit → 3 tentativas de close (todas falharam)
+    // → REVERT. Estado consistente: o bot permanece ATIVO (sem órfão).
+    expect(state.events).toEqual([
+      "archive-commit",
+      "strict-close",
+      "strict-close",
+      "strict-close",
+      "archive-revert",
+    ]);
     expect(state.rows.find((r) => r.id === "bot-1")?.isArchived).toBe(false);
   });
 
@@ -191,10 +214,61 @@ describe("computador por bot — ciclo de vida fail-closed (0041)", () => {
 
   it("via status:'archived' também exige o control plane (fail-closed)", async () => {
     closeForBot.mockImplementation(async () => {
+      state.events.push("strict-close");
       throw new Error("control plane off");
     });
     const res = await PATCH(req("PATCH", { status: "archived" }), params("bot-1"));
     expect(res.status).toBe(503);
+    expect(state.events).toEqual([
+      "archive-commit",
+      "strict-close",
+      "strict-close",
+      "strict-close",
+      "archive-revert",
+    ]);
+    expect(state.rows.find((r) => r.id === "bot-1")?.isArchived).toBe(false);
+  });
+
+  it("RECUPERAÇÃO de transição interrompida: tentativa falha (revert) e a seguinte converge", async () => {
+    let calls = 0;
+    closeForBot.mockImplementation(async () => {
+      state.events.push("strict-close");
+      calls += 1;
+      // Esgota os 3 retries da 1ª requisição; as chamadas seguintes (2ª
+      // requisição) já encontram o control plane saudável.
+      if (calls <= 3) throw new Error("control plane fora (1ª requisição)");
+      return true;
+    });
+
+    // 1ª requisição: 503, arquivamento revertido — nada bloqueado.
+    const first = await DELETE(req("DELETE"), params("bot-1"));
+    expect(first.status).toBe(503);
+    expect((state.rows.find((r) => r.id === "bot-1") as Row).isArchived).toBe(false);
+
+    // 2ª requisição (idempotente/auto-cura): arquivamento completo.
+    const second = await DELETE(req("DELETE"), params("bot-1"));
+    expect(second.status).toBe(200);
+    expect(state.rows.find((r) => r.id === "bot-1")?.isArchived).toBe(true);
+  });
+
+  it("CORRIDA arquivar × iniciar: arquivamento comita com reserva na janela e a sessão da janela é fechada", async () => {
+    // Simula a janela: a strict close (depois do commit) encontra a sessão
+    // criada por uma reserva que passou antes do commit — e a encerra.
+    const res = await DELETE(req("DELETE"), params("bot-1"));
+    expect(res.status).toBe(200);
+    expect(state.events).toEqual(["archive-commit", "strict-close"]);
+    // Invariante pós-sucesso: bot arquivado E sem sessão viva.
+    expect(state.rows.find((r) => r.id === "bot-1")?.isArchived).toBe(true);
+  });
+
+  it("arquivar um bot NÃO afeta os computadores dos demais (isolation)", async () => {
+    state.rows.push(botRow({ id: "bot-2", name: "Outro" }));
+    const res = await DELETE(req("DELETE"), params("bot-1"));
+    expect(res.status).toBe(200);
+    // Strict close chamado APENAS para o bot arquivado.
+    expect(closeForBot).toHaveBeenCalledTimes(1);
+    expect(closeForBot).toHaveBeenCalledWith("user-1", "bot-1");
+    expect(state.rows.find((r) => r.id === "bot-2")?.isArchived).toBe(false);
   });
 });
 

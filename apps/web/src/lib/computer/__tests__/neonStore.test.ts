@@ -25,6 +25,8 @@ type MockState = {
   rows: Map<string, FakeRow>;
   tableExists: boolean;
   now: () => number;
+  /** Linhas de `agents` para o EXISTS do gate condicional (0041). */
+  agents: Map<string, { user_id: string; is_archived: boolean; status: string }>;
 };
 
 const LIVE = ["creating", "ready", "reconnecting"];
@@ -66,10 +68,21 @@ function makeNeonHttpMock(state: MockState): Db {
         error.code = "42P01";
         throw error;
       }
-      // 0041 — MESMA semântica dos índices parciais únicos do PostgreSQL:
-      //   bot_id definido → conflita só com a linha viva do MESMO (user_id,
-      //   bot_id); bot_id NULL → conflita com qualquer linha viva genérica.
+      // 0041 — MESMA semântica do gate condicional real (INSERT ... SELECT
+      // com EXISTS em `agents`): bot inexistente, de outro usuário ou
+      // arquivado → 0 linhas (o store traduz em BOT_ARCHIVED).
       const inputBotId = (params[7] ?? null) as string | null;
+      if (inputBotId !== null) {
+        const agent = state.agents.get(inputBotId);
+        const botReservable =
+          agent !== undefined &&
+          agent.user_id === String(params[2]) &&
+          agent.is_archived === false &&
+          agent.status === "active";
+        if (!botReservable) {
+          return { rows: [], rowCount: 0, command: "INSERT" };
+        }
+      }
       for (const row of rows.values()) {
         if (!isLiveRow(row)) continue;
         const conflicts =
@@ -111,7 +124,9 @@ function makeNeonHttpMock(state: MockState): Db {
         created_at: created,
         closed_at: null,
       });
-      return { rows: [], rowCount: 1, command: "INSERT" };
+      // RETURNING id: o driver real devolve a linha inserida (0 linhas =
+      // WHERE falso = bot não reservável → BOT_ARCHIVED no store).
+      return { rows: [{ id }], rowCount: 1, command: "INSERT" };
     }
 
     if (text.startsWith("SELECT * FROM computer_sessions WHERE user_id = $1 AND bot_id = $2")) {
@@ -349,7 +364,19 @@ function seedRow(state: MockState, overrides: Partial<FakeRow> = {}): FakeRow {
 }
 
 function makeState(overrides: Partial<MockState> = {}): MockState {
-  return { rows: new Map(), tableExists: true, now: Date.now, ...overrides };
+  return { rows: new Map(), tableExists: true, now: Date.now, agents: new Map(), ...overrides };
+}
+
+/** Semeia um bot em `agents` para o gate condicional de reserva (0041). */
+function seedAgent(
+  state: MockState,
+  over: { id: string; userId: string; isArchived?: boolean; status?: string }
+) {
+  state.agents.set(over.id, {
+    user_id: over.userId,
+    is_archived: over.isArchived ?? false,
+    status: over.status ?? "active",
+  });
 }
 
 type Counters = { created: number };
@@ -513,6 +540,89 @@ describe("Cross-instance com formato Neon HTTP real — reserva e takeover entre
     expect(await a.isHumanInControlDurable("conv-1", "user-1")).toBe(true);
     expect((await a.releaseToAgent("conv-1", "user-1")).ok).toBe(true);
     expect((await a.releaseToAgent("conv-1", "user-1")).ok).toBe(false);
+  });
+});
+
+describe("Gate condicional de reserva — corrida arquivamento × reserva (0041)", () => {
+  const RESERVE_INPUT = (botId: string | null) => ({
+    sessionId: "cmp-race-1",
+    conversationId: "conv-race",
+    userId: "user-1",
+    provider: "browserless" as const,
+    leaseExpiresAt: Date.now() + 110_000,
+    monthlyBudgetUnits: 1000,
+    botId,
+  });
+
+  it("bot ATIVO e pertencente ao usuário → reserva conclui (INSERT de 1 linha)", async () => {
+    const state = makeState();
+    seedAgent(state, { id: "bot-1", userId: "user-1" });
+    const store = new NeonSessionStore(() => makeNeonHttpMock(state));
+    await expect(store.tryReserve(RESERVE_INPUT("bot-1"))).resolves.toEqual({ ok: true });
+    // A linha existe no control plane.
+    expect(await store.get("cmp-race-1")).not.toBeNull();
+  });
+
+  it("bot ARQUIVADO → 0 linhas no gate → BOT_ARCHIVED (nada é inserido)", async () => {
+    const state = makeState();
+    seedAgent(state, { id: "bot-1", userId: "user-1", isArchived: true, status: "archived" });
+    const store = new NeonSessionStore(() => makeNeonHttpMock(state));
+    await expect(store.tryReserve(RESERVE_INPUT("bot-1"))).resolves.toEqual({
+      ok: false,
+      reason: "BOT_ARCHIVED",
+    });
+    expect(await store.get("cmp-race-1")).toBeNull();
+  });
+
+  it("bot de OUTRO usuário (id válido, dono diferente) → BOT_ARCHIVED (ownership no gate)", async () => {
+    const state = makeState();
+    seedAgent(state, { id: "bot-1", userId: "user-2" });
+    const store = new NeonSessionStore(() => makeNeonHttpMock(state));
+    await expect(store.tryReserve(RESERVE_INPUT("bot-1"))).resolves.toEqual({
+      ok: false,
+      reason: "BOT_ARCHIVED",
+    });
+    expect(await store.get("cmp-race-1")).toBeNull();
+  });
+
+  it("bot INEXISTENTE (id órfão) → BOT_ARCHIVED (não vira sessão sem dono)", async () => {
+    const state = makeState();
+    const store = new NeonSessionStore(() => makeNeonHttpMock(state));
+    await expect(store.tryReserve(RESERVE_INPUT("bot-fantasma"))).resolves.toEqual({
+      ok: false,
+      reason: "BOT_ARCHIVED",
+    });
+  });
+
+  it("CORRIDA: reserva na janela comita, arquivamento comita depois, reserva seguinte → BOT_ARCHIVED", async () => {
+    const state = makeState();
+    seedAgent(state, { id: "bot-1", userId: "user-1" });
+    const store = new NeonSessionStore(() => makeNeonHttpMock(state));
+
+    // 1. Reserva que passou ANTES do commit do arquivamento: ok.
+    await expect(store.tryReserve({ ...RESERVE_INPUT("bot-1"), sessionId: "cmp-window" })).resolves.toEqual({ ok: true });
+
+    // 2. Arquivamento comita (rota: UPDATE agents SET is_archived = true).
+    seedAgent(state, { id: "bot-1", userId: "user-1", isArchived: true, status: "archived" });
+
+    // 3. Qualquer nova reserva do mesmo bot é recusada ATOMICAMENTE no gate —
+    //    mesmo vindo de outra instância Vercel que viu o bot ativo.
+    await expect(store.tryReserve({ ...RESERVE_INPUT("bot-1"), sessionId: "cmp-after" })).resolves.toEqual({
+      ok: false,
+      reason: "BOT_ARCHIVED",
+    });
+    expect(await store.get("cmp-after")).toBeNull();
+
+    // 4. A sessão da janela é fechada pela segunda passada da rota de ciclo
+    //    de vida (strict close) — invariante: arquivado ⇒ sem sessão viva.
+    await store.close("cmp-window", "closed");
+    expect(await store.findLiveByBot("user-1", "bot-1")).toBeNull();
+  });
+
+  it("reserva GENÉRICA (botId NULL) não é afetada pelo gate de bots", async () => {
+    const state = makeState();
+    const store = new NeonSessionStore(() => makeNeonHttpMock(state));
+    await expect(store.tryReserve(RESERVE_INPUT(null))).resolves.toEqual({ ok: true });
   });
 });
 

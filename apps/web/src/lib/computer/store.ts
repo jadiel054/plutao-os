@@ -87,7 +87,10 @@ export type StoreReserveInput = {
 
 export type StoreReserveOutcome =
   | { ok: true }
-  | { ok: false; reason: "SESSION_LIMIT" | "QUOTA_EXHAUSTED" };
+  | {
+      ok: false;
+      reason: "SESSION_LIMIT" | "QUOTA_EXHAUSTED" | "BOT_ARCHIVED";
+    };
 
 export type AttachOutcome = "ok" | "BUSY" | "NOT_FOUND";
 
@@ -202,9 +205,22 @@ export class MemorySessionStore implements SessionStore {
   readonly mode = "memory" as const;
   private rows = new Map<string, SessionRecord>();
   private now: () => number;
+  /**
+   * Guard INJETÁVEL de bot arquivado (testes/fallback): replica o EXISTS em
+   * `agents` do NeonSessionStore — MESMA semântica nos dois planos. NULL =
+   * sem consulta a bots (comportamento padrão: nenhum bot arquivado).
+   */
+  private isBotArchived: ((input: { userId: string; botId: string }) => boolean | Promise<boolean>) | null;
 
-  constructor(options: { now?: () => number } = {}) {
+  constructor(
+    options: {
+      now?: () => number;
+      /** Replica a checagem durável de bot arquivado do gate SQL (0041). */
+      isBotArchived?: (input: { userId: string; botId: string }) => boolean | Promise<boolean>;
+    } = {}
+  ) {
     this.now = options.now ?? Date.now;
+    this.isBotArchived = options.isBotArchived ?? null;
   }
 
   describe(): StoreDescribe {
@@ -244,6 +260,14 @@ export class MemorySessionStore implements SessionStore {
 
   async tryReserve(input: StoreReserveInput): Promise<StoreReserveOutcome> {
     this.sweep();
+    // MESMA SEMÂNTICA DO GATE SQL DO NEON (INSERT ... SELECT com EXISTS em
+    // `agents`): reserva de bot arquivado (ou em arquivamento) é recusada
+    // ANTES da verificação de exclusividade — a corrida arquivamento ×
+    // reserva é decidida no gate, não em checagens de rota.
+    if (input.botId != null && this.isBotArchived) {
+      const archived = await this.isBotArchived({ userId: input.userId, botId: input.botId });
+      if (archived) return { ok: false, reason: "BOT_ARCHIVED" };
+    }
     // MESMA SEMÂNTICA DOS ÍNDICES PARCIAIS ÚNICOS DO POSTGRESQL (0041):
     //   - botId definido → `computer_sessions_bot_live_uidx`: conflita APENAS
     //     com a sessão viva do MESMO (user_id, bot_id); bots distintos (e
@@ -535,24 +559,39 @@ export class NeonSessionStore implements SessionStore {
     await this.sweepExpired();
     const nowMs = Date.now();
     try {
-      // GATE ATÔMICO (0041): a exclusividade vive no POSTGRESQL, via índices
-      // parciais únicos — 23505 → SESSION_LIMIT de QUALQUER instância Vercel:
-      //   - bot_id definido → `computer_sessions_bot_live_uidx (user_id, bot_id)`:
-      //     apenas a 2ª sessão viva do MESMO bot é recusada; bots distintos do
-      //     mesmo usuário reservam em paralelo.
-      //   - bot_id NULL → `computer_sessions_single_generic_live_uidx ((1))`:
-      //     política genérica da 0031 preservada (1 viva por instalação).
-      await this.db().execute(sql`
+      // GATE ATÔMICO (0041) — a exclusividade E a validade do bot vivem no
+      // POSTGRESQL, em UMA única instrução:
+      //   1. Índices parciais únicos — 23505 → SESSION_LIMIT de qualquer
+      //      instância Vercel (bot: (user_id, bot_id); genérica: (1)).
+      //   2. `EXISTS (agents ...)`: a linha só é inserida se o bot existe,
+      //      pertence ao usuário e NÃO está arquivado — avaliado no instante
+      //      do INSERT. A corrida arquivamento × reserva é serializada AQUI:
+      //      se o arquivamento comitou antes, a reserva recusa (0 linhas →
+      //      BOT_ARCHIVED); se a reserva comitou antes, o arquivamento fecha
+      //      a sessão na segunda passada da rota de ciclo de vida. Nenhuma
+      //      checagem em TypeScript decide isso.
+      const result = (await this.db().execute(sql`
         INSERT INTO computer_sessions
           (id, conversation_id, user_id, status, provider, controller,
            lease_expires_at, last_seen_at, units_used, billing_month, bot_id, created_at)
-        VALUES (
+        SELECT
           ${input.sessionId}, ${input.conversationId}, ${input.userId},
           'creating', ${input.provider}, 'agent',
           ${new Date(input.leaseExpiresAt)}, ${new Date(nowMs)}, 0,
           ${monthKeyOf(nowMs)}, ${input.botId ?? null}, ${new Date(nowMs)}
-        )
-      `);
+        WHERE ${input.botId ?? null}::uuid IS NULL
+           OR EXISTS (
+             SELECT 1 FROM agents a
+             WHERE a.id = ${input.botId}::uuid
+               AND a.user_id = ${input.userId}::uuid
+               AND a.is_archived = false
+               AND a.status = 'active'
+           )
+        RETURNING id
+      `)) as unknown as { rows: Row[] };
+      if (Number(result.rows?.length ?? 0) === 0) {
+        return { ok: false, reason: "BOT_ARCHIVED" };
+      }
     } catch (error) {
       if (pgCode(error) === "23505") return { ok: false, reason: "SESSION_LIMIT" };
       throw error;
