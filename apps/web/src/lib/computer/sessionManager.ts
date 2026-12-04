@@ -316,6 +316,17 @@ export class ComputerSessionManager {
       userId: opts.userId,
       botId: opts.botId ?? null,
     });
+    // REVALIDAÇÃO PÓS-REGISTRO: a confirmação é uma leitura pontual; entre ela
+    // e o registro local o arquivamento pode ter comitado e o strict close
+    // fechado o registro durável (a captura do arquivador não vê uma entrada
+    // local que ainda não existia). Revalidar DEPOIS de registrar garante a
+    // ordem: fechamento que comita antes daqui é recusado aqui; o que comitar
+    // depois encontra a entrada já registrada e a encerra (fenced close).
+    if (!(await this.revalidateRegistered(sessionId, opts.userId))) {
+      this.localSessions.delete(session.id);
+      await this.discardUnconfirmedSession(session, sessionId);
+      return { ok: false, reason: "RESERVATION_CANCELLED" };
+    }
     await this.syncSnapshot(session).catch(() => undefined);
     return { ok: true, session };
   }
@@ -399,6 +410,27 @@ export class ComputerSessionManager {
     }
   }
 
+  /**
+   * REVALIDAÇÃO PÓS-REGISTRO: o registro durável precisa continuar VIVO e do
+   * próprio usuário NO MOMENTO da ativação local. Fecha a janela entre a
+   * confirmação (leitura pontual, incluindo leitura de lifecycle em voo que
+   * envelheceu) e o `localSessions.set`. Falha de consulta é FAIL-CLOSED:
+   * quem não consegue confirmar NÃO declara sucesso. Nada aqui escreve no
+   * control plane — nunca ressuscita um registro encerrado.
+   */
+  private async revalidateRegistered(sessionId: string, userId: string): Promise<boolean> {
+    try {
+      const record = await this.store.get(sessionId);
+      return isLiveRecord(record) && record.userId === userId;
+    } catch (error) {
+      console.error(
+        "[computer/sessionManager] revalidação pós-registro falhou (fail-closed: nada é ativado sem confirmação durável):",
+        error
+      );
+      return false;
+    }
+  }
+
   /** Sessão com canal vivo NESTA instância, só para o dono (usuário+conversa). */
   activeFor(conversationId: string | null | undefined, userId: string | null | undefined): ComputerSession | null {
     if (!conversationId) return null;
@@ -431,9 +463,21 @@ export class ComputerSessionManager {
   async ensureSession(conversationId: string, userId: string): Promise<ComputerSession | null> {
     const local = this.activeFor(conversationId, userId);
     if (local) {
-      await this.heartbeat(local).catch((error) => {
-        console.error("[computer/sessionManager] heartbeat na re-attach falhou (sessão segue; próximo heartbeat reconcilia):", error);
-      });
+      try {
+        await this.heartbeat(local);
+      } catch (error) {
+        // FAIL-CLOSED: sem confirmação durável (registro vivo) a sessão não é
+        // reanexada — o estado local permanece para reconciliação no próximo
+        // acesso com o store recuperado.
+        console.error(
+          "[computer/sessionManager] heartbeat na re-attach falhou (fail-closed: sessão não reanexada; próximo acesso reconcilia):",
+          error
+        );
+        return null;
+      }
+      // O heartbeat encerrou a sessão (registro durável fechado/expirado com
+      // commit confirmado): NADA é devolvido como ativo.
+      if (!this.localSessions.has(local.id)) return null;
       return local;
     }
     const record = await this.store.findLiveByConversation(conversationId);
@@ -468,6 +512,13 @@ export class ComputerSessionManager {
       return null;
     }
     this.localSessions.set(session.id, { session, conversationId, userId, botId: record.botId });
+    // MESMA revalidação pós-registro do reserve(): o registro pode ter sido
+    // fechado pelo ciclo de vida entre a confirmação e o registro local.
+    if (!(await this.revalidateRegistered(record.id, userId))) {
+      this.localSessions.delete(session.id);
+      await this.discardUnconfirmedSession(session, record.id);
+      return null;
+    }
     await this.syncSnapshot(session).catch(() => undefined);
     return session;
   }
