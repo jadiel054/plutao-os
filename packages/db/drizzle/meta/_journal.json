@@ -274,6 +274,13 @@
       "when": 1796550000000,
       "tag": "0043_session_authorized_generation",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796636400000,
+      "tag": "0044_nix_self_knowledge",
+      "breakpoints": true
     }
   ]
 }

@@ -775,3 +775,77 @@ export const computerSessions = pgTable(
       .where(sql`"closed_at" IS NULL AND "bot_id" IS NOT NULL`),
   ]
 );
+
+/**
+ * Nix Autônomo — conhecimento estrutural do próprio repositório.
+ * Migration: 0044_nix_self_knowledge (aplicação no Neon pelo mantenedor/ChatGPT).
+ *
+ * Uma linha por caminho escaneado, única por (user_id, repo, path).
+ * `head_sha` permite refresh INCREMENTAL: HEAD inalterado ⇒ nada a refazer.
+ * `risk_tier` alimenta a política de proteção proporcional (critical nunca
+ * é auto-aprovado — ver lib/selfknowledge/riskPolicy).
+ */
+export const repoKnowledge = pgTable(
+  "repo_knowledge",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    repo: text("repo").notNull(),
+    headSha: text("head_sha").notNull(),
+    path: text("path").notNull(),
+    /** "file" | "dir" | "symlink". */
+    kind: text("kind").notNull(),
+    module: text("module"),
+    purpose: text("purpose"),
+    /** normal | relevant | critical. */
+    riskTier: text("risk_tier").notNull().default("normal"),
+    relations: jsonb("relations").notNull().default([]),
+    size: integer("size"),
+    sourceCommitSha: text("source_commit_sha"),
+    scannedAt: timestamp("scanned_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("repo_knowledge_user_repo_path_uidx").on(t.userId, t.repo, t.path),
+    index("repo_knowledge_user_repo_idx").on(t.userId, t.repo),
+    index("repo_knowledge_user_module_idx").on(t.userId, t.module),
+    index("repo_knowledge_user_risk_idx").on(t.userId, t.riskTier),
+  ]
+);
+
+/**
+ * Nix Autônomo — journal persistido do ciclo de autoevolução (12 passos).
+ * Migration: 0044_nix_self_knowledge. Cada linha é UM ciclo; `step` permite
+ * retomada sem trabalho redundante e dedup de findings por hash.
+ */
+export const evolutionCycles = pgTable(
+  "evolution_cycles",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** running | succeeded | failed | superseded. */
+    status: text("status").notNull().default("running"),
+    /** Passo corrente do ciclo (1..12). */
+    step: integer("step").notNull().default(1),
+    /** cron | manual | supervision. */
+    trigger: text("trigger").notNull().default("cron"),
+    baseHeadSha: text("base_head_sha"),
+    findings: jsonb("findings").notNull().default([]),
+    decisions: jsonb("decisions").notNull().default([]),
+    results: jsonb("results").notNull().default([]),
+    report: text("report"),
+    missionId: uuid("mission_id"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("evolution_cycles_user_status_idx").on(t.userId, t.status),
+    index("evolution_cycles_user_started_idx").on(t.userId, t.startedAt),
+  ]
+);
