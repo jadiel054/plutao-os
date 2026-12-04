@@ -7,6 +7,8 @@
  * 0036: agents.kind (primary|bot) + campos de bot; conversations.bot_id.
  * 0037: bots-operadores — avatar_url, handle, autonomy_level, missions.bot_id,
  *       bot_workspace_files, bot_messages e bot_memories.
+ * 0041: computador por bot — computer_sessions.bot_id + índices parciais
+ *       únicos (sessão genérica vs sessão por usuário+bot).
  */
 
 import {
@@ -228,6 +230,14 @@ export const agents = pgTable(
     isArchived: boolean("is_archived").notNull().default(false),
     /** "draft" | "active" | "archived" (arquivar também marca isArchived). */
     status: text("status").notNull().default("active"),
+    /**
+     * 0042 — Token MONOTÔNICO do ciclo de vida (fencing/CAS). Cada transição
+     * concluída (arquivar/restaurar) incrementa no mesmo UPDATE do commit.
+     * Alimenta: revert CAS (reversão não sobrescreve transição concorrente),
+     * fencing do strict close (operação antiga nunca fecha sessão de geração
+     * mais recente) e idempotência das transições.
+     */
+    lifecycleGeneration: integer("lifecycle_generation").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -263,6 +273,10 @@ export const missions = pgTable(
     botId: uuid("bot_id").references(() => agents.id, {
       onDelete: "set null",
     }),
+    /** Missão de origem de uma delegação (0040). null = missão raiz. */
+    parentMissionId: uuid("parent_mission_id"),
+    /** Responsabilidade definida pelo coordenador na delegação (0040). */
+    delegationRole: text("delegation_role"),
     conversationId: uuid("conversation_id").references(() => conversations.id, {
       onDelete: "set null",
     }),
@@ -278,6 +292,8 @@ export const missions = pgTable(
     uniqueIndex("missions_user_idempotency_uidx").on(t.userId, t.idempotencyKey),
     index("missions_conversation_id_idx").on(t.conversationId),
     index("missions_bot_id_idx").on(t.botId),
+    index("missions_parent_mission_idx").on(t.parentMissionId),
+    index("missions_parent_user_idx").on(t.parentMissionId, t.userId),
     uniqueIndex("missions_share_token_uidx").on(t.shareToken),
   ]
 );
@@ -691,5 +707,71 @@ export const agenticCapabilitySnapshots = pgTable(
   },
   (t) => [
     index("agentic_capability_snapshots_user_created_idx").on(t.userId, t.createdAt),
+  ]
+);
+
+/**
+ * 0031 + 0041 — Control plane durável do Computador (sessões de navegador).
+ *
+ * A tabela é criada pela migration 0031 e consumida principalmente via SQL
+ * cru em `apps/web/src/lib/computer/store.ts` (gate atômico por índice
+ * parcial único + CAS de controle/canal). Aqui está a definição Drizzle de
+ * referência (contrato com o banco; leituras de histórico/consultas).
+ *
+ * 0041 — Escritório Digital: `bot_id` identifica o bot dono da sessão.
+ *   - Sessões de bot: no máximo UMA viva por (user_id, bot_id)
+ *     (`computer_sessions_bot_live_uidx`, índice parcial único).
+ *   - Sessões genéricas (bot_id NULL): no máximo UMA viva por instalação
+ *     (`computer_sessions_single_generic_live_uidx`, política da 0031
+ *     preservada e separada da equipe).
+ */
+export const computerSessions = pgTable(
+  "computer_sessions",
+  {
+    id: text("id").primaryKey(),
+    conversationId: text("conversation_id").notNull(),
+    userId: text("user_id").notNull(),
+    /** "creating" | "ready" | "reconnecting" vivos; "closed" | "expired" | "error". */
+    status: text("status").notNull(),
+    /** "agent" | "human". */
+    controller: text("controller").notNull().default("agent"),
+    controllerChangedAt: timestamp("controller_changed_at", { withTimezone: true }),
+    humanActionUntil: timestamp("human_action_until", { withTimezone: true }),
+    humanActionToken: text("human_action_token"),
+    provider: text("provider").notNull(),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+    unitsUsed: integer("units_used").notNull().default(0),
+    channelInstance: text("channel_instance"),
+    channelExpiresAt: timestamp("channel_expires_at", { withTimezone: true }),
+    billingMonth: text("billing_month").notNull(),
+    error: text("error"),
+    /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador).
+     *  ON DELETE SET NULL + trigger `computer_sessions_close_on_bot_unlink`:
+     *  o desvínculo do bot FECHA qualquer sessão viva dele (expired, com
+     *  motivo) antes de o NULL ser gravado — nenhum órfão vivo, nenhum
+     *  conflito com o índice único genérico, histórico preservado. */
+    botId: uuid("bot_id").references(() => agents.id, { onDelete: "set null" }),
+    /** 0043 — geração do ciclo de vida que AUTORIZOU a reserva (NULL =
+     *  sessão genérica ou pré-protocolo). Gravada NO MESMO statement do gate
+     *  (`INSERT ... SELECT ... FROM agents ... FOR UPDATE`); a confirmação
+     *  pós-createSession exige igualdade com `agents.lifecycle_generation`. */
+    authorizedGeneration: integer("authorized_generation"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("computer_sessions_user_conversation_idx").on(t.userId, t.conversationId),
+    index("computer_sessions_lease_idx").on(t.leaseExpiresAt),
+    index("computer_sessions_billing_month_idx").on(t.billingMonth),
+    index("computer_sessions_bot_idx").on(t.botId, t.userId),
+    /** Uma sessão viva genérica por instalação (política da 0031 preservada). */
+    uniqueIndex("computer_sessions_single_generic_live_uidx")
+      .on(sql`1`)
+      .where(sql`"closed_at" IS NULL AND "bot_id" IS NULL`),
+    /** Uma sessão viva por usuário+bot (bots distintos trabalham em paralelo). */
+    uniqueIndex("computer_sessions_bot_live_uidx")
+      .on(t.userId, t.botId)
+      .where(sql`"closed_at" IS NULL AND "bot_id" IS NOT NULL`),
   ]
 );

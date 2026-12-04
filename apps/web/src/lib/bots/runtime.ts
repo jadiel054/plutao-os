@@ -18,6 +18,8 @@ const TOOL_MAP: Record<string, ToolName[]> = {
     "bots.status",
     "bots.message",
     "bots.delegate",
+    "bots.overview",
+    "bots.children",
     "bots.remember",
   ],
   exports: ["files.export_pdf", "files.export_xlsx", "files.export_markdown", "files.export_html"],

@@ -304,6 +304,8 @@ export type DelegateToBotInput = {
   context?: unknown;
   /** Missão de origem (quando a delegação vem de dentro de outra missão). */
   parentMissionId?: string | null;
+  /** Responsabilidade definida pelo coordenador (0040, <= 120 chars). */
+  delegationRole?: unknown;
   idempotencyKey: string;
 };
 
@@ -405,6 +407,11 @@ export async function delegateTaskToBot(
       conversationId: null,
       idempotencyKey: `bot:${bot.id}:${input.idempotencyKey}`,
       botId: bot.id,
+      parentMissionId: parent?.id ?? null,
+      delegationRole:
+        typeof input.delegationRole === "string" && input.delegationRole.trim()
+          ? input.delegationRole.trim().slice(0, 120)
+          : null,
     });
 
     let executionId = "";

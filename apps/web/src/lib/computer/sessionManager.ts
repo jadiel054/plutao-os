@@ -47,6 +47,8 @@ import {
   UNIT_MS,
   PersistenceUnavailableError,
   ResilientSessionStore,
+  type BotLifecycle,
+  type FencedCloseOutcome,
   type SessionRecord,
   type SessionStore,
   type StoreDescribe,
@@ -64,7 +66,22 @@ export type ReserveReason =
   | "SESSION_LIMIT"
   | "QUOTA_EXHAUSTED"
   | "PROVIDER_UNAVAILABLE"
-  | "PERSISTENCE_UNAVAILABLE";
+  | "PERSISTENCE_UNAVAILABLE"
+  /**
+   * 0041 — corrida arquivamento × reserva: o gate ATÔMICO no banco (INSERT
+   * ...SELECT ... FROM agents ... FOR UPDATE) recusa a reserva de um bot
+   * arquivado (ou em processo de arquivamento) MESMO quando a checagem de
+   * rota viu o bot ativo. Nunca é apenas verificação em TypeScript.
+   */
+  | "BOT_ARCHIVED"
+  /**
+   * 0042 — CONFIRMAÇÃO DE RESERVA: a reserva durável foi encerrada por outra
+   * operação (arquivamento de outra instância, sweep, fechamento explícito)
+   * ENQUANTO `provider.createSession()` estava em andamento. O navegador
+   * recém-criado é descartado (best-effort físico) e a operação NUNCA é
+   * registrada como sessão ativa — nada ressuscita uma reserva encerrada.
+   */
+  | "RESERVATION_CANCELLED";
 
 export type SessionManagerOptions = {
   now?: () => number;
@@ -84,6 +101,8 @@ export type SessionManagerOptions = {
 export type SessionView = {
   sessionId: string | null;
   conversationId: string | null;
+  /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
+  botId: string | null;
   provider: ComputerProviderKind | null;
   status: ComputerSessionSnapshot["status"] | "offline";
   controller: ComputerController;
@@ -127,6 +146,8 @@ type ManagedEntry = {
   session: ComputerSession;
   conversationId: string;
   userId: string;
+  /** 0041 — bot dono da sessão (NULL = sessão genérica do navegador). */
+  botId: string | null;
 };
 
 export class ComputerSessionManager {
@@ -221,6 +242,8 @@ export class ComputerSessionManager {
   async reserve(opts: {
     conversationId: string;
     userId: string;
+    /** 0041 — bot dono da sessão; ausente/NULL = sessão genérica. */
+    botId?: string | null;
   }): Promise<{ ok: true; session: ComputerSession } | { ok: false; reason: ReserveReason }> {
     const provider = this.getProvider();
     if (!provider.isConfigured()) return { ok: false, reason: "PROVIDER_UNCONFIGURED" };
@@ -236,6 +259,7 @@ export class ComputerSessionManager {
         provider: provider.kind,
         leaseExpiresAt: this.now() + limits.maxSessionMs,
         monthlyBudgetUnits: limits.monthlyBudgetUnits,
+        botId: opts.botId ?? null,
       });
     } catch (error) {
       if (error instanceof PersistenceUnavailableError) {
@@ -269,13 +293,142 @@ export class ComputerSessionManager {
       });
     } catch (error) {
       this.creating -= 1;
-      await this.store.close(sessionId, "error", errorMessage(error)).catch(() => undefined);
+      await this.store.close(sessionId, "error", errorMessage(error)).catch((closeErr) => {
+        console.error("[computer/sessionManager] store.close pós-falha de criação falhou (sweep por lease cobre):", closeErr);
+      });
       return { ok: false, reason: toReserveReason(error) };
     }
     this.creating -= 1;
-    this.localSessions.set(session.id, { session, conversationId: opts.conversationId, userId: opts.userId });
+    // CONFIRMAÇÃO DE RESERVA (0042): a criação física pode levar segundos —
+    // nesse intervalo o bot pode ter sido ARQUIVADO por outra instância (o
+    // arquivamento fecha o registro durável via strict close). Registrar a
+    // sessão sem revalidar deixaria um computador ativo para um bot sem
+    // autorização durável. Antes de declarar sucesso: registro vivo + bot
+    // autorizado — senão o navegador recém-criado é descartado.
+    const confirmation = await this.confirmReservation(sessionId, opts.userId, opts.botId ?? null);
+    if (!confirmation.ok) {
+      await this.discardUnconfirmedSession(session, sessionId);
+      return { ok: false, reason: confirmation.reason };
+    }
+    this.localSessions.set(session.id, {
+      session,
+      conversationId: opts.conversationId,
+      userId: opts.userId,
+      botId: opts.botId ?? null,
+    });
+    // REVALIDAÇÃO PÓS-REGISTRO: a confirmação é uma leitura pontual; entre ela
+    // e o registro local o arquivamento pode ter comitado e o strict close
+    // fechado o registro durável (a captura do arquivador não vê uma entrada
+    // local que ainda não existia). Revalidar DEPOIS de registrar garante a
+    // ordem: fechamento que comita antes daqui é recusado aqui; o que comitar
+    // depois encontra a entrada já registrada e a encerra (fenced close).
+    if (!(await this.revalidateRegistered(sessionId, opts.userId))) {
+      this.localSessions.delete(session.id);
+      await this.discardUnconfirmedSession(session, sessionId);
+      return { ok: false, reason: "RESERVATION_CANCELLED" };
+    }
     await this.syncSnapshot(session).catch(() => undefined);
     return { ok: true, session };
+  }
+
+  /**
+   * 0042 — CONFIRMAÇÃO DE RESERVA: valida que a reserva continua autorizada
+   * DEPOIS da criação física do navegador.
+   *  1. Registro durável ainda vivo (não foi encerrado por arquivamento/
+   *     sweep/fechamento explícito durante a criação);
+   *  2. Para sessões de bot: ciclo de vida lido DO BANCO (`getBotLifecycle`)
+   *     ainda autorizado — cobre a janela em que o arquivamento COMITOU mas o
+   *     strict close ainda não fechou o registro;
+   *  3. Falha de consulta PROPAGA como fail-closed (`PERSISTENCE_UNAVAILABLE`):
+   *     quem não consegue confirmar a autorização NÃO declara sucesso.
+   * Nunca escreve no control plane — nada aqui pode reabrir ou ressuscitar
+   * uma reserva duravelmente encerrada.
+   */
+  private async confirmReservation(
+    sessionId: string,
+    userId: string,
+    botId: string | null
+  ): Promise<{ ok: true } | { ok: false; reason: ReserveReason }> {
+    try {
+      const record = await this.store.get(sessionId);
+      if (!isLiveRecord(record) || record.userId !== userId) {
+        return { ok: false, reason: "RESERVATION_CANCELLED" };
+      }
+      if (botId != null) {
+        const life = await this.store.getBotLifecycle(userId, botId);
+        if (!life || life.archived) return { ok: false, reason: "BOT_ARCHIVED" };
+        // 0043 — IGUALDADE DE GERAÇÃO: a reserva só é confirmada na MESMA
+        // geração em que foi autorizada (vínculo durável gravado NO GATE).
+        // `archived=false` sozinho não basta: uma criação iniciada na geração
+        // 10 não pode ser aceita depois de arquivar (11) e restaurar (12).
+        // NULL (pré-protocolo) também recusa — fail-closed, re-reserva com
+        // vínculo correto. Divergência → navegador descartado, nada é
+        // registrado e NADA reabre a reserva.
+        if (record.authorizedGeneration === null || record.authorizedGeneration !== life.generation) {
+          console.warn(
+            "[computer/sessionManager] reserva recusada por divergência de geração (0043): o bot mudou de ciclo de vida durante a criação",
+            {
+              sessionId,
+              botId,
+              authorizedGeneration: record.authorizedGeneration,
+              currentGeneration: life.generation,
+            }
+          );
+          return { ok: false, reason: "RESERVATION_CANCELLED" };
+        }
+      }
+      return { ok: true };
+    } catch (error) {
+      console.error(
+        "[computer/sessionManager] confirmação da reserva falhou (fail-closed: nada é registrado sem autorização confirmada):",
+        error
+      );
+      return { ok: false, reason: "PERSISTENCE_UNAVAILABLE" };
+    }
+  }
+
+  /**
+   * 0042 — Descarte IDEMPOTENTE de um navegador cuja reserva perdeu a
+   * autorização durável durante a criação. APENAS best-effort FÍSICO:
+   * nenhuma escrita no control plane (a reserva já foi encerrada pela
+   * operação concorrente — escrever aqui poderia ressuscitá-la). Falha da
+   * limpeza física é coberta pelo TTL do provedor e NUNCA reabre a reserva.
+   */
+  private async discardUnconfirmedSession(session: ComputerSession, sessionId: string): Promise<void> {
+    try {
+      await session.close();
+    } catch (error) {
+      console.error(
+        "[computer/sessionManager] fechamento físico do navegador não-confirmado falhou (TTL do provedor cobre; reserva durável permanece encerrada):",
+        error
+      );
+    }
+    try {
+      await this.store.releaseChannel(sessionId, this.channelInstance);
+    } catch (error) {
+      console.error("[computer/sessionManager] releaseChannel do navegador não-confirmado falhou (best-effort):", error);
+    }
+  }
+
+  /**
+   * REVALIDAÇÃO PÓS-REGISTRO: o registro durável precisa continuar VIVO e do
+   * próprio usuário NO MOMENTO da ativação local. Fecha a janela entre a
+   * confirmação (leitura pontual, incluindo leitura de lifecycle em voo que
+   * envelheceu) e o `localSessions.set`. Falha de consulta é FAIL-CLOSED:
+   * quem não consegue confirmar NÃO declara sucesso. Nada aqui escreve no
+   * control plane — nunca ressuscita um registro encerrado.
+   */
+  private async revalidateRegistered(sessionId: string, userId: string): Promise<boolean> {
+    try {
+      const record = await this.store.get(sessionId);
+      return isLiveRecord(record) && record.userId === userId;
+    } catch (error) {
+      console.error(
+        "[computer/sessionManager] revalidação pós-registro falhou (fail-closed: nada é ativado sem confirmação durável):",
+        error
+      );
+      return false;
+    }
   }
 
   /** Sessão com canal vivo NESTA instância, só para o dono (usuário+conversa). */
@@ -284,7 +437,11 @@ export class ComputerSessionManager {
     for (const entry of this.localSessions.values()) {
       if (entry.conversationId !== conversationId || entry.userId !== userId) continue;
       if (this.localExpired(entry)) {
-        void this.closeLocal(entry.session, "expired").catch(() => undefined);
+        // Varredura preguiçosa fire-and-forget: não falha a leitura, mas a
+        // falha de control plane é REGISTRADA (não engolida em silêncio).
+        void this.closeLocal(entry.session, "expired").catch((error) => {
+          console.error("[computer/sessionManager] sweep local de sessão expirada falhou (retry no próximo acesso):", error);
+        });
         return null;
       }
       return entry.session;
@@ -306,7 +463,21 @@ export class ComputerSessionManager {
   async ensureSession(conversationId: string, userId: string): Promise<ComputerSession | null> {
     const local = this.activeFor(conversationId, userId);
     if (local) {
-      await this.heartbeat(local).catch(() => undefined);
+      try {
+        await this.heartbeat(local);
+      } catch (error) {
+        // FAIL-CLOSED: sem confirmação durável (registro vivo) a sessão não é
+        // reanexada — o estado local permanece para reconciliação no próximo
+        // acesso com o store recuperado.
+        console.error(
+          "[computer/sessionManager] heartbeat na re-attach falhou (fail-closed: sessão não reanexada; próximo acesso reconcilia):",
+          error
+        );
+        return null;
+      }
+      // O heartbeat encerrou a sessão (registro durável fechado/expirado com
+      // commit confirmado): NADA é devolvido como ativo.
+      if (!this.localSessions.has(local.id)) return null;
       return local;
     }
     const record = await this.store.findLiveByConversation(conversationId);
@@ -330,7 +501,24 @@ export class ComputerSessionManager {
     if (record.controller === "human") {
       session.compareAndSetController("agent", "human");
     }
-    this.localSessions.set(session.id, { session, conversationId, userId });
+    // CONFIRMAÇÃO DE RESERVA (0042) — re-attach entre instâncias: o registro
+    // foi lido vivo ANTES da criação; o arquivamento pode ter fechado o
+    // registro (ou comitado) enquanto `createSession` rodava. Mesma regra:
+    // sem autorização durável confirmada, o navegador é descartado e nada é
+    // registrado localmente.
+    const confirmation = await this.confirmReservation(record.id, userId, record.botId);
+    if (!confirmation.ok) {
+      await this.discardUnconfirmedSession(session, record.id);
+      return null;
+    }
+    this.localSessions.set(session.id, { session, conversationId, userId, botId: record.botId });
+    // MESMA revalidação pós-registro do reserve(): o registro pode ter sido
+    // fechado pelo ciclo de vida entre a confirmação e o registro local.
+    if (!(await this.revalidateRegistered(record.id, userId))) {
+      this.localSessions.delete(session.id);
+      await this.discardUnconfirmedSession(session, record.id);
+      return null;
+    }
     await this.syncSnapshot(session).catch(() => undefined);
     return session;
   }
@@ -363,15 +551,55 @@ export class ComputerSessionManager {
     });
   }
 
+  /**
+   * Fechamento LOCAL do canal vivo desta instância.
+   *
+   * SEMÂNTICA (auditoria da rodada 6 — sem falha silenciosa):
+   *  - BEST-EFFORT (com log, nunca mascarado): última contabilidade de
+   *    unidades (`renew` — `store.close` também contabiliza, então uma falha
+   *    aqui não perde o ledger), fechamento FÍSICO do navegador remoto
+   *    (`session.close` — se falhar, o TTL do provedor derruba o navegador
+   *    órfão; o fechamento DURÁVEL abaixo é autoritativo) e liberação do
+   *    canal (`releaseChannel` — `store.close` também zera o canal).
+   *  - STRICT: `store.close` é a CONFIRMAÇÃO DURÁVEL no control plane. A
+   *    falha PROPAGA — nenhum chamador pode tratar como encerrado algo que
+   *    o banco não confirmou (`closeForBot`/`closeBotComputerSessionStrict`
+   *    recusam o arquivamento; heartbeat/log registram; retry é seguro e
+   *    idempotente pois `close` só age em linha viva).
+   *  - O estado local só é descartado DEPOIS do commit durável: enquanto o
+   *    store não confirmar, a sessão continua endereçável localmente e um
+   *    retry encontra a mesma sessão (não vira órfã invisível).
+   */
   private async closeLocal(session: ComputerSession, status: ComputerSessionStatus): Promise<void> {
     const snap = session.snapshot();
     await this.store
       .renew(snap.sessionId, { unitsUsed: this.unitsFromSnapshot(snap), lastSeenAt: snap.lastSeenAt })
-      .catch(() => undefined);
+      .catch((error) => {
+        console.error(
+          "[computer/sessionManager] contabilidade pré-fechamento falhou (best-effort; store.close contabiliza):",
+          error
+        );
+      });
+    try {
+      await session.close();
+    } catch (error) {
+      // Navegador remoto: falha física não invalida o encerramento — o TTL
+      // do provedor cobre o processo órfão; o control plane manda.
+      console.error(
+        "[computer/sessionManager] fechamento físico do navegador falhou (TTL do provedor cobre):",
+        error
+      );
+    }
+    await this.store.releaseChannel(snap.sessionId, this.channelInstance).catch((error) => {
+      console.error(
+        "[computer/sessionManager] releaseChannel falhou (best-effort; store.close zera o canal):",
+        error
+      );
+    });
+    // STRICT — confirmação DURÁVEL: propaga falha de control plane.
+    await this.store.close(snap.sessionId, status);
+    // Só DEPOIS do commit durável: descarta o estado local.
     this.localSessions.delete(snap.sessionId);
-    await session.close().catch(() => undefined);
-    await this.store.releaseChannel(snap.sessionId, this.channelInstance).catch(() => undefined);
-    await this.store.close(snap.sessionId, status).catch(() => undefined);
   }
 
   /** Apenas testes: descarta estado local sem rede (store injetado é do teste). */
@@ -433,9 +661,213 @@ export class ComputerSessionManager {
     return false;
   }
 
+  /**
+   * 0041 — Escritório Digital: sessão do bot é identificada PELO BOT (não
+   * pela "conversa mais recente"). Entrada local desta instância cujo
+   * (userId, botId) casa — independente da conversa associada.
+   */
+  private localForBot(userId: string, botId: string): ManagedEntry | null {
+    for (const entry of this.localSessions.values()) {
+      if (entry.userId === userId && entry.botId === botId) return entry;
+    }
+    return null;
+  }
+
+  /**
+   * 0041 — view DURÁVEL da sessão de computador de UM bot.
+   * Fonte entre instâncias: lê o control plane persistido por (user, bot).
+   * A sessão genérica (Navegador) NUNCA aparece aqui — políticas separadas.
+   */
+  async durableViewForBot(userId: string, botId: string): Promise<SessionView> {
+    const provider = this.getProvider();
+    const limits = provider.limits();
+    const persist = this.store.describe();
+    const unconfigured = !provider.isConfigured() ? computeUnconfiguredMessage() : null;
+    const local = this.localForBot(userId, botId);
+    if (local) {
+      await this.heartbeat(local.session).catch((error) => {
+        console.error("[computer/sessionManager] heartbeat da sala do bot falhou (view segue; próximo acesso reconcilia):", error);
+      });
+      const snap = local.session.snapshot();
+      const record = await this.store.get(snap.sessionId);
+      return {
+        sessionId: snap.sessionId,
+        conversationId: local.conversationId,
+        botId,
+        provider: snap.provider,
+        status: snap.status,
+        controller: record?.controller ?? snap.controller,
+        createdAt: snap.createdAt,
+        leaseExpiresAt: record?.leaseExpiresAt ?? snap.leaseExpiresAt,
+        lastSeenAt: snap.lastSeenAt,
+        unitsUsed: record?.unitsUsed ?? this.unitsFromSnapshot(snap),
+        unitsBudget: toBudget(limits.monthlyBudgetUnits),
+        error: snap.error ?? record?.error ?? unconfigured,
+        activeElsewhere: false,
+        channelOwner: "here",
+        persist,
+        limits,
+      };
+    }
+    const record = await this.store.findLiveByBot(userId, botId);
+    if (record && record.userId === userId) {
+      const channelLive = record.channelInstance !== null && (record.channelExpiresAt ?? 0) > this.now();
+      return {
+        sessionId: record.id,
+        conversationId: record.conversationId,
+        botId: record.botId,
+        provider: record.provider,
+        status: record.status,
+        controller: record.controller,
+        createdAt: record.createdAt,
+        leaseExpiresAt: record.leaseExpiresAt,
+        lastSeenAt: record.lastSeenAt,
+        unitsUsed: record.unitsUsed,
+        unitsBudget: toBudget(limits.monthlyBudgetUnits),
+        error: record.error ?? unconfigured,
+        activeElsewhere: false,
+        channelOwner: channelLive ? (record.channelInstance === this.channelInstance ? "here" : "elsewhere") : "free",
+        persist,
+        limits,
+      };
+    }
+    // Sem sessão viva DESTE bot. `activeElsewhere` é falso por definição:
+    // o índice (user_id, bot_id) impede outra sessão viva do mesmo bot, e
+    // sessões genéricas/de outros bots têm política separada (não bloqueiam).
+    return {
+      sessionId: null,
+      conversationId: null,
+      botId: null,
+      provider: null,
+      status: "offline",
+      controller: "agent",
+      createdAt: null,
+      leaseExpiresAt: null,
+      lastSeenAt: null,
+      unitsUsed: 0,
+      unitsBudget: toBudget(limits.monthlyBudgetUnits),
+      error: unconfigured,
+      activeElsewhere: false,
+      channelOwner: null,
+      persist,
+      limits,
+    };
+  }
+
+  /**
+   * 0041 — encerra APENAS a sessão viva deste bot: nenhuma outra sessão
+   * (de outro bot ou genérica) é afetada.
+   */
+  async closeForBot(userId: string, botId: string): Promise<boolean> {
+    const local = this.localForBot(userId, botId);
+    if (local) {
+      await this.closeLocal(local.session, "closed");
+      return true;
+    }
+    const record = await this.store.findLiveByBot(userId, botId);
+    if (record && record.userId === userId) {
+      // Canal vivo em outra instância: encerra o control plane; o navegador
+      // remoto morre pelo TTL do provedor.
+      await this.store.close(record.id, "closed");
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 0042 — Ciclo de vida do bot lido DO BANCO (fencing do ciclo de vida na
+   * rota de bots). `null` = bot inexistente/alheio. Falha PROPAGA.
+   */
+  async botLifecycleFor(userId: string, botId: string): Promise<BotLifecycle | null> {
+    return this.store.getBotLifecycle(userId, botId);
+  }
+
+  /**
+   * 0042 — CAPTURA da sessão viva do bot (por id) para o strict close com
+   * fencing: a rota de ciclo de vida captura os ids ANTES de encerrar e só
+   * fecha esses ids — uma sessão criada por uma GERAÇÃO mais recente do bot
+   * (restauração concorrente) tem outro id e NUNCA é tocada por uma
+   * operação antiga. Após o commit do arquivamento o gate de reserva recusa
+   * novas sessões, então o conjunto capturado é completo e estável.
+   */
+  async liveSessionIdForBot(userId: string, botId: string): Promise<string | null> {
+    const local = this.localForBot(userId, botId);
+    if (local) return local.session.snapshot().sessionId;
+    const record = await this.store.findLiveByBot(userId, botId);
+    return record && record.userId === userId ? record.id : null;
+  }
+
+  /**
+   * 0042 — Fecha UMA sessão específica de um bot (por id, com validação de
+   * ownership dupla userId+botId). Base do strict close COM FENCING:
+   *  - idempotente: registro já fechado → `false` (nada a fazer, sem erro);
+   *  - fail-closed: a confirmação durável (`store.close`) PROPAGA;
+   *  - isolado: só toca na sessão informada, se pertencer ao (userId, botId).
+   */
+  async closeBotSessionByRecord(userId: string, botId: string, sessionId: string): Promise<boolean> {
+    const local = this.localSessions.get(sessionId);
+    if (local) {
+      if (local.userId !== userId || local.botId !== botId) return false;
+      await this.closeLocal(local.session, "closed");
+      return true;
+    }
+    const record = await this.store.get(sessionId);
+    if (!record || record.userId !== userId || record.botId !== botId) return false;
+    if (!isLiveRecord(record)) return false; // já encerrada (sweep/operação concorrente): idempotente
+    await this.store.close(sessionId, "closed");
+    return true;
+  }
+
+  /**
+   * 0042/0043 — FENCING ATÔMICO de fechamento (usado pelo strict close da
+   * rota de ciclo de vida): a verificação da geração e a escrita durável são
+   * O MESMO statement SQL do store (`closeBotSessionFenced`) — sem janela
+   * TOCTOU entre consultar a geração e fechar. Ordem coerente com a rodada 6:
+   * o commit DURÁVEL vem primeiro (rejeita/recusa antes de qualquer efeito
+   * local); o encerramento FÍSICO do navegador local acontece DEPOIS, como
+   * best-effort — a falha física não desfaz o fechamento durável (TTL do
+   * provedor cobre) e nunca deixa a sessão local utilizável após a perda de
+   * autorização. `fencing_refused` não toca em nada: a transição concorrente
+   * que venceu é a dona da higiene.
+   */
+  async closeBotSessionFenced(
+    userId: string,
+    botId: string,
+    sessionId: string,
+    expectedGeneration: number
+  ): Promise<FencedCloseOutcome> {
+    const outcome = await this.store.closeBotSessionFenced(userId, botId, sessionId, expectedGeneration);
+    if (outcome !== "fencing_refused") {
+      const local = this.localSessions.get(sessionId);
+      if (local && local.userId === userId && local.botId === botId) {
+        try {
+          await this.closeLocal(local.session, "closed");
+        } catch (error) {
+          console.error(
+            "[computer/sessionManager] fechamento físico local pós-fencing falhou (registro durável JÁ fechado; TTL do provedor cobre):",
+            error
+          );
+        }
+      }
+    }
+    return outcome;
+  }
+
+  /**
+   * Shutdown da instância — BEST-EFFORT EXPLÍCITO: a falha de um fechamento
+   * não impede os demais (isolation entre sessões) nem derruba o shutdown;
+   * o sweep por lease da 0031 cobre o que ficar para trás.
+   */
   async closeAll(): Promise<void> {
     for (const entry of [...this.localSessions.values()]) {
-      await this.closeLocal(entry.session, "closed");
+      try {
+        await this.closeLocal(entry.session, "closed");
+      } catch (error) {
+        console.error(
+          "[computer/sessionManager] closeAll: falha ao encerrar sessão no shutdown (sweep por lease cobre):",
+          error
+        );
+      }
     }
   }
 
@@ -618,6 +1050,7 @@ export class ComputerSessionManager {
       return {
         sessionId: null,
         conversationId: null,
+        botId: null,
         provider: null,
         status: "offline",
         controller: "agent",
@@ -637,6 +1070,7 @@ export class ComputerSessionManager {
     return {
       sessionId: snap.sessionId,
       conversationId: entry.conversationId,
+      botId: entry.botId,
       provider: snap.provider,
       status: snap.status,
       controller: snap.controller,
@@ -661,12 +1095,15 @@ export class ComputerSessionManager {
     const unconfigured = !provider.isConfigured() ? computeUnconfiguredMessage() : null;
     const local = this.activeFor(conversationId, userId);
     if (local) {
-      await this.heartbeat(local).catch(() => undefined);
+      await this.heartbeat(local).catch((error) => {
+        console.error("[computer/sessionManager] heartbeat da view durável falhou (view segue; próximo acesso reconcilia):", error);
+      });
       const snap = local.snapshot();
       const record = await this.store.get(snap.sessionId);
       return {
         sessionId: snap.sessionId,
         conversationId: conversationId ?? null,
+        botId: this.localSessions.get(local.id)?.botId ?? null,
         provider: snap.provider,
         status: snap.status,
         controller: record?.controller ?? snap.controller,
@@ -688,6 +1125,7 @@ export class ComputerSessionManager {
       return {
         sessionId: record.id,
         conversationId: conversationId ?? null,
+        botId: record.botId,
         provider: record.provider,
         status: record.status,
         controller: record.controller,
@@ -706,6 +1144,7 @@ export class ComputerSessionManager {
     return {
       sessionId: null,
       conversationId: null,
+      botId: null,
       provider: null,
       status: "offline",
       controller: "agent",

@@ -119,8 +119,12 @@ export async function GET(
       statusTimer = setInterval(() => {
         const snap = session.snapshot();
         // Heartbeat do canal para o store durável (mantém o lease da
-        // instância viva enquanto existir espectador conectado).
-        void computerSessions.heartbeat(session).catch(() => undefined);
+        // instância viva enquanto existir espectador conectado). Fire-and-
+        // forget porque o próximo tick retenta — mas a falha é REGISTRADA,
+        // nunca engolida em silêncio.
+        void computerSessions.heartbeat(session).catch((error) => {
+          console.error("[computer/stream] heartbeat periódico falhou (próximo tick retenta):", error);
+        });
         send("status", { status: snap.status, controller: snap.controller, leaseExpiresAt: snap.leaseExpiresAt, error: snap.error });
       }, 2000);
 

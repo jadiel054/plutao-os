@@ -186,6 +186,8 @@ Também avaliadas de forma fail-closed pelo dispatcher (`evaluateInternalTool`).
 | `note` | `capability_allowlist`, `output_sanitization` |
 | `bots.search` | `capability_allowlist`, `output_sanitization`, `audit_trail` |
 | `bots.status` | `capability_allowlist`, `output_sanitization`, `audit_trail` |
+| `bots.overview` | `capability_allowlist`, `output_sanitization`, `audit_trail` |
+| `bots.children` | `capability_allowlist`, `output_sanitization`, `audit_trail` |
 | `bots.message` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `audit_trail` |
 | `bots.delegate` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `audit_trail` |
 | `bots.remember` | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `audit_trail` |

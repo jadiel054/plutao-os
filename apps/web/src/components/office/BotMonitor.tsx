@@ -1,0 +1,313 @@
+"use client";
+/**
+ * Monitor do computador do bot (Escritório Digital).
+ *
+ * Tela grande na sala que mostra o TRABALHO REAL:
+ *  - sessão de computador REAL identificada PELO BOT (0041:
+ *    `computer_sessions.bot_id`, exclusividade por usuário+bot no
+ *    PostgreSQL — bots diferentes da equipe trabalham em paralelo),
+ *    mesma infraestrutura do Chat: control plane durável + stream SSE de
+ *    tela via `RealComputerView`, nada de vídeo decorativo;
+ *  - missão em execução com objetivo, papel da delegação, missões-filhas e
+ *    estado do runtime;
+ *  - estados honestos: conectado / inicializando / ocioso / desconectado /
+ *    erro / falha de consulta — nunca uma tela falsa de atividade.
+ *
+ * Isolamento: os dados vêm de `/api/bots/[id]/monitor` e as ações de sessão
+ * de `/api/bots/[id]/computer`, que só respondem para o dono do bot e
+ * consultam/reservam a sessão SEMPRE com o userId da sessão + botId.
+ */
+
+import { useCallback, useEffect, useState } from "react";
+import { fetchJson, type BotDetail } from "@/lib/bots/client";
+import { RealComputerView } from "@/components/RealComputerView";
+
+type MonitorData = {
+  bot: { id: string; name: string; isArchived: boolean };
+  chat: { id: string; title: string; updatedAt: string | null } | null;
+  computer: {
+    status: string;
+    controller: "agent" | "human";
+    sessionId: string | null;
+    conversationId: string | null;
+    botId: string | null;
+    activeElsewhere: boolean;
+    unitsUsed: number;
+    unitsBudget: number;
+    error: string | null;
+    persist: { mode: string; degraded: boolean };
+    streamUrl: string | null;
+    sessionUrl: string | null;
+  } | null;
+  sessionError: string | null;
+  mission: {
+    id: string;
+    objective: string;
+    currentState: string;
+    delegationRole: string | null;
+    parentMissionId: string | null;
+    updatedAt: string | null;
+  } | null;
+  childMissions?: Array<{
+    id: string;
+    objective: string;
+    currentState: string;
+    delegationRole: string | null;
+  }>;
+};
+
+const MISSION_STATE_LABEL: Record<string, string> = {
+  RUNNING: "em execução",
+  EXECUTING: "em execução",
+  IN_PROGRESS: "em execução",
+  PLANNING: "planejando",
+  UNDERSTANDING: "entendendo o pedido",
+  VERIFYING: "verificando resultado",
+  CORRECTING: "corrigindo",
+  BLOCKED: "bloqueada",
+  COMPLETED: "concluída",
+  FAILED: "falhou",
+  CANCELLED: "cancelada",
+  INCONCLUSIVE: "inconclusiva",
+  CREATED: "criada",
+};
+
+function stateLabel(state: string): string {
+  return MISSION_STATE_LABEL[state.toUpperCase()] ?? state.toLowerCase();
+}
+
+export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
+  const [data, setData] = useState<MonitorData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  /** Recarrega o monitor depois de ações na sessão. */
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await fetchJson<MonitorData>(`/api/bots/${bot.id}/monitor`);
+      setData(result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao carregar o monitor.");
+    } finally {
+      setLoading(false);
+    }
+  }, [bot.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load, refreshTick]);
+
+  // Enquete leve: o monitor reflete o estado real sem recarregar a página.
+  useEffect(() => {
+    const interval = setInterval(() => void load(), 15_000);
+    return () => clearInterval(interval);
+  }, [load]);
+
+  // 0041 — sessão de computador POR BOT (cria a conversa de trabalho se
+  // ainda não existir; exclusividade por usuário+bot no banco).
+  async function startSession() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await fetchJson(`/api/bots/${bot.id}/computer`, { method: "POST" });
+      setNotice("Sessão inicializando — aguarde o primeiro quadro de tela.");
+      setRefreshTick((tick) => tick + 1);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Falha ao iniciar a sessão.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stopSession() {
+    if (!window.confirm("Encerrar a sessão de computador deste bot?")) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await fetchJson(`/api/bots/${bot.id}/computer`, { method: "DELETE" });
+      setNotice("Sessão encerrada.");
+      setRefreshTick((tick) => tick + 1);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Falha ao encerrar a sessão.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const live = data?.computer && (data.computer.status === "ready" || data.computer.status === "reconnecting");
+
+  return (
+    <section
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"
+      data-testid="bot-monitor"
+      aria-label={`Computador de ${bot.name}`}
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+            Computador do bot
+          </span>
+          {data?.computer ? (
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                live
+                  ? "bg-emerald-500/15 text-emerald-400"
+                  : data.computer.status === "creating"
+                    ? "bg-amber-500/15 text-amber-400"
+                    : data.computer.error || data.sessionError
+                      ? "bg-red-500/15 text-red-400"
+                      : "bg-[var(--selo)]/10 text-[var(--text-secondary)]"
+              }`}
+              data-testid="monitor-session-status"
+            >
+              {live
+                ? data.computer.status === "reconnecting"
+                  ? "reconectando"
+                  : "conectado"
+                : data.computer.status === "creating"
+                  ? "inicializando"
+                  : data.sessionError
+                    ? "falha ao consultar"
+                    : "sem sessão ativa"}
+            </span>
+          ) : null}
+        </div>
+        {data && !data.bot.isArchived ? (
+          <div className="flex gap-2">
+            {live || data.computer?.status === "creating" ? (
+              <button
+                type="button"
+                onClick={stopSession}
+                disabled={busy}
+                data-testid="monitor-session-stop"
+                className="rounded-lg border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {busy ? "Encerrando…" : "Encerrar sessão"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={startSession}
+                disabled={busy}
+                data-testid="monitor-session-start"
+                title="Cada bot tem seu próprio computador — a sessão é exclusiva por usuário+bot."
+                className="rounded-lg bg-[var(--selo)] px-2.5 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {busy ? "Ligando…" : "Ligar computador"}
+              </button>
+            )}
+          </div>
+        ) : null}
+      </header>
+
+      <div className="mt-3">
+        {loading && !data ? (
+          <div className="flex h-64 items-center justify-center rounded-xl border border-[var(--border)] text-sm text-[var(--text-secondary)]">
+            Carregando monitor…
+          </div>
+        ) : error ? (
+          <div className="flex h-64 flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)] text-sm text-[var(--text-secondary)]">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--selo)] cursor-pointer"
+            >
+              Tentar novamente
+            </button>
+          </div>
+        ) : live && (data.computer?.conversationId || data.chat) ? (
+          <div className="overflow-hidden rounded-xl border border-[var(--border)]">
+            <RealComputerView
+              conversationId={(data.computer?.conversationId ?? data.chat?.id)!}
+              controller={data.computer?.controller ?? "agent"}
+            />
+          </div>
+        ) : data ? (
+          <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border)] text-center text-sm text-[var(--text-secondary)]">
+            <span className="text-2xl" aria-hidden>
+              🖥️
+            </span>
+            <span>
+              {data.computer?.status === "creating"
+                ? "Sessão inicializando…"
+                : data.sessionError
+                  ? "Falha temporária ao consultar a sessão. Tente novamente."
+                  : data.bot.isArchived
+                    ? "Bot arquivado: o computador permanece desligado."
+                    : "Computador ocioso — nenhuma sessão ativa. Nada está sendo executado agora."}
+            </span>
+            {data.computer?.error ? (
+              <span className="text-xs text-red-400">Erro da sessão: {data.computer.error}</span>
+            ) : null}
+            {!data.bot.isArchived && !data.sessionError ? (
+              <button
+                type="button"
+                onClick={startSession}
+                disabled={busy}
+                className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--selo)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {busy ? "Ligando…" : "Ligar computador"}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {notice ? (
+        <p className="mt-2 text-xs text-[var(--text-secondary)]" role="status">
+          {notice}
+        </p>
+      ) : null}
+
+      {/* Missão corrente — estado real do runtime durável, nunca decorativo. */}
+      <div className="mt-3 rounded-xl border border-[var(--border)] bg-black/20 p-3 text-xs">
+        {data?.mission ? (
+          <div className="space-y-1" data-testid="monitor-mission">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[var(--text-primary)]">
+                Missão em andamento: {data.mission.objective.slice(0, 140)}
+              </span>
+              <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[11px] text-[var(--selo)]">
+                {stateLabel(data.mission.currentState)}
+              </span>
+              {data.mission.delegationRole ? (
+                <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[11px] text-[var(--selo)]">
+                  papel: {data.mission.delegationRole}
+                </span>
+              ) : null}
+              {data.mission.parentMissionId ? (
+                <span className="text-[11px] text-[var(--text-secondary)]">delegada por outra missão</span>
+              ) : null}
+            </div>
+            {data.childMissions && data.childMissions.length > 0 ? (
+              <ul className="mt-2 space-y-1 border-t border-[var(--border)] pt-2" data-testid="monitor-child-missions">
+                {data.childMissions.map((child) => (
+                  <li key={child.id} className="flex flex-wrap items-center gap-2">
+                    <span className="text-[var(--text-secondary)]">↳</span>
+                    <span className="text-[var(--text-primary)]">{child.objective.slice(0, 110)}</span>
+                    <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[11px] text-[var(--selo)]">
+                      {stateLabel(child.currentState)}
+                    </span>
+                    {child.delegationRole ? (
+                      <span className="text-[11px] text-[var(--text-secondary)]">papel: {child.delegationRole}</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : (
+          <span className="text-[var(--text-secondary)]" data-testid="monitor-mission-empty">
+            Nenhuma missão em execução para este bot agora.
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}

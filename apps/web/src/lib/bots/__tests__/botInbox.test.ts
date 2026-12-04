@@ -547,6 +547,48 @@ describe("relatório final operacional garantido pelo worker", () => {
     expect(body).toContain("coletar dados");
   });
 
+  it("rastreabilidade 0040: relatório da missão-filha aponta a missão-pai e o papel no corpo", async () => {
+    seedActiveBot({ id: "bot-a", name: "Bot A" });
+    // Missão principal do Nix (sem bot_id), dona do usuário.
+    state.missions.push({ id: "mission-parent", userId: "user-1", botId: null, status: "EXECUTING" });
+
+    const delegated = await delegateTaskToBot({
+      userId: "user-1",
+      botId: "bot-a",
+      objective: "Levantamento de produtos do mercado",
+      idempotencyKey: "k-parent-link",
+      parentMissionId: "mission-parent",
+      delegationRole: "Analista",
+    });
+    expect(delegated.ok).toBe(true);
+    const childId = delegated.ok ? delegated.missionId : "";
+
+    // O vínculo com a missão-pai fica persistido na missão-filha real.
+    const child = state.missions.find((m) => m.id === childId)!;
+    expect(child.parentMissionId).toBe("mission-parent");
+    expect(child.delegationRole).toBe("Analista");
+
+    Object.assign(child, {
+      status: "COMPLETED",
+      currentState: "COMPLETED",
+      evidence: [{ label: "planilha", detail: "produtos.csv" }],
+      errors: [],
+      decisions: [],
+      completedSteps: ["pesquisa de preços"],
+      pendingSteps: [],
+    });
+
+    const report = await persistBotMissionReport({ userId: "user-1", missionId: childId, executionId: "exec-1" });
+    expect(report).toMatchObject({ ok: true, skipped: false, recipientKind: "nix" });
+
+    const reports = state.botMessages.filter((m) => m.kind === "report");
+    expect(reports).toHaveLength(1);
+    const body = String(reports[0].body);
+    expect(body).toContain("Missão-filha de: mission-parent (papel: Analista)");
+    // O destinatário continua sendo o delegante real (mensagem de delegação).
+    expect(reports[0].recipientKind).toBe("nix");
+  });
+
   it("fluxo 8: missão que FALHOU também gera relatório (estado real, erros e próximo passo)", async () => {
     const message = seedUserMessage();
     const delivered = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });

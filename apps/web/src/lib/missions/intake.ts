@@ -11,6 +11,10 @@ export type MissionIntakeInput = {
   idempotencyKey: string | null;
   /** Bot executor (0037). Opcional; validado como bot do dono pelo chamador. */
   botId?: string | null;
+  /** Missão de origem de uma delegação (0040). Opcional; ownership validado pelo chamador. */
+  parentMissionId?: string | null;
+  /** Responsabilidade definida pelo coordenador na delegação (0040, <= 120 chars). */
+  delegationRole?: string | null;
 };
 
 export type MissionIntakeParseResult =

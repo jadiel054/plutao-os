@@ -30,6 +30,7 @@ import {
   type BotDirectoryEntry,
 } from "@/lib/bots/network";
 import { getBotOperationalStatus } from "@/lib/bots/status";
+import { getChildMissionSummary, getOfficeOverview } from "@/lib/bots/office";
 import type { ToolName } from "./types";
 
 type RunOpts = {
@@ -299,6 +300,7 @@ export async function runBotsDelegate(input: string, opts: RunOpts) {
     objective,
     context: typeof parsed.context === "string" ? parsed.context : "",
     parentMissionId: sender.missionId,
+    delegationRole: typeof parsed.role === "string" ? parsed.role : "",
     idempotencyKey,
   });
   if (!result.ok) {
@@ -450,4 +452,144 @@ export async function runBotsRemember(input: string, opts: RunOpts) {
     return fail("bots.remember", input, result.code, messages[result.code]);
   }
   return ok("bots.remember", input, `Memória registrada (${result.memory.kind}): "${result.memory.content.slice(0, 120)}".`);
+}
+
+/**
+ * bots.overview — supervisão consolidada da equipe (Escritório Digital, 0040).
+ * Somente leitura; derive tudo de dados persistidos. O Nix usa esta visão
+ * para coordenar: quem está ocupado, quem precisa de intervenção, delegações
+ * ativas e relatórios recentes. Falha de consulta PROPAGA como tool fail
+ * (nunca uma equipe "vazia" falsa).
+ */
+export async function runBotsOverview(input: string, opts: RunOpts) {
+  const sender = await resolveSender(opts);
+  if (!sender.ok) {
+    return fail("bots.overview", input, sender.code, SENDER_FAILURE_MESSAGES[sender.code]);
+  }
+  try {
+    const overview = await getOfficeOverview(opts.userId);
+    const lines: string[] = [
+      `EQUIPE (${overview.team.active} ativos, ${overview.team.archived} arquivados):`,
+    ];
+    for (const bot of overview.bots) {
+      if (bot.isArchived) continue;
+      const state =
+        bot.officeStatus === "trabalhando" || bot.officeStatus === "colaborando"
+          ? `TRABALHANDO em "${bot.currentMission?.objective.slice(0, 120)}"`
+          : bot.officeStatus === "aguardando_aprovacao"
+            ? "AGUARDANDO APROVAÇÃO do usuário"
+            : bot.officeStatus === "problema"
+              ? `COM PROBLEMA (${bot.failedMissions} falhas)`
+              : bot.officeStatus === "concluiu"
+                ? "concluiu tarefa recentemente"
+                : "disponível";
+      const role = bot.currentMission?.delegationRole ? ` [papel: ${bot.currentMission.delegationRole}]` : "";
+      lines.push(`- ${bot.name} (${bot.handle ?? bot.id}): ${state}${role}.`);
+    }
+    if (overview.needsAttention.length) {
+      lines.push(
+        "PRECISAM DE INTERVENÇÃO:",
+        ...overview.needsAttention.map((entry) => `- ${entry.name}: ${entry.reason}`)
+      );
+    } else {
+      lines.push("Nenhum bot precisa de intervenção agora.");
+    }
+    lines.push(
+      `Delegações ativas na equipe: ${overview.team.activeDelegations}. Missões do Nix em execução: ${overview.nix.runningMissions}.`
+    );
+    return ok("bots.overview", input, lines.join("\n").slice(0, 4000));
+  } catch (err) {
+    console.error("[bots/overview] falhou", err);
+    return fail("bots.overview", input, "OVERVIEW_FAILED", "Falha ao consultar o estado da equipe.");
+  }
+}
+
+/**
+ * 0040 — Árvore de delegação da missão do próprio execution (ou da missão
+ * informada, desde que pertença ao usuário). O Nix usa esta tool para
+ * ACOMPANHAR as missões-filhas com estados reais, IDENTIFICAR falhas para
+ * redistribuir (nova delegação com nova idempotencyKey — nunca reusar a
+ * chave da tentativa falhada) e saber quando TODAS as filhas terminaram,
+ * momento de consolidar o resultado na missão principal.
+ *
+ * Fail-closed: falha de consulta NUNCA é apresentada como "sem filhas".
+ */
+const CHILD_STATE_LABELS: Record<string, string> = {
+  RUNNING: "EM EXECUÇÃO",
+  COMPLETED: "CONCLUÍDA",
+  FAILED: "FALHOU",
+  CANCELLED: "CANCELADA",
+  PENDING: "PENDENTE",
+  OTHER: "EM OUTRO ESTADO",
+};
+
+export async function runBotsChildren(input: string, opts: RunOpts) {
+  const sender = await resolveSender(opts);
+  if (!sender.ok) {
+    return fail("bots.children", input, sender.code, SENDER_FAILURE_MESSAGES[sender.code]);
+  }
+  const parsed = parseJson(input);
+  const requested = typeof parsed.missionId === "string" ? parsed.missionId.trim() : "";
+  const missionId = requested || sender.missionId;
+  if (!missionId) {
+    return fail(
+      "bots.children",
+      input,
+      "NO_MISSION",
+      'Sem missão no contexto atual. Informe "missionId" (id da missão principal) para consultar a árvore de delegação.'
+    );
+  }
+
+  // Ownership: a missão informada precisa pertencer ao usuário (fail-closed;
+  // falha de consulta é distinta de "missão inexistente").
+  try {
+    const owned = await getDb()
+      .select({ id: missions.id })
+      .from(missions)
+      .where(and(eq(missions.id, missionId), eq(missions.userId, opts.userId)))
+      .limit(1);
+    if (!owned[0]) {
+      return fail("bots.children", input, "MISSION_NOT_FOUND", "Missão não encontrada nesta conta.");
+    }
+  } catch (err) {
+    console.error("[bots/children] consulta da missão falhou", err);
+    return fail("bots.children", input, "LOOKUP_FAILED", "Falha ao validar a missão; tente novamente.");
+  }
+
+  try {
+    const summary = await getChildMissionSummary(opts.userId, missionId);
+    if (summary.counts.total === 0) {
+      return ok(
+        "bots.children",
+        input,
+        `Nenhuma missão-filha registrada para a missão ${missionId}. Use bots.delegate com "role" para distribuir responsabilidades — cada delegação cria uma missão-filha vinculada.`
+      );
+    }
+    const lines: string[] = [
+      `MISSÕES-FILHAS de ${missionId} (${summary.counts.total}): ${summary.counts.running} em execução, ${summary.counts.completed} concluídas, ${summary.counts.failed} falharam, ${summary.counts.cancelled} canceladas.`,
+    ];
+    for (const child of summary.children) {
+      lines.push(
+        `- [${CHILD_STATE_LABELS[child.state] ?? child.state}] "${child.objective.slice(0, 140)}" — bot ${child.botId ?? "(sem bot)"}${child.delegationRole ? ` | papel: ${child.delegationRole}` : ""} | missão: ${child.id}`
+      );
+    }
+    if (summary.needsAttention.length) {
+      lines.push(
+        "FALHAS QUE EXIGEM AÇÃO:",
+        ...summary.needsAttention.map(
+          (child) =>
+            `- "${child.objective.slice(0, 120)}" (${child.id}) falhou/cancelou. Para redistribuir, delegue NOVAMENTE com bots.delegate usando uma idempotencyKey NOVA (nunca a chave da tentativa falhada) e registre o impedimento com bots.message.`
+        )
+      );
+    }
+    lines.push(
+      summary.allTerminal
+        ? "TODAS as missões-filhas terminaram: consolide os resultados na missão principal e conclua-a com as evidências recebidas (relatórios em bots.message / rede interna)."
+        : `Ainda há ${summary.counts.running} missão(ões)-filha em execução: acompanhe com bots.children antes de consolidar.`
+    );
+    return ok("bots.children", input, lines.join("\n").slice(0, 4000));
+  } catch (err) {
+    console.error("[bots/children] falhou", err);
+    return fail("bots.children", input, "CHILDREN_FAILED", "Falha ao consultar a árvore de delegação.");
+  }
 }
