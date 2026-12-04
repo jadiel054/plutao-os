@@ -36,6 +36,22 @@ A delegação de missões também exige a configuração de modelo cloud já usa
 3. Reenvie a mesma requisição com a mesma chave de idempotência e confirme que não surge uma segunda missão. Repita com bot arquivado/inativo e confirme que não é executado.
 4. Quando a tarefa tentar uma escrita externa sensível, valide o fluxo de aprovação existente; nenhum bot deve ultrapassar os Write Gates.
 
+## Sistema de voz completo (orbe, wake phrase, permissões, segundo plano)
+
+A camada de experiência de voz sobre o Nix Live:
+
+- **Orbe flutuante única (`NixVoiceOrb`):** substitui os botões retangulares repetidos em todas as páginas. UM controle circular fixo reflete o estado real da sessão por anel colorido (máquina de estados `idle → connecting → listening ⇄ thinking/speaking → error/idle`, fail-closed: evento fora de ordem não corrompe o estado) e expande um painel compacto com as ações reais. Os componentes `NixLiveControl` e `NixVoiceAssist` rodam em variante `embedded`: executam as sessões (WebRTC e Web Speech) sem UI própria e são comandados pela orbe por eventos — a orbe nunca assume sucesso sem o estado verdadeiro de quem executa.
+- **Wake phrase (“Hey, Nix” / “Ei, Nix” / “Olá, Nix” / “Plutão”):** `lib/voice/wakeWord.ts` sobre reconhecimento contínuo, com reinício determinístico, cooldown pós-ativação (não reativa no eco da resposta) e falha de permissão PERMANENTE (sem loop). Com comando na mesma frase, o restante é despachado ao núcleo agêntico; sem comando, abre a sessão Live. Disponível onde há Web Speech (desktop/PWA); no APK fica oculta com honestidade (fail-closed), pois o WebView não expõe reconhecimento contínuo confiável.
+- **Barge-in/interrupção:** o VAD do servidor continua cortando a resposta; a orbe adiciona indicação local de fala via `SpeechMonitor` (RMS sobre o stream remoto WebRTC) e o controlador de wake phrase suspende-se enquanto a Nix fala.
+- **Detecção automática de plataforma (`lib/platform/platform.ts`):** fonte única que classifica `android-apk / ios-apk / pwa / mobile-web / desktop-web` e declara capacidades (reconhecimento de fala, getDisplayMedia, MediaProjection, notificações nativas). Todos os módulos de voz consultam daqui em vez de checks ad-hoc espalhados.
+- **Permissões no primeiro acesso (`lib/voice/voicePermissions.ts`):** no primeiro uso, microfone (getUserMedia com liberação imediata das trilhas de sonda) e notificações (`ensureNotificationPermissionWithStatus`) são pedidos nativamente uma vez, idempotente, marcado em storage; negação é estado honesto exibido com ação “Permitir”. A tela NUNCA é persistida: diálogo nativo do sistema por sessão (MediaProjection no Android, getDisplayMedia no navegador).
+- **Execução em segundo plano no APK:** `NixVoiceSessionService` (foreground service tipo `microphone`, canal de baixa importância, notificação persistente “Nix está ouvindo” com toque para reabrir) sobe/desce com a sessão Live via `NixVoicePlugin`; ponte JS em `lib/voice/voiceSessionService.ts` é no-op fora do Android e nunca derruba a sessão por falha do serviço. Registro do plugin, permissão `FOREGROUND_SERVICE_MICROPHONE` e declaração do serviço são reaplicados por `scripts/apply-branding.mjs`.
+- **Aviso de bateria (`lib/voice/batteryAdvisory.ts`):** Battery Status API quando disponível (nível ≤35% avisa, ≤15% recomenda carregador; carregando não avisa); sem API (APK e navegadores sem suporte), aviso estático informativo. A sessão nunca é bloqueada por bateria.
+
+**Testes (86 novos, todos determinísticos, sem rede/DOM real):** matcher e controlador de wake phrase (barreiras de timer, cooldown, erro fatal/transiente, dispose); máquina de estados (barge-in, transições ilegais não alteram estado); medidor de energia (RMS, limiar, início/fim de fala, stop sem estado preso); aviso de bateria (níveis, carregando, fallback); permissões (negação honesta, reprocessamento, idempotência, storage indisponível); plataforma (classificação e capacidades por ambiente).
+
+**Verificações:** `vitest` 1.603 testes passando (215 arquivos), `tsc --noEmit` sem erros, `eslint` sem erros nos arquivos alterados, `next build` OK. Smoke pendente (depende de dispositivo): wake phrase em navegador Chromium, serviço foreground em Android físico, onboarding de permissões no APK.
+
 ## Verificações executadas neste checkout
 
 - 9 testes direcionados passaram em 3 arquivos: serialização/allowlist dos bots, endpoint de execução de bot e endpoint de sessão Live.

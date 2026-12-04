@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import { startNativeScreenShare, stopNativeScreenShare } from "@/lib/voice/androidScreenShare";
+import {
+  startVoiceBackgroundService,
+  stopVoiceBackgroundService,
+} from "@/lib/voice/voiceSessionService";
 
 type LiveStatus = "idle" | "connecting" | "live" | "error";
 type RealtimeEvent = {
@@ -22,7 +26,14 @@ function sendEvent(channel: RTCDataChannel | null, event: unknown): boolean {
   return true;
 }
 
-export function NixLiveControl() {
+export type NixLiveControlVariant = "floating" | "embedded";
+
+export function NixLiveControl({
+  variant = "floating",
+}: {
+  variant?: NixLiveControlVariant;
+} = {}) {
+  const embedded = variant === "embedded";
   const [status, setStatus] = useState<LiveStatus>("idle");
   const [expanded, setExpanded] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
@@ -67,7 +78,9 @@ export function NixLiveControl() {
     peerRef.current?.close();
     peerRef.current = null;
     if (audioRef.current) audioRef.current.srcObject = null;
+    await stopVoiceBackgroundService();
     window.dispatchEvent(new CustomEvent("plutao:nix-live-state", { detail: { active: false } }));
+    window.dispatchEvent(new CustomEvent("plutao:nix-live-remote-stream", { detail: { stream: null } }));
     setStatus("idle");
     setLastStatus("Sessão encerrada; microfone e compartilhamento foram desligados.");
   }, [stopScreen]);
@@ -169,6 +182,14 @@ export function NixLiveControl() {
           audioRef.current.srcObject = event.streams[0];
           void audioRef.current.play().catch(() => undefined);
         }
+        // O orbe usa o stream remoto para indicar fala da Nix e barge-in.
+        if (event.streams?.[0]) {
+          window.dispatchEvent(
+            new CustomEvent("plutao:nix-live-remote-stream", {
+              detail: { stream: event.streams[0] },
+            })
+          );
+        }
       };
       peer.onconnectionstatechange = () => {
         if (peer.connectionState === "failed" && peerRef.current === peer) {
@@ -202,6 +223,9 @@ export function NixLiveControl() {
       });
       if (!answer.ok) throw new Error("O serviço de voz não aceitou a conexão WebRTC.");
       await peer.setRemoteDescription({ type: "answer", sdp: await answer.text() });
+      // Serviço foreground Android: processo vivo em segundo plano + notificação
+      // persistente visível. Falha do serviço NUNCA derruba a sessão.
+      void startVoiceBackgroundService();
       window.dispatchEvent(new CustomEvent("plutao:nix-live-state", { detail: { active: true } }));
       setStatus("live");
       setLastStatus("Nix Live está ouvindo. Você pode falar sem apertar um botão por turno.");
@@ -285,10 +309,41 @@ export function NixLiveControl() {
 
   useEffect(() => () => {
     void stopScreen();
+    void stopVoiceBackgroundService();
     microphoneRef.current?.getTracks().forEach((track) => track.stop());
     channelRef.current?.close();
     peerRef.current?.close();
   }, [stopScreen]);
+
+  // Variante embedded: sem UI própria — a orbe comanda via eventos e recebe
+  // o estado real por "plutao:nix-live-control-state".
+  useEffect(() => {
+    if (!embedded) return;
+    window.dispatchEvent(
+      new CustomEvent("plutao:nix-live-control-state", {
+        detail: { status, screenSharing, error },
+      })
+    );
+  }, [embedded, status, screenSharing, error]);
+
+  useEffect(() => {
+    if (!embedded) return;
+    const onRequest = (event: Event) => {
+      const action = (event as CustomEvent<{ action?: string }>).detail?.action;
+      if (action === "live-toggle") {
+        if (status === "idle") void startLive();
+        else if (status === "live" || status === "connecting") void stopLive();
+      } else if (action === "screen-toggle" && status === "live") {
+        void (screenSharing ? stopScreen() : shareScreen());
+      }
+    };
+    window.addEventListener("plutao:nix-voice-orb-request", onRequest);
+    return () => window.removeEventListener("plutao:nix-voice-orb-request", onRequest);
+  }, [embedded, status, screenSharing, startLive, stopLive, shareScreen, stopScreen]);
+
+  if (embedded) {
+    return <audio ref={audioRef} autoPlay className="hidden" aria-hidden="true" />;
+  }
 
   return (
     <div className="fixed bottom-16 right-4 z-50 w-[min(21rem,calc(100vw-2rem))]">

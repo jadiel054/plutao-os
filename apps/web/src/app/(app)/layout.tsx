@@ -1,21 +1,27 @@
 import type { ReactNode } from "react";
 import { NixVoiceAssist } from "@/components/chat/NixVoiceAssist";
 import { NixLiveControl } from "@/components/chat/NixLiveControl";
+import { NixVoiceOrb } from "@/components/chat/NixVoiceOrb";
 import { AppearanceApplier } from "@/components/AppearanceApplier";
 
 /**
- * Layout do grupo (app): renderiza a assistência por voz em TODAS as páginas
- * autenticadas (voz global), compartilhando o contexto da página atual com o
- * núcleo agêntico. O componente não renderiza em navegadores sem suporte.
- * AppearanceApplier aplica tema/densidade/idioma globalmente.
+ * Layout do grupo (app): voz global em TODAS as páginas autenticadas.
+ *
+ * A orbe (NixVoiceOrb) é a ÚNICA experiência flutuante de voz — um controle
+ * circular que substitui botões retangulares repetidos. NixLiveControl e
+ * NixVoiceAssist rodam "embedded": executam as sessões reais (WebRTC Live e
+ * Web Speech) sem UI própria e são comandados pela orbe. O núcleo agêntico
+ * compartilha o contexto da página atual. Componentes não renderizam em
+ * navegadores sem suporte. AppearanceApplier aplica tema/densidade/idioma.
  */
 export default function AppLayout({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
       <AppearanceApplier />
-      <NixVoiceAssist />
-      <NixLiveControl />
+      <NixVoiceAssist variant="embedded" />
+      <NixLiveControl variant="embedded" />
+      <NixVoiceOrb />
     </>
   );
 }

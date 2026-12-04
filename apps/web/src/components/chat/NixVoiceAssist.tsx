@@ -56,7 +56,14 @@ function findByTestId(testId: string): HTMLElement | null {
   return document.querySelector('[data-testid="' + testId + '"]');
 }
 
-export function NixVoiceAssist() {
+export type NixVoiceAssistVariant = "floating" | "embedded";
+
+export function NixVoiceAssist({
+  variant = "floating",
+}: {
+  variant?: NixVoiceAssistVariant;
+} = {}) {
+  const embedded = variant === "embedded";
   const router = useRouter();
   const [supported, setSupported] = useState(false);
   const [listening, setListening] = useState(false);
@@ -295,6 +302,38 @@ export function NixVoiceAssist() {
     };
   }, [handleUtterance]);
 
+  // Variante embedded: sem UI própria — a orbe comanda a escuta por evento e
+  // recebe o estado real por "plutao:nix-assist-state".
+  useEffect(() => {
+    if (!embedded) return;
+    window.dispatchEvent(
+      new CustomEvent("plutao:nix-assist-state", { detail: { listening } })
+    );
+  }, [embedded, listening]);
+
+  useEffect(() => {
+    if (!embedded) return;
+    const onRequest = (event: Event) => {
+      const action = (event as CustomEvent<{ action?: string }>).detail?.action;
+      if (action !== "assist-toggle") return;
+      if (!recognitionRef.current) return;
+      if (listening) {
+        recognitionRef.current.stop();
+        setListening(false);
+      } else {
+        try {
+          recognitionRef.current.start();
+          setListening(true);
+        } catch {
+          /* já ativo */
+        }
+      }
+    };
+    window.addEventListener("plutao:nix-voice-orb-request", onRequest);
+    return () => window.removeEventListener("plutao:nix-voice-orb-request", onRequest);
+  }, [embedded, listening]);
+
+  if (embedded) return null;
   if (!supported) return null;
 
   return (
