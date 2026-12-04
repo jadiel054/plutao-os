@@ -849,3 +849,145 @@ export const evolutionCycles = pgTable(
     index("evolution_cycles_user_started_idx").on(t.userId, t.startedAt),
   ]
 );
+
+/**
+ * Nix Autônomo v2 — análise de CONTEÚDO por arquivo (não apenas nome/caminho).
+ * Migration: 0045_nix_deep_knowledge. `blob_sha` permite re-análise
+ * incremental por ARQUIVO; `status` permite cobertura progressiva com
+ * checkpoints até o repositório inteiro.
+ */
+export const repoAnalysis = pgTable(
+  "repo_analysis",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    repo: text("repo").notNull(),
+    headSha: text("head_sha").notNull(),
+    path: text("path").notNull(),
+    blobSha: text("blob_sha"),
+    /** pending | analyzed | failed. */
+    status: text("status").notNull().default("pending"),
+    /** content | flow. */
+    analysisKind: text("analysis_kind").notNull().default("content"),
+    summary: text("summary"),
+    /** Extraído do conteúdo: exports, rotas, tabelas, tools, providers, fluxos. */
+    facts: jsonb("facts").notNull().default({}),
+    relations: jsonb("relations").notNull().default([]),
+    bytes: integer("bytes"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    analyzedAt: timestamp("analyzed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("repo_analysis_user_repo_path_uidx").on(t.userId, t.repo, t.path),
+    index("repo_analysis_user_repo_status_idx").on(t.userId, t.repo, t.status),
+    index("repo_analysis_user_repo_head_idx").on(t.userId, t.repo, t.headSha),
+  ]
+);
+
+/**
+ * Nix Autônomo v2 — cursor/checkpoint do scan profundo por (user, repo).
+ * Migration: 0045_nix_deep_knowledge. Garante retomada após interrupção e
+ * re-análise incremental quando o HEAD muda.
+ */
+export const repoScanState = pgTable(
+  "repo_scan_state",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    repo: text("repo").notNull(),
+    lastHeadSha: text("last_head_sha"),
+    cursorPath: text("cursor_path"),
+    coverageTotal: integer("coverage_total").notNull().default(0),
+    coverageAnalyzed: integer("coverage_analyzed").notNull().default(0),
+    coverageFailed: integer("coverage_failed").notNull().default(0),
+    lastFullScanAt: timestamp("last_full_scan_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("repo_scan_state_user_repo_uidx").on(t.userId, t.repo)]
+);
+
+/**
+ * Nix Autônomo v2 — memória de pesquisa externa com dedup por pergunta,
+ * fontes com EVIDÊNCIA de acesso (bytes/hash), alternativas avaliadas e
+ * vínculo com a sessão anterior (detecção de mudanças).
+ * Migration: 0045_nix_deep_knowledge.
+ */
+export const researchSessions = pgTable(
+  "research_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    questionHash: text("question_hash").notNull(),
+    question: text("question").notNull(),
+    topic: text("topic").notNull(),
+    /** running | succeeded | failed. */
+    status: text("status").notNull().default("running"),
+    sources: jsonb("sources").notNull().default([]),
+    findings: jsonb("findings").notNull().default([]),
+    alternatives: jsonb("alternatives").notNull().default([]),
+    conclusions: text("conclusions"),
+    previousSessionId: uuid("previous_session_id"),
+    changedSinceLast: boolean("changed_since_last"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("research_sessions_user_qhash_idx").on(t.userId, t.questionHash, t.createdAt),
+    index("research_sessions_user_topic_idx").on(t.userId, t.topic, t.createdAt),
+  ]
+);
+
+/**
+ * Nix Autônomo v2 — cursor de distribuição JUSTA do cron por usuário
+ * (rotação por last_run_at: sem starvation, sem ciclos duplicados).
+ * Migration: 0045_nix_deep_knowledge.
+ */
+export const cronCursors = pgTable("cron_cursors", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id")
+    .notNull()
+    .unique()
+    .references(() => users.id, { onDelete: "cascade" }),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  lastCycleId: uuid("last_cycle_id"),
+  runs: integer("runs").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Nix Autônomo v2 — auditoria das decisões de supervisão (causa, tentativa,
+ * bot alvo, justificativa). Base para backoff e dedup de re-delegação.
+ * Migration: 0045_nix_deep_knowledge.
+ */
+export const supervisionActions = pgTable(
+  "supervision_actions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    missionId: uuid("mission_id").notNull(),
+    attempt: integer("attempt").notNull().default(1),
+    decision: text("decision").notNull(),
+    cause: text("cause"),
+    errorSummary: text("error_summary"),
+    targetBotId: uuid("target_bot_id"),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("supervision_actions_user_mission_idx").on(t.userId, t.missionId, t.createdAt),
+  ]
+);

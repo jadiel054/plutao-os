@@ -79,6 +79,7 @@ export function createGithubScannerDeps(userId: string, store?: RepoKnowledgeSto
           path: String(obj.path ?? ""),
           type: obj.type === "tree" ? ("tree" as const) : ("blob" as const),
           size: typeof obj.size === "number" ? obj.size : undefined,
+          sha: typeof obj.sha === "string" ? obj.sha : undefined,
         };
       }),
     };

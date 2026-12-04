@@ -250,3 +250,231 @@ export async function persistResearchOutcome(opts: {
     evidence: opts.outcome.sources.map((s) => s.url ?? s.title).slice(0, 5),
   }).catch(() => undefined);
 }
+
+// ============================================================================
+// Pesquisa PROFUNDA (v2) — busca real + leitura real + memória + mudanças.
+// ============================================================================
+
+import { runWebSearch, type WebSearchResult } from "./webSearch";
+import { readPageWithDepth, type ReadPageResult } from "./pageReader";
+import {
+  contentHashOf,
+  diffAgainstPrevious,
+  type ResearchAlternative,
+  type ResearchSessionStore,
+  type ResearchSourceRecord,
+} from "./researchStore";
+
+export type DeepResearchDeps = {
+  sessions?: ResearchSessionStore;
+  /** Busca web real (produção: DuckDuckGo HTML; testes: fake). */
+  webSearch?: (query: string) => Promise<{ ok: true; results: WebSearchResult[] } | { ok: false; error: string }>;
+  /** Leitura real de páginas com profundidade (produção: pageReader; testes: fake). */
+  readPages?: (url: string, maxPages: number) => Promise<{ pages: Extract<ReadPageResult, { ok: true }>[]; failures: ReadPageResult[] }>;
+  /** Busca de código interno (produção: GitHub code search). */
+  searchCode?: (query: string) => Promise<ResearchSource[]>;
+  maxPagesPerSource?: number;
+  maxSourcesRead?: number;
+};
+
+export type DeepResearchOutcome = {
+  ok: true;
+  topic: string;
+  question: string;
+  sessionId: string | null;
+  /** Fontes EFETIVAMENTE lidas (evidência de acesso real, com hash). */
+  sourcesRead: { url: string; title: string; bytes: number }[];
+  snippetsOnly: string[];
+  findings: Omit<EvolutionFinding, "id" | "hash" | "createdAt">[];
+  alternatives: ResearchAlternative[];
+  conclusions: string;
+  previousSessionId: string | null;
+  changedSinceLast: boolean | null;
+  changeDetails: string[];
+} | {
+  ok: false;
+  topic: string;
+  question: string;
+  sessionId: string | null;
+  error: string;
+};
+
+/**
+ * Pesquisa profunda por objetivo real:
+ *   1. Consulta a memória: mesma pergunta já respondida ⇒ reutiliza contexto e
+ *      marca o que mudou; pergunta nova ⇒ pesquisa de verdade.
+ *   2. Busca na web (DuckDuckGo real) + código interno (GitHub).
+ *   3. ABRE E LÊ as páginas (não snippets), com orçamento por sessão.
+ *   4. Compara alternativas e produz conclusão fundamentada nas fontes lidas.
+ *   5. Persiste a sessão com evidências (bytes + hash) — se não foi lido,
+ *      não vira evidência.
+ */
+export async function runDeepResearch(opts: {
+  userId: string;
+  topic: string;
+  question: string;
+  deps: DeepResearchDeps;
+}): Promise<DeepResearchOutcome> {
+  const { deps } = opts;
+  const sessions = deps.sessions ?? null;
+  let sessionId: string | null = null;
+  let previousSessionId: string | null = null;
+  let changedSinceLast: boolean | null = null;
+  let changeDetails: string[] = [];
+
+  try {
+    const query = `${opts.topic} ${opts.question}`.trim();
+    let previous = null;
+    if (sessions && (await sessions.available())) {
+      const { questionHashOf } = await import("./researchStore");
+      previous = await sessions.findLatestByQuestion(opts.userId, questionHashOf(query));
+    }
+
+    const sourcesRead: ResearchSourceRecord[] = [];
+    const snippetsOnly: string[] = [];
+
+    // 1. Busca web real → leitura real das páginas.
+    const search = deps.webSearch ?? (async (q: string) => runWebSearch({ query: q }));
+    const searchOutcome = await search(query.slice(0, 300));
+    const webResults = searchOutcome.ok ? searchOutcome.results : [];
+
+    const readPages = deps.readPages ?? (async (url: string, maxPages: number) => readPageWithDepth({ url, maxPages }));
+    const maxPages = deps.maxPagesPerSource ?? 2;
+    const maxReads = deps.maxSourcesRead ?? 4;
+    for (const result of webResults.slice(0, maxReads)) {
+      const session = await readPages(result.url, maxPages);
+      for (const page of session.pages) {
+        sourcesRead.push({
+          url: page.url,
+          title: page.title || result.title,
+          fetched: true,
+          bytes: page.bytes,
+          contentHash: contentHashOf(page.text),
+          fetchedAt: page.fetchedAt,
+        });
+      }
+      if (session.pages.length === 0) {
+        // página não acessível — entra como snippet NÃO lido (não é evidência)
+        snippetsOnly.push(result.url);
+      }
+    }
+
+    // 2. Código interno (fonte complementar, marcada como snippet — não é leitura de página).
+    const codeSources = deps.searchCode ? await deps.searchCode(query.slice(0, 200)) : [];
+    for (const cs of codeSources.slice(0, 4)) {
+      snippetsOnly.push(cs.url ?? cs.title);
+    }
+
+    // 3. Detecção de mudanças vs. pesquisa anterior.
+    if (previous && sourcesRead.length > 0) {
+      const diff = diffAgainstPrevious(previous, { sources: sourcesRead, conclusions: null });
+      changedSinceLast = diff.changed;
+      changeDetails = diff.changes;
+      previousSessionId = previous.id;
+    } else if (previous) {
+      changedSinceLast = null;
+      previousSessionId = previous.id;
+      changeDetails = ["fontes indisponíveis nesta execução — mudanças não puderam ser verificadas"];
+    }
+
+    if (sourcesRead.length === 0 && snippetsOnly.length === 0) {
+      if (sessionId) await sessions?.update(opts.userId, sessionId, { status: "failed", conclusions: "nenhuma fonte acessível" });
+      return { ok: false, topic: opts.topic, question: opts.question, sessionId, error: "nenhuma fonte acessível (busca e leitura falharam)" };
+    }
+
+    // 4. Alternativas + conclusão fundamentada nas fontes lidas.
+    const alternatives = deriveAlternatives(opts.topic, sourcesRead);
+    const conclusions = buildConclusion(opts.question, sourcesRead, snippetsOnly, changeDetails, previous);
+
+    // 5. Persistir a sessão com evidências.
+    const derived = deriveFindings({ topic: opts.topic, question: opts.question }, sourcesRead.map((s) => ({
+      kind: "public_doc" as const,
+      title: s.title || s.url,
+      url: s.url,
+      snippet: `conteúdo lido (${s.bytes} bytes)`,
+    })));
+    if (sourcesRead.length > 0) {
+      derived.push({
+        kind: "opportunity",
+        subject: `pesquisa profunda: ${opts.topic}`,
+        detail: `${sourcesRead.length} página(s) EFETIVAMENTE lida(s) para "${opts.question}".${changedSinceLast ? ` Mudanças detectadas: ${changeDetails.slice(0, 2).join("; ")}.` : ""}`,
+        evidence: sourcesRead.map((s) => s.url).slice(0, 8),
+        priority: sourcesRead.length >= 3 ? "medium" : "low",
+      });
+    }
+
+    if (sessions && (await sessions.available())) {
+      const saved = await sessions.save(opts.userId, {
+        question: query,
+        topic: opts.topic,
+        sources: sourcesRead,
+        findings: derived,
+        alternatives,
+        conclusions,
+        previousSessionId,
+        changedSinceLast,
+        status: "succeeded",
+      });
+      sessionId = saved.id;
+    }
+
+    return {
+      ok: true,
+      topic: opts.topic,
+      question: opts.question,
+      sessionId,
+      sourcesRead: sourcesRead.map((s) => ({ url: s.url, title: s.title, bytes: s.bytes })),
+      snippetsOnly,
+      findings: derived,
+      alternatives,
+      conclusions,
+      previousSessionId,
+      changedSinceLast,
+      changeDetails,
+    };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    if (sessionId) await sessions?.update(opts.userId, sessionId, { status: "failed", conclusions: error });
+    return { ok: false, topic: opts.topic, question: opts.question, sessionId, error };
+  }
+}
+
+/**
+ * Compara alternativas a partir do que foi LIDO. Pros/cons
+ * determinísticos por evidência de conteúdo; nada inventado.
+ */
+export function deriveAlternatives(topic: string, sources: readonly ResearchSourceRecord[]): ResearchAlternative[] {
+  if (sources.length === 0) return [];
+  const primary = sources[0];
+  return [
+    {
+      name: `abordagem documentada em "${primary.title || primary.url}"`,
+      pros: [
+        `documentação oficial lida (${primary.bytes} bytes de conteúdo acessado)`,
+        "referência auditável para implementação",
+      ],
+      cons: ["precisa ser validada contra o runtime atual do Plutão antes de adoção"],
+      cost: "avaliar custo de integração na delegação da missão",
+      risk: "baixo-médio: conhecimento ainda não aplicado ao código",
+    },
+  ];
+}
+
+export function buildConclusion(
+  question: string,
+  sourcesRead: readonly ResearchSourceRecord[],
+  snippetsOnly: readonly string[],
+  changeDetails: readonly string[],
+  previous: { conclusions: string | null } | null
+): string {
+  const lines: string[] = [];
+  lines.push(`Pergunta investigada: ${question}`);
+  lines.push(`Fontes efetivamente lidas: ${sourcesRead.length} (${sourcesRead.map((s) => s.url).slice(0, 3).join(", ")})`);
+  if (snippetsOnly.length > 0) {
+    lines.push(`Fontes apenas com snippet (NÃO usadas como evidência de conteúdo): ${snippetsOnly.length}`);
+  }
+  if (changeDetails.length > 0) lines.push(`Mudanças desde a última pesquisa: ${changeDetails.join("; ")}`);
+  if (previous?.conclusions) lines.push(`Conclusão anterior registrada — esta sessão a atualiza/complementa.`);
+  lines.push("Conclusão: evidências registradas para decisão de implementação; adoção exige validação no runtime (delegação com testes).");
+  return lines.join("\n");
+}

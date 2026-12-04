@@ -1,9 +1,10 @@
 /**
  * Binding de produção do ciclo de autoevolução: liga os passos aos
  * mecanismos reais do Plutão — registro de capacidades (H9), autoconhecimento
- * do repositório e fila durável de missões (`createMissionRecord` +
- * `enqueueMissionExecutionJob`). Nada simulado: a delegação cria missão e
- * execução reais, processadas pelo runtime-worker cron com gates/autonomy.
+ * do repositório, pesquisa profunda (web + leitura + memória), fila durável
+ * de missões (`createMissionRecord` + `enqueueMissionExecutionJob`), status
+ * REAL das missões (tabela `missions`) e diretório de bots para escolha de
+ * agente alternativo. Nada simulado.
  */
 
 import {
@@ -13,6 +14,10 @@ import {
 } from "@/lib/capabilities/registry";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
+import { missions as missionsTable } from "@plutao/db";
+import { and, eq } from "drizzle-orm";
+import { getDb } from "@/lib/db";
+import { listBotDirectory } from "@/lib/bots/network";
 import {
   createDrizzleRepoKnowledgeStore,
   DEFAULT_REPO,
@@ -20,9 +25,21 @@ import {
 } from "@/lib/selfknowledge/repoStore";
 import { createGithubScannerDeps } from "@/lib/selfknowledge/binding";
 import { runRepoScan } from "@/lib/selfknowledge/repoScanner";
-import type { CapabilityAssessment, RepoGap } from "./cycle";
-import { runResearch } from "./research";
+import {
+  createDrizzleRepoAnalysisStore,
+  createDrizzleRepoScanStateStore,
+} from "@/lib/selfknowledge/analysisStore";
+import {
+  analyzablePaths,
+  walkRepoAnalysis,
+  type WalkerDeps,
+  type WalkerTreeEntry,
+} from "@/lib/selfknowledge/progressiveWalker";
+import type { CapabilityAssessment, MissionStatusInfo, RepoGap } from "./cycle";
+import { runDeepResearch, type DeepResearchOutcome, type ResearchOutcome } from "./research";
+import { createDrizzleResearchSessionStore } from "./researchStore";
 import { createDrizzleEvolutionCycleStore, type EvolutionCycleStore } from "./cycleStore";
+import { createDrizzleSupervisionActionStore } from "./supervisionStore";
 
 export function assessCapabilitiesFromRegistry(): CapabilityAssessment {
   const entries = getCapabilityRegistry();
@@ -35,8 +52,9 @@ export function assessCapabilitiesFromRegistry(): CapabilityAssessment {
 
 /**
  * Lacunas reais a partir do autoconhecimento: arquivos marcados como
- * stub/incompleto pelo propósito, caminhos críticos sem purpose e módulos
- * desconectados (nenhuma relação mapeada).
+ * stub/incompleto pelo CONTEÚDO analisado (repo_analysis, 0045) e pela
+ * estrutura (repo_knowledge), caminhos críticos sem purpose e módulos
+ * desconectados.
  */
 export async function identifyGapsFromRepoKnowledge(
   userId: string,
@@ -79,6 +97,8 @@ export async function identifyGapsFromRepoKnowledge(
  * `self-evolution`) e enfileira execução no runtime. O worker cuida da
  * execução com todas as garantias existentes (registro de capacidades,
  * gates de escrita, policy de autonomia, CI do projeto via tool github).
+ * `finding.detail` já pode trazer o ERRO CONCRETO de tentativa anterior —
+ * ele viaja no objetivo da missão.
  */
 export async function delegateImplementationMission(
   userId: string,
@@ -105,6 +125,120 @@ export async function delegateImplementationMission(
   }
 }
 
+/** Status REAL de uma missão no runtime (tabela missions: evidências + erros). */
+export async function getMissionStatusReal(
+  userId: string,
+  missionId: string
+): Promise<MissionStatusInfo | null> {
+  try {
+    const rows = await getDb()
+      .select({
+        status: missionsTable.status,
+        currentState: missionsTable.currentState,
+        evidence: missionsTable.evidence,
+        errors: missionsTable.errors,
+        botId: missionsTable.botId,
+        updatedAt: missionsTable.updatedAt,
+      })
+      .from(missionsTable)
+      .where(and(eq(missionsTable.id, missionId), eq(missionsTable.userId, userId)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    const errors = Array.isArray(row.errors) ? (row.errors as unknown[]).map((e) => String(e)) : [];
+    return {
+      status: row.status,
+      currentState: row.currentState,
+      evidenceCount: Array.isArray(row.evidence) ? row.evidence.length : 0,
+      errorCount: errors.length,
+      errors: errors.slice(0, 5),
+      botId: row.botId,
+      updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Agente alternativo REAL: diretório de bots do usuário, ativos, não
+ * arquivados, diferente do executor que falhou. Sem alternativa → null.
+ */
+export async function chooseAlternativeBotReal(
+  userId: string,
+  failed: { missionId: string; botId: string | null }
+): Promise<{ botId: string } | null> {
+  try {
+    const directory = await listBotDirectory(userId);
+    const candidate = directory.find(
+      (b) => b.id !== failed.botId && !b.isArchived && b.status === "active"
+    );
+    return candidate ? { botId: candidate.id } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pesquisa PROFUNDA de produção (busca web + leitura real + memória 0045).
+ * Devolve o resultado completo (fontes lidas, mudanças, alternativas) para
+ * as tools; o ciclo consome via adaptador `deepResearchForCycle`.
+ */
+export async function runDeepResearchProduction(
+  userId: string,
+  topic: string,
+  question: string
+): Promise<DeepResearchOutcome> {
+  return runDeepResearch({
+    userId,
+    topic,
+    question,
+    deps: {
+      sessions: createDrizzleResearchSessionStore(),
+      searchCode: async (query: string) => {
+        const { githubCodeSearchWithUserId } = await import("@/lib/connectors/githubCode");
+        const res = await githubCodeSearchWithUserId(userId, {
+          owner: "jadiel054",
+          repo: "plutao-os",
+          query,
+          per_page: 5,
+        });
+        if (!res.ok) return [];
+        return res.items.map((item) => ({
+          kind: "github_code" as const,
+          title: item.path,
+          url: item.htmlUrl,
+          snippet: item.matches.map((m) => m.fragment).join(" … ").slice(0, 400),
+        }));
+      },
+    },
+  });
+}
+
+/** Adaptador para o ciclo: pesquisa profunda → ResearchOutcome do passo 3. */
+export async function deepResearchForCycle(
+  userId: string,
+  topic: string,
+  question: string
+): Promise<ResearchOutcome> {
+  const deep = await runDeepResearchProduction(userId, topic, question);
+  if (!deep.ok) {
+    return { ok: false, topic, error: deep.error };
+  }
+  return {
+    ok: true,
+    topic,
+    sources: deep.sourcesRead.map((s) => ({
+      kind: "public_doc" as const,
+      title: s.title || s.url,
+      url: s.url,
+      snippet: `conteúdo efetivamente lido (${s.bytes} bytes) — evidência com hash em research_sessions`,
+    })),
+    summary: deep.conclusions,
+    findings: deep.findings,
+  };
+}
+
 /** Monta as deps de produção do ciclo para um usuário. */
 export function createProductionEvolutionDeps(userId: string) {
   const cycles: EvolutionCycleStore = createDrizzleEvolutionCycleStore();
@@ -112,12 +246,19 @@ export function createProductionEvolutionDeps(userId: string) {
   return {
     cycles,
     repo,
+    supervisionActions: createDrizzleSupervisionActionStore(),
     assessCapabilities: async (): Promise<CapabilityAssessment> => assessCapabilitiesFromRegistry(),
     identifyGaps: (uid: string) => identifyGapsFromRepoKnowledge(uid, repo),
     research: (uid: string, topic: string, question: string) =>
-      runResearch({ userId: uid, query: { topic, question } }),
+      deepResearchForCycle(uid, topic, question),
     delegateImplementation: (uid: string, finding: { subject: string; detail: string }) =>
       delegateImplementationMission(uid, finding),
+    getMissionStatus: (uid: string, missionId: string) => getMissionStatusReal(uid, missionId),
+    chooseAlternativeBot: (uid: string, failed: { missionId: string; botId: string | null }) =>
+      chooseAlternativeBotReal(uid, failed),
+    maxCorrectionsPerCycle: 1,
+    maxAlternativeAttemptsPerCycle: 1,
+    correctionBackoffMs: 30 * 60_000,
     userId,
   };
 }
@@ -127,3 +268,39 @@ export async function refreshRepoKnowledge(userId: string) {
   const store = createDrizzleRepoKnowledgeStore();
   return runRepoScan({ userId, deps: createGithubScannerDeps(userId, store) });
 }
+
+/**
+ * Análise progressiva de CONTEÚDO (0045): árvore do HEAD via GitHub,
+ * walker com orçamento por execução, checkpoint e retomada. Todo arquivo
+ * analisável entra na fila — a cobertura se completa ao longo das
+ * execuções (nunca amostra apresentada como total).
+ */
+export async function progressiveAnalyzeRepo(
+  userId: string,
+  opts: { maxFiles?: number; maxBytes?: number } = {}
+) {
+  const knowledgeStore = createDrizzleRepoKnowledgeStore();
+  const scannerDeps = createGithubScannerDeps(userId, knowledgeStore);
+  const tree = await scannerDeps.fetchTree(DEFAULT_REPO);
+  const known = await knowledgeStore.list(userId, DEFAULT_REPO, { limit: 5000 });
+  const knownPaths = new Set(known.map((k) => k.path));
+  for (const entry of tree.entries) knownPaths.add(entry.path);
+
+  const walkerDeps: WalkerDeps = {
+    analysis: createDrizzleRepoAnalysisStore(),
+    scanState: createDrizzleRepoScanStateStore(),
+    fetchFile: scannerDeps.fetchFile ?? (async () => null),
+    knownPaths,
+    maxFiles: opts.maxFiles ?? 40,
+    maxBytes: opts.maxBytes ?? 1_500_000,
+  };
+  return walkRepoAnalysis({
+    userId,
+    repo: DEFAULT_REPO,
+    headSha: tree.headSha,
+    treeEntries: tree.entries as readonly WalkerTreeEntry[],
+    deps: walkerDeps,
+  });
+}
+
+export { analyzablePaths };

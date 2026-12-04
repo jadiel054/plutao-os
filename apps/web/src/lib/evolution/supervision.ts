@@ -5,10 +5,16 @@
  * REAL, sobre os mecanismos existentes:
  *   - Missões delegadas são lidas de `missions` (hierarquia 0040:
  *     `parent_mission_id` + `delegation_role`) e `executions`.
- *   - Falhas são detectadas por status de missão/execução e erros registrados.
- *   - Re-delegação usa `delegateTaskToBot` (a MESMA função da tool
- *     `bots.delegate`) — nenhuma delegação paralela, nenhum atalho.
- *   - Relatório consolidado com alterações, problemas e pendências.
+ *   - Erros REAIS são lidos do journal da missão (`missions.errors`) e
+ *     CLASSIFICADOS (`classifyFailureCause`) em causa provável: código,
+ *     ferramenta, permissão, ambiente ou limite do agente.
+ *   - Re-delega via `delegateTaskToBot` (a MESMA função da tool
+ *     `bots.delegate`) passando o ERRO CONCRETO no contexto — o executor
+ *     recebe o que falhou, não um "tente de novo".
+ *   - Limites de tentativa por missão, backoff exponencial entre tentativas,
+ *     dedup por idempotencyKey e auditoria em `supervision_actions` (0045).
+ *   - Agente ALTERNATIVO quando o executor repetidamente falha por
+ *     limitação própria (dep injetada; produção: diretório de bots).
  *
  * Fail-closed: sem banco disponível, supervisiona nada e informa — nunca
  * inventa estado.
@@ -18,6 +24,12 @@ import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { delegateTaskToBot } from "@/lib/bots/network";
+import {
+  classifyFailureCause,
+  createMemorySupervisionActionStore,
+  type SupervisionActionStore,
+  type SupervisionCause,
+} from "./supervisionStore";
 
 export type DelegationObservation = {
   missionId: string;
@@ -28,14 +40,17 @@ export type DelegationObservation = {
   currentState: string;
   hasErrors: boolean;
   errorCount: number;
+  /** Erros REAIS registrados na missão (base da classificação de causa). */
+  errors?: string[];
   createdAt: string;
   updatedAt: string;
 };
 
 export type SupervisionDecision = {
   missionId: string;
-  action: "monitor" | "redelegate" | "escalate";
+  action: "monitor" | "redelegate" | "escalate" | "defer";
   reason: string;
+  cause?: SupervisionCause;
 };
 
 export type SupervisionReport = {
@@ -79,96 +94,229 @@ export async function observeDelegations(opts: {
     )
     .orderBy(desc(missions.createdAt))
     .limit(opts.limit ?? 20);
-  return rows.map((row) => ({
-    missionId: row.id,
-    botId: row.botId,
-    objective: row.objective,
-    role: row.role,
-    status: row.status,
-    currentState: row.currentState,
-    hasErrors: Array.isArray(row.errors) && row.errors.length > 0,
-    errorCount: Array.isArray(row.errors) ? row.errors.length : 0,
-    createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
-    updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt),
-  }));
+  return rows.map((row) => {
+    const errors = Array.isArray(row.errors) ? (row.errors as unknown[]).map((e) => String(e)) : [];
+    return {
+      missionId: row.id,
+      botId: row.botId,
+      objective: row.objective,
+      role: row.role,
+      status: row.status,
+      currentState: row.currentState,
+      hasErrors: errors.length > 0,
+      errorCount: errors.length,
+      errors: errors.slice(0, 5),
+      createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
+      updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt),
+    };
+  });
 }
 
-/** Decide o que fazer com cada delegação observada. */
+/**
+ * Decide o que fazer com cada delegação observada. Sem contexto extra,
+ * mantém a política simples por orçamento. Com `attemptsByMission`,
+ * `causesByMission` e backoff, aplica limites reais:
+ *   - limite de tentativas por missão → escalate (nunca repetir para sempre);
+ *   - causa permission_denied → escalate (re-delegar não resolve permissão);
+ *   - backoff não decorrido → defer (aguardar antes de nova tentativa).
+ */
 export function decideSupervision(
   observations: readonly DelegationObservation[],
-  opts: { redelegationBudget?: number } = {}
+  opts: {
+    redelegationBudget?: number;
+    maxAttemptsPerMission?: number;
+    attemptsByMission?: ReadonlyMap<string, number>;
+    causesByMission?: ReadonlyMap<string, SupervisionCause>;
+    lastRedelegateAtByMission?: ReadonlyMap<string, number>;
+    cooldownMs?: number;
+    now?: () => Date;
+  } = {}
 ): SupervisionDecision[] {
   const budget = opts.redelegationBudget ?? 1;
+  const maxAttempts = opts.maxAttemptsPerMission ?? 3;
+  const cooldownMs = opts.cooldownMs ?? 30 * 60_000;
+  const nowMs = (opts.now ?? (() => new Date()))().getTime();
   let usedBudget = 0;
   return observations.map((obs) => {
     if (obs.status === "COMPLETED" || obs.currentState === "COMPLETED") {
       return { missionId: obs.missionId, action: "monitor" as const, reason: "entrega concluída — sem ação" };
     }
-    if (obs.status === "FAILED" && obs.hasErrors && usedBudget < budget) {
+    if (obs.status !== "FAILED") {
+      return { missionId: obs.missionId, action: "monitor" as const, reason: "em andamento — acompanhamento contínuo" };
+    }
+
+    const cause =
+      opts.causesByMission?.get(obs.missionId) ??
+      classifyFailureCause((obs.errors ?? []).join(" | "));
+    const attempts = opts.attemptsByMission?.get(obs.missionId) ?? 0;
+
+    if (attempts >= maxAttempts) {
+      return {
+        missionId: obs.missionId,
+        action: "escalate" as const,
+        cause,
+        reason: `limite de ${maxAttempts} tentativa(s) de correção atingido sem sucesso — escalado para revisão de estratégia`,
+      };
+    }
+    if (cause === "permission_denied") {
+      return {
+        missionId: obs.missionId,
+        action: "escalate" as const,
+        cause,
+        reason: "falha é de PERMISSÃO/autorização — re-delegar ao mesmo executor não resolve; escalado",
+      };
+    }
+    const lastAt = opts.lastRedelegateAtByMission?.get(obs.missionId);
+    if (lastAt != null && nowMs - lastAt < cooldownMs * Math.pow(2, Math.max(0, attempts - 1))) {
+      return {
+        missionId: obs.missionId,
+        action: "defer" as const,
+        cause,
+        reason: `backoff ativo após ${attempts} tentativa(s) — próxima tentativa somente após o intervalo`,
+      };
+    }
+    if (obs.hasErrors && usedBudget < budget) {
       usedBudget++;
       return {
         missionId: obs.missionId,
         action: "redelegate" as const,
-        reason: `falha com ${obs.errorCount} erro(s) registrado(s) — re-delegar com contexto do erro`,
+        cause,
+        reason: `falha classificada como ${cause} com ${obs.errorCount} erro(s) — re-delegar com o erro concreto e instrução de mudar de estratégia`,
       };
     }
-    if (obs.status === "FAILED") {
-      return {
-        missionId: obs.missionId,
-        action: "escalate" as const,
-        reason: "falha sem orçamento de re-delegação neste ciclo — escalada para revisão",
-      };
-    }
-    return { missionId: obs.missionId, action: "monitor" as const, reason: "em andamento — acompanhamento contínuo" };
+    return {
+      missionId: obs.missionId,
+      action: "escalate" as const,
+      cause,
+      reason: "falha sem orçamento de re-delegação neste ciclo — escalada para revisão",
+    };
   });
 }
 
 /**
  * Executa as decisões de re-delegação via `delegateTaskToBot` e devolve o
- * relatório consolidado. `botId` original é reutilizado quando válido.
+ * relatório consolidado. Escolhe bot ALTERNATIVO quando disponível e a causa
+ * indica limite do agente; transmite o ERRO CONCRETO no contexto; registra
+ * cada ação em `supervision_actions` (auditoria + dedup + tentativas).
  */
 export async function runSupervision(opts: {
   userId: string;
   limit?: number;
   redelegationBudget?: number;
+  maxAttemptsPerMission?: number;
+  cooldownMs?: number;
   listDelegations?: (userId: string, limit: number) => Promise<DelegationObservation[]>;
   delegate?: typeof delegateTaskToBot;
+  /** Auditoria/persistência das ações (produção: drizzle; default: memória). */
+  supervisionActions?: SupervisionActionStore;
+  /** Bot alternativo (produção: diretório de bots ativos ≠ bot que falhou). */
+  chooseAlternativeBot?: (
+    userId: string,
+    failed: { missionId: string; botId: string | null; cause: SupervisionCause; errors: readonly string[] }
+  ) => Promise<string | null>;
   now?: () => Date;
 }): Promise<SupervisionReport> {
   try {
+    const now = opts.now ?? (() => new Date());
+    const actions = opts.supervisionActions ?? createMemorySupervisionActionStore();
     const observations = await observeDelegations({ userId: opts.userId, limit: opts.limit, listDelegations: opts.listDelegations });
-    const decisions = decideSupervision(observations, { redelegationBudget: opts.redelegationBudget });
+
+    const attemptsByMission = new Map<string, number>();
+    const lastRedelegateAtByMission = new Map<string, number>();
+    const causesByMission = new Map<string, SupervisionCause>();
+    if (await actions.available()) {
+      for (const obs of observations) {
+        const history = await actions.listByMission(opts.userId, obs.missionId);
+        attemptsByMission.set(obs.missionId, history.length);
+        const lastRedelegate = [...history].reverse().find((h) => h.decision === "redelegate");
+        if (lastRedelegate) lastRedelegateAtByMission.set(obs.missionId, new Date(lastRedelegate.createdAt).getTime());
+        causesByMission.set(obs.missionId, classifyFailureCause((obs.errors ?? []).join(" | ")));
+      }
+    }
+
+    const decisions = decideSupervision(observations, {
+      redelegationBudget: opts.redelegationBudget,
+      maxAttemptsPerMission: opts.maxAttemptsPerMission,
+      attemptsByMission,
+      causesByMission,
+      lastRedelegateAtByMission,
+      cooldownMs: opts.cooldownMs,
+      now,
+    });
     const redelegated: { missionId: string; botId: string; objective: string }[] = [];
 
     const delegate = opts.delegate ?? delegateTaskToBot;
     for (const decision of decisions) {
-      if (decision.action !== "redelegate") continue;
       const obs = observations.find((o) => o.missionId === decision.missionId);
-      if (!obs?.botId) continue;
-      const result = await delegate({
-        userId: opts.userId,
-        botId: obs.botId,
-        objective: obs.objective.slice(0, 500),
-        context: `Re-delegação automática da supervisão do Nix: execução anterior falhou (${decision.reason}). Missão original: ${obs.missionId}.`,
-        parentMissionId: obs.missionId,
-        delegationRole: (obs.role ?? "retry").slice(0, 120),
-        idempotencyKey: `supervision:${obs.missionId}:${obs.updatedAt}`,
-      });
-      if (result.ok) {
-        redelegated.push({ missionId: obs.missionId, botId: obs.botId, objective: obs.objective });
+      if (!obs) continue;
+      if (decision.action === "redelegate") {
+        const cause = decision.cause ?? "unknown";
+        const errors = obs.errors ?? [];
+        const alternative =
+          (cause === "agent_limitation" || cause === "code_error") && opts.chooseAlternativeBot
+            ? await opts.chooseAlternativeBot(opts.userId, {
+                missionId: obs.missionId,
+                botId: obs.botId,
+                cause,
+                errors,
+              })
+            : null;
+        const targetBotId = alternative ?? obs.botId;
+        if (!targetBotId) continue;
+        const errorContext = errors.slice(0, 3).join(" | ") || "sem detalhes registrados";
+        const result = await delegate({
+          userId: opts.userId,
+          botId: targetBotId,
+          objective: obs.objective.slice(0, 500),
+          context: [
+            `Re-delegação da supervisão da Nix (tentativa ${(attemptsByMission.get(obs.missionId) ?? 0) + 1}).`,
+            `Missão original: ${obs.missionId}. Causa classificada: ${cause}.`,
+            `ERROS REAIS observados: ${errorContext}.`,
+            alternative
+              ? `Executor anterior (${obs.botId ?? "n/d"}) falhou repetidamente — estratégia DEVE mudar, não repetir a mesma abordagem.`
+              : "A estratégia anterior falhou: mude a abordagem com base no erro acima.",
+          ].join(" "),
+          parentMissionId: obs.missionId,
+          delegationRole: (obs.role ?? "retry").slice(0, 120),
+          idempotencyKey: `supervision:${obs.missionId}:${attemptsByMission.get(obs.missionId) ?? 0}`,
+        });
+        if (result.ok) {
+          redelegated.push({ missionId: obs.missionId, botId: targetBotId, objective: obs.objective });
+        }
+        if (await actions.available()) {
+          await actions.record(opts.userId, {
+            missionId: obs.missionId,
+            attempt: (attemptsByMission.get(obs.missionId) ?? 0) + 1,
+            decision: "redelegate",
+            cause,
+            errorSummary: errorContext.slice(0, 500),
+            targetBotId,
+            reason: decision.reason,
+          });
+        }
+      } else if (decision.action !== "monitor" && (await actions.available())) {
+        await actions.record(opts.userId, {
+          missionId: obs.missionId,
+          attempt: (attemptsByMission.get(obs.missionId) ?? 0) + 1,
+          decision: decision.action === "escalate" ? "escalate" : "defer",
+          cause: decision.cause ?? classifyFailureCause((obs.errors ?? []).join(" | ")),
+          errorSummary: (obs.errors ?? []).slice(0, 3).join(" | ").slice(0, 500) || null,
+          targetBotId: obs.botId,
+          reason: decision.reason,
+        });
       }
     }
 
     const lines: string[] = [];
-    lines.push(`# Relatório de supervisão — ${new Date((opts.now ?? (() => new Date()))()).toISOString()}`);
+    lines.push(`# Relatório de supervisão — ${now().toISOString()}`);
     lines.push("");
     lines.push(`- Missões delegadas observadas: ${observations.length}`);
     for (const obs of observations) {
       lines.push(`  - [${obs.status}/${obs.currentState}] ${obs.missionId}: ${obs.objective.slice(0, 100)}${obs.hasErrors ? ` — ${obs.errorCount} erro(s)` : ""}`);
     }
-    lines.push(`- Decisões: ${decisions.map((d) => `${d.action}(${d.missionId.slice(0, 8)}): ${d.reason}`).join(" | ") || "nenhuma"}`);
+    lines.push(`- Decisões: ${decisions.map((d) => `${d.action}${d.cause ? `(${d.cause})` : ""}(${d.missionId.slice(0, 8)}): ${d.reason}`).join(" | ") || "nenhuma"}`);
     if (redelegated.length > 0) {
-      lines.push(`- Re-delegações executadas via bots.delegate: ${redelegated.length}`);
+      lines.push(`- Re-delegações executadas via bots.delegate (com erro concreto no contexto): ${redelegated.length}`);
     }
     const pending = decisions.filter((d) => d.action === "escalate").length;
     lines.push(`- Pendências escaladas: ${pending}`);

@@ -22,6 +22,8 @@ export type TreeEntry = {
   path: string;
   type: "blob" | "tree";
   size?: number;
+  /** SHA do blob (quando a árvore o traz) — base da atualização incremental. */
+  sha?: string;
 };
 
 export type RepoTreeFetcher = (repo: string) => Promise<{

@@ -17,9 +17,19 @@ import {
   DEFAULT_REPO,
   type RepoKnowledgeQuery,
 } from "@/lib/selfknowledge/repoStore";
+import { createDrizzleRepoAnalysisStore } from "@/lib/selfknowledge/analysisStore";
+import { askRepoKnowledge } from "@/lib/selfknowledge/repoAsk";
 import { refreshRepoKnowledge } from "@/lib/evolution/binding";
-import { advanceEvolutionCycle, type EvolutionDeps } from "@/lib/evolution/cycle";
-import { createProductionEvolutionDeps } from "@/lib/evolution/binding";
+import {
+  advanceEvolutionCycle,
+  TOTAL_STEPS,
+  type EvolutionDeps,
+} from "@/lib/evolution/cycle";
+import {
+  createProductionEvolutionDeps,
+  getMissionStatusReal,
+  runDeepResearchProduction,
+} from "@/lib/evolution/binding";
 import { buildLatestCycleReport } from "@/lib/evolution/report";
 import { runSupervision } from "@/lib/evolution/supervision";
 
@@ -108,7 +118,7 @@ export async function runSelfEvolutionStatus(input: string, userId: string): Pro
   const reportResult = await buildLatestCycleReport(userId, deps.cycles);
   const lines: string[] = [];
   if (running) {
-    lines.push(`Ciclo em andamento: ${running.id} — passo ${running.step}/12, trigger ${running.trigger}, ${running.findings.length} finding(s), ${running.decisions.length} decisão(ões).`);
+    lines.push(`Ciclo em andamento: ${running.id} — passo ${running.step}/${TOTAL_STEPS}, trigger ${running.trigger}, ${running.findings.length} finding(s), ${running.decisions.length} decisão(ões).`);
   } else {
     lines.push("Nenhum ciclo em andamento (aguardando próxima janela do cron de autoevolução).");
   }
@@ -120,7 +130,7 @@ export async function runSelfEvolutionStatus(input: string, userId: string): Pro
 /** self.evolution.start — avança o ciclo (até maxSteps nesta chamada). */
 export async function runSelfEvolutionStart(input: string, userId: string): Promise<ToolResult> {
   const parsed = parseJson(input);
-  const maxStepsPerRun = typeof parsed.maxSteps === "number" ? Math.min(12, Math.max(1, Math.floor(parsed.maxSteps))) : 12;
+  const maxStepsPerRun = typeof parsed.maxSteps === "number" ? Math.min(TOTAL_STEPS, Math.max(1, Math.floor(parsed.maxSteps))) : TOTAL_STEPS;
   const production = createProductionEvolutionDeps(userId);
   const deps: EvolutionDeps = {
     cycles: production.cycles,
@@ -140,10 +150,86 @@ export async function runSelfEvolutionStart(input: string, userId: string): Prom
     return fail("self.evolution.start", input, `${outcome.code}: ${outcome.error}`);
   }
   const output = [
-    `Ciclo ${outcome.cycleId}: status ${outcome.status}, passo ${outcome.currentStep}/12 (${outcome.stepsAdvanced} passo(s) nesta execução).`,
+    `Ciclo ${outcome.cycleId}: status ${outcome.status}, passo ${outcome.currentStep}/${TOTAL_STEPS} (${outcome.stepsAdvanced} passo(s) nesta execução).`,
     outcome.report ? `\n${outcome.report}` : "",
   ].filter(Boolean).join("\n");
   return { ok: true, tool: "self.evolution.start", input, output: output.slice(0, 6000), durationMs: Date.now() - start() };
+}
+
+/** self.repo.ask — pergunta em linguagem natural sobre o próprio Plutão, com evidências. */
+export async function runSelfRepoAsk(input: string, userId: string): Promise<ToolResult> {
+  const parsed = parseJson(input);
+  const question = typeof parsed.question === "string" ? sanitizeText(parsed.question).slice(0, 500) : "";
+  if (!question) {
+    return fail("self.repo.ask", input, 'Informe "question": pergunta em linguagem natural sobre o funcionamento do Plutão.');
+  }
+  const answer = await askRepoKnowledge({
+    userId,
+    question,
+    analysis: createDrizzleRepoAnalysisStore(),
+    structure: createDrizzleRepoKnowledgeStore(),
+  });
+  if (!answer.ok) {
+    return fail("self.repo.ask", input, answer.error);
+  }
+  const coverageLine = answer.coverage
+    ? `\nCobertura do conhecimento: ${answer.coverage.analyzed}/${answer.coverage.total} analisados, ${answer.coverage.pending} pendentes, ${answer.coverage.failed} falhas.`
+    : "";
+  const evidence = answer.evidence.map((e) => `- ${e.path}: ${e.why}`).join("\n");
+  const output = [answer.answer, coverageLine, evidence ? `\nEvidências:\n${evidence}` : ""].filter(Boolean).join("\n");
+  return { ok: true, tool: "self.repo.ask", input, output: output.slice(0, 6000), durationMs: Date.now() - start() };
+}
+
+/** self.research.run — pesquisa externa REAL (busca + leitura de páginas + memória). */
+export async function runSelfResearchRun(input: string, userId: string): Promise<ToolResult> {
+  const parsed = parseJson(input);
+  const topic = typeof parsed.topic === "string" ? sanitizeText(parsed.topic).slice(0, 120) : "";
+  const question = typeof parsed.question === "string" ? sanitizeText(parsed.question).slice(0, 500) : "";
+  if (!topic || !question) {
+    return fail("self.research.run", input, 'Informe "topic" e "question": objetivo e pergunta a investigar na web.');
+  }
+  const outcome = await runDeepResearchProduction(userId, topic, question);
+  if (!outcome.ok) {
+    return fail("self.research.run", input, outcome.error);
+  }
+  const lines = [
+    `Pesquisa concluída: "${question}" (tópico: ${topic}).`,
+    outcome.sessionId ? `Sessão persistida: ${outcome.sessionId}${outcome.previousSessionId ? ` (atualiza sessão ${outcome.previousSessionId})` : ""}` : "sessão não persistida (tabela indisponível)",
+    `Fontes EFETIVAMENTE lidas (${outcome.sourcesRead.length}): ${outcome.sourcesRead.map((s) => s.url).slice(0, 5).join(", ") || "nenhuma"}.`,
+    outcome.snippetsOnly.length > 0 ? `Fontes apenas com snippet (não usadas como evidência): ${outcome.snippetsOnly.length}.` : "",
+    outcome.changedSinceLast !== null ? `Mudanças desde a última pesquisa: ${outcome.changedSinceLast ? "SIM" : "nenhuma"}${outcome.changeDetails.length > 0 ? ` — ${outcome.changeDetails.slice(0, 3).join("; ")}` : ""}.` : "",
+    `\nConclusões:\n${outcome.conclusions}`,
+    outcome.alternatives.length > 0 ? `\nAlternativas avaliadas:\n${outcome.alternatives.map((a) => `- ${a.name} (custo: ${a.cost}; risco: ${a.risk})`).join("\n")}` : "",
+  ].filter(Boolean);
+  return { ok: true, tool: "self.research.run", input, output: lines.join("\n").slice(0, 6000), durationMs: Date.now() - start() };
+}
+
+/** self.evolution.track — estado REAL da missão rastreada pelo ciclo em andamento. */
+export async function runSelfEvolutionTrack(input: string, userId: string): Promise<ToolResult> {
+  const production = createProductionEvolutionDeps(userId);
+  if (!(await production.cycles.available())) {
+    return fail("self.evolution.track", input, "tabela evolution_cycles indisponível (migration 0044 não aplicada?).");
+  }
+  const running = await production.cycles.latestRunning(userId);
+  if (!running) {
+    return { ok: true, tool: "self.evolution.track", input, output: "Nenhum ciclo em andamento — nada a acompanhar.", durationMs: Date.now() - start() };
+  }
+  const tracked = [...running.results].reverse().find((r) => r.missionId);
+  if (!tracked?.missionId) {
+    return { ok: true, tool: "self.evolution.track", input, output: `Ciclo ${running.id} (passo ${running.step}/${TOTAL_STEPS}) ainda sem missão delegada.`, durationMs: Date.now() - start() };
+  }
+  const mission = await getMissionStatusReal(userId, tracked.missionId);
+  if (!mission) {
+    return fail("self.evolution.track", input, `missão ${tracked.missionId} não encontrada no runtime.`);
+  }
+  const validated = running.results.some((r) => r.status === "executed" && r.detail.startsWith("validação confirmada"));
+  const output = [
+    `Ciclo ${running.id} (passo ${running.step}/${TOTAL_STEPS}) rastreia a missão ${tracked.missionId}.`,
+    `Estado REAL da missão: ${mission.status}/${mission.currentState} — ${mission.evidenceCount} evidência(s), ${mission.errorCount} erro(s).`,
+    mission.errors.length > 0 ? `Erros registrados: ${mission.errors.slice(0, 3).join(" | ")}` : "",
+    validated ? "Validação do ciclo: CONFIRMADA com evidência." : "Validação do ciclo: pendente — criação de missão não é conclusão de melhoria.",
+  ].filter(Boolean).join("\n");
+  return { ok: true, tool: "self.evolution.track", input, output: output.slice(0, 6000), durationMs: Date.now() - start() };
 }
 
 /** self.supervision.report — coordena bots/missões delegadas e devolve relatório. */

@@ -29,6 +29,7 @@ export type EvolutionDecision = {
     | "delegate_implementation"
     | "defer"
     | "reject"
+    | "escalate"
     | "record_knowledge";
   justification: string;
   createdAt: string;
@@ -43,10 +44,18 @@ export type EvolutionResult = {
   createdAt: string;
 };
 
+export type EvolutionCycleTerminalStatus = "succeeded" | "failed" | "superseded" | "blocked" | "deferred" | "escalated";
+
 export type EvolutionCycleRecord = {
   id: string;
   userId: string;
-  status: "running" | "succeeded" | "failed" | "superseded";
+  /**
+   * `running` = trabalho pendente (delegação em curso, validação faltando).
+   * Fecho EXPLICITO: succeeded (com evidência de resultado), blocked,
+   * deferred, escalated, failed, superseded — nunca "concluído" sem
+   * evidência apenas porque uma missão foi criada.
+   */
+  status: "running" | EvolutionCycleTerminalStatus;
   step: number;
   trigger: string;
   baseHeadSha: string | null;
@@ -92,7 +101,7 @@ export interface EvolutionCycleStore {
   appendResults(userId: string, cycleId: string, results: readonly Omit<EvolutionResult, "id" | "createdAt">[]): Promise<void>;
   setStep(userId: string, cycleId: string, step: number): Promise<void>;
   setReport(userId: string, cycleId: string, report: string, missionId?: string | null): Promise<void>;
-  finish(userId: string, cycleId: string, status: "succeeded" | "failed" | "superseded"): Promise<void>;
+  finish(userId: string, cycleId: string, status: EvolutionCycleTerminalStatus): Promise<void>;
 }
 
 function nowIso(): string {
@@ -301,7 +310,19 @@ export function createDrizzleEvolutionCycleStore(): EvolutionCycleStore {
       const rows = await getDb()
         .select()
         .from(evolutionCycles)
-        .where(and(eq(evolutionCycles.userId, userId), inArray(evolutionCycles.status, ["succeeded", "failed", "superseded"])))
+        .where(
+          and(
+            eq(evolutionCycles.userId, userId),
+            inArray(evolutionCycles.status, [
+              "succeeded",
+              "failed",
+              "superseded",
+              "blocked",
+              "deferred",
+              "escalated",
+            ])
+          )
+        )
         .orderBy(desc(evolutionCycles.completedAt))
         .limit(1);
       return rows[0] ? toRecord(rows[0]) : null;

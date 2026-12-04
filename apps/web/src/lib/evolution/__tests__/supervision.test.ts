@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decideSupervision, runSupervision, type DelegationObservation } from "../supervision";
+import { classifyFailureCause, createMemorySupervisionActionStore } from "../supervisionStore";
 import type { DelegateToBotInput, DelegateToBotResult } from "@/lib/bots/network";
 
 function obs(overrides: Partial<DelegationObservation> = {}): DelegationObservation {
@@ -106,5 +107,175 @@ describe("runSupervision — fluxo real de re-delegação", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toContain("db indisponível");
+  });
+
+  it("escolhe bot ALTERNATIVO quando a causa é agent_limitation e transmite o ERRO CONCRETO", async () => {
+    const chosen: { failed: { missionId: string; botId: string | null; cause: string } }[] = [];
+    const calls: DelegateToBotInput[] = [];
+    const delegate = async (input: DelegateToBotInput): Promise<DelegateToBotResult> => {
+      calls.push(input);
+      return {
+        ok: true,
+        missionId: "mission-new",
+        executionId: "exec-new",
+        jobId: "job-new",
+        status: "CREATED",
+        deduplicated: false,
+        sender: { kind: "nix", botId: null },
+      };
+    };
+    const result = await runSupervision({
+      userId: "u1",
+      listDelegations: async () => [
+        obs({ status: "FAILED", hasErrors: true, errorCount: 1, errors: ["TypeError: cannot read property 'map' of undefined"] }),
+      ],
+      delegate,
+      chooseAlternativeBot: async (_userId, failed) => {
+        chosen.push({ failed });
+        return "bot-2";
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.redelegated).toHaveLength(1);
+    expect(result.redelegated[0].botId).toBe("bot-2");
+    expect(chosen[0].failed.cause).toBe("code_error");
+    expect(calls[0].botId).toBe("bot-2");
+    expect(calls[0].context).toContain("TypeError: cannot read property 'map' of undefined");
+    expect(calls[0].context).toContain("ERROS REAIS observados");
+    expect(calls[0].context).toContain("estratégia DEVE mudar");
+  });
+
+  it("sem bot alternativo disponível, re-delega ao MESMO bot (nunca abandona)", async () => {
+    const calls: DelegateToBotInput[] = [];
+    const delegate = async (input: DelegateToBotInput): Promise<DelegateToBotResult> => {
+      calls.push(input);
+      return {
+        ok: true,
+        missionId: "mission-new",
+        executionId: "exec-new",
+        jobId: "job-new",
+        status: "CREATED",
+        deduplicated: false,
+        sender: { kind: "nix", botId: null },
+      };
+    };
+    const result = await runSupervision({
+      userId: "u1",
+      listDelegations: async () => [
+        obs({ status: "FAILED", hasErrors: true, errorCount: 1, errors: ["agent não conseguiu concluir o objective — input inválido"] }),
+      ],
+      delegate,
+      chooseAlternativeBot: async () => null,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.redelegated).toHaveLength(1);
+    expect(calls[0].botId).toBe("bot-1");
+  });
+
+  it("audita cada ação em SupervisionActionStore e dedup por idempotencyKey (tentativas incrementam)", async () => {
+    const store = createMemorySupervisionActionStore();
+    const calls: DelegateToBotInput[] = [];
+    const delegate = async (input: DelegateToBotInput): Promise<DelegateToBotResult> => {
+      calls.push(input);
+      return {
+        ok: true,
+        missionId: "mission-new",
+        executionId: "exec-new",
+        jobId: "job-new",
+        status: "CREATED",
+        deduplicated: false,
+        sender: { kind: "nix", botId: null },
+      };
+    };
+    const delegations = async () => [obs({ status: "FAILED", hasErrors: true, errorCount: 1, errors: ["tool 'github' fail-closed: capability recusada"] })];
+
+    await runSupervision({ userId: "u1", listDelegations: delegations, delegate, supervisionActions: store });
+    const firstCalls = calls.length;
+    expect(firstCalls).toBe(1);
+    expect(calls[0].idempotencyKey).toBe("supervision:m-1:0");
+
+    const afterFirst = await store.listByMission("u1", "m-1");
+    expect(afterFirst).toHaveLength(1);
+    expect(afterFirst[0].decision).toBe("redelegate");
+    expect(afterFirst[0].attempt).toBe(1);
+    expect(afterFirst[0].cause).toBe("tool_failure");
+
+    await runSupervision({ userId: "u1", listDelegations: delegations, delegate, supervisionActions: store, cooldownMs: 0 });
+    expect(calls.length).toBe(2);
+    expect(calls[1].idempotencyKey).toBe("supervision:m-1:1");
+
+    const afterSecond = await store.listByMission("u1", "m-1");
+    expect(afterSecond).toHaveLength(2);
+    expect(afterSecond[1].attempt).toBe(2);
+  });
+});
+
+describe("decideSupervision — limites, causas e backoff", () => {
+  it("classificação de causa de falhas REAIS", () => {
+    expect(classifyFailureCause("403 forbidden: usuário sem autorização")).toBe("permission_denied");
+    expect(classifyFailureCause("ETIMEDOUT econnreset na rede")).toBe("environment");
+    expect(classifyFailureCause("tool 'browser' fail-closed: capability recusada")).toBe("tool_failure");
+    expect(classifyFailureCause("TypeError: cannot read properties of null")).toBe("code_error");
+    expect(classifyFailureCause("provider respondeu 429 rate limit")).toBe("environment");
+    expect(classifyFailureCause("objective inválido: input de entrada não valida")).toBe("agent_limitation");
+    expect(classifyFailureCause("motivo qualquer sem padrão conhecido")).toBe("unknown");
+  });
+
+  it("limite de tentativas por missão → escalate (nunca repetir para sempre)", () => {
+    const attempts = new Map([["m-1", 3]]);
+    const d = decideSupervision([obs({ status: "FAILED", hasErrors: true, errorCount: 1 })], {
+      maxAttemptsPerMission: 3,
+      attemptsByMission: attempts,
+    });
+    expect(d[0].action).toBe("escalate");
+    expect(d[0].reason).toContain("limite de 3 tentativa(s)");
+  });
+
+  it("causa permission_denied → escalate mesmo com orçamento", () => {
+    const causes = new Map([["m-1", "permission_denied" as const]]);
+    const d = decideSupervision([obs({ status: "FAILED", hasErrors: true, errorCount: 1 })], {
+      causesByMission: causes,
+    });
+    expect(d[0].action).toBe("escalate");
+    expect(d[0].cause).toBe("permission_denied");
+  });
+
+  it("backoff em andamento → defer (não re-delega imediatamente)", () => {
+    const now = new Date("2026-01-01T12:00:00Z");
+    const lastRedelegateAtByMission = new Map([["m-1", now.getTime() - 5 * 60_000]]);
+    const d = decideSupervision([obs({ status: "FAILED", hasErrors: true, errorCount: 1 })], {
+      attemptsByMission: new Map([["m-1", 1]]),
+      lastRedelegateAtByMission,
+      cooldownMs: 30 * 60_000,
+      now: () => now,
+    });
+    expect(d[0].action).toBe("defer");
+    expect(d[0].reason).toContain("backoff ativo");
+  });
+
+  it("backoff exponencial: segunda tentativa exige o dobro do intervalo", () => {
+    const now = new Date("2026-01-01T12:00:00Z");
+    const lastRedelegateAtByMission = new Map([["m-1", now.getTime() - 45 * 60_000]]);
+    const d = decideSupervision([obs({ status: "FAILED", hasErrors: true, errorCount: 1 })], {
+      attemptsByMission: new Map([["m-1", 2]]),
+      lastRedelegateAtByMission,
+      cooldownMs: 30 * 60_000,
+      now: () => now,
+    });
+    expect(d[0].action).toBe("defer");
+  });
+
+  it("backoff decorrido → re-delega normalmente", () => {
+    const now = new Date("2026-01-01T12:00:00Z");
+    const lastRedelegateAtByMission = new Map([["m-1", now.getTime() - 31 * 60_000]]);
+    const d = decideSupervision([obs({ status: "FAILED", hasErrors: true, errorCount: 1 })], {
+      attemptsByMission: new Map([["m-1", 1]]),
+      lastRedelegateAtByMission,
+      cooldownMs: 30 * 60_000,
+      now: () => now,
+    });
+    expect(d[0].action).toBe("redelegate");
   });
 });
