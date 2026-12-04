@@ -99,7 +99,9 @@ function nowIso(): string {
 
 export function createMemoryResearchSessionStore(): ResearchSessionStore {
   const rows = new Map<string, ResearchSessionRecord>();
+  const saveOrder = new Map<string, number>();
   let seq = 0;
+  let savedCount = 0;
   const uid = () => `res-${(seq++).toString(36)}-${Date.now().toString(36)}`;
 
   const store: ResearchSessionStore = {
@@ -109,12 +111,20 @@ export function createMemoryResearchSessionStore(): ResearchSessionStore {
     },
     async findLatestByQuestion(userId, questionHash) {
       const all = [...rows.values()].filter((r) => r.userId === userId && r.questionHash === questionHash);
-      all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      all.sort(
+        (a, b) =>
+          b.createdAt.localeCompare(a.createdAt) ||
+          (saveOrder.get(b.id) ?? 0) - (saveOrder.get(a.id) ?? 0)
+      );
       return all[0] ?? null;
     },
     async listByTopic(userId, topic, limit = 5) {
       const all = [...rows.values()].filter((r) => r.userId === userId && r.topic === topic);
-      all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      all.sort(
+        (a, b) =>
+          b.createdAt.localeCompare(a.createdAt) ||
+          (saveOrder.get(b.id) ?? 0) - (saveOrder.get(a.id) ?? 0)
+      );
       return all.slice(0, limit);
     },
     async save(userId, draft) {
@@ -137,6 +147,7 @@ export function createMemoryResearchSessionStore(): ResearchSessionStore {
         completedAt: draft.status && draft.status !== "running" ? nowIso() : null,
       };
       rows.set(rec.id, rec);
+      saveOrder.set(rec.id, ++savedCount);
       return rec;
     },
     async update(userId, sessionId, patch) {
