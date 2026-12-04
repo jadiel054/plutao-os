@@ -92,6 +92,7 @@ try {
     public void onCreate(android.os.Bundle savedInstanceState) {
         registerPlugin(LocalModelPlugin.class);
         registerPlugin(ScreenSharePlugin.class);
+        registerPlugin(NixVoicePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }`);
@@ -106,9 +107,13 @@ try {
         mainActivity = mainActivity.replace("super.onCreate(savedInstanceState);", "registerPlugin(ScreenSharePlugin.class);\n        super.onCreate(savedInstanceState);");
         changed = true;
       }
+      if (!mainActivity.includes("NixVoicePlugin.class") && mainActivity.includes("super.onCreate(savedInstanceState);")) {
+        mainActivity = mainActivity.replace("super.onCreate(savedInstanceState);", "registerPlugin(NixVoicePlugin.class);\n        super.onCreate(savedInstanceState);");
+        changed = true;
+      }
       if (changed) await writeFile(mainActivityPath, mainActivity);
-      else if (!mainActivity.includes("ScreenSharePlugin.class") && androidDirExists) {
-        failOrWarn("MainActivity.java exists but ScreenSharePlugin registration pattern did not match");
+      else if (androidDirExists && (!mainActivity.includes("ScreenSharePlugin.class") || !mainActivity.includes("NixVoicePlugin.class"))) {
+        failOrWarn("MainActivity.java exists but native plugin registration pattern did not match");
       }
     }
   } catch (err) {
@@ -186,6 +191,7 @@ try {
   for (const permission of [
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
   ]) {
     if (!manifest.includes(permission)) {
       manifest = manifest.replace("<application", `    <uses-permission android:name="${permission}" />\n    <application`);
@@ -195,6 +201,11 @@ try {
     const serviceDeclaration = `        <service android:name="app.plutao.os.ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />\n`;
     if (manifest.includes("</application>")) manifest = manifest.replace("</application>", `${serviceDeclaration}    </application>`);
     else if (androidDirExists) failOrWarn("AndroidManifest.xml missing </application for MediaProjection service");
+  }
+  if (!manifest.includes("NixVoiceSessionService")) {
+    const voiceServiceDeclaration = `        <service android:name="app.plutao.os.NixVoiceSessionService" android:exported="false" android:foregroundServiceType="microphone" />\n`;
+    if (manifest.includes("</application>")) manifest = manifest.replace("</application>", `${voiceServiceDeclaration}    </application>`);
+    else if (androidDirExists) failOrWarn("AndroidManifest.xml missing </application for voice session service");
   }
 
   await writeFile(manifestPath, manifest);

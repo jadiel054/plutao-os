@@ -45,6 +45,7 @@ Capacidade só é **VERIFICADA** com evidência de uso real (não só código no
 | **GitHub Pro (Branches, PRs, Code Search & Tree)** | **IMPLEMENTED** (2026-10-03) | Escritas sob Write Gate. Smoke branch/PR produção pendente. |
 | **Exportação de arquivos (`files.export_*`)** | **VERIFICADO** (2026-10-03) | PDF/XLSX/MD/HTML no filesystem pessoal. |
 | **Voz on-device (Kokoro + Piper + Supertonic)** | **VERIFICADO comportamental** (2026-09-27) | Packs e retomada; kill-tests M3/M5 pendentes. |
+| **Sistema de voz da Nix (orbe, wake phrase, permissões, segundo plano)** | **IMPLEMENTED — unit VERIFICADO, device smoke pendente** (2026-12-04) | Orbe flutuante única (`NixVoiceOrb`) substitui os botões retangulares; wake phrase “Hey, Nix”/“Plutão” com reinício determinístico; máquina de estados fail-closed; permissões nativas no primeiro acesso (mic/notificações) e tela sempre por diálogo por sessão; serviço foreground Android `NixVoiceSessionService` (tipo microphone, notificação visível) via `NixVoicePlugin`; detecção central de plataforma (`lib/platform/platform.ts`) com capacidades declaradas para desktop/PWA/APK. 86 testes novos passando; smoke Android/device pendente (CI `android-debug.yml`). |
 | B1. Login social (Google/GitHub) + Magic Link | **IMPLEMENTED** | Código + migrations; smoke depende de `AUTH_*` + Resend. |
 | Mission Workspace + auto-plan + stop | **IMPLEMENTED / parcial VERIFICADO** | Plano, gate, CANCELLED. |
 | Identidade do Agente (Nix) | **VERIFICADO** (2026-10-07) | `lib/agente/identity.ts` no chat e MCP. |
