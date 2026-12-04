@@ -321,6 +321,43 @@ describe("MemorySessionStore — fencing de fechamento seguro contra concorrênc
     expect(await fencing).toBe("already_closed");
   });
 
+  it("guard ASSÍNCRONA com leitura STALE (captura geração 5, suspende, bot avança para 6, só depois retorna 5) → NÃO fecha com geração obsoleta (fail-safe)", async () => {
+    let generation = 5;
+    let armed = false;
+    let hold: Promise<void> | null = null;
+    let releaseHold: () => void = () => undefined;
+    const store = new MemorySessionStore({
+      now: () => NOW,
+      botLifecycle: async () => {
+        if (!armed) return { archived: false, status: "active", generation };
+        // Captura ANTES de suspender: o valor retornado após o yield é STALE.
+        const captured = generation;
+        if (hold) {
+          await hold;
+          hold = null; // apenas a 1ª chamada suspensa
+        }
+        return { archived: false, status: "active", generation: captured };
+      },
+    });
+    await seedBotSession(store, "cmp-fence-stale-capture");
+
+    armed = true;
+    hold = new Promise<void>((resolve) => {
+      releaseHold = resolve;
+    });
+    const fencing = store.closeBotSessionFenced("user-1", "bot-1", "cmp-fence-stale-capture", 5);
+    // O bot avança (arquivamento comita, geração 6) ENQUANTO a consulta
+    // está suspensa; ao resolver, a consulta devolve a geração antiga (5).
+    generation = 6;
+    releaseHold();
+
+    // Uma consulta assíncrona sem garantia de atomicidade NUNCA autoriza
+    // fechamento com geração potencialmente obsoleta: fail-safe é recusar.
+    expect(await fencing).toBe("fencing_refused");
+    const row = await store.get("cmp-fence-stale-capture");
+    expect(row?.closedAt).toBeNull(); // a sessão permanece VIVA
+  });
+
   it("geração divergente durante a leitura em voo → fencing_refused e a sessão permanece VIVA", async () => {
     let generation = 5;
     let armed = false;

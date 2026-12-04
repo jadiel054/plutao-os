@@ -550,14 +550,17 @@ export class MemorySessionStore implements SessionStore {
 
   /**
    * 0042/0043 — FENCING de fechamento no Memory store (mesma semântica do
-   * statement único do Neon). Guard SÍNCRONO: a leitura da geração e a
-   * escrita do fechamento acontecem na MESMA seção síncrona — nenhum
-   * microtask entra entre o gate e o close (equivalente à CTE atômica do
-   * Neon, que bloqueia e reavalia no banco). Guard assíncrona (apenas
-   * testes/legado): o yield da leitura é coberto pela re-derivação do estado
-   * da linha — fechamento concorrente durante a leitura vira
-   * `already_closed` (idempotente), nunca re-close com rótulo trocado.
-   * Falha de `getBotLifecycle` PROPAGA.
+   * statement único do Neon). Guard SÍNCRONO: a leitura da geração, a
+   * decisão e a escrita do fechamento acontecem na MESMA seção síncrona —
+   * nenhum microtask entra entre o gate e o close (equivalente à CTE
+   * atômica do Neon, que bloqueia e reavalia no banco). Guard assíncrona
+   * (apenas testes/legado): a leitura yielda e pode ENVELHECER (devolver
+   * geração capturada antes de uma transição concorrente) — FAIL-SAFE: o
+   * valor capturado antes do yield NUNCA decide; relê DEPOIS do await e
+   * decide com a leitura mais recente, re-derivando o estado da linha
+   * (fechamento concorrente durante a leitura vira `already_closed`,
+   * idempotente). Quem não garante atomicidade não autoriza fechamento com
+   * geração potencialmente obsoleta. Falha de `getBotLifecycle` PROPAGA.
    */
   async closeBotSessionFenced(
     userId: string,
@@ -570,20 +573,30 @@ export class MemorySessionStore implements SessionStore {
     if (!row || row.userId !== userId || row.botId !== botId) return "already_closed";
     if (row.closedAt !== null) return "already_closed";
     if (botId != null) {
-      const pending = this.botLifecycle
-        ? this.botLifecycle({ userId, botId })
-        : ({ archived: false, status: "active", generation: 0 } as BotLifecycle);
-      const life: BotLifecycle | null =
-        pending !== null && typeof (pending as PromiseLike<BotLifecycle | null>).then === "function"
-          ? await (pending as Promise<BotLifecycle | null>)
-          : (pending as BotLifecycle | null);
-      // Após qualquer yield da guard assíncrona: re-deriva o estado da linha
-      // capturado antes do yield (a escrita abaixo NUNCA age sobre estado
-      // velho — o fechamento concorrente já decidido tem prioridade).
-      const current = this.rows.get(sessionId);
-      if (!current || current.userId !== userId || current.botId !== botId) return "already_closed";
-      if (current.closedAt !== null) return "already_closed";
-      if (!life || life.generation !== expectedGeneration) return "fencing_refused";
+      const readLifecycle = (): BotLifecycle | null | Promise<BotLifecycle | null> =>
+        this.botLifecycle
+          ? this.botLifecycle({ userId, botId })
+          : ({ archived: false, status: "active", generation: 0 } as BotLifecycle);
+      const isPromise = (value: unknown): value is Promise<BotLifecycle | null> =>
+        typeof (value as PromiseLike<unknown> | null | undefined)?.then === "function";
+      const first = readLifecycle();
+      if (!isPromise(first)) {
+        // Decisão com valor lido SEM yield: a seção é atômica no event loop.
+        const current = this.rows.get(sessionId);
+        if (!current || current.userId !== userId || current.botId !== botId) return "already_closed";
+        if (current.closedAt !== null) return "already_closed";
+        if (!first || first.generation !== expectedGeneration) return "fencing_refused";
+      } else {
+        await first;
+        // O valor de `first` foi capturado antes do yield e pode ser STALE:
+        // relê e decide com a leitura MAIS RECENTE (fail-safe).
+        const second = readLifecycle();
+        const life = isPromise(second) ? await second : second;
+        const current = this.rows.get(sessionId);
+        if (!current || current.userId !== userId || current.botId !== botId) return "already_closed";
+        if (current.closedAt !== null) return "already_closed";
+        if (!life || life.generation !== expectedGeneration) return "fencing_refused";
+      }
     }
     // `close` aplica a mutação sincronamente na chamada: nenhum yield entre
     // a decisão do fence e a escrita durável.
