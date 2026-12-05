@@ -40,6 +40,7 @@ import { runNextMissionGraphNodeSerial } from "@/lib/missions/serialMissionExecu
 import { resolveUserCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 import { ensureMissionBatchApprovalGate } from "@/lib/missions/missionApproval";
 import { recordStructuredEvidence } from "@/lib/missions/recordStructuredEvidence";
+import { recordCiEvidenceForMission } from "@/lib/missions/ciEvidence";
 
 export type AutonomousRunResult = {
   ok: boolean;
@@ -414,6 +415,19 @@ export async function runAutonomousMissionServer(opts: {
   if (status === "VERIFYING") {
     const full = await getOwnedMission(missionId, userId);
     if (full) {
+      // Produtor de evidência de CI (issue #223): quando a missão abriu PR via
+      // tool github, consulta o status REAL (check-runs do commit head) e grava
+      // {tipo:"ci"} (+ {tipo:"tests"} quando checks de teste rodaram). Best-
+      // effort: falha aqui nunca bloqueia a verificação da missão.
+      try {
+        await recordCiEvidenceForMission({
+          userId,
+          missionId,
+          objetivo: String(full.objective ?? "").slice(0, 300),
+        });
+      } catch (ciErr) {
+        console.error("[runAutonomousMissionServer structured evidence:ci]", ciErr);
+      }
       const allEvidence = parseEvidence(full.evidence);
       const evidence = allEvidence.filter(
         (item) => item.executionId === executionId
