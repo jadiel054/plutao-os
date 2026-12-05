@@ -24,6 +24,15 @@ export type ToolName =
   | "playwright"
   | "androidworld"
   | "computer"
+  | "self.repo.refresh"
+  | "self.repo.query"
+  | "self.repo.ask"
+  | "self.repo.risk"
+  | "self.evolution.status"
+  | "self.evolution.start"
+  | "self.evolution.track"
+  | "self.research.run"
+  | "self.supervision.report"
   | "files.export_pdf"
   | "files.export_xlsx"
   | "files.export_markdown"
@@ -80,6 +89,15 @@ export const KNOWN_TOOLS: readonly ToolName[] = [
   "appium",
   "playwright",
   "androidworld",
+  "self.repo.refresh",
+  "self.repo.query",
+  "self.repo.ask",
+  "self.repo.risk",
+  "self.evolution.status",
+  "self.evolution.start",
+  "self.evolution.track",
+  "self.research.run",
+  "self.supervision.report",
   "files.export_pdf",
   "files.export_xlsx",
   "files.export_markdown",

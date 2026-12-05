@@ -7,8 +7,9 @@
 import { getAccessToken } from "@/lib/connectors/service";
 
 export type GithubCodeSearchOptions = {
-  owner: string;
-  repo: string;
+  /** Opcionais: quando ausentes, a busca é GLOBAL no código público do GitHub. */
+  owner?: string;
+  repo?: string;
   query: string;
   per_page?: number;
 };
@@ -28,9 +29,21 @@ export type GithubCodeSearchResult =
         path: string;
         htmlUrl: string;
         matches: Array<{ fragment: string }>;
+        /** Repositório dono do resultado (owner/repo) — habilita leitura REAL do arquivo. */
+        repository: string | null;
+        /** Ref (branch/tag) do resultado, quando identificável. */
+        ref: string | null;
       }>;
     }
   | { ok: false; error: string };
+
+/** Extrai `owner/repo`, ref e path de um html_url de blob do GitHub. */
+export function parseGithubBlobUrl(htmlUrl: string): { repository: string; ref: string; path: string } | null {
+  const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/.exec(htmlUrl);
+  if (!m) return null;
+  const [, owner, repo, ref, path] = m;
+  return { repository: `${owner}/${repo}`, ref, path: decodeURIComponent(path) };
+}
 
 export type GithubTreeResult =
   | {
@@ -83,16 +96,16 @@ export async function githubCodeSearch(
   token: string,
   opts: GithubCodeSearchOptions
 ): Promise<GithubCodeSearchResult> {
-  const owner = opts.owner.trim();
-  const repo = opts.repo.trim();
+  const owner = opts.owner?.trim() ?? "";
+  const repo = opts.repo?.trim() ?? "";
   const query = opts.query.trim();
   const perPage = Math.min(30, Math.max(1, opts.per_page ?? 10));
 
-  if (!owner || !repo || !query) {
-    return { ok: false, error: "owner, repo e query são obrigatórios" };
+  if (!query) {
+    return { ok: false, error: "query é obrigatória" };
   }
 
-  const q = `${query} repo:${owner}/${repo}`;
+  const q = owner && repo ? `${query} repo:${owner}/${repo}` : query;
   const res = await ghJson(
     token,
     "GET",
@@ -117,7 +130,10 @@ export async function githubCodeSearch(
     const matches = textMatches.map((m) => ({
       fragment: String((m as { fragment?: string }).fragment ?? ""),
     }));
-    return { path, htmlUrl, matches };
+    const repositoryObj = (obj.repository ?? null) as Record<string, unknown> | null;
+    const repository = repositoryObj && typeof repositoryObj.full_name === "string" ? repositoryObj.full_name : parseGithubBlobUrl(htmlUrl)?.repository ?? null;
+    const ref = parseGithubBlobUrl(htmlUrl)?.ref ?? null;
+    return { path, htmlUrl, matches, repository, ref };
   });
 
   const formattedBlocks = items.map((item, idx) => {
@@ -133,8 +149,9 @@ export async function githubCodeSearch(
     ].join("\n");
   });
 
+  const scope = owner && repo ? `${owner}/${repo}` : "código público (busca global)";
   const output = [
-    `Busca de código em ${owner}/${repo} para "${query}" (${items.length} resultados):`,
+    `Busca de código em ${scope} para "${query}" (${items.length} resultados):`,
     formattedBlocks.join("\n\n") || "(nenhum resultado encontrado)",
   ].join("\n");
 
@@ -225,6 +242,73 @@ export async function githubCodeSearchWithUserId(
   const token = await getAccessToken(userId, "github");
   if (!token) return { ok: false, error: "GitHub não conectado ou token indisponível" };
   return githubCodeSearch(token, opts);
+}
+
+export type GithubRawFileOptions = {
+  repository: string;
+  path: string;
+  ref?: string;
+  maxBytes?: number;
+};
+
+export type GithubRawFileResult =
+  | { ok: true; content: string; truncated: boolean; bytes: number; sha: string | null }
+  | { ok: false; error: string };
+
+const RAW_FILE_DEFAULT_MAX_BYTES = 120_000;
+
+/**
+ * Leitura REAL do conteúdo de um arquivo de repositório PÚBLICO via Contents
+ * API (Accept: application/vnd.github.raw), com autenticação e teto de bytes.
+ * Retorna sha do blob para rastreabilidade da evidência.
+ */
+export async function githubGetFileRaw(
+  token: string,
+  opts: GithubRawFileOptions
+): Promise<GithubRawFileResult> {
+  const repository = opts.repository.trim();
+  const path = opts.path.replace(/^\/+/, "").trim();
+  if (!repository || !path || repository.split("/").length !== 2) {
+    return { ok: false, error: "repository (owner/repo) e path são obrigatórios" };
+  }
+  const maxBytes = Math.min(1_000_000, Math.max(1, opts.maxBytes ?? RAW_FILE_DEFAULT_MAX_BYTES));
+  const refQuery = opts.ref ? `?ref=${encodeURIComponent(opts.ref)}` : "";
+  const [owner, repoName] = repository.split("/");
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/contents/${path
+        .split("/")
+        .map((p) => encodeURIComponent(p))
+        .join("/")}${refQuery}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github.raw",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "Plutao-OS",
+        },
+      }
+    );
+    if (!res.ok) {
+      return { ok: false, error: `Falha ao ler arquivo ${repository}/${path}: HTTP ${res.status}` };
+    }
+    const text = await res.text();
+    const truncated = text.length > maxBytes;
+    const content = truncated ? text.slice(0, maxBytes) : text;
+    const shaHeader = res.headers.get("etag")?.replace(/"/g, "") ?? null;
+    return { ok: true, content, truncated, bytes: content.length, sha: shaHeader };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function githubGetFileRawWithUserId(
+  userId: string,
+  opts: GithubRawFileOptions
+): Promise<GithubRawFileResult> {
+  const token = await getAccessToken(userId, "github");
+  if (!token) return { ok: false, error: "GitHub não conectado ou token indisponível" };
+  return githubGetFileRaw(token, opts);
 }
 
 export async function githubTreeWithUserId(

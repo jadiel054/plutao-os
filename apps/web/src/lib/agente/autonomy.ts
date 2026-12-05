@@ -47,7 +47,9 @@ export const ELEVATED_WRITE_DENYLIST = AUTO_APPROVE_DENYLIST;
 export function isDestructiveCapability(capability: string): boolean {
   if (AUTO_APPROVE_DENYLIST.has(capability)) return true;
   const lower = capability.toLowerCase();
-  return /(delete|destroy|drop|truncate|force.?push|production)/.test(lower);
+  // Destruição + FINANCEIRO (proteção da continuidade econômica do Plutão):
+  // pagamentos, cobranças e reembolsos nunca são auto-aprovados.
+  return /(delete|destroy|drop|truncate|force.?push|production|payment|charge|payout|refund)/.test(lower);
 }
 
 /**

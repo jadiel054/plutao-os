@@ -1,0 +1,49 @@
+name: Nix self-evolution cycle
+on:
+  schedule:
+    # Every 30 minutes — continuous self-assessment/research cadence without
+    # competing with the runtime worker tick (every 2 minutes).
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  self-evolution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Advance Nix self-evolution cycle
+        env:
+          APP_URL: https://plutao-os.vercel.app
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "$CRON_SECRET"
+          status=$(curl --silent --show-error --output /tmp/self-evolution.json --write-out '%{http_code}' \
+            --request POST "$APP_URL/api/cron/self-evolution" \
+            --header "Authorization: Bearer $CRON_SECRET" \
+            --header 'Accept: application/json')
+          cat /tmp/self-evolution.json
+          if [ "$status" != "200" ]; then
+            echo "self-evolution endpoint returned HTTP $status"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          with open("/tmp/self-evolution.json", encoding="utf-8") as handle:
+              payload = json.load(handle)
+          if payload.get("disabled") is True:
+              # Flag mestra NIX_SELF_EVOLUTION_ENABLED desligada (default OFF):
+              # execução PULADA não é falha — o job termina verde.
+              print("autoevolução desabilitada — execução pulada (defina NIX_SELF_EVOLUTION_ENABLED=1 para ativar)")
+              raise SystemExit(0)
+          assert payload.get("ok") is True, "self-evolution reported failure"
+          print(f"self-evolution processed={payload.get('processed')}")
+          for item in payload.get("results") or []:
+              cycle = item.get("cycle") or {}
+              if cycle.get("error"):
+                  print(f"WARN cycle error for {item.get('userId')}: {cycle['error']}")
+              supervision = item.get("supervision") or {}
+              if supervision and not supervision.get("ok"):
+                  print(f"WARN supervision error for {item.get('userId')}: {supervision.get('error')}")
+          PY

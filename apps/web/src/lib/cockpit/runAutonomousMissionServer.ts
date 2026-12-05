@@ -39,6 +39,7 @@ import { ensurePersistedMissionGraph } from "@/lib/missions/graphPersistence";
 import { runNextMissionGraphNodeSerial } from "@/lib/missions/serialMissionExecutor";
 import { resolveUserCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 import { ensureMissionBatchApprovalGate } from "@/lib/missions/missionApproval";
+import { recordStructuredEvidence } from "@/lib/missions/recordStructuredEvidence";
 
 export type AutonomousRunResult = {
   ok: boolean;
@@ -330,6 +331,19 @@ export async function runAutonomousMissionServer(opts: {
   if (graphRun.kind === "failed") {
     const failure = graphRun.error || graphRun.stopReason;
     await completeExecution(executionId, userId, "FAILED", failure);
+    // Evidência estruturada (item 2): falha REAL de execução fica registrada
+    // e bloqueia o succeeded do ciclo de autoevolução.
+    try {
+      const failedMissionRow = await getOwnedMission(missionId, userId);
+      await recordStructuredEvidence(userId, missionId, {
+        tipo: "mission-run",
+        resultado: "failed",
+        runId: executionId,
+        objetivo: String(failedMissionRow?.objective ?? "").slice(0, 300),
+      });
+    } catch (evidenceErr) {
+      console.error("[runAutonomousMissionServer structured evidence:failed]", evidenceErr);
+    }
 
     const failedMission = await transitionMissionStatus({ missionId, userId, toStatus: "FAILED" });
     const failedStatus = failedMission.ok
@@ -410,6 +424,23 @@ export async function runAutonomousMissionServer(opts: {
         evidence,
       });
       dodResult = dod;
+      // Evidência estruturada (item 2): o resultado REAL da verificação da
+      // missão (DoD) vai para missions.evidence no formato do ciclo
+      // ({tipo, resultado, runId, objetivo}). Tipo "dod" NÃO valida sozinho —
+      // validated exige tests/ci/build (evaluateEvidence em cycle.ts).
+      try {
+        await recordStructuredEvidence(userId, missionId, {
+          tipo: "dod",
+          resultado: dod.passed ? "passed" : "failed",
+          runId: executionId,
+          objetivo: String(full.objective ?? "").slice(0, 300),
+          falhasPendentes: Array.isArray(dod.checks)
+            ? dod.checks.filter((c) => !c.passed).length
+            : undefined,
+        });
+      } catch (evidenceErr) {
+        console.error("[runAutonomousMissionServer structured evidence:dod]", evidenceErr);
+      }
       if (dod.passed) {
         const t = await transitionMissionStatus({
           missionId,

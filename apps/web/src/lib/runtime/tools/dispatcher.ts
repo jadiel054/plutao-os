@@ -28,6 +28,17 @@ import { runTelegram } from "./telegram";
 import { runCloudflare } from "./cloudflare";
 import { runRender } from "./render";
 import { runExportTool } from "./export";
+import {
+  runSelfRepoRefresh,
+  runSelfRepoQuery,
+  runSelfRepoAsk,
+  runSelfRepoRisk,
+  runSelfEvolutionStatus,
+  runSelfEvolutionStart,
+  runSelfEvolutionTrack,
+  runSelfResearchRun,
+  runSelfSupervisionReport,
+} from "./selfTools";
 import { runArtemis } from "./artemis";
 import { runAutomationExecutor } from "./automation";
 import { runComputerAgentStep } from "@/lib/chat/computerAgentTool";
@@ -136,6 +147,24 @@ async function dispatchLocal(
         input,
         tool: name,
       });
+    case "self.repo.refresh":
+      return await runSelfRepoRefresh(input, opts.userId);
+    case "self.repo.query":
+      return await runSelfRepoQuery(input, opts.userId);
+    case "self.repo.ask":
+      return await runSelfRepoAsk(input, opts.userId);
+    case "self.repo.risk":
+      return await runSelfRepoRisk(input);
+    case "self.evolution.status":
+      return await runSelfEvolutionStatus(input, opts.userId);
+    case "self.evolution.start":
+      return await runSelfEvolutionStart(input, opts.userId);
+    case "self.evolution.track":
+      return await runSelfEvolutionTrack(input, opts.userId);
+    case "self.research.run":
+      return await runSelfResearchRun(input, opts.userId);
+    case "self.supervision.report":
+      return await runSelfSupervisionReport(input, opts.userId);
     case "files.export_pdf":
     case "files.export_xlsx":
     case "files.export_markdown":
