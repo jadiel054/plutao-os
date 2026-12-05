@@ -48,6 +48,10 @@ export type ResearchSource = {
   title: string;
   url: string | null;
   snippet: string;
+  /** owner/repo do resultado de code search — habilita leitura REAL do arquivo. */
+  repo?: string | null;
+  path?: string | null;
+  ref?: string | null;
 };
 
 export type ResearchOutcome = {
@@ -266,6 +270,12 @@ export type DeepResearchDeps = {
   /** Busca de código (produção: GitHub code search GLOBAL em código público). */
   searchCode?: (query: string) => Promise<ResearchSource[]>;
   /**
+   * Leitura REAL do conteúdo de arquivos encontrados no code search
+   * (produção: GitHub Contents API raw, com autenticação e teto de bytes).
+   * Só snippet NÃO é pesquisa profunda concluída.
+   */
+  readRepoFile?: (repo: string, path: string, ref?: string) => Promise<string | null>;
+  /**
    * Síntese por MODELO DE IA (produção: modelo cloud do usuário). Ausente ou
    * falhando ⇒ síntese determinística com aviso honesto — nunca fingida.
    */
@@ -279,6 +289,8 @@ export type DeepResearchOutcome = {
   topic: string;
   question: string;
   sessionId: string | null;
+  /** "complete" = ao menos UMA fonte efetivamente lida; "incomplete" = só snippets. */
+  status: "complete" | "incomplete";
   /** Fontes EFETIVAMENTE lidas (evidência de acesso real, com hash). */
   sourcesRead: { url: string; title: string; bytes: number }[];
   snippetsOnly: string[];
@@ -362,10 +374,34 @@ export async function runDeepResearch(opts: {
       }
     }
 
-    // 2. Código interno (fonte complementar, marcada como snippet — não é leitura de página).
+    // 2. Código GLOBAL (fonte complementar): após o code search, ABRE E LÊ os
+    // arquivos encontrados via GitHub raw (F1). Só snippet ≠ leitura.
     const codeSources = deps.searchCode ? await deps.searchCode(query.slice(0, 200)) : [];
     for (const cs of codeSources.slice(0, 4)) {
-      snippetsOnly.push(cs.url ?? cs.title);
+      let read = false;
+      if (deps.readRepoFile && cs.repo && cs.path) {
+        try {
+          const content = await deps.readRepoFile(cs.repo, cs.path, cs.ref ?? undefined);
+          if (content && content.trim().length > 0) {
+            const fileUrl = cs.url ?? `https://github.com/${cs.repo}/blob/${cs.ref ?? "main"}/${cs.path}`;
+            sourcesRead.push({
+              url: fileUrl,
+              title: `${cs.repo}/${cs.path}`,
+              fetched: true,
+              bytes: content.length,
+              contentHash: contentHashOf(content),
+              fetchedAt: new Date().toISOString(),
+            });
+            pageTexts.set(fileUrl, content);
+            read = true;
+          }
+        } catch {
+          // leitura falhou — fonte permanece como snippet, não como evidência
+        }
+      }
+      if (!read) {
+        snippetsOnly.push(cs.url ?? cs.title);
+      }
     }
 
     // 3. Detecção de mudanças vs. pesquisa anterior.
@@ -384,6 +420,9 @@ export async function runDeepResearch(opts: {
       if (sessionId) await sessions?.update(opts.userId, sessionId, { status: "failed", conclusions: "nenhuma fonte acessível" });
       return { ok: false, topic: opts.topic, question: opts.question, sessionId, error: "nenhuma fonte acessível (busca e leitura falharam)" };
     }
+
+    // F1: só snippets (nada efetivamente lido) NUNCA é sucesso de pesquisa profunda.
+    const researchStatus: "complete" | "incomplete" = sourcesRead.length > 0 ? "complete" : "incomplete";
 
     // 4. Síntese por MODELO quando disponível; fallback determinístico honesto.
     const synthesisSources: SynthesisSource[] = sourcesRead
@@ -424,6 +463,10 @@ export async function runDeepResearch(opts: {
       synthesisNote = deps.synthesizer
         ? null
         : "síntese determinística: nenhum sintetizador por modelo configurado nesta execução";
+    }
+    if (researchStatus === "incomplete") {
+      conclusions = `[PESQUISA INCOMPLETA — apenas snippets, nenhum arquivo/página efetivamente lido] ${conclusions}`;
+      uncertainties = [...new Set([...uncertainties, "nenhuma fonte foi efetivamente lida nesta execução — conclusões baseadas apenas em snippets, não são pesquisa profunda"])];
     }
 
     // 5. Persistir a sessão com evidências.
@@ -472,6 +515,7 @@ export async function runDeepResearch(opts: {
       topic: opts.topic,
       question: opts.question,
       sessionId,
+      status: researchStatus,
       sourcesRead: sourcesRead.map((s) => ({ url: s.url, title: s.title, bytes: s.bytes })),
       snippetsOnly,
       findings: derived,

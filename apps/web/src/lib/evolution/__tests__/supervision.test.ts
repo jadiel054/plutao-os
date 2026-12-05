@@ -324,7 +324,7 @@ describe("rankAlternativeBots — escolha por COMPETÊNCIA (histórico real)", (
   it("SEM histórico para nenhum candidato: fallback seguro com limitação explícita (nunca pontuação inventada)", () => {
     const pick = rankAlternativeBots(directory, new Map(), "bot-z");
     expect(pick?.basis).toBe("fallback");
-    expect(pick?.limitation).toContain("sem histórico de execução");
+    expect(pick?.limitation).toContain("sem dados suficientes de competência");
     expect(["bot-a", "bot-b", "bot-c"]).toContain(pick?.botId);
   });
 
@@ -341,5 +341,67 @@ describe("rankAlternativeBots — escolha por COMPETÊNCIA (histórico real)", (
     const pick = rankAlternativeBots(directory, new Map([["bot-a", { total: 1, succeeded: 1 }]]), null);
     expect(pick?.basis).toBe("competence");
     expect(pick?.limitation).toContain("amostra pequena");
+  });
+});
+
+describe("rankAlternativeBots — F3: score composto (especialidade/ferramentas/histórico comparável)", () => {
+  const directory = [
+    { id: "bot-code", name: "Coder", status: "active", isArchived: false, specialty: "code", tools: ["github.files.write", "shell"] },
+    { id: "bot-doc", name: "Writer", status: "active", isArchived: false, specialty: "docs", tools: ["files.write"] },
+    { id: "bot-off", name: "Offline", status: "active", isArchived: false, available: false, specialty: "code" },
+  ];
+
+  it("especialidade compatível com a categoria da missão vence (histórico igual)", () => {
+    const stats = new Map([
+      ["bot-code", { total: 4, succeeded: 2 }],
+      ["bot-doc", { total: 4, succeeded: 2 }],
+    ]);
+    const pick = rankAlternativeBots(directory, stats, null, { category: "code" });
+    expect(pick?.botId).toBe("bot-code");
+    expect(pick?.basis).toBe("competence");
+  });
+
+  it("taxa de sucesso em tarefas COMPARÁVEIS pesa mais que a taxa global", () => {
+    const stats = new Map([
+      ["bot-code", { total: 10, succeeded: 9, comparableTotal: 4, comparableSucceeded: 0 }],
+      ["bot-doc", { total: 10, succeeded: 5, comparableTotal: 4, comparableSucceeded: 4 }],
+    ]);
+    const pick = rankAlternativeBots(directory, stats, null, { category: "docs" });
+    expect(pick?.botId).toBe("bot-doc");
+  });
+
+  it("ferramentas exigidas pela missão aumentam o score do candidato que as possui", () => {
+    const stats = new Map([
+      ["bot-code", { total: 2, succeeded: 1 }],
+      ["bot-doc", { total: 2, succeeded: 1 }],
+    ]);
+    const pick = rankAlternativeBots(directory, stats, null, { requiredTools: ["github.files.write"] });
+    expect(pick?.botId).toBe("bot-code");
+  });
+
+  it("bot indisponível (available: false) é desqualificado", () => {
+    const pick = rankAlternativeBots(
+      [directory[2]],
+      new Map([["bot-off", { total: 5, succeeded: 5 }]]),
+      null,
+      { category: "code" }
+    );
+    expect(pick).toBeNull();
+  });
+
+  it("dados parciais: só especialidade declarada, sem histórico → competência pela especialidade (dados reais, sem invenção)", () => {
+    const partial = [
+      { id: "bot-code", name: "Coder", status: "active", isArchived: false, specialty: "code" },
+      { id: "bot-doc", name: "Writer", status: "active", isArchived: false, specialty: "docs" },
+    ];
+    const pick = rankAlternativeBots(partial, new Map(), null, { category: "docs" });
+    expect(pick?.botId).toBe("bot-doc");
+    expect(pick?.basis).toBe("competence");
+  });
+
+  it("histórico de sucesso baixo registra limitação honesta", () => {
+    const pick = rankAlternativeBots(directory, new Map([["bot-code", { total: 10, succeeded: 2 }]]), null);
+    expect(pick?.basis).toBe("competence");
+    expect(pick?.limitation).toContain("histórico de sucesso baixo");
   });
 });

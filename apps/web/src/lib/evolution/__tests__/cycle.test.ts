@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryEvolutionCycleStore, findingHash } from "../cycleStore";
-import { advanceEvolutionCycle, pickTopFinding, TOTAL_STEPS, type MissionStatusInfo } from "../cycle";
+import {
+  advanceEvolutionCycle,
+  evaluateEvidence,
+  pickTopFinding,
+  TOTAL_STEPS,
+  type EvidenceItem,
+  type MissionStatusInfo,
+} from "../cycle";
 import { createMemoryRepoKnowledgeStore } from "@/lib/selfknowledge/repoStore";
+
+function evidenceOk(tipo = "tests", objetivo = "browser backend"): EvidenceItem[] {
+  return [{ tipo, resultado: "passed", runId: "run-1", commit: "abc1234", objetivo, falhasPendentes: 0 }];
+}
 
 describe("cycleStore — dedup de findings por hash", () => {
   it("findingHash é determinístico e sensível a conteúdo", () => {
@@ -49,8 +60,8 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
     const mission: MissionStatusInfo = {
       status: "COMPLETED",
       currentState: "COMPLETED",
-      evidenceCount: 2,
-      evidence: ["testes: 12 passed", "CI passing (build + lint)", "PR aberta com validação"],
+      evidenceCount: 3,
+      evidence: [...evidenceOk("tests"), ...evidenceOk("ci"), ...evidenceOk("build")],
       errorCount: 0,
       errors: [],
       botId: null,
@@ -158,11 +169,11 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
     expect(calls).toBe(1);
   });
 
-  it("evidência IRRELEVANTE não valida: missão COMPLETED com evidência fora do objetivo encerra deferred", async () => {
+  it("evidência SEM ESTRUTURA não valida: registros textuais encerram deferred (nunca succeeded)", async () => {
     const { deps } = makeDeps({
       mission: {
         evidenceCount: 2,
-        evidence: ["chave de cache ajustada", "log reformatado"],
+        evidence: ["chave de cache ajustada", "CI passing: build verde"] as unknown as EvidenceItem[],
       },
     });
     const outcome = await advanceEvolutionCycle("u1", { deps });
@@ -170,16 +181,39 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
     if (!outcome.ok) return;
     expect(outcome.status).toBe("deferred");
     const rec = await deps.cycles.latestCompleted("u1");
-    expect(rec?.results.some((r) => r.detail.includes("IRRELEVANTE"))).toBe(true);
+    expect(rec?.results.some((r) => r.detail.includes("evidência ESTRUTURADA"))).toBe(true);
     expect(rec?.results.some((r) => r.status === "executed" && r.detail.startsWith("validação confirmada"))).toBe(false);
     expect(rec?.decisions.some((d) => d.action === "defer")).toBe(true);
   });
 
-  it("evidência RELEVANTE ao objetivo valida a missão (testes/CI citados na evidência)", async () => {
+  it("evidência 'tests failed' e 'ci failed' NUNCA validam (qualquer failed bloqueia o succeeded)", async () => {
+    const { deps } = makeDeps({
+      mission: {
+        evidenceCount: 3,
+        evidence: [...evidenceOk("tests"), { tipo: "tests", resultado: "failed", runId: "run-2", falhasPendentes: 2 }, ...evidenceOk("ci")],
+      },
+    });
+    const outcome = await advanceEvolutionCycle("u1", { deps });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.status).not.toBe("succeeded");
+    const rec = await deps.cycles.latestCompleted("u1");
+    expect(rec?.results.some((r) => r.detail.includes("evidência de FALHA"))).toBe(true);
+    expect(rec?.results.some((r) => r.status === "executed" && r.detail.startsWith("validação confirmada"))).toBe(false);
+  });
+
+  it("falhasPendentes > 0 BLOQUEIA o succeeded mesmo com resultado passed", async () => {
+    const evaluation = evaluateEvidence([
+      { tipo: "tests", resultado: "passed", falhasPendentes: 1 },
+    ]);
+    expect(evaluation.verdict).toBe("failed");
+  });
+
+  it("CI success com evidência estruturada completa valida a missão", async () => {
     const { deps } = makeDeps({
       mission: {
         evidenceCount: 1,
-        evidence: ["CI passing: testes do repoScanner verdes, build ok"],
+        evidence: evidenceOk("ci"),
       },
     });
     const outcome = await advanceEvolutionCycle("u1", { deps });
@@ -192,7 +226,7 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
 
   it("CRIAR MISSÃO NÃO É CONCLUIR: missão COMPLETED sem evidência encerra ciclo como deferred", async () => {
     const { deps } = makeDeps({
-      mission: { evidenceCount: 0, status: "COMPLETED", currentState: "COMPLETED" },
+      mission: { evidenceCount: 0, evidence: [], status: "COMPLETED", currentState: "COMPLETED" },
     });
     const outcome = await advanceEvolutionCycle("u1", { deps });
     expect(outcome.ok).toBe(true);
@@ -234,7 +268,7 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
               status: "COMPLETED",
               currentState: "COMPLETED",
               evidenceCount: 3,
-              evidence: ["testes: 9 passed", "CI green", "build ok"],
+              evidence: [...evidenceOk("tests"), ...evidenceOk("ci"), ...evidenceOk("build")],
               errorCount: 0,
               errors: [],
               botId: null,
@@ -284,7 +318,7 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
               status: "COMPLETED",
               currentState: "COMPLETED",
               evidenceCount: 2,
-              evidence: ["testes: 5 passed", "CI passing"],
+              evidence: [...evidenceOk("tests"), ...evidenceOk("ci")],
               errorCount: 0,
               errors: [],
               botId: "bot-alternativo",
@@ -329,7 +363,7 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
               status: "COMPLETED",
               currentState: "COMPLETED",
               evidenceCount: 1,
-              evidence: ["testes: 3 passed"],
+              evidence: evidenceOk("tests"),
               errorCount: 0,
               errors: [],
               botId: null,

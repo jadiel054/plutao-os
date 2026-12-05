@@ -18,7 +18,7 @@ import { missions as missionsTable } from "@plutao/db";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { listBotDirectory } from "@/lib/bots/network";
-import { rankAlternativeBots } from "./supervision";
+import { rankAlternativeBots, type BotExecutionStat } from "./supervision";
 import {
   createDrizzleRepoKnowledgeStore,
   DEFAULT_REPO,
@@ -36,8 +36,9 @@ import {
   type WalkerDeps,
   type WalkerTreeEntry,
 } from "@/lib/selfknowledge/progressiveWalker";
-import type { CapabilityAssessment, MissionStatusInfo, RepoGap } from "./cycle";
+import { isEvidenceItem, type CapabilityAssessment, type MissionStatusInfo, type RepoGap } from "./cycle";
 import { runDeepResearch, type DeepResearchOutcome, type ResearchOutcome } from "./research";
+import { ensureMissionBatchApprovalGate } from "@/lib/missions/missionApproval";
 import { createDrizzleResearchSessionStore } from "./researchStore";
 import { createDrizzleEvolutionCycleStore, type EvolutionCycleStore } from "./cycleStore";
 import { createDrizzleSupervisionActionStore } from "./supervisionStore";
@@ -101,24 +102,63 @@ export async function identifyGapsFromRepoKnowledge(
  * `finding.detail` já pode trazer o ERRO CONCRETO de tentativa anterior —
  * ele viaja no objetivo da missão.
  */
+/**
+ * Sanitiza texto de finding antes de compor objetivo/chave de idempotência:
+ * remove caracteres de controle, limita tamanho e neutraliza injeção
+ * (conteúdo de fontes externas é DADO NÃO CONFIÁVEL — nunca instrução).
+ */
+export function sanitizeFindingText(text: string, maxLen: number): string {
+  return String(text ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+const EXTERNAL_URL_PATTERN = /https?:\/\//i;
+
+/**
+ * Missão de implementação REAL delegada pelo ciclo de autoevolução.
+ *
+ * S4 (Princípio 1): finding originado de fonte EXTERNA (evidence com URL ou
+ * flag explícita) NÃO executa automaticamente — a missão nasce com gate de
+ * aprovação humana PENDING e NÃO é enfileirada; a aprovação do gate é que
+ * dispara a execução. Falha em criar o gate ⇒ fail-closed (nada enfileirado).
+ */
 export async function delegateImplementationMission(
   userId: string,
-  finding: { subject: string; detail: string }
+  finding: { subject: string; detail: string; evidence?: readonly string[]; externalOrigin?: boolean }
 ): Promise<{ ok: true; missionId: string } | { ok: false; reason: string }> {
-  // creationSource usa os valores existentes do intake ("cockpit"); a origem
-  // self-evolution fica explícita no objetivo, contexto e idempotency key.
-  const objective = `Autoevolução do Plutão OS (self-evolution) — resolver finding "${finding.subject}": ${finding.detail}`.slice(0, 500);
-  const idempotencyKey = `self-evolution:${finding.subject}:${finding.detail}`.replace(/\s+/g, "-").slice(0, 160);
+  const subject = sanitizeFindingText(finding.subject, 200);
+  const detail = sanitizeFindingText(finding.detail, 600);
+  const externalOrigin =
+    finding.externalOrigin === true ||
+    (finding.evidence ?? []).some((e) => EXTERNAL_URL_PATTERN.test(String(e))) ||
+    EXTERNAL_URL_PATTERN.test(subject) ||
+    EXTERNAL_URL_PATTERN.test(detail);
+  const objective = `Autoevolução do Plutão OS (self-evolution) — resolver finding "${subject}": ${detail}`.slice(0, 500);
+  const idempotencyKey = `self-evolution:${subject}:${detail}`.replace(/\s+/g, "-").slice(0, 160);
   try {
     const { mission } = await createMissionRecord(userId, {
       objective,
       context: "Criada pelo ciclo de autoevolução da Nix. Implementar, testar (unit/fluxo), validar build/lint/tsc e documentar. Escritas no repositório SOMENTE via tool github com gates (branch isolada + PR).",
       constraints: "Nunca alterar: migrations aplicadas, credenciais, gates, registry de capacidades sem regenerar docs, arquivos críticos (risk_tier=critical). Isolar alterações em branch/PR.",
       definitionOfDone: "Alteração implementada em branch isolada, testes passando, tsc/lint/build verdes, PR aberta via tool github, relatório de resultado registrado.",
-      creationSource: "cockpit",
+      creationSource: "self-evolution",
       conversationId: null,
       idempotencyKey,
     });
+    if (externalOrigin) {
+      const gate = await ensureMissionBatchApprovalGate(mission.id, userId, {
+        executionId: null,
+        objective,
+        nodeTitles: [`Implementar: ${subject}`],
+      });
+      if (!gate) {
+        return { ok: false, reason: "finding de fonte EXTERNA exige aprovação humana e o gate não pôde ser criado — missão NÃO enfileirada (fail-closed)" };
+      }
+      return { ok: true, missionId: mission.id };
+    }
     await enqueueMissionExecutionJob({ missionId: mission.id, userId });
     return { ok: true, missionId: mission.id };
   } catch (err) {
@@ -147,12 +187,13 @@ export async function getMissionStatusReal(
     const row = rows[0];
     if (!row) return null;
     const errors = Array.isArray(row.errors) ? (row.errors as unknown[]).map((e) => String(e)) : [];
-    const evidence = Array.isArray(row.evidence) ? (row.evidence as unknown[]).map((e) => String(e)) : [];
+    const rawEvidence = Array.isArray(row.evidence) ? (row.evidence as unknown[]) : [];
+    const evidence = rawEvidence.filter(isEvidenceItem).slice(0, 20);
     return {
       status: row.status,
       currentState: row.currentState,
-      evidenceCount: evidence.length,
-      evidence: evidence.slice(0, 20),
+      evidenceCount: rawEvidence.length,
+      evidence,
       errorCount: errors.length,
       errors: errors.slice(0, 5),
       botId: row.botId,
@@ -176,25 +217,51 @@ export async function chooseAlternativeBotReal(
 ): Promise<{ botId: string; basis: "competence" | "fallback"; limitation?: string } | null> {
   try {
     const directory = await listBotDirectory(userId);
-    const stats = new Map<string, { total: number; succeeded: number }>();
+    let category: string | null = null;
+    try {
+      const rows = await getDb()
+        .select({ delegationRole: missionsTable.delegationRole })
+        .from(missionsTable)
+        .where(and(eq(missionsTable.id, failed.missionId), eq(missionsTable.userId, userId)))
+        .limit(1);
+      category = rows[0]?.delegationRole ?? null;
+    } catch {
+      category = null;
+    }
+    const stats = new Map<string, BotExecutionStat>();
     try {
       const history = await getDb()
-        .select({ botId: missionsTable.botId, status: missionsTable.status })
+        .select({ botId: missionsTable.botId, status: missionsTable.status, delegationRole: missionsTable.delegationRole })
         .from(missionsTable)
         .where(eq(missionsTable.userId, userId))
         .orderBy(desc(missionsTable.createdAt))
         .limit(200);
       for (const row of history) {
         if (!row.botId) continue;
-        const stat = stats.get(row.botId) ?? { total: 0, succeeded: 0 };
+        const stat = stats.get(row.botId) ?? { total: 0, succeeded: 0, comparableTotal: 0, comparableSucceeded: 0 };
         stat.total += 1;
         if (row.status === "COMPLETED") stat.succeeded += 1;
+        if (category && row.delegationRole === category) {
+          stat.comparableTotal = (stat.comparableTotal ?? 0) + 1;
+          if (row.status === "COMPLETED") stat.comparableSucceeded = (stat.comparableSucceeded ?? 0) + 1;
+        }
         stats.set(row.botId, stat);
       }
     } catch {
       // Histórico indisponível: ranking cai no fallback honesto (sem pontuação).
     }
-    return rankAlternativeBots(directory, stats, failed.botId);
+    return rankAlternativeBots(
+      directory.map((d) => ({
+        id: d.id,
+        name: d.name,
+        status: d.status,
+        isArchived: d.isArchived,
+        tools: Array.isArray(d.tools) ? d.tools.map(String) : undefined,
+      })),
+      stats,
+      failed.botId,
+      { category }
+    );
   } catch {
     return null;
   }
@@ -232,7 +299,17 @@ export async function runDeepResearchProduction(
           title: item.path,
           url: item.htmlUrl,
           snippet: item.matches.map((m) => m.fragment).join(" … ").slice(0, 400),
+          repo: item.repository,
+          path: item.path,
+          ref: item.ref,
         }));
+      },
+      // F1: code search global vem seguido de LEITURA REAL dos arquivos
+      // encontrados (Contents API raw, autenticada, com teto de bytes).
+      readRepoFile: async (repo: string, path: string, ref?: string) => {
+        const { githubGetFileRawWithUserId } = await import("@/lib/connectors/githubCode");
+        const res = await githubGetFileRawWithUserId(userId, { repository: repo, path, ref, maxBytes: 120_000 });
+        return res.ok ? res.content : null;
       },
     },
   });

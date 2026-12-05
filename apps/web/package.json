@@ -23,6 +23,7 @@
     "@vercel/queue": "^0.8.0",
     "drizzle-orm": "0.45.3",
     "exceljs": "^4.4.0",
+    "ipaddr.js": "^2.5.0",
     "kokoro-js": "^1.2.1",
     "mcp-handler": "^2.0.0",
     "next": "15.5.28",
@@ -32,6 +33,7 @@
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "stripe": "^17.7.0",
+    "undici": "^8.14.1",
     "zod": "^4.6.6"
   },
   "devDependencies": {
@@ -40,15 +42,15 @@
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/pdf-parse": "^1.1.5",
+    "@types/pg": "^8.11.10",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "15.5.25",
+    "pg": "^8.13.1",
     "tailwindcss": "^4",
     "typescript": "^5",
-    "vitest": "^5.0.5",
-    "pg": "^8.13.1",
-    "@types/pg": "^8.11.10"
+    "vitest": "^5.0.5"
   },
   "description": "Plutão — Cockpit PWA"
 }

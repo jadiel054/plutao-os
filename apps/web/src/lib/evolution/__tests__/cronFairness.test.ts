@@ -85,6 +85,26 @@ describe("cronFairness — lease atômico e degradação honesta", () => {
     expect(await store.tryAcquire("u1", 600_000, "exec-2")).toBe(true);
   });
 
+  it("F4 A/B: A adquire, lease expira, B adquire, A tenta liberar — o lease de B PERMANECE", async () => {
+    const store = createMemoryCronCursorStore();
+    expect(await store.tryAcquire("u1", 20, "exec-A")).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(await store.tryAcquire("u1", 600_000, "exec-B")).toBe(true);
+    await store.release("u1", "exec-A");
+    expect(await store.tryAcquire("u1", 600_000, "exec-C")).toBe(false);
+    await store.release("u1", "exec-B");
+    expect(await store.tryAcquire("u1", 600_000, "exec-C")).toBe(true);
+  });
+
+  it("F4: release com owner ERRADO não libera; release sem owner mantém comportamento anterior", async () => {
+    const store = createMemoryCronCursorStore();
+    expect(await store.tryAcquire("u1", 600_000, "exec-A")).toBe(true);
+    await store.release("u1", "exec-ERRADO");
+    expect(await store.tryAcquire("u1", 600_000, "exec-B")).toBe(false);
+    await store.release("u1");
+    expect(await store.tryAcquire("u1", 600_000, "exec-B")).toBe(true);
+  });
+
   it("PERSISTÊNCIA INDISPONÍVEL: rotação fallback circula TODOS os usuários (sem starvation)", () => {
     const users = ["u1", "u2", "u3", "u4", "u5"];
     const seen: string[] = [];

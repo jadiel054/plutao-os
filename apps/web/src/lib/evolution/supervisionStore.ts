@@ -50,8 +50,13 @@ export interface CronCursorStore {
    * por vez; lease expirado é recuperável. false = usuário já em execução.
    */
   tryAcquire(userId: string, leaseMs: number, owner?: string | null): Promise<boolean>;
-  /** Libera o lease ao fim da execução (o cursor de fairness permanece). */
-  release(userId: string): Promise<void>;
+  /**
+   * Libera o lease ao fim da execução (o cursor de fairness permanece).
+   * Com `owner`, SÓ libera se o lease pertencer a esse dono — um chamador
+   * antigo (lease já expirado e readquirido por outro) não consegue liberar
+   * o lease do dono atual. Sem `owner`, mantém comportamento anterior.
+   */
+  release(userId: string, owner?: string | null): Promise<void>;
   touch(userId: string, cycleId?: string | null): Promise<void>;
   lastRunAt(userId: string): Promise<Date | null>;
 }
@@ -181,8 +186,13 @@ export function createMemoryCronCursorStore(): CronCursorStore {
       leases.set(userId, { until: nowMs + leaseMs, owner });
       return true;
     },
-    async release(userId) {
-      leases.delete(userId);
+    async release(userId, owner) {
+      if (owner === undefined) {
+        leases.delete(userId);
+        return;
+      }
+      const lease = leases.get(userId);
+      if (lease && lease.owner === owner) leases.delete(userId);
     },
     async touch(userId, cycleId) {
       lastRun.set(userId, { at: new Date(), cycleId: cycleId ?? lastRun.get(userId)?.cycleId ?? null });
@@ -266,12 +276,16 @@ export function createDrizzleCronCursorStore(): CronCursorStore {
         return false;
       }
     },
-    async release(userId) {
+    async release(userId, owner) {
       try {
         await db()
           .update(cronCursors)
           .set({ leaseUntil: null, leaseOwner: null, updatedAt: new Date() })
-          .where(eq(cronCursors.userId, userId));
+          .where(
+            owner
+              ? and(eq(cronCursors.userId, userId), eq(cronCursors.leaseOwner, owner))
+              : eq(cronCursors.userId, userId)
+          );
       } catch {
         // lease expira por si só — sem quebrar o fluxo
       }

@@ -205,55 +205,104 @@ export type BotCompetencyCandidate = {
   name?: string | null;
   status: string;
   isArchived: boolean;
+  /** Especialidade declarada do bot (quando existir). */
+  specialty?: string | null;
+  /** IDs de capacidades (quando existirem). */
+  capabilities?: readonly string[];
+  /** IDs de ferramentas permitidas (allowlist do bot). */
+  tools?: readonly string[];
+  /** Disponibilidade (default: disponível). false desqualifica o candidato. */
+  available?: boolean;
 };
 
-/** Histórico de execução agregado por bot. */
-export type BotExecutionStat = { total: number; succeeded: number };
+/** Histórico de execução agregado por bot (total + tarefas COMPARÁVEIS). */
+export type BotExecutionStat = {
+  total: number;
+  succeeded: number;
+  /** Tarefas da MESMA categoria da missão atual (comparáveis). */
+  comparableTotal?: number;
+  comparableSucceeded?: number;
+};
+
+/** Perfil de competência exigido pela missão (quando conhecido). */
+export type MissionCompetencyProfile = {
+  category?: string | null;
+  requiredTools?: readonly string[];
+};
 
 /**
- * Ranking por COMPETÊNCIA: ativo, não arquivado, ≠ bot que falhou, maior
- * taxa de sucesso (mín. 1 tentativa), desempate por nome. Sem histórico para
- * NENHUM candidato: NÃO inventa pontuação — fallback seguro com limitação
- * explícita registrada.
+ * Score COMPONTO de competência: especialidade compatível com a categoria da
+ * missão, cobertura de ferramentas exigidas, taxa de sucesso em tarefas
+ * COMPARÁVEIS (peso maior) e taxa global (peso menor). Cada componente só
+ * pontua quando há DADO REAL; nada é inventado.
+ */
+function competencyScore(
+  bot: BotCompetencyCandidate,
+  stat: BotExecutionStat | undefined,
+  mission: MissionCompetencyProfile | undefined
+): { score: number; signals: number } {
+  let score = 0;
+  let signals = 0;
+  if (mission?.category && bot.specialty) {
+    signals += 1;
+    if (bot.specialty === mission.category) score += 2;
+  }
+  const requiredTools = mission?.requiredTools ?? [];
+  if (requiredTools.length > 0 && Array.isArray(bot.tools) && bot.tools.length > 0) {
+    signals += 1;
+    const present = requiredTools.filter((t) => bot.tools!.includes(t)).length;
+    score += (present / requiredTools.length) * 1.5;
+  }
+  if (stat && (stat.comparableTotal ?? 0) > 0) {
+    signals += 1;
+    score += ((stat.comparableSucceeded ?? 0) / (stat.comparableTotal as number)) * 2;
+  } else if (stat && stat.total > 0) {
+    signals += 1;
+    score += (stat.succeeded / stat.total) * 1;
+  }
+  return { score, signals };
+}
+
+/**
+ * Ranking por COMPETÊNCIA: ativo, não arquivado, disponível, ≠ bot que
+ * falhou; score composto (especialidade + ferramentas + histórico comparável
+ * + histórico global), desempate por nome. Sem NENHUM dado de competência
+ * para NENHUM candidato: NÃO inventa pontuação — fallback seguro com
+ * limitação explícita registrada.
  */
 export function rankAlternativeBots(
   directory: readonly BotCompetencyCandidate[],
   stats: ReadonlyMap<string, BotExecutionStat>,
-  failedBotId: string | null
+  failedBotId: string | null,
+  mission?: MissionCompetencyProfile
 ): { botId: string; basis: "competence" | "fallback"; limitation?: string } | null {
   const eligible = directory
-    .filter((b) => b.id !== failedBotId && !b.isArchived && b.status === "active")
+    .filter((b) => b.id !== failedBotId && !b.isArchived && b.status === "active" && b.available !== false)
     .sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id));
   if (eligible.length === 0) return null;
 
-  const withHistory = eligible
-    .map((bot) => ({ bot, stat: stats.get(bot.id) }))
-    .filter((e): e is { bot: BotCompetencyCandidate; stat: BotExecutionStat } =>
-      Boolean(e.stat) && (e.stat?.total ?? 0) > 0
-    )
-    .sort((a, b) => {
-      const rateA = a.stat.succeeded / a.stat.total;
-      const rateB = b.stat.succeeded / b.stat.total;
-      if (rateB !== rateA) return rateB - rateA;
-      return (a.bot.name ?? a.bot.id).localeCompare(b.bot.name ?? b.bot.id);
-    });
+  const scored = eligible
+    .map((bot) => ({ bot, stat: stats.get(bot.id), ...competencyScore(bot, stats.get(bot.id), mission) }))
+    .filter((s) => s.signals > 0)
+    .sort((a, b) => b.score - a.score || (a.bot.name ?? a.bot.id).localeCompare(b.bot.name ?? b.bot.id));
 
-  if (withHistory.length > 0) {
-    const best = withHistory[0];
-    return {
-      botId: best.bot.id,
-      basis: "competence",
-      limitation:
-        best.stat.total < 3
-          ? `competência estimada com apenas ${best.stat.total} execução(ões) — amostra pequena`
-          : undefined,
-    };
+  const best = scored[0];
+  if (best) {
+    const notes: string[] = [];
+    if (best.stat && best.stat.total < 3 && !((best.stat.comparableTotal ?? 0) > 0)) {
+      notes.push(`amostra pequena (${best.stat.total} execução(ões))`);
+    }
+    if (best.stat && best.stat.total > 0 && best.stat.succeeded / best.stat.total < 0.5) {
+      notes.push(`histórico de sucesso baixo (${best.stat.succeeded}/${best.stat.total})`);
+    }
+    return { botId: best.bot.id, basis: "competence", limitation: notes.length > 0 ? notes.join("; ") : undefined };
   }
 
   return {
     botId: eligible[0].id,
     basis: "fallback",
-    limitation: "sem histórico de execução — competência não avaliável; alternativa segura (primeiro bot ativo em ordem de nome)",
+    limitation:
+      "sem dados suficientes de competência (especialidade, ferramentas exigidas, histórico comparável) — alternativa segura em ordem de nome",
   };
 }
 

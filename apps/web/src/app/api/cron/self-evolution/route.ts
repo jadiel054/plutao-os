@@ -27,6 +27,7 @@
  * executada pelo runtime-worker com gates/autonomy/CI existentes.
  */
 
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { users } from "@plutao/db";
 import { getDb } from "@/lib/db";
@@ -55,9 +56,22 @@ const LEASE_MS = 10 * 60_000;
 const WALKER_MAX_FILES_PER_RUN = 40;
 const TOTAL_TIME_BUDGET_MS = 240_000;
 
+/**
+ * Comparação em tempo constante via digest SHA-256: evita tanto o vazamento
+ * de informação por timing quanto por tamanho (timingSafeEqual exige buffers
+ * de mesmo comprimento — o hash normaliza isso).
+ */
+function safeSecretEqual(received: string, expected: string): boolean {
+  const a = crypto.createHash("sha256").update(received, "utf8").digest();
+  const b = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 function authorized(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
-  return Boolean(secret && req.headers.get("authorization") === `Bearer ${secret}`);
+  const header = req.headers.get("authorization") ?? "";
+  if (!secret || !header.startsWith("Bearer ")) return false;
+  return safeSecretEqual(header.slice("Bearer ".length), secret);
 }
 
 /** Usuários com autonomia elevated/full (lida do preferences jsonb; sonda tolerante). */
@@ -199,7 +213,7 @@ export async function POST(req: NextRequest) {
           await cursors.touch(userId, cycleIdForCursor);
         }
       } finally {
-        if (cursorsAvailable) await cursors.release(userId);
+        if (cursorsAvailable) await cursors.release(userId, leaseOwner);
       }
     }
 

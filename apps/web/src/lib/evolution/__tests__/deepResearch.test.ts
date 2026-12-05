@@ -161,4 +161,76 @@ describe("pesquisa PROFUNDA — busca + leitura real + memória + detecção de 
     expect(outcome.snippetsOnly.some((s) => s.includes("github.com"))).toBe(true);
     expect(outcome.sourcesRead.every((s) => !s.url.includes("github.com"))).toBe(true);
   });
+
+  it("F1: code search GLOBAL seguido de LEITURA REAL do arquivo — conteúdo vira evidência com hash", async () => {
+    const fake = makeFakeWeb({});
+    const readCalls: { repo: string; path: string; ref?: string }[] = [];
+    const outcome = await runDeepResearch({
+      userId: "u1",
+      topic: "mcp",
+      question: "como outros projetos implementam servidores MCP",
+      deps: {
+        webSearch: async () => ({ ok: true as const, results: [], engine: "fake" }),
+        readPages: fake.readPages,
+        searchCode: async () => [
+          {
+            kind: "github_code",
+            title: "src/mcp/server.ts",
+            url: "https://github.com/outro/projeto/blob/main/src/mcp/server.ts",
+            snippet: "class McpServer",
+            repo: "outro/projeto",
+            path: "src/mcp/server.ts",
+            ref: "main",
+          },
+        ],
+        readRepoFile: async (repo, path, ref) => {
+          readCalls.push({ repo, path, ref });
+          return `export class McpServer { /* implementação real lida de ${repo} */ }`;
+        },
+      },
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(readCalls).toEqual([{ repo: "outro/projeto", path: "src/mcp/server.ts", ref: "main" }]);
+    expect(outcome.sourcesRead).toHaveLength(1);
+    expect(outcome.sourcesRead[0].url).toBe("https://github.com/outro/projeto/blob/main/src/mcp/server.ts");
+    expect(outcome.sourcesRead[0].bytes).toBeGreaterThan(0);
+    expect(outcome.status).toBe("complete");
+    expect(outcome.snippetsOnly).toHaveLength(0);
+
+    const saved = await (await import("../researchStore")).createMemoryResearchSessionStore();
+    void saved;
+  });
+
+  it("F1: SÓ snippets (leitura do arquivo falha) ⇒ pesquisa INCOMPLETA, nunca sucesso de pesquisa profunda", async () => {
+    const fake = makeFakeWeb({});
+    const outcome = await runDeepResearch({
+      userId: "u1",
+      topic: "mcp",
+      question: "pergunta sobre código",
+      deps: {
+        webSearch: async () => ({ ok: true as const, results: [], engine: "fake" }),
+        readPages: fake.readPages,
+        searchCode: async () => [
+          {
+            kind: "github_code",
+            title: "src/x.ts",
+            url: "https://github.com/outro/projeto/blob/main/src/x.ts",
+            snippet: "trecho",
+            repo: "outro/projeto",
+            path: "src/x.ts",
+            ref: "main",
+          },
+        ],
+        readRepoFile: async () => null,
+      },
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.status).toBe("incomplete");
+    expect(outcome.sourcesRead).toHaveLength(0);
+    expect(outcome.snippetsOnly).toHaveLength(1);
+    expect(outcome.conclusions).toContain("PESQUISA INCOMPLETA");
+    expect(outcome.uncertainties.some((u) => u.includes("apenas em snippets"))).toBe(true);
+  });
 });
