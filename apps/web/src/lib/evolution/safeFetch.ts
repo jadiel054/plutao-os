@@ -17,7 +17,7 @@
  *     leitura externa; falha nunca vira conteúdo inventado.
  */
 
-import { Agent } from "undici";
+import { Agent, fetch as undiciFetch } from "undici";
 import ipaddr from "ipaddr.js";
 import { isSafeResearchUrl } from "./research";
 
@@ -110,9 +110,11 @@ let validatingAgent: Agent | null = null;
  * validado e negocia TLS com o hostname da URL). Cada fetch/redirect usa
  * este dispatcher, revalidando em cada salto.
  */
+export type ValidatingLookupOptions = { all?: boolean; family?: number | "IPv4" | "IPv6" };
+
 export type ValidatingLookup = (
   hostname: string,
-  options: unknown,
+  options: ValidatingLookupOptions,
   callback: (err: Error | null, address: string | LookupAddress[], family?: number) => void
 ) => void;
 
@@ -120,12 +122,14 @@ export type ValidatingLookup = (
  * Lookup validador no formato do undici connect.lookup: resolve, valida TODOS
  * os endereços e entrega à conexão somente os unicast globais — sem segunda
  * resolução. Undici conecta no endereço devolvido preservando o hostname da
- * URL para TLS/SNI.
+ * URL para TLS/SNI. Respeita `options.all` do contrato de lookup do Node:
+ * `all: true` devolve o array de endereços validados; `all: false` devolve o
+ * primeiro endereço validado com a family correspondente.
  */
 export function createValidatingLookup(
   lookup: (hostname: string) => Promise<LookupAddress[]>
 ): ValidatingLookup {
-  return (hostname, _options, callback) => {
+  return (hostname, options, callback) => {
     lookup(hostname)
       .then((addresses) => {
         const valid = addresses.filter((a) => !isPrivateAddress(a.address));
@@ -133,7 +137,11 @@ export function createValidatingLookup(
           callback(new Error(`host ${hostname} não resolve para endereço público válido — conexão recusada`), "");
           return;
         }
-        callback(null, valid);
+        if (options?.all) {
+          callback(null, valid);
+          return;
+        }
+        callback(null, valid[0].address, valid[0].family);
       })
       .catch((err: unknown) =>
         callback(err instanceof Error ? err : new Error(`falha de DNS para ${hostname}`), "")
@@ -219,12 +227,19 @@ async function readBodyWithLimit(res: Response, maxBytes: number, signal: AbortS
   }
 }
 
+type FetchWithDispatcher = (
+  url: string,
+  init: RequestInit & { dispatcher?: unknown }
+) => Promise<Response>;
+
 /**
  * Fetch de pesquisa seguro. `fetchImpl` e `lookup` injetáveis para testes
- * determinísticos. Produção: fetch global + Agent undici com DNS validado.
+ * determinísticos. Produção: fetch DO PACOTE undici (mesma instância do
+ * Agent — garante que o dispatcher com DNS validado é honrado) + Agent com
+ * connect.lookup validador.
  */
 export async function safeFetchText(rawUrl: string, opts: {
-  fetchImpl?: typeof fetch;
+  fetchImpl?: FetchWithDispatcher;
   lookup?: (hostname: string) => Promise<LookupAddress[]>;
   maxBytes?: number;
   timeoutMs?: number;
@@ -234,7 +249,10 @@ export async function safeFetchText(rawUrl: string, opts: {
   if (!injected && externalFetchDisabled()) {
     return { ok: false, url: rawUrl, error: "leitura externa desabilitada por PLUTAO_RESEARCH_DISABLE_EXTERNAL_FETCH", code: "DISABLED" };
   }
-  const fetchImpl = opts.fetchImpl ?? fetch;
+  const fetchImpl: FetchWithDispatcher = opts.fetchImpl
+    ? opts.fetchImpl
+    : (url, init) =>
+        undiciFetch(url, init as Parameters<typeof undiciFetch>[1]) as unknown as Promise<Response>;
   const maxBytes = opts.maxBytes ?? PAGE_MAX_BYTES;
   const timeoutMs = opts.timeoutMs ?? PAGE_TIMEOUT_MS;
   const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;

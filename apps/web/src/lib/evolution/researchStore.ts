@@ -33,7 +33,8 @@ export type ResearchSessionRecord = {
   questionHash: string;
   question: string;
   topic: string;
-  status: "running" | "succeeded" | "failed";
+  /** Coluna text sem constraint no banco; "incomplete" = só snippets (não é sucesso). */
+  status: "running" | "succeeded" | "failed" | "incomplete";
   sources: ResearchSourceRecord[];
   findings: { subject: string; detail: string; evidence: string[]; priority: "low" | "medium" | "high" }[];
   alternatives: ResearchAlternative[];

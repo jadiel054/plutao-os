@@ -209,6 +209,23 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
     expect(evaluation.verdict).toBe("failed");
   });
 
+  it("array MISTO (item estruturado passed + texto 'tests failed') ⇒ unverified — nada é filtrado antes da validação", () => {
+    const evaluation = evaluateEvidence([
+      { tipo: "ci", resultado: "passed", runId: "run-1", commit: "abc", objetivo: "x" },
+      "tests failed",
+    ]);
+    expect(evaluation.verdict).toBe("unverified");
+    expect(evaluation.reason).toContain("sem estrutura válida");
+  });
+
+  it("só passed sem NENHUM item tests/ci/build ⇒ unverified (note/review não comprovam)", () => {
+    const evaluation = evaluateEvidence([
+      { tipo: "note", resultado: "passed" },
+    ]);
+    expect(evaluation.verdict).toBe("unverified");
+    expect(evaluation.reason).toContain("tests/ci/build");
+  });
+
   it("CI success com evidência estruturada completa valida a missão", async () => {
     const { deps } = makeDeps({
       mission: {

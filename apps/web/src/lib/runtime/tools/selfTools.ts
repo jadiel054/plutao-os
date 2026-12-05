@@ -197,7 +197,9 @@ export async function runSelfResearchRun(input: string, userId: string): Promise
     return fail("self.research.run", input, outcome.error);
   }
   const lines = [
-    `Pesquisa concluída: "${question}" (tópico: ${topic}).`,
+    outcome.status === "incomplete"
+      ? `STATUS: PESQUISA INCOMPLETA — nenhuma fonte efetivamente lida, apenas snippets. NÃO é sucesso de pesquisa profunda.`
+      : `Pesquisa concluída: "${question}" (tópico: ${topic}).`,
     `Síntese: ${outcome.synthesis === "model" ? "análise semântica por MODELO DE IA" : "DETERMINÍSTICA (sem modelo de IA)"}${outcome.synthesisNote ? ` — ${outcome.synthesisNote}` : ""}.`,
     `Modo de navegação: HTTP direto com guard SSRF completo — browser visual ${browserCapabilityStatus().enabled ? "ativo" : "indisponível (a pesquisa de fontes NÃO depende dele)"}.`,
     outcome.sessionId ? `Sessão persistida: ${outcome.sessionId}${outcome.previousSessionId ? ` (atualiza sessão ${outcome.previousSessionId})` : ""}` : "sessão não persistida (tabela indisponível)",

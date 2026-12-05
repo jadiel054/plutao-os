@@ -40,6 +40,7 @@ import {
 } from "@/lib/evolution/binding";
 import { runSupervision } from "@/lib/evolution/supervision";
 import { createDrizzleCronCursorStore, pickFallbackUsers } from "@/lib/evolution/supervisionStore";
+import { selfEvolutionEnabled } from "@/lib/evolution/flags";
 import { sanitizeError } from "@/lib/security/sanitize";
 
 export const runtime = "nodejs";
@@ -100,6 +101,14 @@ type CronResult = {
 
 export async function POST(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  // Flag mestra (item 5): autoevolução periódica é OPT-IN — default OFF.
+  if (!selfEvolutionEnabled()) {
+    return NextResponse.json({
+      ok: false,
+      disabled: true,
+      reason: "autoevolução desabilitada — defina NIX_SELF_EVOLUTION_ENABLED=1 para ativar (default OFF)",
+    });
+  }
 
   const startedAt = Date.now();
   const results: CronResult[] = [];
@@ -228,5 +237,9 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
-  return NextResponse.json({ ok: true, health: "self-evolution cron operacional" });
+  return NextResponse.json({
+    ok: true,
+    health: "self-evolution cron operacional",
+    enabled: selfEvolutionEnabled(),
+  });
 }

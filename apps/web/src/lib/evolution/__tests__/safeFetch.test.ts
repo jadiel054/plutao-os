@@ -270,7 +270,7 @@ describe("createValidatingLookup — conexão usa SOMENTE endereço validado", (
       { address: "2606:4700::6810:85e5", family: 6 },
     ]);
     return new Promise<void>((resolve, reject) => {
-      lookup("mixed.example.com", {}, (err, addresses) => {
+      lookup("mixed.example.com", { all: true }, (err, addresses) => {
         try {
           expect(err).toBeNull();
           expect(addresses).toEqual([{ address: "8.8.8.8", family: 4 }, { address: "2606:4700::6810:85e5", family: 6 }]);
@@ -309,6 +309,63 @@ describe("createValidatingLookup — conexão usa SOMENTE endereço validado", (
         try {
           expect(err).toBeInstanceOf(Error);
           expect(address ?? "").not.toBe("8.8.8.8");
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  });
+
+  it("options.all=true devolve o ARRAY de endereços validados", () => {
+    const lookup = createValidatingLookup(async () => [
+      { address: "8.8.8.8", family: 4 },
+      { address: "10.0.0.5", family: 4 },
+      { address: "2606:4700::6810:85e5", family: 6 },
+    ]);
+    return new Promise<void>((resolve, reject) => {
+      lookup("all.example.com", { all: true }, (err, addresses) => {
+        try {
+          expect(err).toBeNull();
+          expect(Array.isArray(addresses)).toBe(true);
+          expect(addresses).toEqual([
+            { address: "8.8.8.8", family: 4 },
+            { address: "2606:4700::6810:85e5", family: 6 },
+          ]);
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  });
+
+  it("options.all=false devolve UM endereço (string) com a family", () => {
+    const lookup = createValidatingLookup(async () => [
+      { address: "8.8.8.8", family: 4 },
+      { address: "2606:4700::6810:85e5", family: 6 },
+    ]);
+    return new Promise<void>((resolve, reject) => {
+      lookup("single.example.com", { all: false }, (err, address, family) => {
+        try {
+          expect(err).toBeNull();
+          expect(address).toBe("8.8.8.8");
+          expect(family).toBe(4);
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  });
+
+  it("options.all=false com todos privados recusa a conexão", () => {
+    const lookup = createValidatingLookup(async () => [{ address: "127.0.0.1", family: 4 }]);
+    return new Promise<void>((resolve, reject) => {
+      lookup("loopback.example.com", { all: false }, (err) => {
+        try {
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).message).toContain("recusada");
           resolve();
         } catch (e) {
           reject(e);

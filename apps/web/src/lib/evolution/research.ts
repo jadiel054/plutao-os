@@ -60,6 +60,8 @@ export type ResearchOutcome = {
   sources: ResearchSource[];
   summary: string;
   findings: Omit<EvolutionFinding, "id" | "hash" | "createdAt">[];
+  /** Presente na pesquisa PROFUNDA: "incomplete" = só snippets, NÃO é sucesso. */
+  status?: "complete" | "incomplete";
 } | {
   ok: false;
   topic: string;
@@ -234,9 +236,14 @@ export async function persistResearchOutcome(opts: {
     {
       decisionId: undefined,
       status: "recorded",
-      detail: `pesquisa "${opts.outcome.topic}": ${opts.outcome.sources.length} fonte(s)`,
+      detail: `pesquisa "${opts.outcome.topic}": ${opts.outcome.sources.length} fonte(s)${
+        opts.outcome.status === "incomplete" ? " — STATUS INCOMPLETA (só snippets), NÃO é sucesso de pesquisa profunda" : ""
+      }`,
     },
   ]);
+  if (opts.outcome.status === "incomplete") {
+    return;
+  }
   void recordExperience(opts.userId, {
     subject: `pesquisa:${opts.outcome.topic}`,
     kind: "confirmed",
@@ -404,6 +411,37 @@ export async function runDeepResearch(opts: {
       }
     }
 
+    // F1 (item 6): se nenhum arquivo de código pôde ser lido, tenta ler o
+    // README/docs dos repositórios achados — contexto do projeto real em vez
+    // de só snippets. Sem leitura possível, a limitação fica registrada no
+    // status "incomplete" e nas uncertainties (nunca sucesso disfarçado).
+    if (sourcesRead.length === 0 && deps.readRepoFile) {
+      const repos = [...new Set(codeSources.map((cs) => cs.repo).filter((r): r is string => Boolean(r)))];
+      for (const repo of repos.slice(0, 2)) {
+        for (const docPath of ["README.md", "docs/README.md"] as const) {
+          try {
+            const content = await deps.readRepoFile(repo, docPath, undefined);
+            if (content && content.trim().length > 0) {
+              const docUrl = `https://github.com/${repo}/blob/HEAD/${docPath}`;
+              sourcesRead.push({
+                url: docUrl,
+                title: `${repo}/${docPath}`,
+                fetched: true,
+                bytes: content.length,
+                contentHash: contentHashOf(content),
+                fetchedAt: new Date().toISOString(),
+              });
+              pageTexts.set(docUrl, content);
+              break;
+            }
+          } catch {
+            // leitura de doc falhou — segue como limitação, não como evidência
+          }
+        }
+        if (sourcesRead.length > 0) break;
+      }
+    }
+
     // 3. Detecção de mudanças vs. pesquisa anterior.
     if (previous && sourcesRead.length > 0) {
       const diff = diffAgainstPrevious(previous, { sources: sourcesRead, conclusions: null });
@@ -483,15 +521,17 @@ export async function runDeepResearch(opts: {
         detail: mf.detail.slice(0, 1000),
         evidence: synthesisSources.slice(0, 3).map((s) => s.url),
         priority: mf.priority ?? "medium",
+        origin: "external_research",
       });
     }
     if (sourcesRead.length > 0) {
       derived.push({
-        kind: "opportunity",
+        kind: researchStatus === "incomplete" ? "incomplete" : "opportunity",
         subject: `pesquisa profunda: ${opts.topic}`,
-        detail: `${sourcesRead.length} página(s) EFETIVAMENTE lida(s) para "${opts.question}".${changedSinceLast ? ` Mudanças detectadas: ${changeDetails.slice(0, 2).join("; ")}.` : ""}`,
+        detail: `${sourcesRead.length} página(s) EFETIVAMENTE lida(s) para "${opts.question}".${researchStatus === "incomplete" ? " PESQUISA INCOMPLETA (só snippets além destas) — NÃO é sucesso de pesquisa profunda." : ""}${changedSinceLast ? ` Mudanças detectadas: ${changeDetails.slice(0, 2).join("; ")}.` : ""}`,
         evidence: sourcesRead.map((s) => s.url).slice(0, 8),
         priority: sourcesRead.length >= 3 ? "medium" : "low",
+        origin: "external_research",
       });
     }
 
@@ -505,7 +545,7 @@ export async function runDeepResearch(opts: {
         conclusions,
         previousSessionId,
         changedSinceLast,
-        status: "succeeded",
+        status: researchStatus === "complete" ? "succeeded" : "incomplete",
       });
       sessionId = saved.id;
     }

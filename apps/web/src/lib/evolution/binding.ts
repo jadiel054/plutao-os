@@ -36,7 +36,7 @@ import {
   type WalkerDeps,
   type WalkerTreeEntry,
 } from "@/lib/selfknowledge/progressiveWalker";
-import { isEvidenceItem, type CapabilityAssessment, type MissionStatusInfo, type RepoGap } from "./cycle";
+import { type CapabilityAssessment, type MissionStatusInfo, type RepoGap } from "./cycle";
 import { runDeepResearch, type DeepResearchOutcome, type ResearchOutcome } from "./research";
 import { ensureMissionBatchApprovalGate } from "@/lib/missions/missionApproval";
 import { createDrizzleResearchSessionStore } from "./researchStore";
@@ -127,11 +127,19 @@ const EXTERNAL_URL_PATTERN = /https?:\/\//i;
  */
 export async function delegateImplementationMission(
   userId: string,
-  finding: { subject: string; detail: string; evidence?: readonly string[]; externalOrigin?: boolean }
+  finding: {
+    subject: string;
+    detail: string;
+    evidence?: readonly string[];
+    externalOrigin?: boolean;
+    /** Proveniência do finding (item 3): external_research NUNCA executa sem gate. */
+    origin?: "external_research" | "internal";
+  }
 ): Promise<{ ok: true; missionId: string } | { ok: false; reason: string }> {
   const subject = sanitizeFindingText(finding.subject, 200);
   const detail = sanitizeFindingText(finding.detail, 600);
   const externalOrigin =
+    finding.origin === "external_research" ||
     finding.externalOrigin === true ||
     (finding.evidence ?? []).some((e) => EXTERNAL_URL_PATTERN.test(String(e))) ||
     EXTERNAL_URL_PATTERN.test(subject) ||
@@ -188,12 +196,11 @@ export async function getMissionStatusReal(
     if (!row) return null;
     const errors = Array.isArray(row.errors) ? (row.errors as unknown[]).map((e) => String(e)) : [];
     const rawEvidence = Array.isArray(row.evidence) ? (row.evidence as unknown[]) : [];
-    const evidence = rawEvidence.filter(isEvidenceItem).slice(0, 20);
     return {
       status: row.status,
       currentState: row.currentState,
       evidenceCount: rawEvidence.length,
-      evidence,
+      evidence: rawEvidence,
       errorCount: errors.length,
       errors: errors.slice(0, 5),
       botId: row.botId,
@@ -328,6 +335,7 @@ export async function deepResearchForCycle(
   return {
     ok: true,
     topic,
+    status: deep.status,
     sources: deep.sourcesRead.map((s) => ({
       kind: "public_doc" as const,
       title: s.title || s.url,

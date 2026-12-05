@@ -63,8 +63,12 @@ export type MissionStatusInfo = {
   status: string;
   currentState: string;
   evidenceCount: number;
-  /** Evidências ESTRUTURADAS (registros textuais não comprovam resultado). */
-  evidence?: EvidenceItem[];
+  /**
+   * Array BRUTO do jsonb `missions.evidence`, SEM filtragem nem corte:
+   * a validação (evaluateEvidence) precisa enxergar itens inválidos e
+   * falhas que um filtro/slice esconderia. Quem valida é evaluateEvidence.
+   */
+  evidence?: unknown[];
   errorCount: number;
   errors: string[];
   botId: string | null;
@@ -94,11 +98,15 @@ export function isEvidenceItem(value: unknown): value is EvidenceItem {
   );
 }
 
+/** Tipos de evidência que REALMENTE comprovam que a melhoria funcionou. */
+const VALIDATING_EVIDENCE_TYPES = new Set(["tests", "ci", "build"]);
+
 /**
  * Validação por evidência ESTRUTURADA. A regra considera TODAS as evidências:
  * qualquer `failed` ou `falhasPendentes > 0` BLOQUEIA o succeeded; item sem
- * estrutura válida impede a validação (deferred). Existência de registro
- * qualquer NÃO é evidência de que a melhoria funcionou.
+ * estrutura válida impede a validação (deferred); e validated EXIGE ao menos
+ * um item `tests`/`ci`/`build` passed — registro `note`/`review`/etc. NÃO
+ * comprova que a melhoria funcionou.
  */
 export function evaluateEvidence(items: readonly unknown[]): {
   verdict: EvidenceVerdict;
@@ -125,9 +133,18 @@ export function evaluateEvidence(items: readonly unknown[]): {
       reason: `${blocked.length} evidência(s) com resultado failed ou falhas pendentes`,
     };
   }
+  const validating = items.filter(
+    (i) => isEvidenceItem(i) && VALIDATING_EVIDENCE_TYPES.has(i.tipo.trim().toLowerCase())
+  );
+  if (validating.length === 0) {
+    return {
+      verdict: "unverified",
+      reason: `${items.length} evidência(s) passed, mas NENHUMA do tipo tests/ci/build — resultado não comprovado`,
+    };
+  }
   return {
     verdict: "validated",
-    reason: `${items.length} evidência(s) estruturada(s), todas passed e sem falhas pendentes`,
+    reason: `${validating.length} evidência(s) tests/ci/build passed (de ${items.length} no total), sem falhas pendentes`,
   };
 }
 

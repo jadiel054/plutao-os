@@ -17,6 +17,13 @@ export type EvolutionFinding = {
   detail: string;
   evidence: string[];
   priority: "low" | "medium" | "high";
+  /**
+   * Proveniência: "external_research" = achado derivado de fonte EXTERNA
+   * (pesquisa web/código externo) — nunca executa sem aprovação humana;
+   * "internal" = achado do próprio sistema. Ausente = tratado como interno
+   * (a camada extra de regex de URL continua ativa em binding.ts).
+   */
+  origin?: "external_research" | "internal";
   createdAt: string;
 };
 

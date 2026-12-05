@@ -63,6 +63,30 @@ describe("delegateImplementationMission — S4: fonte externa NÃO executa sem a
     expect(ensureGateMock).not.toHaveBeenCalled();
   });
 
+  it("item 3: finding com origin=external_research e SEM nenhuma URL ⇒ gate PENDING e NÃO enfileira (regex é só camada extra)", async () => {
+    const res = await delegateImplementationMission("u1", {
+      subject: "recomendação de adoção",
+      detail: "fonte externa aponta alternativa melhor — nenhuma URL registrada",
+      evidence: ["pesquisa: playwright"],
+      origin: "external_research",
+    });
+    expect(res.ok).toBe(true);
+    expect(ensureGateMock).toHaveBeenCalledTimes(1);
+    expect(ensureGateMock.mock.calls[0][0]).toBe("mission-1");
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it("item 3: finding com origin=internal e sem URL segue fluxo normal", async () => {
+    const res = await delegateImplementationMission("u1", {
+      subject: "gap interno real",
+      detail: "identificado pelo ciclo no próprio repositório",
+      origin: "internal",
+    });
+    expect(res.ok).toBe(true);
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    expect(ensureGateMock).not.toHaveBeenCalled();
+  });
+
   it("S4d: creationSource é 'self-evolution' (não 'cockpit')", async () => {
     await delegateImplementationMission("u1", {
       subject: "melhoria interna",
