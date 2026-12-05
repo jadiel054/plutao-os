@@ -50,6 +50,7 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
       status: "COMPLETED",
       currentState: "COMPLETED",
       evidenceCount: 2,
+      evidence: ["testes: 12 passed", "CI passing (build + lint)", "PR aberta com validação"],
       errorCount: 0,
       errors: [],
       botId: null,
@@ -157,6 +158,38 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
     expect(calls).toBe(1);
   });
 
+  it("evidência IRRELEVANTE não valida: missão COMPLETED com evidência fora do objetivo encerra deferred", async () => {
+    const { deps } = makeDeps({
+      mission: {
+        evidenceCount: 2,
+        evidence: ["chave de cache ajustada", "log reformatado"],
+      },
+    });
+    const outcome = await advanceEvolutionCycle("u1", { deps });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.status).toBe("deferred");
+    const rec = await deps.cycles.latestCompleted("u1");
+    expect(rec?.results.some((r) => r.detail.includes("IRRELEVANTE"))).toBe(true);
+    expect(rec?.results.some((r) => r.status === "executed" && r.detail.startsWith("validação confirmada"))).toBe(false);
+    expect(rec?.decisions.some((d) => d.action === "defer")).toBe(true);
+  });
+
+  it("evidência RELEVANTE ao objetivo valida a missão (testes/CI citados na evidência)", async () => {
+    const { deps } = makeDeps({
+      mission: {
+        evidenceCount: 1,
+        evidence: ["CI passing: testes do repoScanner verdes, build ok"],
+      },
+    });
+    const outcome = await advanceEvolutionCycle("u1", { deps });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.status).toBe("succeeded");
+    const rec = await deps.cycles.latestCompleted("u1");
+    expect(rec?.results.some((r) => r.status === "executed" && r.detail.startsWith("validação confirmada"))).toBe(true);
+  });
+
   it("CRIAR MISSÃO NÃO É CONCLUIR: missão COMPLETED sem evidência encerra ciclo como deferred", async () => {
     const { deps } = makeDeps({
       mission: { evidenceCount: 0, status: "COMPLETED", currentState: "COMPLETED" },
@@ -201,6 +234,7 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
               status: "COMPLETED",
               currentState: "COMPLETED",
               evidenceCount: 3,
+              evidence: ["testes: 9 passed", "CI green", "build ok"],
               errorCount: 0,
               errors: [],
               botId: null,
@@ -250,6 +284,7 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
               status: "COMPLETED",
               currentState: "COMPLETED",
               evidenceCount: 2,
+              evidence: ["testes: 5 passed", "CI passing"],
               errorCount: 0,
               errors: [],
               botId: "bot-alternativo",
@@ -294,6 +329,7 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
               status: "COMPLETED",
               currentState: "COMPLETED",
               evidenceCount: 1,
+              evidence: ["testes: 3 passed"],
               errorCount: 0,
               errors: [],
               botId: null,

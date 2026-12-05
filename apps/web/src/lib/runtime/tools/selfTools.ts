@@ -32,6 +32,7 @@ import {
 } from "@/lib/evolution/binding";
 import { buildLatestCycleReport } from "@/lib/evolution/report";
 import { runSupervision } from "@/lib/evolution/supervision";
+import { browserCapabilityStatus } from "@/lib/runtime/tools/browser";
 
 const start = () => Date.now();
 
@@ -173,10 +174,13 @@ export async function runSelfRepoAsk(input: string, userId: string): Promise<Too
     return fail("self.repo.ask", input, answer.error);
   }
   const coverageLine = answer.coverage
-    ? `\nCobertura do conhecimento: ${answer.coverage.analyzed}/${answer.coverage.total} analisados, ${answer.coverage.pending} pendentes, ${answer.coverage.failed} falhas.`
+    ? `\nCobertura do conhecimento: ${answer.coverage.analyzed}/${answer.coverage.total} analisados, ${answer.coverage.partial} parciais, ${answer.coverage.pending} pendentes, ${answer.coverage.failed} falhas.`
     : "";
   const evidence = answer.evidence.map((e) => `- ${e.path}: ${e.why}`).join("\n");
-  const output = [answer.answer, coverageLine, evidence ? `\nEvidências:\n${evidence}` : ""].filter(Boolean).join("\n");
+  const gapLine = answer.gap
+    ? `\nLACUNA NO CONHECIMENTO: não trate esta resposta como certeza completa.${answer.suggestedAction ? ` Próximo passo: ${answer.suggestedAction}.` : ""}`
+    : "";
+  const output = [answer.answer, coverageLine, gapLine, evidence ? `\nEvidências:\n${evidence}` : ""].filter(Boolean).join("\n");
   return { ok: true, tool: "self.repo.ask", input, output: output.slice(0, 6000), durationMs: Date.now() - start() };
 }
 
@@ -194,11 +198,14 @@ export async function runSelfResearchRun(input: string, userId: string): Promise
   }
   const lines = [
     `Pesquisa concluída: "${question}" (tópico: ${topic}).`,
+    `Síntese: ${outcome.synthesis === "model" ? "análise semântica por MODELO DE IA" : "DETERMINÍSTICA (sem modelo de IA)"}${outcome.synthesisNote ? ` — ${outcome.synthesisNote}` : ""}.`,
+    `Modo de navegação: HTTP direto com guard SSRF completo — browser visual ${browserCapabilityStatus().enabled ? "ativo" : "indisponível (a pesquisa de fontes NÃO depende dele)"}.`,
     outcome.sessionId ? `Sessão persistida: ${outcome.sessionId}${outcome.previousSessionId ? ` (atualiza sessão ${outcome.previousSessionId})` : ""}` : "sessão não persistida (tabela indisponível)",
     `Fontes EFETIVAMENTE lidas (${outcome.sourcesRead.length}): ${outcome.sourcesRead.map((s) => s.url).slice(0, 5).join(", ") || "nenhuma"}.`,
     outcome.snippetsOnly.length > 0 ? `Fontes apenas com snippet (não usadas como evidência): ${outcome.snippetsOnly.length}.` : "",
     outcome.changedSinceLast !== null ? `Mudanças desde a última pesquisa: ${outcome.changedSinceLast ? "SIM" : "nenhuma"}${outcome.changeDetails.length > 0 ? ` — ${outcome.changeDetails.slice(0, 3).join("; ")}` : ""}.` : "",
     `\nConclusões:\n${outcome.conclusions}`,
+    outcome.uncertainties.length > 0 ? `\nIncertezas (verificar antes de agir):\n${outcome.uncertainties.map((u) => `- ${u}`).join("\n")}` : "",
     outcome.alternatives.length > 0 ? `\nAlternativas avaliadas:\n${outcome.alternatives.map((a) => `- ${a.name} (custo: ${a.cost}; risco: ${a.risk})`).join("\n")}` : "",
   ].filter(Boolean);
   return { ok: true, tool: "self.research.run", input, output: lines.join("\n").slice(0, 6000), durationMs: Date.now() - start() };

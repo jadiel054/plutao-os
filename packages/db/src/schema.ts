@@ -906,6 +906,9 @@ export const repoScanState = pgTable(
     cursorPath: text("cursor_path"),
     coverageTotal: integer("coverage_total").notNull().default(0),
     coverageAnalyzed: integer("coverage_analyzed").notNull().default(0),
+    coveragePartial: integer("coverage_partial").notNull().default(0),
+    coverageUnsupported: integer("coverage_unsupported").notNull().default(0),
+    coverageSkipped: integer("coverage_skipped").notNull().default(0),
     coverageFailed: integer("coverage_failed").notNull().default(0),
     lastFullScanAt: timestamp("last_full_scan_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -962,6 +965,9 @@ export const cronCursors = pgTable("cron_cursors", {
   lastRunAt: timestamp("last_run_at", { withTimezone: true }),
   lastCycleId: uuid("last_cycle_id"),
   runs: integer("runs").notNull().default(0),
+  /** Lease de execução atômica: enquanto lease_until > now(), outro worker não pode adquirir. */
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  leaseOwner: text("lease_owner"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

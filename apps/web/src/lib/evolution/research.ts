@@ -73,10 +73,11 @@ export async function runResearch(opts: {
   const maxSources = opts.maxSources ?? 6;
   const sources: ResearchSource[] = [];
 
+  // Busca GLOBAL em código público (sem repositório fixo): como OUTROS
+  // projetos resolvem o problema. O repositório do próprio Plutão é tratado
+  // pelo autoconhecimento, não como limite da pesquisa.
   const codeSearch = opts.searchCode ?? (async (q: string): Promise<ResearchSource[]> => {
     const res = await githubCodeSearchWithUserId(opts.userId, {
-      owner: "jadiel054",
-      repo: "plutao-os",
       query: q,
       per_page: 5,
     });
@@ -131,26 +132,16 @@ export async function runResearch(opts: {
 
 /**
  * Guard SSRF: MESMA política de navegação do runtime (https, sem hosts
- * bloqueados, sem credenciais na URL), + timeout e teto de bytes.
+ * bloqueados, sem credenciais na URL), + validação de DNS e de CADA
+ * redirecionamento (safeFetch), timeout e teto de bytes DURANTE a leitura.
  */
 export async function fetchPublicDoc(rawUrl: string): Promise<string | null> {
-  const url = isSafeResearchUrl(rawUrl);
-  if (!url) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), RESEARCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(url.toString(), {
-      signal: controller.signal,
-      headers: { "User-Agent": "Plutao-OS-Research", Accept: "text/plain,text/html;q=0.9" },
-    });
-    if (!res.ok) return null;
-    const text = await res.text();
-    return text.slice(0, RESEARCH_MAX_BYTES);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  const { safeFetchText } = await import("./safeFetch");
+  const safe = await safeFetchText(rawUrl, {
+    maxBytes: RESEARCH_MAX_BYTES,
+    timeoutMs: RESEARCH_TIMEOUT_MS,
+  });
+  return safe.ok ? safe.text : null;
 }
 
 /** Documentação de referência por tópico (allowlist determinística). */
@@ -264,6 +255,7 @@ import {
   type ResearchSessionStore,
   type ResearchSourceRecord,
 } from "./researchStore";
+import type { ResearchSynthesizer, SynthesisSource } from "./researchSynthesis";
 
 export type DeepResearchDeps = {
   sessions?: ResearchSessionStore;
@@ -271,8 +263,13 @@ export type DeepResearchDeps = {
   webSearch?: (query: string) => Promise<{ ok: true; results: WebSearchResult[] } | { ok: false; error: string }>;
   /** Leitura real de páginas com profundidade (produção: pageReader; testes: fake). */
   readPages?: (url: string, maxPages: number) => Promise<{ pages: Extract<ReadPageResult, { ok: true }>[]; failures: ReadPageResult[] }>;
-  /** Busca de código interno (produção: GitHub code search). */
+  /** Busca de código (produção: GitHub code search GLOBAL em código público). */
   searchCode?: (query: string) => Promise<ResearchSource[]>;
+  /**
+   * Síntese por MODELO DE IA (produção: modelo cloud do usuário). Ausente ou
+   * falhando ⇒ síntese determinística com aviso honesto — nunca fingida.
+   */
+  synthesizer?: ResearchSynthesizer;
   maxPagesPerSource?: number;
   maxSourcesRead?: number;
 };
@@ -288,6 +285,10 @@ export type DeepResearchOutcome = {
   findings: Omit<EvolutionFinding, "id" | "hash" | "createdAt">[];
   alternatives: ResearchAlternative[];
   conclusions: string;
+  /** "model" = análise semântica por IA; "deterministic" = extração sem modelo. */
+  synthesis: "model" | "deterministic";
+  synthesisNote: string | null;
+  uncertainties: string[];
   previousSessionId: string | null;
   changedSinceLast: boolean | null;
   changeDetails: string[];
@@ -331,6 +332,7 @@ export async function runDeepResearch(opts: {
     }
 
     const sourcesRead: ResearchSourceRecord[] = [];
+    const pageTexts = new Map<string, string>();
     const snippetsOnly: string[] = [];
 
     // 1. Busca web real → leitura real das páginas.
@@ -352,6 +354,7 @@ export async function runDeepResearch(opts: {
           contentHash: contentHashOf(page.text),
           fetchedAt: page.fetchedAt,
         });
+        pageTexts.set(page.url, page.text);
       }
       if (session.pages.length === 0) {
         // página não acessível — entra como snippet NÃO lido (não é evidência)
@@ -382,9 +385,46 @@ export async function runDeepResearch(opts: {
       return { ok: false, topic: opts.topic, question: opts.question, sessionId, error: "nenhuma fonte acessível (busca e leitura falharam)" };
     }
 
-    // 4. Alternativas + conclusão fundamentada nas fontes lidas.
-    const alternatives = deriveAlternatives(opts.topic, sourcesRead);
-    const conclusions = buildConclusion(opts.question, sourcesRead, snippetsOnly, changeDetails, previous);
+    // 4. Síntese por MODELO quando disponível; fallback determinístico honesto.
+    const synthesisSources: SynthesisSource[] = sourcesRead
+      .filter((s) => pageTexts.has(s.url))
+      .map((s) => ({ url: s.url, title: s.title, text: pageTexts.get(s.url) ?? "", bytes: s.bytes }));
+    let alternatives: ResearchAlternative[];
+    let conclusions: string;
+    let synthesis: "model" | "deterministic" = "deterministic";
+    let synthesisNote: string | null = null;
+    let uncertainties: string[] = [];
+    let modelFindings: { subject: string; detail: string; kind?: "opportunity" | "limitation" | "risk" | "incomplete"; priority?: "low" | "medium" | "high" }[] = [];
+
+    if (synthesisSources.length > 0 && deps.synthesizer) {
+      const modelResult = await deps.synthesizer({
+        topic: opts.topic,
+        question: opts.question,
+        sources: synthesisSources,
+        changeDetails,
+      });
+      if (modelResult.ok) {
+        synthesis = "model";
+        alternatives = modelResult.synthesis.alternatives.length > 0
+          ? modelResult.synthesis.alternatives
+          : deriveAlternatives(opts.topic, sourcesRead);
+        conclusions = modelResult.synthesis.conclusions;
+        uncertainties = modelResult.synthesis.uncertainties;
+        modelFindings = modelResult.synthesis.findings;
+        synthesisNote = `síntese por modelo de IA (${modelResult.model}) sobre ${synthesisSources.length} fonte(s) lida(s)`;
+      } else {
+        alternatives = deriveAlternatives(opts.topic, sourcesRead);
+        conclusions = buildConclusion(opts.question, sourcesRead, snippetsOnly, changeDetails, previous, modelResult.reason);
+        synthesisNote = `síntese por modelo de IA NÃO realizada: ${modelResult.reason} — conclusão DETERMINÍSTICA (extração de conteúdo), não análise semântica`;
+        uncertainties = ["análise semântica por IA indisponível nesta execução — recomendação sujeita a re-síntese quando o modelo estiver disponível"];
+      }
+    } else {
+      alternatives = deriveAlternatives(opts.topic, sourcesRead);
+      conclusions = buildConclusion(opts.question, sourcesRead, snippetsOnly, changeDetails, previous, null);
+      synthesisNote = deps.synthesizer
+        ? null
+        : "síntese determinística: nenhum sintetizador por modelo configurado nesta execução";
+    }
 
     // 5. Persistir a sessão com evidências.
     const derived = deriveFindings({ topic: opts.topic, question: opts.question }, sourcesRead.map((s) => ({
@@ -393,6 +433,15 @@ export async function runDeepResearch(opts: {
       url: s.url,
       snippet: `conteúdo lido (${s.bytes} bytes)`,
     })));
+    for (const mf of modelFindings) {
+      derived.push({
+        kind: mf.kind === "risk" ? "limitation" : (mf.kind ?? "opportunity"),
+        subject: mf.subject.slice(0, 200),
+        detail: mf.detail.slice(0, 1000),
+        evidence: synthesisSources.slice(0, 3).map((s) => s.url),
+        priority: mf.priority ?? "medium",
+      });
+    }
     if (sourcesRead.length > 0) {
       derived.push({
         kind: "opportunity",
@@ -428,6 +477,9 @@ export async function runDeepResearch(opts: {
       findings: derived,
       alternatives,
       conclusions,
+      synthesis,
+      synthesisNote,
+      uncertainties,
       previousSessionId,
       changedSinceLast,
       changeDetails,
@@ -440,24 +492,25 @@ export async function runDeepResearch(opts: {
 }
 
 /**
- * Compara alternativas a partir do que foi LIDO. Pros/cons
- * determinísticos por evidência de conteúdo; nada inventado.
+ * Compara alternativas a partir do que foi LIDO — UMA por fonte principal
+ * (até 3), com evidência de acesso real. Pros/cons determinísticos; nada
+ * inventado. Com modelo disponível, a síntese do modelo substitui esta base.
  */
 export function deriveAlternatives(topic: string, sources: readonly ResearchSourceRecord[]): ResearchAlternative[] {
-  if (sources.length === 0) return [];
-  const primary = sources[0];
-  return [
-    {
-      name: `abordagem documentada em "${primary.title || primary.url}"`,
-      pros: [
-        `documentação oficial lida (${primary.bytes} bytes de conteúdo acessado)`,
-        "referência auditável para implementação",
-      ],
-      cons: ["precisa ser validada contra o runtime atual do Plutão antes de adoção"],
-      cost: "avaliar custo de integração na delegação da missão",
-      risk: "baixo-médio: conhecimento ainda não aplicado ao código",
-    },
-  ];
+  return sources.slice(0, 3).map((source, index) => ({
+    name: `abordagem documentada em "${source.title || source.url}"`,
+    pros: [
+      `conteúdo efetivamente lido (${source.bytes} bytes acessados em ${source.url})`,
+      "referência auditável para implementação",
+    ],
+    cons: [
+      index === 0
+        ? "precisa ser validada contra o runtime atual do Plutão antes de adoção"
+        : `alternativa concorrente à "${sources[0].title || sources[0].url}" — comparar custo de adoção e compatibilidade`,
+    ],
+    cost: "avaliar custo de integração na delegação da missão",
+    risk: "baixo-médio: conhecimento ainda não aplicado ao código",
+  }));
 }
 
 export function buildConclusion(
@@ -465,9 +518,13 @@ export function buildConclusion(
   sourcesRead: readonly ResearchSourceRecord[],
   snippetsOnly: readonly string[],
   changeDetails: readonly string[],
-  previous: { conclusions: string | null } | null
+  previous: { conclusions: string | null } | null,
+  modelUnavailableReason: string | null = null
 ): string {
   const lines: string[] = [];
+  if (modelUnavailableReason) {
+    lines.push(`AVISO: síntese por modelo de IA indisponível (${modelUnavailableReason}) — esta conclusão é DETERMINÍSTICA (extração de conteúdo), NÃO análise semântica.`);
+  }
   lines.push(`Pergunta investigada: ${question}`);
   lines.push(`Fontes efetivamente lidas: ${sourcesRead.length} (${sourcesRead.map((s) => s.url).slice(0, 3).join(", ")})`);
   if (snippetsOnly.length > 0) {

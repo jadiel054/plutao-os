@@ -15,9 +15,10 @@ import {
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
 import { missions as missionsTable } from "@plutao/db";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { listBotDirectory } from "@/lib/bots/network";
+import { rankAlternativeBots } from "./supervision";
 import {
   createDrizzleRepoKnowledgeStore,
   DEFAULT_REPO,
@@ -146,10 +147,12 @@ export async function getMissionStatusReal(
     const row = rows[0];
     if (!row) return null;
     const errors = Array.isArray(row.errors) ? (row.errors as unknown[]).map((e) => String(e)) : [];
+    const evidence = Array.isArray(row.evidence) ? (row.evidence as unknown[]).map((e) => String(e)) : [];
     return {
       status: row.status,
       currentState: row.currentState,
-      evidenceCount: Array.isArray(row.evidence) ? row.evidence.length : 0,
+      evidenceCount: evidence.length,
+      evidence: evidence.slice(0, 20),
       errorCount: errors.length,
       errors: errors.slice(0, 5),
       botId: row.botId,
@@ -161,19 +164,37 @@ export async function getMissionStatusReal(
 }
 
 /**
- * Agente alternativo REAL: diretório de bots do usuário, ativos, não
- * arquivados, diferente do executor que falhou. Sem alternativa → null.
+ * Agente alternativo REAL por COMPETÊNCIA: diretório de bots do usuário
+ * (ativos, não arquivados, ≠ executor que falhou) + histórico REAL de
+ * execução (últimas ~200 missões) para estimar taxa de sucesso por bot.
+ * Sem histórico para nenhum candidato: fallback seguro com limitação
+ * explícita (nunca pontuação inventada). Sem alternativa → null.
  */
 export async function chooseAlternativeBotReal(
   userId: string,
   failed: { missionId: string; botId: string | null }
-): Promise<{ botId: string } | null> {
+): Promise<{ botId: string; basis: "competence" | "fallback"; limitation?: string } | null> {
   try {
     const directory = await listBotDirectory(userId);
-    const candidate = directory.find(
-      (b) => b.id !== failed.botId && !b.isArchived && b.status === "active"
-    );
-    return candidate ? { botId: candidate.id } : null;
+    const stats = new Map<string, { total: number; succeeded: number }>();
+    try {
+      const history = await getDb()
+        .select({ botId: missionsTable.botId, status: missionsTable.status })
+        .from(missionsTable)
+        .where(eq(missionsTable.userId, userId))
+        .orderBy(desc(missionsTable.createdAt))
+        .limit(200);
+      for (const row of history) {
+        if (!row.botId) continue;
+        const stat = stats.get(row.botId) ?? { total: 0, succeeded: 0 };
+        stat.total += 1;
+        if (row.status === "COMPLETED") stat.succeeded += 1;
+        stats.set(row.botId, stat);
+      }
+    } catch {
+      // Histórico indisponível: ranking cai no fallback honesto (sem pontuação).
+    }
+    return rankAlternativeBots(directory, stats, failed.botId);
   } catch {
     return null;
   }
@@ -189,17 +210,19 @@ export async function runDeepResearchProduction(
   topic: string,
   question: string
 ): Promise<DeepResearchOutcome> {
+  const { createModelSynthesizer } = await import("./researchSynthesis");
   return runDeepResearch({
     userId,
     topic,
     question,
     deps: {
       sessions: createDrizzleResearchSessionStore(),
+      // Síntese INTELIGENTE pelo modelo do usuário; indisponível ⇒ fallback
+      // determinístico com aviso honesto (nunca extrator fingindo ser IA).
+      synthesizer: createModelSynthesizer(userId),
       searchCode: async (query: string) => {
         const { githubCodeSearchWithUserId } = await import("@/lib/connectors/githubCode");
         const res = await githubCodeSearchWithUserId(userId, {
-          owner: "jadiel054",
-          repo: "plutao-os",
           query,
           per_page: 5,
         });

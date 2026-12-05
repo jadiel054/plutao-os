@@ -3,7 +3,7 @@
  * (`supervision_actions`, `cron_cursors` — migration 0045).
  */
 
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { cronCursors, supervisionActions } from "@plutao/db";
 import { getDb } from "@/lib/db";
 
@@ -45,9 +45,35 @@ export interface CronCursorStore {
    * (rotação justa — sem starvation dos últimos da lista).
    */
   pickDueUsers(eligibleUserIds: readonly string[], limit: number): Promise<string[]>;
+  /**
+   * Aquisição ATÔMICA de execução (lease). Só um chamador consegue adquirir
+   * por vez; lease expirado é recuperável. false = usuário já em execução.
+   */
+  tryAcquire(userId: string, leaseMs: number, owner?: string | null): Promise<boolean>;
+  /** Libera o lease ao fim da execução (o cursor de fairness permanece). */
+  release(userId: string): Promise<void>;
   touch(userId: string, cycleId?: string | null): Promise<void>;
   lastRunAt(userId: string): Promise<Date | null>;
 }
+
+/**
+ * Rotação de fallback em memória quando o cursor PERSISTIDO está
+ * indisponível — best-effort SEM garantias de exclusão mútua entre
+ * processos; o chamador DEVE reportar a degradação ao usuário.
+ */
+export function pickFallbackUsers(eligibleUserIds: readonly string[], limit: number): string[] {
+  const sorted = [...eligibleUserIds].sort((a, b) => {
+    const ta = fallbackRotation.get(a) ?? 0;
+    const tb = fallbackRotation.get(b) ?? 0;
+    return ta - tb;
+  });
+  const picked = sorted.slice(0, Math.max(0, limit));
+  fallbackRotationSeq += 1;
+  for (const userId of picked) fallbackRotation.set(userId, fallbackRotationSeq);
+  return picked;
+}
+const fallbackRotation = new Map<string, number>();
+let fallbackRotationSeq = 0;
 
 export function classifyFailureCause(errorText: string): SupervisionCause {
   const t = String(errorText ?? "").toLowerCase();
@@ -134,6 +160,7 @@ export function createDrizzleSupervisionActionStore(): SupervisionActionStore {
 
 export function createMemoryCronCursorStore(): CronCursorStore {
   const lastRun = new Map<string, { at: Date; cycleId: string | null }>();
+  const leases = new Map<string, { until: number; owner: string | null }>();
   return {
     backend: "memory",
     async available() {
@@ -146,6 +173,16 @@ export function createMemoryCronCursorStore(): CronCursorStore {
         return ta - tb;
       });
       return sorted.slice(0, Math.max(0, limit));
+    },
+    async tryAcquire(userId, leaseMs, owner = null) {
+      const nowMs = Date.now();
+      const lease = leases.get(userId);
+      if (lease && lease.until > nowMs) return false;
+      leases.set(userId, { until: nowMs + leaseMs, owner });
+      return true;
+    },
+    async release(userId) {
+      leases.delete(userId);
     },
     async touch(userId, cycleId) {
       lastRun.set(userId, { at: new Date(), cycleId: cycleId ?? lastRun.get(userId)?.cycleId ?? null });
@@ -196,6 +233,48 @@ export function createDrizzleCronCursorStore(): CronCursorStore {
             updatedAt: new Date(),
           },
         });
+    },
+    /**
+     * Aquisição ATÔMICA via UPDATE condicional no banco: apenas UM chamador
+     * vê o UPDATE afetar a linha (lease ausente ou expirado). Recuperação
+     * automática: lease vencido pode ser adquirido por novo chamador.
+     */
+    async tryAcquire(userId, leaseMs, owner = null) {
+      try {
+        const updated = await db()
+          .insert(cronCursors)
+          .values({
+            userId,
+            lastRunAt: new Date(),
+            leaseUntil: new Date(Date.now() + leaseMs),
+            leaseOwner: owner,
+            runs: 1,
+          })
+          .onConflictDoUpdate({
+            target: cronCursors.userId,
+            set: {
+              lastRunAt: new Date(),
+              leaseUntil: new Date(Date.now() + leaseMs),
+              leaseOwner: owner,
+              updatedAt: new Date(),
+            },
+            setWhere: sql`(${cronCursors.leaseUntil} IS NULL OR ${cronCursors.leaseUntil} < now())`,
+          })
+          .returning({ id: cronCursors.id, leaseOwner: cronCursors.leaseOwner });
+        return updated.length > 0 && updated[0].leaseOwner === owner;
+      } catch {
+        return false;
+      }
+    },
+    async release(userId) {
+      try {
+        await db()
+          .update(cronCursors)
+          .set({ leaseUntil: null, leaseOwner: null, updatedAt: new Date() })
+          .where(eq(cronCursors.userId, userId));
+      } catch {
+        // lease expira por si só — sem quebrar o fluxo
+      }
     },
     async lastRunAt(userId) {
       const rows = await db()

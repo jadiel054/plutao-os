@@ -1,15 +1,16 @@
 /**
- * Leitura REAL de páginas web com navegação rasa (links do mesmo host),
- * guard SSRF completo, teto de bytes e deadline. O conteúdo lido é DADO NÃO
+ * Leitura REAL de páginas web com navegação BFS (links do mesmo host),
+ * guard SSRF completo EM CADA REDIRECIONAMENTO (safeFetch), DNS validado,
+ * teto de bytes DURANTE a leitura e deadline. O conteúdo lido é DADO NÃO
  * CONFIÁVEL: devolvido como texto sanitizado, nunca executado nem tratado
  * como instrução do sistema.
  */
 
 import { isSafeResearchUrl } from "./research";
 import { stripTags } from "./webSearch";
+import { safeFetchText, PAGE_MAX_BYTES, PAGE_TIMEOUT_MS } from "./safeFetch";
 
-export const PAGE_MAX_BYTES = 120_000;
-export const PAGE_TIMEOUT_MS = 15_000;
+export { PAGE_MAX_BYTES, PAGE_TIMEOUT_MS };
 
 export type ReadPageResult =
   | {
@@ -60,12 +61,17 @@ export async function readPage(opts: {
 }): Promise<ReadPageResult> {
   const url = isSafeResearchUrl(opts.url);
   if (!url) return { ok: false, url: opts.url, error: "URL recusada pelo guard de segurança" };
-  const fetchDoc = opts.fetch ?? defaultPageFetch;
   let html: string | null = null;
-  try {
-    html = await fetchDoc(url.toString());
-  } catch (err) {
-    return { ok: false, url: url.toString(), error: err instanceof Error ? err.message : String(err) };
+  if (opts.fetch) {
+    try {
+      html = await opts.fetch(url.toString());
+    } catch (err) {
+      return { ok: false, url: url.toString(), error: err instanceof Error ? err.message : String(err) };
+    }
+  } else {
+    const safe = await safeFetchText(url.toString());
+    if (!safe.ok) return { ok: false, url: url.toString(), error: safe.error };
+    html = safe.text;
   }
   if (html === null || html.trim().length === 0) {
     return { ok: false, url: url.toString(), error: "conteúdo não acessível (vazio ou fetch falhou)" };
@@ -122,23 +128,3 @@ export async function readPageWithDepth(opts: {
   return { pages, failures };
 }
 
-async function defaultPageFetch(url: string): Promise<string | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PAGE_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; PlutaoOS-Research/1.0)",
-        Accept: "text/html,application/xhtml+xml",
-      },
-    });
-    if (!res.ok) return null;
-    const text = await res.text();
-    return text.slice(0, PAGE_MAX_BYTES * 4);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}

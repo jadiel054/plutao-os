@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideSupervision, runSupervision, type DelegationObservation } from "../supervision";
+import { decideSupervision, rankAlternativeBots, runSupervision, type DelegationObservation } from "../supervision";
 import { classifyFailureCause, createMemorySupervisionActionStore } from "../supervisionStore";
 import type { DelegateToBotInput, DelegateToBotResult } from "@/lib/bots/network";
 
@@ -277,5 +277,69 @@ describe("decideSupervision — limites, causas e backoff", () => {
       now: () => now,
     });
     expect(d[0].action).toBe("redelegate");
+  });
+});
+
+describe("rankAlternativeBots — escolha por COMPETÊNCIA (histórico real)", () => {
+  const directory = [
+    { id: "bot-a", name: "Alfa", status: "active", isArchived: false },
+    { id: "bot-b", name: "Beta", status: "active", isArchived: false },
+    { id: "bot-c", name: "Gama", status: "active", isArchived: false },
+    { id: "bot-x", name: "Arquivado", status: "active", isArchived: true },
+    { id: "bot-y", name: "Pausado", status: "paused", isArchived: false },
+  ];
+
+  it("maior taxa de sucesso com mínimo de tentativas vence (competência, não ordem)", () => {
+    const stats = new Map([
+      ["bot-a", { total: 10, succeeded: 9 }],
+      ["bot-b", { total: 4, succeeded: 4 }],
+      ["bot-c", { total: 6, succeeded: 1 }],
+    ]);
+    const pick = rankAlternativeBots(directory, stats, "bot-z");
+    expect(pick?.botId).toBe("bot-b");
+    expect(pick?.basis).toBe("competence");
+  });
+
+  it("bot que falhou, arquivado e pausado NUNCA são escolhidos", () => {
+    const stats = new Map([
+      ["bot-a", { total: 5, succeeded: 5 }],
+      ["bot-x", { total: 10, succeeded: 10 }],
+      ["bot-y", { total: 10, succeeded: 10 }],
+    ]);
+    const pick = rankAlternativeBots(directory, stats, "bot-a");
+    expect(pick?.botId).toBe("bot-b");
+    const pickB = rankAlternativeBots(directory, stats, "bot-b");
+    expect(pickB?.botId).toBe("bot-a");
+  });
+
+  it("empate de taxa é desfeito por nome (determinístico)", () => {
+    const stats = new Map([
+      ["bot-c", { total: 4, succeeded: 2 }],
+      ["bot-a", { total: 4, succeeded: 2 }],
+    ]);
+    const pick = rankAlternativeBots([directory[2], directory[0]], stats, null);
+    expect(pick?.botId).toBe("bot-a");
+  });
+
+  it("SEM histórico para nenhum candidato: fallback seguro com limitação explícita (nunca pontuação inventada)", () => {
+    const pick = rankAlternativeBots(directory, new Map(), "bot-z");
+    expect(pick?.basis).toBe("fallback");
+    expect(pick?.limitation).toContain("sem histórico de execução");
+    expect(["bot-a", "bot-b", "bot-c"]).toContain(pick?.botId);
+  });
+
+  it("nenhum candidato elegível → null (sem alternativa)", () => {
+    const pick = rankAlternativeBots(
+      [{ id: "bot-a", name: "Alfa", status: "active", isArchived: false }],
+      new Map(),
+      "bot-a"
+    );
+    expect(pick).toBeNull();
+  });
+
+  it("amostra pequena registra limitação honesta mesmo com competência", () => {
+    const pick = rankAlternativeBots(directory, new Map([["bot-a", { total: 1, succeeded: 1 }]]), null);
+    expect(pick?.basis).toBe("competence");
+    expect(pick?.limitation).toContain("amostra pequena");
   });
 });

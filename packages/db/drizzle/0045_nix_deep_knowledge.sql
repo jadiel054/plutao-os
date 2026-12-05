@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS "repo_scan_state" (
   "cursor_path" text,
   "coverage_total" integer NOT NULL DEFAULT 0,
   "coverage_analyzed" integer NOT NULL DEFAULT 0,
+  "coverage_partial" integer NOT NULL DEFAULT 0,
+  "coverage_unsupported" integer NOT NULL DEFAULT 0,
+  "coverage_skipped" integer NOT NULL DEFAULT 0,
   "coverage_failed" integer NOT NULL DEFAULT 0,
   "last_full_scan_at" timestamp with time zone,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -114,6 +117,8 @@ CREATE TABLE IF NOT EXISTS "cron_cursors" (
   "last_run_at" timestamp with time zone,
   "last_cycle_id" uuid,
   "runs" integer NOT NULL DEFAULT 0,
+  "lease_until" timestamp with time zone,
+  "lease_owner" text,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL,
   "updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );

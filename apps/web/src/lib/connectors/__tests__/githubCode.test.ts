@@ -13,6 +13,24 @@ describe("githubCode", () => {
   });
 
   describe("githubCodeSearch", () => {
+    it("SEM owner/repo busca em CÓDIGO PÚBLICO global (sem qualificador repo:)", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ items: [] }),
+      } as Response);
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const res = await githubCodeSearch("test-token", { query: "model context protocol server" });
+      expect(res.ok).toBe(true);
+      const calledUrl = String(fetchMock.mock.calls[0][1]?.url ?? fetchMock.mock.calls[0][0]);
+      expect(calledUrl).toContain("/search/code?");
+      const q = decodeURIComponent(calledUrl.split("q=")[1]?.split("&")[0] ?? "");
+      expect(q).not.toContain("repo:");
+      expect(q).toContain("model context protocol server");
+      if (res.ok) expect(res.output).toContain("busca global");
+    });
+
     it("searches code within repo and returns paths and snippets", async () => {
       global.fetch = vi.fn().mockResolvedValueOnce({
         ok: true,

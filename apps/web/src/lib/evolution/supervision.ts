@@ -199,6 +199,64 @@ export function decideSupervision(
  * indica limite do agente; transmite o ERRO CONCRETO no contexto; registra
  * cada ação em `supervision_actions` (auditoria + dedup + tentativas).
  */
+/** Candidato a agente alternativo (diretório de bots do usuário). */
+export type BotCompetencyCandidate = {
+  id: string;
+  name?: string | null;
+  status: string;
+  isArchived: boolean;
+};
+
+/** Histórico de execução agregado por bot. */
+export type BotExecutionStat = { total: number; succeeded: number };
+
+/**
+ * Ranking por COMPETÊNCIA: ativo, não arquivado, ≠ bot que falhou, maior
+ * taxa de sucesso (mín. 1 tentativa), desempate por nome. Sem histórico para
+ * NENHUM candidato: NÃO inventa pontuação — fallback seguro com limitação
+ * explícita registrada.
+ */
+export function rankAlternativeBots(
+  directory: readonly BotCompetencyCandidate[],
+  stats: ReadonlyMap<string, BotExecutionStat>,
+  failedBotId: string | null
+): { botId: string; basis: "competence" | "fallback"; limitation?: string } | null {
+  const eligible = directory
+    .filter((b) => b.id !== failedBotId && !b.isArchived && b.status === "active")
+    .sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id));
+  if (eligible.length === 0) return null;
+
+  const withHistory = eligible
+    .map((bot) => ({ bot, stat: stats.get(bot.id) }))
+    .filter((e): e is { bot: BotCompetencyCandidate; stat: BotExecutionStat } =>
+      Boolean(e.stat) && (e.stat?.total ?? 0) > 0
+    )
+    .sort((a, b) => {
+      const rateA = a.stat.succeeded / a.stat.total;
+      const rateB = b.stat.succeeded / b.stat.total;
+      if (rateB !== rateA) return rateB - rateA;
+      return (a.bot.name ?? a.bot.id).localeCompare(b.bot.name ?? b.bot.id);
+    });
+
+  if (withHistory.length > 0) {
+    const best = withHistory[0];
+    return {
+      botId: best.bot.id,
+      basis: "competence",
+      limitation:
+        best.stat.total < 3
+          ? `competência estimada com apenas ${best.stat.total} execução(ões) — amostra pequena`
+          : undefined,
+    };
+  }
+
+  return {
+    botId: eligible[0].id,
+    basis: "fallback",
+    limitation: "sem histórico de execução — competência não avaliável; alternativa segura (primeiro bot ativo em ordem de nome)",
+  };
+}
+
 export async function runSupervision(opts: {
   userId: string;
   limit?: number;
@@ -209,11 +267,11 @@ export async function runSupervision(opts: {
   delegate?: typeof delegateTaskToBot;
   /** Auditoria/persistência das ações (produção: drizzle; default: memória). */
   supervisionActions?: SupervisionActionStore;
-  /** Bot alternativo (produção: diretório de bots ativos ≠ bot que falhou). */
+  /** Bot alternativo (produção: ranking por competência, ≠ bot que falhou). */
   chooseAlternativeBot?: (
     userId: string,
     failed: { missionId: string; botId: string | null; cause: SupervisionCause; errors: readonly string[] }
-  ) => Promise<string | null>;
+  ) => Promise<string | { botId: string; basis?: string; limitation?: string } | null>;
   now?: () => Date;
 }): Promise<SupervisionReport> {
   try {
@@ -261,7 +319,9 @@ export async function runSupervision(opts: {
                 errors,
               })
             : null;
-        const targetBotId = alternative ?? obs.botId;
+        const chosenAlternative =
+          typeof alternative === "string" ? { botId: alternative } : alternative;
+        const targetBotId = chosenAlternative?.botId ?? obs.botId;
         if (!targetBotId) continue;
         const errorContext = errors.slice(0, 3).join(" | ") || "sem detalhes registrados";
         const result = await delegate({
@@ -272,8 +332,8 @@ export async function runSupervision(opts: {
             `Re-delegação da supervisão da Nix (tentativa ${(attemptsByMission.get(obs.missionId) ?? 0) + 1}).`,
             `Missão original: ${obs.missionId}. Causa classificada: ${cause}.`,
             `ERROS REAIS observados: ${errorContext}.`,
-            alternative
-              ? `Executor anterior (${obs.botId ?? "n/d"}) falhou repetidamente — estratégia DEVE mudar, não repetir a mesma abordagem.`
+            chosenAlternative
+              ? `Executor anterior (${obs.botId ?? "n/d"}) falhou repetidamente — estratégia DEVE mudar, não repetir a mesma abordagem.${chosenAlternative.basis ? ` Escolha do agente por: ${chosenAlternative.basis}.` : ""}${chosenAlternative.limitation ? ` LIMITAÇÃO: ${chosenAlternative.limitation}.` : ""}`
               : "A estratégia anterior falhou: mude a abordagem com base no erro acima.",
           ].join(" "),
           parentMissionId: obs.missionId,

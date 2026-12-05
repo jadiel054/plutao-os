@@ -63,11 +63,44 @@ export type MissionStatusInfo = {
   status: string;
   currentState: string;
   evidenceCount: number;
+  /** Conteúdo das evidências (quando disponível) — usado para validar RELEVÂNCIA. */
+  evidence?: string[];
   errorCount: number;
   errors: string[];
   botId: string | null;
   updatedAt: string;
 };
+
+const RELEVANT_EVIDENCE_PATTERN =
+  /test|spec|ci\b|build|lint|tsc|pr\b|pull|verifica|valid|passing|green|commit|branch|cover/i;
+
+/**
+ * Evidência RELEVANTE: menciona verificação concreta (testes, CI, build, PR,
+ * validação) OU sobrepõe ≥2 palavras-chave do objetivo da melhoria.
+ * Existência de registro qualquer NÃO é evidência de que a melhoria funcionou.
+ */
+export function evidenceRelevant(
+  objective: string,
+  evidence: readonly string[]
+): boolean {
+  if (evidence.length === 0) return false;
+  const objectiveWords = new Set(
+    objective
+      .toLowerCase()
+      .split(/[^a-zà-ú0-9]+/)
+      .filter((w) => w.length >= 4)
+  );
+  return evidence.some((item) => {
+    const text = String(item);
+    if (RELEVANT_EVIDENCE_PATTERN.test(text)) return true;
+    const itemWords = new Set(
+      text.toLowerCase().split(/[^a-zà-ú0-9]+/).filter((w) => w.length >= 4)
+    );
+    let overlap = 0;
+    for (const w of objectiveWords) if (itemWords.has(w)) overlap += 1;
+    return overlap >= 2;
+  });
+}
 
 export type EvolutionDeps = {
   cycles: EvolutionCycleStore;
@@ -381,10 +414,20 @@ export async function advanceEvolutionCycle(
           }
         }
       } else if (step === 9) {
-        // Validar: COMPLETED só com evidências > 0 (padrão DoD do runtime).
+        // Validar: COMPLETED só com evidências RELEVANTES ao objetivo (padrão DoD
+        // do runtime). Evidência irrelevante NÃO comprova que a melhoria funcionou.
         const rec2 = (await deps.cycles.get(userId, rec.id)) ?? rec;
         const tracked = trackedDelegation(rec2);
         const mission = tracked && deps.getMissionStatus ? await deps.getMissionStatus(userId, tracked.missionId) : null;
+        const delegatedDecision = rec2.decisions.find((d) => d.action === "delegate_implementation");
+        const delegatedFinding = delegatedDecision?.findingId
+          ? rec2.findings.find((f) => f.id === delegatedDecision.findingId)
+          : undefined;
+        const objective = delegatedFinding
+          ? `${delegatedFinding.subject} ${delegatedFinding.detail}`
+          : (rec2.findings.find((f) => f.priority === "high")?.subject ?? "");
+        const relevantEvidence =
+          mission?.evidence && objective ? mission.evidence.filter((e) => evidenceRelevant(objective, [e])) : [];
         if (!tracked) {
           await deps.cycles.appendResults(userId, rec.id, [
             { status: "recorded", detail: "passo 9 sem missão rastreada — validação n/d" },
@@ -393,12 +436,34 @@ export async function advanceEvolutionCycle(
           await deps.cycles.appendResults(userId, rec.id, [
             { status: "failed", detail: "validação impossível: missão não encontrada ou getMissionStatus indisponível" },
           ]);
-        } else if (mission.status === "COMPLETED" && mission.evidenceCount > 0) {
+        } else if (
+          mission.status === "COMPLETED" &&
+          mission.evidenceCount > 0 &&
+          relevantEvidence.length > 0
+        ) {
           await deps.cycles.appendResults(userId, rec.id, [
             {
               status: "executed",
-              detail: `validação confirmada: missão ${tracked.missionId} COMPLETED com ${mission.evidenceCount} evidência(s)`,
+              detail: `validação confirmada: missão ${tracked.missionId} COMPLETED com ${mission.evidenceCount} evidência(s), ${relevantEvidence.length} relevante(s) ao objetivo`,
               missionId: tracked.missionId,
+            },
+          ]);
+        } else if (
+          mission.status === "COMPLETED" &&
+          mission.evidenceCount > 0 &&
+          relevantEvidence.length === 0
+        ) {
+          await deps.cycles.appendResults(userId, rec.id, [
+            {
+              status: "failed",
+              detail: `NÃO validado: missão ${tracked.missionId} COMPLETED com ${mission.evidenceCount} evidência(s) IRRELEVANTE(S) ao objetivo "${objective.slice(0, 120)}" — evidência presente não comprova a melhoria`,
+              missionId: tracked.missionId,
+            },
+          ]);
+          await deps.cycles.appendDecisions(userId, rec.id, [
+            {
+              action: "defer",
+              justification: `evidências da missão não comprovam o objetivo — melhoria NÃO confirmada; ciclo termina adiado com justificativa`,
             },
           ]);
         } else if (mission.status === "COMPLETED" || mission.status === "INCONCLUSIVE") {

@@ -7,8 +7,9 @@
 import { getAccessToken } from "@/lib/connectors/service";
 
 export type GithubCodeSearchOptions = {
-  owner: string;
-  repo: string;
+  /** Opcionais: quando ausentes, a busca é GLOBAL no código público do GitHub. */
+  owner?: string;
+  repo?: string;
   query: string;
   per_page?: number;
 };
@@ -83,16 +84,16 @@ export async function githubCodeSearch(
   token: string,
   opts: GithubCodeSearchOptions
 ): Promise<GithubCodeSearchResult> {
-  const owner = opts.owner.trim();
-  const repo = opts.repo.trim();
+  const owner = opts.owner?.trim() ?? "";
+  const repo = opts.repo?.trim() ?? "";
   const query = opts.query.trim();
   const perPage = Math.min(30, Math.max(1, opts.per_page ?? 10));
 
-  if (!owner || !repo || !query) {
-    return { ok: false, error: "owner, repo e query são obrigatórios" };
+  if (!query) {
+    return { ok: false, error: "query é obrigatória" };
   }
 
-  const q = `${query} repo:${owner}/${repo}`;
+  const q = owner && repo ? `${query} repo:${owner}/${repo}` : query;
   const res = await ghJson(
     token,
     "GET",
@@ -133,8 +134,9 @@ export async function githubCodeSearch(
     ].join("\n");
   });
 
+  const scope = owner && repo ? `${owner}/${repo}` : "código público (busca global)";
   const output = [
-    `Busca de código em ${owner}/${repo} para "${query}" (${items.length} resultados):`,
+    `Busca de código em ${scope} para "${query}" (${items.length} resultados):`,
     formattedBlocks.join("\n\n") || "(nenhum resultado encontrado)",
   ].join("\n");
 

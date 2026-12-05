@@ -14,7 +14,7 @@
  *     amostra é apresentada como conhecimento completo.
  */
 
-import { isAnalyzablePath, analyzeContent } from "./contentAnalyzer";
+import { isAnalyzablePath, analyzeContentDeep } from "./contentAnalyzer";
 import {
   createMemoryRepoAnalysisStore,
   createMemoryRepoScanStateStore,
@@ -41,9 +41,19 @@ export type WalkResult =
       headSha: string;
       processed: number;
       analyzed: number;
+      partial: number;
+      unsupported: number;
       failed: number;
       cursorPath: string | null;
-      coverage: { total: number; analyzed: number; pending: number; failed: number };
+      coverage: {
+        total: number;
+        analyzed: number;
+        partial: number;
+        unsupported: number;
+        skipped: number;
+        pending: number;
+        failed: number;
+      };
       complete: boolean;
     }
   | { ok: false; code: "STORE_UNAVAILABLE" | "WALK_FAILED"; error: string };
@@ -89,6 +99,27 @@ export async function walkRepoAnalysis(opts: {
 
     await deps.analysis.ensurePending(opts.userId, opts.repo, opts.headSha, candidates, blobByPath);
 
+    // Excluídos INTENCIONAIS (binário/gerado/lock) entram como `skipped` — a
+    // cobertura mostra o que foi excluído, nunca desaparece do total.
+    const skippedPaths = opts.treeEntries
+      .filter((e) => e.type === "blob" && !isAnalyzablePath(e.path))
+      .map((e) => e.path);
+    const alreadyKnown = new Set((await deps.analysis.list(opts.userId, opts.repo, { limit: 10_000 })).map((r) => r.path));
+    const toSkip = skippedPaths.filter((p) => !alreadyKnown.has(p));
+    if (toSkip.length > 0) {
+      await deps.analysis.upsertMany(
+        opts.userId,
+        opts.repo,
+        opts.headSha,
+        toSkip.map((path) => ({
+          path,
+          blobSha: blobByPath[path] ?? null,
+          status: "skipped" as const,
+          summary: "excluído intencionalmente (binário/gerado/lock) — sem análise", 
+        }))
+      );
+    }
+
     const state = await deps.scanState.get(opts.userId, opts.repo);
     const maxFiles = Math.max(1, deps.maxFiles ?? 40);
     const maxBytes = Math.max(1, deps.maxBytes ?? 1_500_000);
@@ -102,6 +133,8 @@ export async function walkRepoAnalysis(opts: {
     const queue = cursorIdx > 0 ? ordered.slice(cursorIdx) : ordered;
 
     let analyzed = 0;
+    let partial = 0;
+    let unsupported = 0;
     let failed = 0;
     let bytesUsed = 0;
     let processed = 0;
@@ -138,20 +171,25 @@ export async function walkRepoAnalysis(opts: {
       }
 
       bytesUsed += content.length;
-      const analysis = analyzeContent(path, content);
+      const analysis = await analyzeContentDeep(path, content);
       const relations = analysis.facts.imports
         .map((spec) => resolveImportPath(path, spec, deps.knownPaths))
         .filter((v): v is string => Boolean(v));
+      const status =
+        analysis.depth === "full" ? "analyzed" : analysis.depth === "partial" ? "partial" : "unsupported";
       await deps.analysis.upsert(opts.userId, opts.repo, opts.headSha, {
         path,
         blobSha: blobByPath[path] ?? null,
-        status: "analyzed",
-        summary: analysis.summary,
+        status,
+        analysisKind: analysis.kind,
+        summary: analysis.depthNote ? `${analysis.summary} [${analysis.depthNote}]` : analysis.summary,
         facts: analysis.facts,
         relations,
         bytes: content.length,
       });
-      analyzed++;
+      if (status === "analyzed") analyzed++;
+      else if (status === "partial") partial++;
+      else unsupported++;
       processed++;
       lastPath = path;
     }
@@ -163,6 +201,9 @@ export async function walkRepoAnalysis(opts: {
       cursorPath: complete ? null : lastPath,
       coverageTotal: coverage.total,
       coverageAnalyzed: coverage.analyzed,
+      coveragePartial: coverage.partial,
+      coverageUnsupported: coverage.unsupported,
+      coverageSkipped: coverage.skipped,
       coverageFailed: coverage.failed,
       lastFullScanAt: complete ? (deps.now ?? (() => new Date()))().toISOString() : undefined,
     });
@@ -172,6 +213,8 @@ export async function walkRepoAnalysis(opts: {
       headSha: opts.headSha,
       processed,
       analyzed,
+      partial,
+      unsupported,
       failed,
       cursorPath: complete ? null : lastPath,
       coverage,

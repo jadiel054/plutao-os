@@ -10,7 +10,26 @@ import { repoAnalysis, repoScanState } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import type { ContentFacts } from "./contentAnalyzer";
 
-export type AnalysisStatus = "pending" | "analyzed" | "failed";
+/**
+ * Status HONESTO de cada arquivo:
+ *   - pending: na fila, ainda não processado;
+ *   - analyzed: compreendido COMPLETAMENTE (AST/parse estrutural real);
+ *   - partial: conteúdo lido e fatos extraídos, mas SEM compreensão completa;
+ *   - unsupported: formato sem análise semântica (markdown, texto, outros);
+ *   - skipped: excluído INTENCIONALMENTE (binário, gerado, lock);
+ *   - failed: leitura/registro falhou (com lastError).
+ */
+export type AnalysisStatus = "pending" | "analyzed" | "partial" | "unsupported" | "skipped" | "failed";
+
+export type AnalysisCoverage = {
+  total: number;
+  analyzed: number;
+  partial: number;
+  unsupported: number;
+  skipped: number;
+  pending: number;
+  failed: number;
+};
 
 export type RepoAnalysisRecord = {
   repo: string;
@@ -34,6 +53,9 @@ export type RepoScanStateRecord = {
   cursorPath: string | null;
   coverageTotal: number;
   coverageAnalyzed: number;
+  coveragePartial: number;
+  coverageUnsupported: number;
+  coverageSkipped: number;
   coverageFailed: number;
   lastFullScanAt: string | null;
 };
@@ -42,6 +64,8 @@ export type AnalysisUpsert = {
   path: string;
   blobSha?: string | null;
   status: AnalysisStatus;
+  /** Técnica usada: "ast", "json", "regex", "format" — auditoria da profundidade. */
+  analysisKind?: string;
   summary?: string | null;
   facts?: Partial<ContentFacts>;
   relations?: string[];
@@ -65,7 +89,7 @@ export interface RepoAnalysisStore {
   upsertMany(userId: string, repo: string, headSha: string, entries: readonly AnalysisUpsert[]): Promise<void>;
   /** Marca como pending tudo que ainda não tem análise do HEAD corrente. */
   ensurePending(userId: string, repo: string, headSha: string, paths: readonly string[], blobShas?: Readonly<Record<string, string>>): Promise<number>;
-  coverage(userId: string, repo: string): Promise<{ total: number; analyzed: number; pending: number; failed: number }>;
+  coverage(userId: string, repo: string): Promise<AnalysisCoverage>;
 }
 
 export interface RepoScanStateStore {
@@ -105,7 +129,7 @@ export function createMemoryRepoAnalysisStore(): RepoAnalysisStore {
         path: entry.path,
         blobSha: entry.blobSha ?? prev?.blobSha ?? null,
         status: entry.status,
-        analysisKind: prev?.analysisKind ?? "content",
+        analysisKind: entry.analysisKind ?? prev?.analysisKind ?? "content",
         summary: entry.summary ?? (entry.status === "analyzed" ? prev?.summary ?? null : null),
         facts: entry.facts ?? prev?.facts ?? {},
         relations: entry.relations ?? prev?.relations ?? [],
@@ -148,11 +172,15 @@ export function createMemoryRepoAnalysisStore(): RepoAnalysisStore {
     async coverage(userId, repo) {
       const prefix = `${userId}\u0000${repo}\u0000`;
       const all = [...rows.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => v);
+      const by = (s: AnalysisStatus) => all.filter((r) => r.status === s).length;
       return {
         total: all.length,
-        analyzed: all.filter((r) => r.status === "analyzed").length,
-        pending: all.filter((r) => r.status === "pending").length,
-        failed: all.filter((r) => r.status === "failed").length,
+        analyzed: by("analyzed"),
+        partial: by("partial"),
+        unsupported: by("unsupported"),
+        skipped: by("skipped"),
+        pending: by("pending"),
+        failed: by("failed"),
       };
     },
   };
@@ -178,6 +206,9 @@ export function createMemoryRepoScanStateStore(): RepoScanStateStore {
         cursorPath: patch.cursorPath !== undefined ? patch.cursorPath : prev?.cursorPath ?? null,
         coverageTotal: patch.coverageTotal ?? prev?.coverageTotal ?? 0,
         coverageAnalyzed: patch.coverageAnalyzed ?? prev?.coverageAnalyzed ?? 0,
+        coveragePartial: patch.coveragePartial ?? prev?.coveragePartial ?? 0,
+        coverageUnsupported: patch.coverageUnsupported ?? prev?.coverageUnsupported ?? 0,
+        coverageSkipped: patch.coverageSkipped ?? prev?.coverageSkipped ?? 0,
         coverageFailed: patch.coverageFailed ?? prev?.coverageFailed ?? 0,
         lastFullScanAt: patch.lastFullScanAt ?? prev?.lastFullScanAt ?? null,
       });
@@ -299,8 +330,16 @@ export function createDrizzleRepoAnalysisStore(): RepoAnalysisStore {
         .from(repoAnalysis)
         .where(and(eq(repoAnalysis.userId, userId), eq(repoAnalysis.repo, repo)))
         .groupBy(repoAnalysis.status);
-      const by = (s: string) => rows.find((r) => r.status === s)?.count ?? 0;
-      return { total: rows.reduce((acc, r) => acc + Number(r.count), 0), analyzed: by("analyzed"), pending: by("pending"), failed: by("failed") };
+      const by = (s: string) => Number(rows.find((r) => r.status === s)?.count ?? 0);
+      return {
+        total: rows.reduce((acc, r) => acc + Number(r.count), 0),
+        analyzed: by("analyzed"),
+        partial: by("partial"),
+        unsupported: by("unsupported"),
+        skipped: by("skipped"),
+        pending: by("pending"),
+        failed: by("failed"),
+      };
     },
   };
   return store;
@@ -332,6 +371,9 @@ export function createDrizzleRepoScanStateStore(): RepoScanStateStore {
         cursorPath: row.cursorPath,
         coverageTotal: row.coverageTotal,
         coverageAnalyzed: row.coverageAnalyzed,
+        coveragePartial: row.coveragePartial,
+        coverageUnsupported: row.coverageUnsupported,
+        coverageSkipped: row.coverageSkipped,
         coverageFailed: row.coverageFailed,
         lastFullScanAt: row.lastFullScanAt instanceof Date ? row.lastFullScanAt.toISOString() : row.lastFullScanAt ? String(row.lastFullScanAt) : null,
       };
@@ -346,6 +388,9 @@ export function createDrizzleRepoScanStateStore(): RepoScanStateStore {
           cursorPath: patch.cursorPath ?? null,
           coverageTotal: patch.coverageTotal ?? 0,
           coverageAnalyzed: patch.coverageAnalyzed ?? 0,
+          coveragePartial: patch.coveragePartial ?? 0,
+          coverageUnsupported: patch.coverageUnsupported ?? 0,
+          coverageSkipped: patch.coverageSkipped ?? 0,
           coverageFailed: patch.coverageFailed ?? 0,
           lastFullScanAt: patch.lastFullScanAt ? new Date(patch.lastFullScanAt) : null,
         })
@@ -356,6 +401,9 @@ export function createDrizzleRepoScanStateStore(): RepoScanStateStore {
             cursorPath: patch.cursorPath !== undefined ? patch.cursorPath : undefined,
             coverageTotal: patch.coverageTotal ?? undefined,
             coverageAnalyzed: patch.coverageAnalyzed ?? undefined,
+            coveragePartial: patch.coveragePartial ?? undefined,
+            coverageUnsupported: patch.coverageUnsupported ?? undefined,
+            coverageSkipped: patch.coverageSkipped ?? undefined,
             coverageFailed: patch.coverageFailed ?? undefined,
             lastFullScanAt: patch.lastFullScanAt ? new Date(patch.lastFullScanAt) : undefined,
             updatedAt: new Date(),

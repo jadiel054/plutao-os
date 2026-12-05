@@ -72,7 +72,7 @@ describe("progressiveWalker — cobertura UNIVERSAL com checkpoints", () => {
     const r2 = await walkRepoAnalysis({ userId: "u1", repo: "jadiel054/plutao-os", headSha: HEAD_A, treeEntries: entries, deps });
     expect(r2.ok && r2.analyzed).toBe(1);
     expect(r2.ok && r2.complete).toBe(true);
-    expect(r2.ok && r2.coverage).toEqual({ total: 3, analyzed: 3, pending: 0, failed: 0 });
+    expect(r2.ok && r2.coverage).toEqual({ total: 3, analyzed: 3, partial: 0, unsupported: 0, skipped: 0, pending: 0, failed: 0 });
   });
 
   it("execução interrompida RETOMA do checkpoint (cursor), sem repetir", async () => {
@@ -111,7 +111,7 @@ describe("progressiveWalker — cobertura UNIVERSAL com checkpoints", () => {
     const r = await walkRepoAnalysis({ userId: "u1", repo: "jadiel054/plutao-os", headSha: HEAD_A, treeEntries: entries, deps });
     expect(r.ok && r.analyzed).toBe(1);
     expect(r.ok && r.failed).toBe(1);
-    expect(r.ok && r.coverage).toEqual({ total: 2, analyzed: 1, pending: 0, failed: 1 });
+    expect(r.ok && r.coverage).toEqual({ total: 2, analyzed: 1, partial: 0, unsupported: 0, skipped: 0, pending: 0, failed: 1 });
     expect(r.ok && r.complete).toBe(true);
   });
 
@@ -125,6 +125,65 @@ describe("progressiveWalker — cobertura UNIVERSAL com checkpoints", () => {
     expect(analyzablePaths(entries)).toEqual(["src/a.ts"]);
     await walkRepoAnalysis({ userId: "u1", repo: "jadiel054/plutao-os", headSha: HEAD_A, treeEntries: entries, deps });
     expect(fetchCalls).toEqual(["src/a.ts"]);
+  });
+
+  it("formato NÃO suportado é UNSUPPORTED — nunca classificado como análise completa", async () => {
+    const files = {
+      "docs/readme.md": "# Título\nTexto markdown não é código.",
+      "src/a.ts": "export const a = 1;",
+    };
+    const shas = { "docs/readme.md": "sha-md", "src/a.ts": "sha-a1" };
+    const { deps } = makeDeps(files, shas, { maxFiles: 10 });
+    const r = await walkRepoAnalysis({
+      userId: "u1",
+      repo: "jadiel054/plutao-os",
+      headSha: HEAD_A,
+      treeEntries: tree([{ path: "docs/readme.md", sha: "sha-md" }, { path: "src/a.ts", sha: "sha-a1" }]),
+      deps,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.unsupported).toBe(1);
+    expect(r.analyzed).toBe(1);
+    expect(r.coverage.unsupported).toBe(1);
+    expect(r.coverage.analyzed).toBe(1);
+    const rows = await deps.analysis.list("u1", "jadiel054/plutao-os", { limit: 10 });
+    const md = rows.find((row) => row.path === "docs/readme.md");
+    expect(md?.status).toBe("unsupported");
+    expect(md?.summary).not.toContain("analisado completamente");
+  });
+
+  it("análise SEMÂNTICA via AST: imports geram relações entre módulos e fatos reais", async () => {
+    const importer = [
+      "import { pgTable } from 'drizzle-orm/pg-core';",
+      "import { helper } from './helper';",
+      "export const users = pgTable('users', {});",
+      "export async function load() { return fetch('/api/x'); }",
+      "export const TOKEN = process.env.API_KEY;",
+    ].join("\n");
+    const helper = "export function helper() { return 1; }\n".repeat(3);
+    const files = { "src/feature/index.ts": importer, "src/feature/helper.ts": helper };
+    const shas = { "src/feature/index.ts": "sha-i1", "src/feature/helper.ts": "sha-h1" };
+    const { deps } = makeDeps(files, shas, { maxFiles: 10 });
+    const r = await walkRepoAnalysis({
+      userId: "u1",
+      repo: "jadiel054/plutao-os",
+      headSha: HEAD_A,
+      treeEntries: tree([{ path: "src/feature/index.ts", sha: "sha-i1" }, { path: "src/feature/helper.ts", sha: "sha-h1" }]),
+      deps,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const rows = await deps.analysis.list("u1", "jadiel054/plutao-os", { limit: 10 });
+    const indexRow = rows.find((row) => row.path === "src/feature/index.ts");
+    expect(indexRow?.status).toBe("analyzed");
+    expect(indexRow?.analysisKind).toBe("ast");
+    expect((indexRow?.facts.dbTables ?? []).join(",")).toContain("users");
+    expect((indexRow?.facts.imports ?? []).join(",")).toContain("./helper");
+    expect((indexRow?.facts.envUsed ?? []).join(",")).toContain("API_KEY");
+    expect((indexRow?.relations ?? []).join(",")).toContain("src/feature/helper.ts");
+    const helperRow = rows.find((row) => row.path === "src/feature/helper.ts");
+    expect(helperRow?.facts.exports ?? []).toContain("helper");
   });
 
   it("stores indisponíveis recusam o walker (fail-closed, migration 0045)", async () => {

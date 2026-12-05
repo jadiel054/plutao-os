@@ -94,6 +94,30 @@ describe("migration 0045 — contrato estrutural", () => {
     expect(table).toContain('"user_id" uuid NOT NULL UNIQUE');
   });
 
+  it("cron_cursors tem LEASE atômico (lease_until + lease_owner) para exclusão múta real", () => {
+    const table = statements.find((s) =>
+      s.includes('CREATE TABLE IF NOT EXISTS "cron_cursors"')
+    );
+    expect(table).toContain('"lease_until" timestamp with time zone');
+    expect(table).toContain('"lease_owner" text');
+    const schema = readFileSync(path.resolve(__dirname, "../../src/schema.ts"), "utf8");
+    expect(schema).toContain('leaseUntil: timestamp("lease_until", { withTimezone: true })');
+    expect(schema).toContain('leaseOwner: text("lease_owner")');
+  });
+
+  it("repo_scan_state registra cobertura DETALHADA (partial/unsupported/skipped) — sem 100% artificial", () => {
+    const table = statements.find((s) =>
+      s.includes('CREATE TABLE IF NOT EXISTS "repo_scan_state"')
+    );
+    expect(table).toContain('"coverage_partial" integer NOT NULL DEFAULT 0');
+    expect(table).toContain('"coverage_unsupported" integer NOT NULL DEFAULT 0');
+    expect(table).toContain('"coverage_skipped" integer NOT NULL DEFAULT 0');
+    const schema = readFileSync(path.resolve(__dirname, "../../src/schema.ts"), "utf8");
+    for (const column of ["coveragePartial", "coverageUnsupported", "coverageSkipped"]) {
+      expect(schema).toContain(column);
+    }
+  });
+
   it("supervision_actions registra attempt, decisão, causa e bot alvo (auditoria + backoff)", () => {
     const table = statements.find((s) =>
       s.includes('CREATE TABLE IF NOT EXISTS "supervision_actions"')
