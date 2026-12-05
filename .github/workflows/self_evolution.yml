@@ -32,6 +32,11 @@ jobs:
           import json
           with open("/tmp/self-evolution.json", encoding="utf-8") as handle:
               payload = json.load(handle)
+          if payload.get("disabled") is True:
+              # Flag mestra NIX_SELF_EVOLUTION_ENABLED desligada (default OFF):
+              # execução PULADA não é falha — o job termina verde.
+              print("autoevolução desabilitada — execução pulada (defina NIX_SELF_EVOLUTION_ENABLED=1 para ativar)")
+              raise SystemExit(0)
           assert payload.get("ok") is True, "self-evolution reported failure"
           print(f"self-evolution processed={payload.get('processed')}")
           for item in payload.get("results") or []:
