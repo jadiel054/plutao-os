@@ -1,0 +1,120 @@
+/**
+ * Bot Loja v1 — agenda e orçamento (Groq free, 1 bot por vez).
+ *
+ * Documento de referência: ~/workspace/plutao/bot-loja-v1.md (versão Groq-only).
+ *
+ * 3 rodadas por dia, America/Sao_Paulo, disparadas pelo Cloud Scheduler no
+ * worker (e2-micro) — nada roda 24h:
+ *   09h triagem   — modelo 8B barato, top 20 por nicho
+ *   14h ranking   — modelo 70B SÓ no top 5 + 2 roteiros de vídeo
+ *   19h fechamento — modelo 70B, pouco, ranking do dia + próximos 5
+ *
+ * Orçamento diário (limites free Groq por modelo):
+ *   llama-3.1-8b-instant:      500k tokens/dia  (rodada usa ~30–50k)
+ *   llama-3.3-70b-versatile:   100k tokens/dia  (rodada usa ~45–60k)
+ * O 70B é o gargalo: nunca reanalisar os 20 com ele. Se bater 429 no 70B,
+ * o runner cai para o 8B na hora e continua — não para a rodada.
+ *
+ * Afiliado vs vendedor (separação obrigatória, corrigida pelo Jadiel):
+ * o bot trabalha SÓ como afiliado — o anúncio já existe e é do vendedor
+ * original; quem entrega e emite nota é ele. O bot NUNCA cria anúncio de
+ * vendedor nem vende com estoque/envio/nota. Antes da PRIMEIRA rodada, o
+ * produto teste que ativou a conta de vendedor no ML precisa estar pausado
+ * ou excluído, a elegibilidade de Afiliados ML confirmada e a conta de
+ * Afiliado Shopee criada — o runner recusa rodar sem a confirmação humana
+ * (`checkStoreRunPreconditions`).
+ */
+
+export type StoreSlotId = "triage" | "ranking" | "closing";
+
+export type StoreSlot = {
+  id: StoreSlotId;
+  /** Hora local (America/Sao_Paulo) em que o Scheduler dispara. */
+  hour: number;
+  label: string;
+  model: "llama-3.1-8b-instant" | "llama-3.3-70b-versatile";
+  fallbackModel: "llama-3.1-8b-instant";
+  /** Teto de tokens do modelo principal nesta rodada. */
+  tokenBudget: number;
+  /** Máx. de chamadas de modelo nesta rodada. */
+  maxCalls: number;
+};
+
+export const STORE_TIMEZONE = "America/Sao_Paulo";
+
+export const GROQ_DAILY_BUDGETS = {
+  "llama-3.1-8b-instant": 500_000,
+  "llama-3.3-70b-versatile": 100_000,
+} as const;
+
+export const STORE_SLOTS: StoreSlot[] = [
+  {
+    id: "triage",
+    hour: 9,
+    label: "Triagem da manhã",
+    model: "llama-3.1-8b-instant",
+    fallbackModel: "llama-3.1-8b-instant",
+    tokenBudget: 50_000,
+    maxCalls: 25,
+  },
+  {
+    id: "ranking",
+    hour: 14,
+    label: "Ranking + roteiros",
+    model: "llama-3.3-70b-versatile",
+    fallbackModel: "llama-3.1-8b-instant",
+    tokenBudget: 25_000,
+    maxCalls: 10,
+  },
+  {
+    id: "closing",
+    hour: 19,
+    label: "Fechamento do dia",
+    model: "llama-3.3-70b-versatile",
+    fallbackModel: "llama-3.1-8b-instant",
+    tokenBudget: 20_000,
+    maxCalls: 8,
+  },
+];
+
+export const STORE_NICHES = [
+  { id: "casa-util", label: "Casa útil", priceMin: 49, priceMax: 199 },
+  { id: "tech-barato", label: "Tech barato", priceMin: 49, priceMax: 199 },
+  { id: "beleza", label: "Beleza", priceMin: 49, priceMax: 199 },
+  { id: "fitness", label: "Fitness", priceMin: 49, priceMax: 199 },
+] as const;
+
+/**
+ * Qual rodada corresponde a esta hora local? O Scheduler dispara na hora
+ * cheia; tolerância de 59 min (09:00–09:59 → triage). Fora das 3 janelas,
+ * retorna null — o bot não roda fora de horário.
+ */
+export function resolveStoreSlot(date: Date, timeZone = STORE_TIMEZONE): StoreSlot | null {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hour12: false }).format(date)
+  ) % 24;
+  return STORE_SLOTS.find((s) => s.hour === hour) ?? null;
+}
+
+/**
+ * Pré-condições humanas da v1 (não verificáveis automaticamente — o código
+ * NÃO inventa que elas foram cumpridas). A rodada só roda com
+ * `PLUTAO_STORE_PRECONDITIONS_OK=true` no worker ou `confirmPreconditions`
+ * explícito na chamada. Sem isso, o runner recusa com
+ * STORE_PRECONDITIONS_NOT_CONFIRMED.
+ */
+export const STORE_PRECONDITIONS = [
+  "Produto teste que ativou a conta de vendedor no ML está PAUSADO ou EXCLUÍDO (ninguém compra sem querer).",
+  "Elegibilidade de Afiliados ML confirmada no painel Afiliados e Criadores.",
+  "Conta de Afiliado Shopee criada.",
+  "GROQ_API_KEY ativa (sem exibir o valor).",
+] as const;
+
+export function checkStoreRunPreconditions(opts?: { confirmPreconditions?: boolean }): {
+  ok: boolean;
+  missing: string[];
+} {
+  const confirmed =
+    opts?.confirmPreconditions === true || process.env.PLUTAO_STORE_PRECONDITIONS_OK === "true";
+  return { ok: confirmed, missing: confirmed ? [] : [...STORE_PRECONDITIONS] };
+}

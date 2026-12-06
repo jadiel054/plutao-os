@@ -90,10 +90,10 @@ describe("Model Routing & Preset Registry", () => {
     expect(parts).toEqual([]);
   });
 
-  it("VISION_CAPABLE_PROVIDERS contém gemini e openai", () => {
+  it("VISION_CAPABLE_PROVIDERS contém gemini, openai e xai (Grok 4.6 tem visão)", () => {
     expect(VISION_CAPABLE_PROVIDERS).toContain("gemini");
     expect(VISION_CAPABLE_PROVIDERS).toContain("openai");
-    expect(VISION_CAPABLE_PROVIDERS).not.toContain("xai");
+    expect(VISION_CAPABLE_PROVIDERS).toContain("xai");
     expect(VISION_CAPABLE_PROVIDERS).not.toContain("local");
   });
 

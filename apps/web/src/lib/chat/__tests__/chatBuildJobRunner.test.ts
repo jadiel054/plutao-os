@@ -53,8 +53,15 @@ describe("processChatBuildJob", () => {
     mocks.getModelConfig.mockReturnValue({ provider: "openai", model: "gpt-x" });
   });
 
-  it("conclui o job com SUCCEEDED quando o build completa", async () => {
-    mocks.runChatBuildFlow.mockResolvedValue({ executed: true, status: "completed", iterations: 3, artifactsPersisted: 2 });
+  it("conclui o job com SUCCEEDED quando o build completa COM evidência", async () => {
+    mocks.runChatBuildFlow.mockResolvedValue({
+      executed: true,
+      status: "completed",
+      iterations: 3,
+      steps: [{ tool: "write_file", ok: true, detail: "ok" }],
+      files: [{ path: "index.html", size: 123 }],
+      artifactsPersisted: 2,
+    });
     mocks.completeRuntimeJob.mockResolvedValue({ id: "job-1", status: "SUCCEEDED" });
 
     const result = await processChatBuildJob(baseOpts);
@@ -71,6 +78,46 @@ describe("processChatBuildJob", () => {
         initialState: null,
       })
     );
+  });
+
+  it("falha o job com CHAT_BUILD_NO_ARTIFACTS quando o build 'completa' sem evidência", async () => {
+    mocks.runChatBuildFlow.mockResolvedValue({
+      executed: true,
+      status: "completed",
+      iterations: 1,
+      steps: [],
+      files: [],
+      artifactsPersisted: 0,
+    });
+    mocks.completeRuntimeJob.mockResolvedValue({ id: "job-1", status: "FAILED" });
+
+    const result = await processChatBuildJob(baseOpts);
+
+    expect(result.done).toBe(true);
+    expect(result.status).toBe("FAILED");
+    expect(result.note).toBe("CHAT_BUILD_NO_ARTIFACTS");
+    expect(mocks.completeRuntimeJob).toHaveBeenCalledWith("job-1", "tok-1", "FAILED", "CHAT_BUILD_NO_ARTIFACTS");
+  });
+
+  it("re-enfileira (não dá SUCCEEDED) quando o build pausa por controle humano", async () => {
+    mocks.runChatBuildFlow.mockResolvedValue({
+      executed: true,
+      status: "paused_for_human",
+      iterations: 2,
+      steps: [{ tool: "write_file", ok: true, detail: "ok" }],
+      files: [{ path: "index.html", size: 123 }],
+      artifactsPersisted: 1,
+    });
+    mocks.continueRuntimeJob.mockResolvedValue({ status: "PENDING" });
+
+    const result = await processChatBuildJob(baseOpts);
+
+    expect(result.done).toBe(false);
+    expect(result.status).toBe("PENDING");
+    expect(result.note).toBe("paused_for_human");
+    expect(result.requeuedPending).toBe(true);
+    expect(mocks.completeRuntimeJob).not.toHaveBeenCalled();
+    expect(mocks.continueRuntimeJob).toHaveBeenCalledWith("job-1", "tok-1");
   });
 
   it("faz checkpoint e re-enfileira quando o build retorna continuing", async () => {

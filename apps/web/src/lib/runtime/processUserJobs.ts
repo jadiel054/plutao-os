@@ -14,6 +14,8 @@ import {
   completeRuntimeJob,
   continueRuntimeJob,
   parseRuntimeJobPayload,
+  reconcileRuntimeJobStates,
+  recoverStuckRuntimeJobs,
   releaseResolvedApprovalJobs,
   renewRuntimeJobLease,
   resolveRuntimeJobOutcome,
@@ -83,6 +85,12 @@ export async function processUserRuntimeJobs(userId: string, maxJobs = 8) {
   const heldLocks: Array<{ id: string; lockToken: string }> = [];
   // Also run global release for gates this user resolved (safe no-op for others)
   await releaseResolvedApprovalJobs(20).catch(() => null);
+  // Reconciliação e recuperação também no caminho manual ("Processar fila
+  // agora"): antes só o cron as executava, então o processamento manual
+  // nunca reparava divergências job/execution nem destravava leases
+  // expirados. Best-effort: falha aqui não bloqueia o dreno.
+  await reconcileRuntimeJobStates(100).catch(() => null);
+  await recoverStuckRuntimeJobs({ userId }).catch(() => null);
 
   try {
   for (let i = 0; i < maxJobs; i += 1) {

@@ -564,7 +564,7 @@ export async function POST(req: NextRequest) {
             (auto.created ? "criada e enfileirada" : "já existente (deduplicada)") +
             " automaticamente pelo sistema (id " + auto.missionId + ", objetivo: " + JSON.stringify(auto.objective) + ")." +
             " A missão é operacional: acompanhamento, tasks, evidências, DoD e aprovações acontecem NO COCKPIT." +
-            " Informe ao usuário que a missão foi criada e está em execução no Cockpit, sem apagar esta conversa; NUNCA peça para o usuário criar/executar a missão; NUNCA prometa aprovação ou cards de gate aqui no chat para esta missão.";
+            " Informe ao usuário que a missão foi criada e está ENFILEIRADA (na fila, aguardando o worker reivindicar o job) — NÃO diga que está em execução: a execução só começa após o claim do worker; acompanhe o estado real no Cockpit, sem apagar esta conversa; NUNCA peça para o usuário criar/executar a missão; NUNCA prometa aprovação ou cards de gate aqui no chat para esta missão.";
         }
       } catch (e) {
         console.error("[chat auto mission]", e);

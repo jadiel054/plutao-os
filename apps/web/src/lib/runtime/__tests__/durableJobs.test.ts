@@ -42,6 +42,35 @@ describe("runtime job state machine", () => {
       reason: "MISSION_NODE_DOD_FAILED",
     });
   });
+
+  it("NÃO marca SUCCEEDED quando a execution é COMPLETED mas a missão ficou em VERIFYING (DoD reprovado)", () => {
+    expect(resolveRuntimeJobOutcome(null, "COMPLETED", "VERIFYING")).toEqual({
+      action: "fail",
+      status: "FAILED",
+      reason: "MISSION_DOD_NOT_PASSED",
+    });
+    expect(resolveRuntimeJobOutcome(null, "COMPLETED", "CORRECTING")).toEqual({
+      action: "fail",
+      status: "FAILED",
+      reason: "MISSION_DOD_NOT_PASSED",
+    });
+  });
+
+  it("marca SUCCEEDED quando execution e missão estão COMPLETED", () => {
+    expect(resolveRuntimeJobOutcome(null, "COMPLETED", "COMPLETED")).toEqual({
+      action: "succeed",
+      status: "SUCCEEDED",
+      reason: "EXECUTION_COMPLETED",
+    });
+  });
+
+  it("recoloca em fila quando a execution é COMPLETED mas a missão continua aberta num estado inesperado", () => {
+    expect(resolveRuntimeJobOutcome(null, "COMPLETED", "EXECUTING")).toEqual({
+      action: "retry",
+      status: "PENDING",
+      reason: "EXECUTION_COMPLETED_MISSION_OPEN",
+    });
+  });
 });
 
 describe("retryRuntimeJob", () => {
