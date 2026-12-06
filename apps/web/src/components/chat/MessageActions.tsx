@@ -8,6 +8,7 @@ import {
   type VoiceRuntimePrefs,
 } from "@/lib/voice/engine";
 import { formatPlaybackClock } from "@/lib/voice/audioPlayback";
+import type { MessageViewMode } from "@/lib/chat/messageView";
 
 type Props = {
   content: string;
@@ -15,7 +16,17 @@ type Props = {
   conversationId?: string | null;
   onRegenerate?: () => void;
   disabled?: boolean;
+  /** Modo de visualização atual (só apresentação local; o conteúdo salvo não muda). */
+  viewMode?: MessageViewMode;
+  onViewChange?: (mode: MessageViewMode) => void;
 };
+
+/** Ações de visualização local (estilo ChatGPT): não alteram o conteúdo salvo. */
+const VIEW_ACTIONS: { mode: MessageViewMode; label: string; hint: string }[] = [
+  { mode: "plain", label: "Reenviar em texto simples", hint: "Sem formatação, em texto corrido" },
+  { mode: "short", label: "Dividir em blocos mais curtos", hint: "Resposta em partes menores" },
+  { mode: "no-markdown", label: "Remover a formatação Markdown", hint: "Sem marcadores, com a estrutura" },
+];
 
 /** A barra so aparece quando a resposta tem conteudo utilizavel. */
 const MIN_CONTENT_CHARS = 40;
@@ -65,7 +76,7 @@ async function loadVoicePrefs(): Promise<VoiceRuntimePrefs> {
  * - nao ocupa espaco permanente quando oculta (max-height + opacity);
  * - durante o streaming o temporizador nao reinicia continuamente.
  */
-export function MessageActions({ content, messageId, conversationId, onRegenerate, disabled }: Props) {
+export function MessageActions({ content, messageId, conversationId, onRegenerate, disabled, viewMode = "original", onViewChange }: Props) {
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
   const [feedbackLoading, setFeedbackLoading] = useState(false);
@@ -76,8 +87,12 @@ export function MessageActions({ content, messageId, conversationId, onRegenerat
   const [playElapsed, setPlayElapsed] = useState(0);
   const [playTotal, setPlayTotal] = useState<number | null>(null);
   const [visible, setVisible] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = menuOpen;
   const lenRef = useRef(content.length);
   const grewRef = useRef(false);
   const hideTimerRef = useRef<number | null>(null);
@@ -90,14 +105,31 @@ export function MessageActions({ content, messageId, conversationId, onRegenerat
   function scheduleHide() {
     if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(() => {
-      // Nao esconder enquanto o audio esta em reproducao.
-      if (speakingRef.current) {
+      // Nao esconder enquanto o audio esta em reproducao ou o menu esta aberto.
+      if (speakingRef.current || menuOpenRef.current) {
         scheduleHide();
         return;
       }
       setVisible(false);
     }, HIDE_AFTER_MS);
   }
+
+  // Menu "mais ações": fecha ao clicar fora ou ao pressionar Esc.
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onDoc(e: MouseEvent) {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   // Visibilidade automatica: so quando o conteudo cresceu nesta montagem
   // (resposta nova). Mensagens antigas do historico so via hover/toque.
@@ -238,7 +270,7 @@ export function MessageActions({ content, messageId, conversationId, onRegenerat
     <div
       ref={rootRef}
       aria-hidden={!barVisible}
-      className={`msg-actions-wrap ${barVisible ? "msg-actions-visible" : ""}`}
+      className={`msg-actions-wrap ${barVisible ? "msg-actions-visible" : ""} ${menuOpen ? "msg-actions-menu-open" : ""}`}
     >
       <div className="flex items-center gap-0.5 mt-1.5 -ml-1">
         <button type="button" className={btn} onClick={() => void handleCopy()} title={copied ? "Copiado" : "Copiar"} aria-label="Copiar">
@@ -327,6 +359,73 @@ export function MessageActions({ content, messageId, conversationId, onRegenerat
             <svg width="15" height="15" viewBox="0 0 24 24" fill={feedback === "down" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.75"><path d="M17 13V5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-3zm0 0v3a4 4 0 0 1-4 4l-1-5H7a2 2 0 0 1-2-2l1-6a2 2 0 0 1 2-2h7" strokeLinejoin="round" /></svg>
           )}
         </button>
+        {onViewChange ? (
+          <span className="relative" ref={menuRef}>
+            <button
+              type="button"
+              className={`${btn} ${menuOpen ? "text-[var(--text-primary)] bg-[var(--base)]/80" : ""}`}
+              onClick={() => setMenuOpen((v) => !v)}
+              title="Mais ações"
+              aria-label="Mais ações"
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                <circle cx="5" cy="12" r="1.8" />
+                <circle cx="12" cy="12" r="1.8" />
+                <circle cx="19" cy="12" r="1.8" />
+              </svg>
+            </button>
+            {menuOpen ? (
+              <div
+                role="menu"
+                aria-label="Mais ações da mensagem"
+                className="absolute bottom-full left-0 z-30 mb-2 w-72 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] py-1.5 shadow-2xl"
+              >
+                {VIEW_ACTIONS.map((action) => (
+                  <button
+                    key={action.mode}
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--base)]/70"
+                    onClick={() => {
+                      onViewChange(action.mode);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <span className="mt-0.5 w-4 shrink-0 text-center text-[var(--selo)]" aria-hidden>
+                      {viewMode === action.mode ? "✓" : ""}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-[13px] font-medium text-[var(--text-primary)]">{action.label}</span>
+                      <span className="block text-[11px] leading-snug text-[var(--text-muted)]">{action.hint}</span>
+                    </span>
+                  </button>
+                ))}
+                {viewMode !== "original" ? (
+                  <>
+                    <div className="mx-2 my-1 h-px bg-[var(--border)]/70" aria-hidden />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--base)]/70"
+                      onClick={() => {
+                        onViewChange("original");
+                        setMenuOpen(false);
+                      }}
+                    >
+                      <span className="mt-0.5 w-4 shrink-0 text-center text-[var(--selo)]" aria-hidden />
+                      <span className="min-w-0">
+                        <span className="block text-[13px] font-medium text-[var(--text-primary)]">Voltar ao original</span>
+                        <span className="block text-[11px] leading-snug text-[var(--text-muted)]">Mostrar a resposta como veio</span>
+                      </span>
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </span>
+        ) : null}
         {feedbackError ? (
           <span className="text-[10px] font-mono text-rose-400 ml-1 truncate max-w-[140px]" title={feedbackError}>
             {feedbackError}

@@ -46,6 +46,9 @@ import {
 } from "@/lib/models/localModelManager";
 import { filterGatesForContext, normalizeToolCallGate } from "@/lib/chat/gateStatus";
 import { dispatchAppNotification } from "@/lib/notifications/notifyService";
+import { applyMessageView, type MessageViewMode } from "@/lib/chat/messageView";
+import { deriveAgentActivity } from "@/lib/chat/activityState";
+import { providerDisplayName } from "@/lib/chat/toolLogos";
 
 type PendingWriteGate = {
   id: string;
@@ -157,6 +160,9 @@ function ChatPageInner() {
   selectedBotIdRef.current = selectedBotId;
   const serverConversationsRef = useRef<ConversationListItem[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
+  // Chat v2 — modo de visualização por mensagem (só apresentação local;
+  // o conteúdo salvo nunca muda). Ex.: "plain", "short", "no-markdown".
+  const [messageViews, setMessageViews] = useState<Record<string, MessageViewMode>>({});
   const [inputMessage, setInputMessage] = useState("");
   const [pendingArtifacts, setPendingArtifacts] = useState<ArtifactRef[]>([]);
   const [loading, setLoading] = useState(true);
@@ -217,6 +223,42 @@ function ChatPageInner() {
     setToasts((prev) => [...prev, { id: crypto.randomUUID(), message, type, title }]);
   };
   const dismissToast = (id: string) => setToasts((prev) => prev.filter((t) => t.id !== id));
+
+  // Chat v2 — notificação de resposta pronta SÓ quando a aba está oculta.
+  // Sem pedir permissão nova: usa o notifyService existente (que só mostra
+  // a notificação do navegador se a permissão já foi concedida) e pisca o
+  // título da aba; ao voltar, o título original é restaurado.
+  const originalTitleRef = useRef<string | null>(null);
+  useEffect(() => {
+    function restoreTitle() {
+      if (!document.hidden && originalTitleRef.current !== null) {
+        document.title = originalTitleRef.current;
+        originalTitleRef.current = null;
+      }
+    }
+    document.addEventListener("visibilitychange", restoreTitle);
+    window.addEventListener("focus", restoreTitle);
+    return () => {
+      document.removeEventListener("visibilitychange", restoreTitle);
+      window.removeEventListener("focus", restoreTitle);
+    };
+  }, []);
+
+  function notifyResponseReady(body: string) {
+    if (typeof document === "undefined" || !document.hidden) return;
+    const botName = activeBot?.name ?? agentName;
+    if (originalTitleRef.current === null) originalTitleRef.current = document.title;
+    document.title = `${botName} respondeu — Plutão`;
+    void dispatchAppNotification({
+      category: activeMissionId ? "missions" : "tasks",
+      title: `${botName} respondeu`,
+      body: body || "Resposta final do assistente disponível.",
+      data: {
+        conversationId: activeConversationId,
+        missionId: activeMissionId,
+      },
+    });
+  }
 
   // Outbox de persistência local: pares ainda NÃO sincronizados com o servidor.
   // Falha de rede ou HTTP 500 nunca é tratada como sucesso; a outbox reenvia
@@ -983,6 +1025,8 @@ function ChatPageInner() {
             return { ...m, content: localResponse };
           })
         );
+        // Chat v2: avisa só se a aba estiver oculta (som + título da aba).
+        notifyResponseReady(localResponse.slice(0, 80) + (localResponse.length > 80 ? "…" : ""));
 
         // Persistência server-side do par local (mesma tabela do cloud).
         // Outbox + idempotência: clientMessageId capturado ANTES de qualquer await
@@ -1261,15 +1305,8 @@ function ChatPageInner() {
 
                 const finalMessage = parsed.full || "";
                 const shortBody = finalMessage.slice(0, 80) + (finalMessage.length > 80 ? "…" : "");
-                void dispatchAppNotification({
-                  category: activeMissionId ? "missions" : "tasks",
-                  title: `${activeBot?.name ?? agentName} respondeu`,
-                  body: shortBody || "Resposta final do assistente disponível.",
-                  data: {
-                    conversationId: activeConversationId,
-                    missionId: activeMissionId,
-                  },
-                });
+                // Chat v2: avisa só se a aba estiver oculta (som + título da aba).
+                notifyResponseReady(shortBody);
 
                 if (parsed.guestSession) {
                   setGuestMessagesRemaining(parsed.guestSession.messagesRemaining);
@@ -1378,6 +1415,8 @@ function ChatPageInner() {
               trace: data.trace ?? undefined,
             },
           ]);
+          // Chat v2: avisa só se a aba estiver oculta (som + título da aba).
+          notifyResponseReady(reply.slice(0, 80) + (reply.length > 80 ? "…" : ""));
         } else {
           const errMsg = "Resposta vazia do servidor. Tente novamente.";
           setError(errMsg);
@@ -1809,67 +1848,121 @@ function ChatPageInner() {
                 <button type="button" onClick={() => setIsClearModalOpen(true)} className="rounded-lg px-2 py-1 transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Limpar</button>
               </div>
             </div>
-            {messages.map((m) => (
-              <div key={m.id} className={`group chat-bubble flex gap-2.5 ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-                {m.role === "assistant" && (
-                  <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)]" aria-hidden>
+            {messages.map((m) => {
+              const isStreamingMsg = sending && m.id === messages[messages.length - 1]?.id;
+              // Chat v2 — balão invisível no assistente, balão colorido no usuário.
+              if (m.role === "user") {
+                return (
+                  <div key={m.id} className="group chat-bubble flex gap-2.5 justify-end">
+                    <div className="relative min-w-0 max-w-[min(88%,42rem)] rounded-[1.35rem] rounded-br-md bg-gradient-to-br from-[var(--user-gradient-start)] to-[var(--user-gradient-end)] px-4 py-3 text-[15px] leading-relaxed text-[var(--base)] sm:max-w-[78%]">
+                      {!sending && (
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditMessage(m)}
+                          title="Editar mensagem"
+                          aria-label="Editar mensagem"
+                          className="absolute -left-7 top-2 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                          </svg>
+                        </button>
+                      )}
+                      <StructuredMessage
+                        role={m.role}
+                        content={m.content}
+                        steps={m.steps}
+                        trace={m.trace}
+                        isStreaming={isStreamingMsg}
+                        isEdited={m.isEdited}
+                      />
+                      <MessageArtifacts
+                        artifacts={m.artifacts}
+                        onOpenAnnotator={setAnnotatorArtifact}
+                      />
+                    </div>
+                  </div>
+                );
+              }
+
+              // Assistente: texto fluindo direto na página, sem balão.
+              const viewMode = messageViews[m.id] ?? "original";
+              const displayContent = applyMessageView(m.content, viewMode);
+              const toolCalls = (m.steps ?? [])
+                .filter((s): s is { type: "tool_call"; toolCall: ToolCallItem } => s.type === "tool_call")
+                .map((s) => s.toolCall);
+              const latestReasoning = (m.steps ?? [])
+                .filter((s): s is { type: "reasoning"; reasoning: { id: string; index: number; text: string } } => s.type === "reasoning")
+                .map((s) => s.reasoning.text)
+                .at(-1);
+              const hasFailure = toolCalls.some((tc) => tc.status === "error" || tc.status === "failed");
+              // Status vivo sob o avatar, derivado só de eventos reais
+              // (streaming, tool calls, passo de raciocínio corrente).
+              const liveActivity =
+                isStreamingMsg || hasFailure
+                  ? deriveAgentActivity(toolCalls, isStreamingMsg, m.content.length > 0, latestReasoning)
+                  : null;
+              const agentDisplayName = activeBot?.name ?? agentName;
+
+              return (
+                <div key={m.id} className="group chat-bubble flex gap-2.5 justify-start">
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)]" aria-hidden>
                     {activeBot ? (
                       <BotAvatar name={activeBot.name} avatar={activeBot.avatar} size={20} />
                     ) : (
                       <NixAvatar size={20} />
                     )}
                   </div>
-                )}
-                <div
-                  className={`relative min-w-0 max-w-[min(88%,42rem)] rounded-[1.35rem] px-4 py-3 text-sm shadow-[0_8px_28px_rgba(0,0,0,.12)] sm:max-w-[78%] ${
-                    m.role === "user"
-                      ? "rounded-br-md bg-gradient-to-br from-[var(--user-gradient-start)] to-[var(--user-gradient-end)] text-[var(--base)]"
-                      : "rounded-bl-md border border-[var(--agent-border)] bg-[var(--agent-surface)] backdrop-blur-sm"
-                  }`}
-                >
-                  {m.localModelBadge && (
-                    <div className="mb-1 text-[9px] font-mono font-bold text-emerald-400 tracking-wide uppercase">
-                      {m.localModelBadge}
+                  <div className="min-w-0 max-w-[min(88%,42rem)] sm:max-w-[78%]">
+                    <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-[12px] font-semibold text-[var(--text-primary)]">{agentDisplayName}</span>
+                      {m.localModelBadge && (
+                        <span className="text-[9px] font-mono font-bold text-emerald-400 tracking-wide uppercase">
+                          {m.localModelBadge}
+                        </span>
+                      )}
+                      {liveActivity ? (
+                        <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]" role="status" aria-live="polite">
+                          <span className={`h-1.5 w-1.5 rounded-full ${liveActivity.tone}`} aria-hidden />
+                          <span className="font-medium text-[var(--text-secondary)]">{liveActivity.label}</span>
+                          {liveActivity.detail ? (
+                            <span className="opacity-60">· {providerDisplayName(liveActivity.detail)}</span>
+                          ) : null}
+                        </span>
+                      ) : null}
                     </div>
-                  )}
-                  {m.role === "user" && !sending && (
-                    <button
-                      type="button"
-                      onClick={() => handleStartEditMessage(m)}
-                      title="Editar mensagem"
-                      aria-label="Editar mensagem"
-                      className="absolute -left-7 top-2 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M12 20h9" />
-                        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                      </svg>
-                    </button>
-                  )}
-                  <StructuredMessage
-                    role={m.role}
-                    content={m.content}
-                    steps={m.steps}
-                    trace={m.trace}
-                    isStreaming={sending && m.id === messages[messages.length - 1]?.id}
-                    isEdited={m.isEdited}
-                  />
-                  {m.role === "assistant" && m.content.trim() ? (
-                    <MessageActions
-                      content={m.content}
-                      messageId={m.id}
-                      conversationId={activeConversationId}
-                      disabled={sending}
-                      onRegenerate={() => void regenerateLast()}
+                    <div key={viewMode} className="chat-message-view min-w-0">
+                      <StructuredMessage
+                        role={m.role}
+                        content={displayContent}
+                        steps={m.steps}
+                        trace={m.trace}
+                        isStreaming={isStreamingMsg}
+                        isEdited={m.isEdited}
+                      />
+                    </div>
+                    {m.content.trim() ? (
+                      <MessageActions
+                        content={displayContent}
+                        messageId={m.id}
+                        conversationId={activeConversationId}
+                        disabled={sending}
+                        onRegenerate={() => void regenerateLast()}
+                        viewMode={viewMode}
+                        onViewChange={(mode) =>
+                          setMessageViews((prev) => ({ ...prev, [m.id]: mode }))
+                        }
+                      />
+                    ) : null}
+                    <MessageArtifacts
+                      artifacts={m.artifacts}
+                      onOpenAnnotator={setAnnotatorArtifact}
                     />
-                  ) : null}
-                  <MessageArtifacts
-                    artifacts={m.artifacts}
-                    onOpenAnnotator={setAnnotatorArtifact}
-                  />
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             {(() => {
               const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
               return lastAssistant && activeConversationId ? (

@@ -6,12 +6,22 @@ describe("deriveAgentActivity", () => {
     expect(deriveAgentActivity([], false, false)).toBeNull();
   });
 
-  it("deriva Preparando quando em streaming sem conteudo", () => {
-    expect(deriveAgentActivity([], true, false)?.label).toBe("Preparando");
+  it("deriva Trabalhando quando em streaming sem conteudo nem raciocinio", () => {
+    expect(deriveAgentActivity([], true, false)?.label).toBe("Trabalhando…");
   });
 
-  it("deriva Executando quando em streaming com conteudo", () => {
-    expect(deriveAgentActivity([], true, true)?.label).toBe("Executando");
+  it("deriva Gerando resposta quando em streaming com conteudo", () => {
+    expect(deriveAgentActivity([], true, true)?.label).toBe("Gerando resposta");
+  });
+
+  it("exibe o passo de raciocinio real do modelo durante o streaming", () => {
+    const activity = deriveAgentActivity([], true, false, "Verificando memória do usuário");
+    expect(activity?.label).toBe("Verificando memória do usuário");
+  });
+
+  it("nao inventa passo de raciocinio quando ja ha conteudo sendo gerado", () => {
+    const activity = deriveAgentActivity([], true, true, "Verificando memória do usuário");
+    expect(activity?.label).toBe("Gerando resposta");
   });
 
   it("prioriza Aguardando autorizacao (GATE_PENDING)", () => {
@@ -24,10 +34,29 @@ describe("deriveAgentActivity", () => {
     expect(activity?.detail).toBe("vercel");
   });
 
-  it("deriva Usando ferramenta quando ha tool call em execucao", () => {
+  it("deriva Executando ferramentas quando ha tool call em execucao sem capability", () => {
     const activity = deriveAgentActivity([{ provider: "neon", status: "executing" }], true, true);
-    expect(activity?.label).toBe("Usando ferramenta");
+    expect(activity?.label).toBe("Executando ferramentas");
     expect(activity?.detail).toBe("neon");
+  });
+
+  it("deriva Lendo arquivos para tool call de leitura em execucao", () => {
+    const activity = deriveAgentActivity(
+      [{ provider: "github", status: "executing", capability: "github.code_search" }],
+      true,
+      false,
+    );
+    expect(activity?.label).toBe("Lendo arquivos");
+    expect(activity?.detail).toBe("github");
+  });
+
+  it("deriva Verificando memoria para tool call de memoria em execucao", () => {
+    const activity = deriveAgentActivity(
+      [{ provider: "nix", status: "executing", capability: "memory.search" }],
+      true,
+      false,
+    );
+    expect(activity?.label).toBe("Verificando memória");
   });
 
   it("deriva Falhou quando ha erro", () => {

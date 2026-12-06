@@ -42,10 +42,10 @@ const patterns = {
 };
 
 const headerClasses = {
-  1: "text-xl font-bold",
-  2: "text-lg font-semibold",
-  3: "text-base font-semibold",
-  4: "text-sm font-medium",
+  1: "text-[22px] font-bold",
+  2: "text-xl font-semibold",
+  3: "text-lg font-semibold",
+  4: "text-base font-medium",
 };
 
 function parseInlineMarkdown(text: string): React.ReactNode {
@@ -162,9 +162,9 @@ function parseInlineMarkdown(text: string): React.ReactNode {
         break;
       case 'code':
         result.push(
-          <code 
-            key={`${match.start}-code`} 
-            className="px-1 py-0.5 rounded-md bg-[var(--base)] border border-[var(--border)] font-mono text-[12px] text-[var(--selo)]"
+          <code
+            key={`${match.start}-code`}
+            className="px-2 py-0.5 rounded-full bg-[var(--surface)] border border-[var(--selo)]/30 font-mono text-[13px] text-[var(--selo)]"
           >
             {match.text}
           </code>
@@ -246,7 +246,7 @@ function parseBlock(text: string, key: string): React.ReactNode {
   if (patterns.unorderedList.test(text)) {
     const match = text.match(patterns.unorderedList);
     return match ? (
-      <li key={key} className="list-disc list-inside ml-4 text-[var(--text-primary)]">
+      <li key={key} className="list-disc list-outside ml-5 text-[var(--text-primary)]">
         {parseInlineMarkdown(match[1])}
       </li>
     ) : null;
@@ -256,7 +256,7 @@ function parseBlock(text: string, key: string): React.ReactNode {
   if (patterns.orderedList.test(text)) {
     const match = text.match(patterns.orderedList);
     return match ? (
-      <li key={key} className="list-decimal list-inside ml-4 text-[var(--text-primary)]">
+      <li key={key} className="list-decimal list-outside ml-5 text-[var(--text-primary)]">
         {parseInlineMarkdown(match[1])}
       </li>
     ) : null;
@@ -264,7 +264,7 @@ function parseBlock(text: string, key: string): React.ReactNode {
   
   // Parágrafo comum
   return (
-      <p key={key} className="whitespace-pre-wrap text-[var(--text-primary)] leading-[1.7] [overflow-wrap:anywhere] break-words">
+      <p key={key} className="whitespace-pre-wrap text-[var(--text-primary)] leading-[1.75] [overflow-wrap:anywhere] break-words">
       {parseInlineMarkdown(text)}
     </p>
   );
@@ -283,7 +283,7 @@ export function MarkdownRenderer({ text }: MarkdownRendererProps) {
   const blocks = text.split(/\n{2,}/).map(b => b.trim()).filter(Boolean);
   
   return (
-    <div className="space-y-3 text-[15px] leading-relaxed [overflow-wrap:anywhere] break-words">
+    <div className="space-y-3.5 text-base leading-relaxed [overflow-wrap:anywhere] break-words">
       {blocks.map((block, index) => {
         // Verificar se é uma lista (múltiplas linhas começando com - ou 1.)
         const lines = block.split('\n');
@@ -292,11 +292,11 @@ export function MarkdownRenderer({ text }: MarkdownRendererProps) {
         
         if (isUnorderedList) {
           return (
-            <ul key={index} className="space-y-1">
+            <ul key={index} className="space-y-1.5">
               {lines.map((line, li) => {
                 const match = line.match(patterns.unorderedList);
                 return match ? (
-                  <li key={li} className="list-disc list-inside ml-4 text-[var(--text-primary)]">
+                  <li key={li} className="list-disc list-outside ml-5 text-[var(--text-primary)]">
                     {parseInlineMarkdown(match[1])}
                   </li>
                 ) : null;
@@ -307,11 +307,11 @@ export function MarkdownRenderer({ text }: MarkdownRendererProps) {
         
         if (isOrderedList) {
           return (
-            <ol key={index} className="space-y-1">
+            <ol key={index} className="space-y-1.5">
               {lines.map((line, li) => {
                 const match = line.match(patterns.orderedList);
                 return match ? (
-                  <li key={li} className="list-decimal list-inside ml-4 text-[var(--text-primary)]">
+                  <li key={li} className="list-decimal list-outside ml-5 text-[var(--text-primary)]">
                     {parseInlineMarkdown(match[1])}
                   </li>
                 ) : null;

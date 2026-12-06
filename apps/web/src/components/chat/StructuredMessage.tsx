@@ -89,13 +89,18 @@ export function StructuredMessage({
   // Estado de atividade do agente, derivado SOMENTE de eventos reais
   // (streaming ativo e status das tool calls). Falhas permanecem visiveis
   // apos o fim do streaming; estados transititorios so durante a execucao.
+  // Durante o streaming, o status vivo é exibido no cabeçalho da mensagem
+  // (avatar + nome do agente, em page.tsx); aqui ficam só os estados que
+  // persistem após o fim: falha e aguardo de autorização.
   const hasFailure = toolCallSteps.some(
     (tc) => tc.status === "error" || tc.status === "failed",
   );
+  const latestReasoningText = reasoningSteps[reasoningSteps.length - 1]?.text;
   const activity =
     isStreaming || hasFailure
-      ? deriveAgentActivity(toolCallSteps, isStreaming, content.length > 0)
+      ? deriveAgentActivity(toolCallSteps, isStreaming, content.length > 0, latestReasoningText)
       : null;
+  const showActivity = activity && !isStreaming;
 
   // Agrupamento consecutivo por provedor (mesma regra dos blocos visuais),
   // usado no resumo de fontes para nao misturar provedores distintos.
@@ -103,7 +108,7 @@ export function StructuredMessage({
 
   return (
     <div className="min-w-0 space-y-4 [overflow-wrap:anywhere] break-words">
-      {activity ? (
+      {showActivity ? (
         <div
           className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]"
           role="status"
