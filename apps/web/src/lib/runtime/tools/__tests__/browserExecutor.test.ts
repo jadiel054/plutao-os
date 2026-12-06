@@ -8,8 +8,12 @@ import { executeBrowserSteps, getLocalBrowserConfig } from "../browserExecutor";
 /**
  * Prova end-to-end do backend mínimo de navegador: navigate + extract +
  * screenshot num site público real (https://example.com), com Chromium local
- * e perfil persistente. Pula (skip) quando não há binário Chromium no
- * ambiente — o worker e2-micro tem; o CI da Vercel não tem.
+ * e perfil persistente. Só roda com opt-in explícito
+ * (PLUTAO_BROWSER_E2E=1) e Chromium disponível — no e2-micro o binário é o
+ * chromium do apt (ou o do cache do Playwright). Sem o opt-in o teste é
+ * pulado: no CI do GitHub há um Chrome instalado, então o teste rodaria e
+ * falharia por não conseguir navegar lá (foi o que quebrou o build da
+ * PR #228); no sandbox ele já era pulado por falta de binário.
  */
 function findChromium(): string | undefined {
   const fromEnv = process.env.PLAYWRIGHT_CHROMIUM_PATH?.trim();
@@ -49,6 +53,9 @@ function findChromium(): string | undefined {
 
 const chromiumPath = findChromium();
 const hasChromium = Boolean(chromiumPath);
+// Opt-in explícito: o e2e real só roda onde há Chromium de verdade E a
+// variável foi ligada (e2-micro). Sem ela, pula — inclusive no CI.
+const runRealBrowserE2E = hasChromium && process.env.PLUTAO_BROWSER_E2E === "1";
 
 describe("browserExecutor (local Playwright)", () => {
   it("desabilitado sem backend configurado", () => {
@@ -60,7 +67,7 @@ describe("browserExecutor (local Playwright)", () => {
     }
   });
 
-  it.skipIf(!hasChromium)("navigate + extract + screenshot em site público", async () => {
+  it.skipIf(!runRealBrowserE2E)("navigate + extract + screenshot em site público", async () => {
     const profileDir = path.join(os.tmpdir(), `plutao-browser-test-${Date.now()}`);
     const { results, ok } = await executeBrowserSteps(
       [
