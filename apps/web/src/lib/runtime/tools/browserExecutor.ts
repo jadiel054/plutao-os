@@ -29,6 +29,7 @@
 
 import os from "node:os";
 import path from "node:path";
+import { isForbiddenNavigateUrl } from "@/lib/computer/urlGuard";
 import { BROWSER_MAX_STEPS, planBrowserAction, type BrowserAction } from "./browser";
 
 export type BrowserStepResult = {
@@ -95,7 +96,20 @@ export async function executeBrowserSteps(
 
   // Validação ANTES de subir o navegador: URL/selector/limite bloqueados
   // nunca chegam a lançar o Chromium (fail fast, sem custo de processo).
-  const decisions = actions.map((action, i) => planBrowserAction(action, i));
+  // Segunda camada para navigate: o urlGuard do Computador bloqueia ranges
+  // privados/metadata/loopback opaco que o validateBrowserUrl do planner
+  // (só localhost/127.0.0.1) não cobre — SSRF para a rede interna do worker.
+  const decisions = actions.map((action, i) => {
+    const decision = planBrowserAction(action, i);
+    if (
+      decision.allowed &&
+      decision.action.type === "navigate" &&
+      isForbiddenNavigateUrl(decision.action.url)
+    ) {
+      return { allowed: false as const, code: "BROWSER_URL_BLOCKED", message: "URL bloqueada pela política de navegação" };
+    }
+    return decision;
+  });
   const blocked = decisions.find((d) => !d.allowed);
   if (blocked) {
     return {

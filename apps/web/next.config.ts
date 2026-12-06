@@ -20,7 +20,8 @@ const nextConfig: NextConfig = {
   // (apps/web, onde está este next.config.ts); o segundo cobre o caso de
   // o npm workspaces hoistar o pacote para node_modules da raiz do repo.
   // Rotas afetadas: as que importam (transitivamente) o provider
-  // Browserless ou disparam o runtime-worker.
+  // Browserless, o executor local de navegador (Bot Loja) ou disparam o
+  // runtime-worker.
   outputFileTracingIncludes: {
     "/api/computer/workspace": [
       "./node_modules/playwright-core/browsers.json",
@@ -43,6 +44,12 @@ const nextConfig: NextConfig = {
       "../../node_modules/playwright-core/browsers.json",
     ],
     "/api/runtime/queue": [
+      "./node_modules/playwright-core/browsers.json",
+      "../../node_modules/playwright-core/browsers.json",
+    ],
+    // Bot Loja v1: a rota importa o executor local (browserExecutor), que
+    // carrega playwright-core por import dinâmico — mesmo caso das demais.
+    "/api/bots/store/run": [
       "./node_modules/playwright-core/browsers.json",
       "../../node_modules/playwright-core/browsers.json",
     ],

@@ -30,6 +30,11 @@ if [ "${DUPLICATES:-0}" != "0" ]; then
 fi
 echo "Preflight OK: nenhum duplicado."
 
+echo "== Preflight 0041/0043: sessões vivas de bot (só aviso) =="
+LIVE_SESSIONS=$(psql "$DATABASE_URL_UNPOOLED" -t -A -c \
+  "SELECT count(*) FROM computer_sessions WHERE bot_id IS NOT NULL AND closed_at IS NULL;" 2>/dev/null || echo "?")
+echo "Sessões de bot vivas: ${LIVE_SESSIONS} (serão recusadas na próxima confirmação e re-reservadas — comportamento esperado do fencing, ver PENDING_MIGRATIONS.md)."
+
 echo "== drizzle-kit migrate (ordem do journal: 0036→0043) =="
 cd "$(dirname "$0")/.."
 npm run migrate

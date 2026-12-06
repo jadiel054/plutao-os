@@ -9,16 +9,24 @@
 
 O journal do drizzle (`meta/_journal.json`) já contém as migrations 0036–0045
 — isso só diz que elas fazem parte da cadeia, **não** que o Neon as aplicou.
-O estado aplicado vive na tabela `drizzle_migrations` do próprio Neon.
-Para conferir (sem aplicar nada):
+O estado aplicado vive na tabela `drizzle.__drizzle_migrations` do próprio
+Neon. Para conferir (sem aplicar nada):
 
 ```sql
-SELECT hash, created_at FROM drizzle_migrations ORDER BY created_at;
+SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY created_at;
 ```
 
 As 8 abaixo precisam estar nessa lista. Se alguma faltar, aplique na ordem
 do journal — **não dá para pular**: 0040/0041 ficam entre 0039 e 0042 na
 cadeia, e o `drizzle-kit migrate` aplica em ordem.
+
+**Gap do journal (não é desta PR, mas afeta o migrate):** os arquivos
+`0029_executions_user_fk.sql` e `0034_local_messages_idempotency.sql`
+existem no disco e **não estão no journal** (o índice salta 0028→0030 e
+0033→0036). O `drizzle-kit migrate` em ordem de journal vai ignorá-los.
+Se as FKs/índices deles forem necessárias, é uma decisão separada (adicionar
+ao journal ou aplicar os dois arquivos manualmente) — não misturar com esta
+aplicação.
 
 ## O que cada uma faz (todas aditivas e idempotentes)
 
@@ -51,6 +59,18 @@ preservar o relatório mais antigo (menor `created_at`, desempate por menor
 `id`) e revisar manualmente os duplicados antes de removê-los ou
 reclassificá-los. Só aplique a 0039 depois de resolver.
 
+## Preflight 0041/0043 — sessões vivas de bot (aviso, não trava)
+
+```sql
+SELECT count(*) FROM computer_sessions
+WHERE bot_id IS NOT NULL AND closed_at IS NULL;
+```
+
+Sessões de bot vivas antes da 0043 serão recusadas na próxima confirmação
+(`RESERVATION_CANCELLED`, navegador descartado) e re-reservadas. É o
+comportamento esperado do fencing — só anote o número antes de aplicar,
+para não confundir com erro.
+
 ## Como aplicar (manual, pelo mantenedor)
 
 ```bash
@@ -68,8 +88,7 @@ cd packages/db && npm run migrate
 
 ```sql
 -- As 8 precisam aparecer:
-SELECT count(*) FROM drizzle_migrations
-WHERE hash IN (SELECT hash FROM drizzle_migrations); -- conferir a lista
+SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY created_at;
 -- Estruturas que o Bot Loja / bots usam:
 SELECT column_name FROM information_schema.columns
 WHERE table_name = 'agents' AND column_name IN ('kind','handle','autonomy_level','lifecycle_generation');

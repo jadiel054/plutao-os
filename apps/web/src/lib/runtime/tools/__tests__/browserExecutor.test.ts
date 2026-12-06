@@ -98,4 +98,18 @@ describe("browserExecutor (local Playwright)", () => {
     expect(ok).toBe(false);
     expect(results[0].error).toBe("BROWSER_URL_BLOCKED");
   });
+
+  it("rejeita IP privado (urlGuard) antes de executar, mesmo com host válido no planner", async () => {
+    // validateBrowserUrl só bloqueia localhost/127.0.0.1; o urlGuard cobre
+    // 10/8, 192.168/16, 169.254.169.254 (metadata) e loopback opaco.
+    const profileDir = path.join(os.tmpdir(), `plutao-browser-test-${Date.now()}`);
+    const { results, ok } = await executeBrowserSteps(
+      [{ type: "navigate", url: "http://192.168.1.1/admin" }],
+      {
+        config: { enabled: true, executablePath: chromiumPath, profileDir },
+      }
+    );
+    expect(ok).toBe(false);
+    expect(results[0].error).toBe("BROWSER_URL_BLOCKED");
+  });
 });
