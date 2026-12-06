@@ -12,6 +12,42 @@ const nextConfig: NextConfig = {
   // undici: Agent undici do safeFetch (lookup validador anti-DNS-rebinding).
   serverExternalPackages: ["@realtimex/piper-tts-web", "kokoro-js", "exceljs", "playwright-core", "typescript", "undici"],
 
+  // playwright-core lê `browsers.json` no carregamento do pacote, mas o
+  // Next não o inclui no trace da função serverless (ele não é alcançado
+  // por import estático desde que browserless.ts passou a carregar o
+  // pacote por import dinâmico em open()). Sem isto, open() falharia em
+  // produção ao conectar ao Browserless. Padrões relativos à raiz do app
+  // (apps/web, onde está este next.config.ts); o segundo cobre o caso de
+  // o npm workspaces hoistar o pacote para node_modules da raiz do repo.
+  // Rotas afetadas: as que importam (transitivamente) o provider
+  // Browserless ou disparam o runtime-worker.
+  outputFileTracingIncludes: {
+    "/api/computer/workspace": [
+      "./node_modules/playwright-core/browsers.json",
+      "../../node_modules/playwright-core/browsers.json",
+    ],
+    // Chave da rota dinâmica com colchetes ESCAPADOS: as chaves são globs
+    // casados com picomatch (ver collect-build-traces do Next e a doc de
+    // `output`), então `[conversationId]` sem escape seria lido como
+    // classe de caracteres e nunca casaria com a rota literal.
+    "/api/computer/\\[conversationId\\]": [
+      "./node_modules/playwright-core/browsers.json",
+      "../../node_modules/playwright-core/browsers.json",
+    ],
+    "/api/cron/runtime-worker": [
+      "./node_modules/playwright-core/browsers.json",
+      "../../node_modules/playwright-core/browsers.json",
+    ],
+    "/api/queues/runtime-worker": [
+      "./node_modules/playwright-core/browsers.json",
+      "../../node_modules/playwright-core/browsers.json",
+    ],
+    "/api/runtime/queue": [
+      "./node_modules/playwright-core/browsers.json",
+      "../../node_modules/playwright-core/browsers.json",
+    ],
+  },
+
   // Piper WASM glue does require("fs") for the Node path; browser needs empty shim.
   // NÃO aliasar `path` — quebra path.normalize no prerender (ex. /404).
   turbopack: {

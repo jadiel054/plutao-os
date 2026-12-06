@@ -21,7 +21,12 @@
  */
 import { randomUUID } from "node:crypto";
 import { isForbiddenNavigateUrl, egressDecisionForUrl, isLoginScreen } from "../urlGuard";
-import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
+// Import apenas de TIPOS: o `playwright-core` em runtime é carregado por
+// import dinâmico dentro de open() (abaixo). Um import estático aqui faz o
+// Node carregar o pacote — e ler `browsers.json` — no import do módulo,
+// o que quebra com `Cannot find module '.../playwright-core/browsers.json'`
+// em serverless/Vercel até em rotas que nunca abrem navegador.
+import type { Browser, CDPSession, Page } from "playwright-core";
 import {
   ComputerProviderError,
   type ComputerBrowserAction,
@@ -119,6 +124,13 @@ class BrowserlessSession implements ComputerSession {
     if (this.closed) throw new ComputerProviderError("SESSION_NOT_FOUND", "Sessão já encerrada.");
     try {
       this.status = "creating";
+      // Import dinâmico (não estático): o `playwright-core` só é carregado
+      // quando uma sessão de navegador é realmente aberta. O pacote lê
+      // `browsers.json` no carregamento, e esse arquivo não vai para o
+      // pacote da função serverless no Vercel — com import estático, até
+      // rotas que nunca usam navegador morriam no import (ver
+      // outputFileTracingIncludes no next.config.ts).
+      const { chromium } = await import("playwright-core");
       this.browser = await chromium.connectOverCDP(cdpUrl(this.config));
       const context = this.browser.contexts()[0] ?? (await this.browser.newContext());
       this.page = context.pages()[0] ?? (await context.newPage());
