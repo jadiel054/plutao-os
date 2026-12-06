@@ -1,0 +1,117 @@
+# Worker do Plutão no free — Vercel + Neon + Google Cloud (e2-micro)
+
+> Status: código desta PR + passos manuais abaixo. Nada aqui provisiona
+> infra sozinho; o Jadiel (mantenedor) executa os passos manuais.
+
+## O problema que isto resolve
+
+O worker que drena a fila de jobs duráveis (`runtime_jobs`) dependia SÓ do
+cron externo do GitHub Actions (a cada 2 min). Se o Actions parasse, nada
+saía de PENDING sozinho. E o navegador não executava de verdade em produção
+(`BROWSER_BACKEND_NOT_CONFIGURED`).
+
+## 1. Dreno da fila — o que mudou no código
+
+| Camada | Antes | Depois (esta PR) |
+|---|---|---|
+| Vercel cron | só `/api/cron/cleanup-write-gates` (03:00) | + `/api/cron/runtime-worker` às **05:00 UTC, 1x/dia** — rede de segurança diária |
+| GitHub Actions | `*/2 * * * *` → `POST /api/cron/runtime-worker` | continua sendo o driver principal (2 min) |
+| Vercel Queue | `publishRuntimeWorkerWake` desabilitado por padrão | continua opt-in: `RUNTIME_WORKER_QUEUE_ENABLED=true` em produção dispara o wake no enqueue |
+| Processo manual | "Processar fila agora" não reconciliava | `processUserJobs` agora roda `reconcileRuntimeJobStates` + `recoverStuckRuntimeJobs` antes do dreno |
+
+**Atenção — limite do plano Hobby da Vercel (verificado 2026-12-06):**
+no Hobby, cada cron roda **no máximo 1x por dia**, e uma expressão mais
+frequente **falha o deploy** (`Hobby accounts are limited to daily cron
+jobs`). Por isso o cron do runtime-worker é `0 5 * * *` e NÃO `*/5 * * * *`.
+Se o projeto for Pro, `*/5 * * * *` é permitido — mas no Hobby, não use.
+(O novo "Vercel Schedules", em beta, permite 15 min no Hobby; é configurado
+no dashboard, não no `vercel.json`.)
+
+## 2. Worker no e2-micro (Google Cloud Always Free) — desenho
+
+O e2-micro (us-east1, 1 GB RAM) roda **1 navegador por vez**. Ele não
+substitui o Vercel; ele é o lugar onde o navegador real vive.
+
+```
+Cloud Scheduler (America/Sao_Paulo) ──► HTTP POST (Bearer CRON_SECRET)
+  09:00, 14:00, 19:00 ──► /api/bots/store/run   (Bot Loja, 1 rodada)
+  a cada 5 min      ──► /api/cron/runtime-worker (dreno da fila, se o
+                                                     Actions falhar)
+
+Alternativa com fila (quando quiser desacoplar):
+  Cloud Scheduler ──► Pub/Sub (tópico plutao-runtime-worker, 10 GiB/mês free)
+                    ──► Cloud Run Job (2M req/mês free) ──► POST nas rotas acima
+```
+
+### Provisionar (manual, ~30 min, custo R$ 0 no Always Free)
+
+1. Google Cloud: criar projeto, ativar billing (trial US$ 300/90 dias para
+   novos clientes; o Always Free não cobra, mas o projeto precisa existir).
+2. Criar a VM: `e2-micro`, região `us-east1`, Ubuntu 24.04, disco 30 GB,
+   IP externo (cerca de US$ 3,65/mês — o único custo fora do free).
+3. Na VM:
+   ```bash
+   sudo apt update && sudo apt install -y chromium-browser nodejs npm
+   # ou: npx playwright install chromium  (baixa o Chromium do Playwright)
+   git clone https://github.com/jadiel054/plutao-os.git
+   cd plutao-os && npm install
+   ```
+4. Rodar o app (ou só o worker) com as variáveis da seção 3:
+   ```bash
+   PLUTAO_BROWSER_LOCAL=true \
+   PLAYWRIGHT_CHROMIUM_PATH=/usr/bin/chromium-browser \
+   PLUTAO_BROWSER_PROFILE_DIR=/home/$USER/.plutao/browser-profile \
+   npm run start # ou o comando de worker que o mantenedor definir
+   ```
+5. Cloud Scheduler (console ou `gcloud`): 3 jobs — 09:00, 14:00 e 19:00,
+   timezone `America/Sao_Paulo`, alvo HTTP POST na URL do worker
+   (`/api/bots/store/run`), header `Authorization: Bearer <CRON_SECRET>`,
+   corpo `{ "slot": "triage" | "ranking" | "closing" }`.
+   + 1 job a cada 5 min para `/api/cron/runtime-worker` (dreno de reserva).
+6. Artefatos: Cloud Storage bucket (5 GB free) para screenshots/relatórios;
+   segredos no Secret Manager (6 versões free); análise no BigQuery
+   (1 TiB de consultas/mês free). Firestore/Auth/Hosting no Firebase Spark
+   (R$ 0, sem cartão) como apoio, se precisar.
+
+## 3. Variáveis de ambiente — as 4 do Groq + as do worker
+
+Nunca no chat, nunca no código. Só no Vercel (produção) e no worker.
+
+| Variável | Valor | Onde |
+|---|---|---|
+| `GROQ_API_KEY` | `gsk-...` (a chave Groq que já existe) | Vercel + worker |
+| `MODEL_PROVIDER` | `openai` | Vercel + worker |
+| `MODEL_BASE_URL` | `https://api.groq.com/openai/v1` | Vercel + worker |
+| `MODEL_NAME` | `llama-3.3-70b-versatile` | Vercel + worker |
+| `CRON_SECRET` | segredo já usado pelo Actions | Vercel + Scheduler |
+| `RUNTIME_WORKER_QUEUE_ENABLED` | `true` (opt-in do wake no enqueue) | Vercel (produção) |
+| `PLUTAO_BROWSER_LOCAL` | `true` | só no worker (e2-micro) |
+| `PLAYWRIGHT_CHROMIUM_PATH` | ex.: `/usr/bin/chromium-browser` | só no worker |
+| `PLUTAO_BROWSER_PROFILE_DIR` | ex.: `/home/$USER/.plutao/browser-profile` | só no worker |
+| `PLUTAO_STORE_PRECONDITIONS_OK` | `true` (só após cumprir as 4 pré-condições do Bot Loja) | só no worker |
+
+Modelos por etapa (o código já resolve via `groq/...`, não por variável):
+triagem `llama-3.1-8b-instant`; ranking/roteiros `llama-3.3-70b-versatile`;
+reserva `deepseek-r1-distill-llama-70b` ou `gpt-oss-120b`.
+
+**Fallback Groq (corrigido nesta PR):** o fallback usa SÓ `GROQ_API_KEY`.
+`MODEL_API_KEY` é a chave do provedor principal global — que pode ser a
+Apinex ou outro gateway — e nunca é tentada contra `api.groq.com`.
+
+## 4. Checklist manual antes da primeira rodada do Bot Loja
+
+1. Pausar/excluir o produto teste no ML (não vender como loja).
+2. Confirmar elegibilidade de Afiliados ML + conta de Afiliado Shopee criada.
+3. Confirmar `GROQ_API_KEY` ativa (sem exibir o valor).
+4. Aplicar as migrations 0036–0043 no Neon (ver
+   `packages/db/drizzle/PENDING_MIGRATIONS.md` — script incluído, preflight
+   da 0039 obrigatório).
+5. Subir e2-micro + Scheduler 09h/14h/19h.
+6. Rodar Shopee Afiliados primeiro; rodar 7 dias e medir.
+
+## 5. Visão Grok (nesta PR)
+
+`VISION_CAPABLE_PROVIDERS` agora inclui `"xai"`: o Grok 4.6 recebe
+`image_url` no formato OpenAI-compatible quando há screenshots/artifacts.
+Groq `llama-3.3-70b-versatile` continua texto-only (triagem); visão só nos
+passos que precisam.

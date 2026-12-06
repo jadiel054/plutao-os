@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/cleanup-write-gates",
       "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/cron/runtime-worker",
+      "schedule": "0 5 * * *"
     }
   ],
   "functions": {

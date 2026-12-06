@@ -110,9 +110,38 @@ export async function processChatBuildJob(opts: {
     };
   }
 
-  // completed | paused_for_human → job encerrado (SUCCEEDED). A pausa por
-  // controle humano é reportada nos eventos da conversa; retomada nova passa
-  // por nova mensagem/plano na conversa.
+  // Pausa por controle humano NÃO é sucesso: o job volta para a fila
+  // (PENDING) e pode ser retomado — antes era encerrado como SUCCEEDED.
+  if (run.status === "paused_for_human") {
+    const continued = await continueRuntimeJob(opts.jobId, opts.lockToken);
+    return {
+      done: false,
+      status: continued?.status ?? "PENDING",
+      note: "paused_for_human",
+      buildStatus: run.status,
+      artifactsPersisted: run.artifactsPersisted ?? 0,
+      requeuedPending: continued?.status === "PENDING",
+    };
+  }
+
+  // "completed" sem evidência (nenhum arquivo no sandbox — novo ou de
+  // checkpoint — e nenhum artifact) NÃO é sucesso: job FAILED com motivo
+  // explícito. Arquivos só existem após um passo ok, então eles são a prova.
+  if (
+    run.status === "failed" ||
+    !((run.files?.length ?? 0) > 0 || (run.artifactsPersisted ?? 0) > 0)
+  ) {
+    await completeRuntimeJob(opts.jobId, opts.lockToken, "FAILED", "CHAT_BUILD_NO_ARTIFACTS");
+    return {
+      done: true,
+      status: "FAILED",
+      note: "CHAT_BUILD_NO_ARTIFACTS",
+      buildStatus: run.status ?? "failed",
+      artifactsPersisted: run.artifactsPersisted ?? 0,
+      requeuedPending: false,
+    };
+  }
+
   await completeRuntimeJob(opts.jobId, opts.lockToken, "SUCCEEDED");
   return {
     done: true,

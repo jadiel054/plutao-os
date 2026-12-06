@@ -68,6 +68,18 @@ describe("pickFallbackConfig", () => {
     expect(pickFallbackConfig(primary)).toBeNull();
   });
 
+  it("NUNCA usa MODEL_API_KEY (ex.: Apinex sk-apx) como chave do Groq", () => {
+    // Regressão Bot Loja v1: MODEL_API_KEY é a chave do provedor principal
+    // global e pode ser de outro gateway; o fallback Groq exige GROQ_API_KEY
+    // separada. Sem ela, não há candidato Groq — mesmo com MODEL_API_KEY setada.
+    vi.stubEnv("GROQ_API_KEY", "");
+    vi.stubEnv("MODEL_API_KEY", "sk-apx-teste-outro-gateway");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.mocked(getModelConfig).mockReturnValue(null);
+    const primary: ModelConfig = { provider: "gemini", apiKey: "gk-gemini", model: "gemini-3.1-flash-lite", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" };
+    expect(pickFallbackConfig(primary)).toBeNull();
+  });
+
   it("fallback desativado é decisão do chamador (route não chama pickFallbackConfig)", () => {
     // A rota só invoca pickFallbackConfig quando autoFallbackEnabled; o teste
     // documenta o contrato: sem chamada, sem fallback.

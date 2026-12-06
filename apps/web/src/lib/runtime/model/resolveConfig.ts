@@ -149,7 +149,12 @@ export function pickFallbackConfig(primary: ModelConfig): ModelConfig | null {
       baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     });
   }
-  const groqKey = process.env.GROQ_API_KEY?.trim() || process.env.MODEL_API_KEY?.trim();
+  // Fallback Groq usa SÓ GROQ_API_KEY. MODEL_API_KEY é a chave do provedor
+  // principal global — que pode ser a Apinex (sk-apx-...) ou outro gateway —
+  // e NUNCA pode ser tentada contra api.groq.com (daria 401 e mataria o
+  // fallback). Quando o Groq já é o principal global, ele já está na lista
+  // via getModelConfig() acima, então nada se perde aqui.
+  const groqKey = process.env.GROQ_API_KEY?.trim();
   if (groqKey) {
     candidates.push({
       provider: "openai",

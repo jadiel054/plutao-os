@@ -59,12 +59,22 @@ export function planBrowserAction(action: BrowserAction, stepCount: number): Bro
   return { allowed: true, action };
 }
 
-/** V1 não executa browser: retorna plano seguro até existir backend isolado + approval gate. */
+/**
+ * Status do backend de browser. Antes era sempre desabilitado
+ * (BROWSER_BACKEND_NOT_CONFIGURED); agora reflete o executor local
+ * Playwright (browserExecutor.ts): fica enabled quando o worker tem
+ * Chromium local — `PLUTAO_BROWSER_LOCAL=true` ou `PLAYWRIGHT_CHROMIUM_PATH`
+ * definido (e2-micro/VPS). No serverless da Vercel continua desabilitado.
+ * Ações de escrita continuam sempre exigindo approval gate.
+ */
 export function browserCapabilityStatus() {
+  const local =
+    process.env.PLUTAO_BROWSER_LOCAL === "true" ||
+    Boolean(process.env.PLAYWRIGHT_CHROMIUM_PATH?.trim());
   return {
-    enabled: false as const,
-    backend: null,
-    reason: "BROWSER_BACKEND_NOT_CONFIGURED",
+    enabled: local,
+    backend: local ? ("local-playwright" as const) : null,
+    reason: local ? null : "BROWSER_BACKEND_NOT_CONFIGURED",
     writeActionsRequireApproval: true,
   };
 }

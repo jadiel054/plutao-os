@@ -48,8 +48,14 @@ function asPayload(raw: unknown): RuntimeJobPayload {
 
 /**
  * A execução do job é bem-sucedida somente quando a execution persistida
- * terminou em COMPLETED. O retorno do modelo/worker nunca pode, sozinho,
- * transformar uma execution FAILED em runtime_jobs.SUCCEEDED.
+ * terminou em COMPLETED *e* a missão terminou em COMPLETED. O retorno do
+ * modelo/worker nunca pode, sozinho, transformar uma execution FAILED em
+ * runtime_jobs.SUCCEEDED — e uma execution COMPLETED com a missão ainda
+ * aberta (ex.: VERIFYING com DoD reprovado) também não pode virar SUCCEEDED:
+ * a missão órfã em VERIFYING era o falso-sucesso do caminho principal.
+ * Nesse caso o job falha com MISSION_DOD_NOT_PASSED (a missão vai para
+ * CORRECTING em runAutonomousMissionServer e pode ser retomada), e estados
+ * abertos inesperados voltam para a fila como PENDING para reavaliação.
  */
 export function resolveRuntimeJobOutcome(
   result: { ok?: boolean; error?: string; message?: string } | null,
@@ -65,6 +71,16 @@ export function resolveRuntimeJobOutcome(
     return { action: "fail", status: "FAILED", reason: result?.error ?? "MISSION_FAILED" };
   }
   if (status === "COMPLETED") {
+    if (mission === "VERIFYING" || mission === "CORRECTING") {
+      return { action: "fail", status: "FAILED", reason: "MISSION_DOD_NOT_PASSED" };
+    }
+    // Execution terminou mas a missão continua aberta num estado conhecido e
+    // inesperado: nunca declarar sucesso — volta para a fila para reavaliação.
+    // Missão desconhecida/ausente mantém o comportamento anterior (só a
+    // execution prova o término).
+    if (mission && mission !== "COMPLETED") {
+      return { action: "retry", status: "PENDING", reason: "EXECUTION_COMPLETED_MISSION_OPEN" };
+    }
     return { action: "succeed", status: "SUCCEEDED", reason: result?.error ?? "EXECUTION_COMPLETED" };
   }
   if (status === "CANCELLED") {

@@ -114,11 +114,19 @@ describe("Serial Worker Pipeline End-to-End Integration", () => {
   });
 
   describe("Single-unit State Machine Resolution", () => {
-    it("resolveRuntimeJobOutcome marca SUCCEEDED somente quando execution é COMPLETED", () => {
-      expect(resolveRuntimeJobOutcome(null, "COMPLETED", "VERIFYING")).toEqual({
+    it("resolveRuntimeJobOutcome marca SUCCEEDED somente quando execution E missão são COMPLETED", () => {
+      expect(resolveRuntimeJobOutcome(null, "COMPLETED", "COMPLETED")).toEqual({
         action: "succeed",
         status: "SUCCEEDED",
         reason: "EXECUTION_COMPLETED",
+      });
+    });
+
+    it("resolveRuntimeJobOutcome NÃO marca SUCCEEDED quando a missão ficou em VERIFYING (DoD reprovado)", () => {
+      expect(resolveRuntimeJobOutcome(null, "COMPLETED", "VERIFYING")).toEqual({
+        action: "fail",
+        status: "FAILED",
+        reason: "MISSION_DOD_NOT_PASSED",
       });
     });
 

@@ -460,6 +460,12 @@ export async function runChatBuildFlow(opts: {
     }
   }
   const continuing = budgetExhausted;
+  // "completed" exige evidência real: pelo menos um arquivo no sandbox
+  // (novo ou vindo do checkpoint — arquivos só existem após um passo ok) ou
+  // entregue como artifact. Um modelo que só responde em texto, sem arquivo
+  // e sem artifact, NÃO concluiu nada — é "failed", nunca "completed"
+  // (antes virava SUCCEEDED no job durável).
+  const hasEvidence = files.length > 0 || artifactsPersisted > 0;
 
   return {
     executed: true,
@@ -472,7 +478,9 @@ export async function runChatBuildFlow(opts: {
       ? ("paused_for_human" as const)
       : continuing
         ? ("continuing" as const)
-        : ("completed" as const),
+        : hasEvidence
+          ? ("completed" as const)
+          : ("failed" as const),
     ...(continuing
       ? { continuationState: { iterations, files, toolContextMessages } as PersistedChatBuildState }
       : {}),

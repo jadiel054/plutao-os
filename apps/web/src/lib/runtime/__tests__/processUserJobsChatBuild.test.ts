@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   releaseAbortedRuntimeJob: vi.fn(),
   waitRuntimeJobForApproval: vi.fn(),
   resolveRuntimeJobOutcome: vi.fn(),
+  reconcileRuntimeJobStates: vi.fn(),
+  recoverStuckRuntimeJobs: vi.fn(),
 }));
 
 vi.mock("@plutao/db", () => ({ runtimeJobs: {} }));
@@ -28,6 +30,8 @@ vi.mock("@/lib/runtime/durableJobs", () => ({
   renewRuntimeJobLease: mocks.renewRuntimeJobLease,
   releaseResolvedApprovalJobs: mocks.releaseResolvedApprovalJobs,
   waitRuntimeJobForApproval: mocks.waitRuntimeJobForApproval,
+  reconcileRuntimeJobStates: mocks.reconcileRuntimeJobStates,
+  recoverStuckRuntimeJobs: mocks.recoverStuckRuntimeJobs,
   parseRuntimeJobPayload: (raw: unknown) => (raw && typeof raw === "object" ? raw : {}),
   resolveRuntimeJobOutcome: mocks.resolveRuntimeJobOutcome,
   RUNTIME_JOB_LEASE_MS: 8 * 60 * 1000,
@@ -90,6 +94,8 @@ describe("processUserRuntimeJobs — chat_build", () => {
     vi.clearAllMocks();
     mocks.claimNextRuntimeJobForUser.mockResolvedValueOnce(chatBuildJob).mockResolvedValue(null);
     mocks.releaseResolvedApprovalJobs.mockResolvedValue([]);
+    mocks.reconcileRuntimeJobStates.mockResolvedValue({ reconciled: 0 });
+    mocks.recoverStuckRuntimeJobs.mockResolvedValue({ stalePending: { count: 0, oldestAvailableAt: null } });
     mocks.retryRuntimeJob.mockResolvedValue({ id: "job-1", status: "PENDING" });
     // Contrato assíncrono: releaseAbortedRuntimeJob retorna Promise (null quando no-op).
     mocks.releaseAbortedRuntimeJob.mockResolvedValue(null);
@@ -102,6 +108,15 @@ describe("processUserRuntimeJobs — chat_build", () => {
     await processUserRuntimeJobs("u1", 4);
 
     expect(mocks.claimNextRuntimeJobForUser).toHaveBeenCalledWith("u1");
+  });
+
+  it("reconcilia e recupera jobs travados também no caminho manual", async () => {
+    mocks.processChatBuildJob.mockResolvedValue({ done: true, status: "SUCCEEDED", note: "completed", requeuedPending: false });
+
+    await processUserRuntimeJobs("u1", 4);
+
+    expect(mocks.reconcileRuntimeJobStates).toHaveBeenCalled();
+    expect(mocks.recoverStuckRuntimeJobs).toHaveBeenCalledWith({ userId: "u1" });
   });
 
   it("delega job chat_build ao runner compartilhado sem MISSION_EXECUTION_FIELDS_REQUIRED", async () => {

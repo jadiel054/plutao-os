@@ -1,0 +1,200 @@
+/**
+ * Bot Loja v1 — execução de uma rodada (triagem / ranking / fechamento).
+ *
+ * Esqueleto executável, com dependências injetadas para ser testável sem
+ * rede, sem Groq e sem navegador:
+ *   - `complete`: chamada de modelo (chatCompletion com config Groq);
+ *   - `collect`: coleta de listings (navegador local no worker).
+ *
+ * Regras que o runner impõe (não são sugestão no prompt):
+ *   - Orçamento de tokens por rodada E por dia (70B: 100k/dia; 8B: 500k/dia).
+ *     Ao atingir o teto, a rodada para com `budgetExhausted: true` — nunca
+ *     estoura o free.
+ *   - 429 no 70B → cai para o 8B na hora e continua (fallbackModel).
+ *   - Afiliado apenas: o runner NUNCA cria anúncio de vendedor, NUNCA
+ *     publica produto e NUNCA finaliza compra. Só pontua listings existentes
+ *     e gera roteiros/links de afiliado para divulgação FORA do ML/Shopee.
+ *   - 7 dias sem venda = fora da lista (o `daysWithoutSale` vem do
+ *     histórico; sem histórico, o item entra como novo e é observado).
+ */
+
+import {
+  GROQ_DAILY_BUDGETS,
+  checkStoreRunPreconditions,
+  type StoreSlot,
+} from "./storeSchedule";
+
+export type StoreListing = {
+  title: string;
+  price: number;
+  sold?: number;
+  rating?: number;
+  commissionRate?: number;
+  url?: string;
+  source: "mercado-livre" | "shopee";
+  daysWithoutSale?: number;
+};
+
+export type StoreListingScore = StoreListing & {
+  score: number;
+  reasons: string[];
+};
+
+export type StoreRoundReport = {
+  slot: StoreSlot["id"];
+  collected: number;
+  ranked: StoreListingScore[];
+  scripts: Array<{ product: string; script: string }>;
+  dropped: string[];
+  tokensUsed: { "llama-3.1-8b-instant": number; "llama-3.3-70b-versatile": number };
+  callsMade: number;
+  fellBackTo8B: boolean;
+  budgetExhausted: boolean;
+  note?: string;
+};
+
+type ModelFn = (args: {
+  model: "llama-3.1-8b-instant" | "llama-3.3-70b-versatile";
+  prompt: string;
+}) => Promise<{ content: string; tokensUsed: number }>;
+
+type CollectFn = (niche: { id: string; label: string }) => Promise<StoreListing[]>;
+
+export function scoreListing(l: StoreListing): StoreListingScore {
+  const reasons: string[] = [];
+  let score = 0;
+  const sold = l.sold ?? 0;
+  if (sold >= 100) { score += 40; reasons.push("muitas vendas recentes"); }
+  else if (sold >= 20) { score += 25; reasons.push("vendas recentes"); }
+  else if (sold > 0) { score += 10; reasons.push("algumas vendas"); }
+  const rating = l.rating ?? 0;
+  if (rating >= 4.8) { score += 25; reasons.push("avaliação 4.8+"); }
+  else if (rating >= 4.5) { score += 15; reasons.push("avaliação 4.5+"); }
+  if (l.price >= 49 && l.price <= 199) { score += 20; reasons.push("preço de impulso R$ 49–199"); }
+  else if (l.price < 49) { score += 5; reasons.push("preço baixo"); }
+  const commission = l.commissionRate ?? 0;
+  if (commission >= 0.1) { score += 15; reasons.push("comissão alta"); }
+  else if (commission > 0) { score += 5; reasons.push("com comissão"); }
+  return { ...l, score, reasons };
+}
+
+export class StoreTokenBudget {
+  private used = { "llama-3.1-8b-instant": 0, "llama-3.3-70b-versatile": 0 };
+  constructor(private dailyUsed: { "llama-3.1-8b-instant": number; "llama-3.3-70b-versatile": number } = { "llama-3.1-8b-instant": 0, "llama-3.3-70b-versatile": 0 }) {}
+  remaining(model: keyof typeof GROQ_DAILY_BUDGETS): number {
+    return GROQ_DAILY_BUDGETS[model] - this.dailyUsed[model] - this.used[model];
+  }
+  canSpend(model: keyof typeof GROQ_DAILY_BUDGETS, tokens: number): boolean {
+    return this.remaining(model) >= tokens;
+  }
+  spend(model: keyof typeof GROQ_DAILY_BUDGETS, tokens: number): void {
+    this.used[model] += tokens;
+  }
+  snapshot(): { "llama-3.1-8b-instant": number; "llama-3.3-70b-versatile": number } {
+    return { ...this.used };
+  }
+}
+
+export async function runStoreRound(opts: {
+  slot: StoreSlot;
+  complete: ModelFn;
+  collect: CollectFn;
+  niches: Array<{ id: string; label: string }>;
+  dailyUsed?: { "llama-3.1-8b-instant": number; "llama-3.3-70b-versatile": number };
+  confirmPreconditions?: boolean;
+}): Promise<StoreRoundReport> {
+  const pre = checkStoreRunPreconditions({ confirmPreconditions: opts.confirmPreconditions });
+  if (!pre.ok) {
+    throw new Error(
+      "STORE_PRECONDITIONS_NOT_CONFIRMED: " + pre.missing.join(" | ")
+    );
+  }
+
+  const budget = new StoreTokenBudget(opts.dailyUsed);
+  const report: StoreRoundReport = {
+    slot: opts.slot.id,
+    collected: 0,
+    ranked: [],
+    scripts: [],
+    dropped: [],
+    tokensUsed: { "llama-3.1-8b-instant": 0, "llama-3.3-70b-versatile": 0 },
+    callsMade: 0,
+    fellBackTo8B: false,
+    budgetExhausted: false,
+  };
+
+  // 1. Coleta (sem modelo): top listings por nicho, via navegador do worker.
+  const all: StoreListing[] = [];
+  for (const niche of opts.niches) {
+    const listings = await opts.collect(niche);
+    all.push(...listings);
+  }
+  report.collected = all.length;
+
+  // 2. Pontuação determinística (sem modelo, sem achismo).
+  const scored = all.map(scoreListing).sort((a, b) => b.score - a.score);
+  report.dropped = scored
+    .filter((s) => (s.daysWithoutSale ?? 0) >= 7 && (s.sold ?? 0) === 0)
+    .map((s) => s.title);
+  const active = scored.filter((s) => !report.dropped.includes(s.title));
+  report.ranked = active.slice(0, opts.slot.id === "triage" ? 20 : 5);
+
+  // 3. Modelo só onde o slot pede: ranking/closing reavalia o top 5 com o
+  // 70B; triagem (8B) não chama o modelo para pontuar — a pontuação já é
+  // determinística. Roteiros (14h) só para os 2 primeiros.
+  const needsModel = opts.slot.id !== "triage";
+  if (needsModel && report.ranked.length > 0) {
+    const top = report.ranked.slice(0, 5);
+    const prompt =
+      `Reavalie estes ${top.length} produtos afiliados (título, preço, vendidos, avaliação, comissão) e devolva o ranking final com 1 linha de motivo por produto. Não invente dados; use só os listados:\n` +
+      top.map((s, i) => `${i + 1}. ${s.title} | R$ ${s.price} | vendidos ${s.sold ?? "?"} | nota ${s.rating ?? "?"} | comissão ${(s.commissionRate ?? 0) * 100}%`).join("\n");
+    const model = opts.slot.model;
+    const reserve = 4_000; // estimativa por chamada; o uso real vem do retorno
+    if (!budget.canSpend(model, reserve) || opts.slot.tokenBudget < reserve) {
+      report.budgetExhausted = true;
+      report.note = `Orçamento do ${model} insuficiente para a rodada.`;
+    } else if (report.callsMade < opts.slot.maxCalls) {
+      try {
+        const res = await opts.complete({ model, prompt });
+        budget.spend(model, res.tokensUsed);
+        report.callsMade += 1;
+        report.note = res.content.slice(0, 500);
+      } catch (error) {
+        const status = (error as Error & { httpStatus?: number }).httpStatus;
+        if (status === 429 && model !== opts.slot.fallbackModel) {
+          // 429 no 70B → cai para o 8B e continua.
+          report.fellBackTo8B = true;
+          const res = await opts.complete({ model: opts.slot.fallbackModel, prompt });
+          budget.spend(opts.slot.fallbackModel, res.tokensUsed);
+          report.callsMade += 1;
+          report.note = res.content.slice(0, 500);
+        } else {
+          throw error;
+        }
+      }
+    }
+  }
+
+  if (opts.slot.id === "ranking") {
+    for (const product of report.ranked.slice(0, 2)) {
+      if (report.callsMade >= opts.slot.maxCalls) break;
+      const model: "llama-3.3-70b-versatile" | "llama-3.1-8b-instant" = report.fellBackTo8B
+        ? "llama-3.1-8b-instant"
+        : "llama-3.3-70b-versatile";
+      if (!budget.canSpend(model, 4_000)) {
+        report.budgetExhausted = true;
+        break;
+      }
+      const res = await opts.complete({
+        model,
+        prompt: `Crie 1 roteiro de vídeo curto (20–40s, faceless, sem aparecer) para vender como AFILIADO o produto: ${product.title} (R$ ${product.price}). Só texto falado + sugestão de imagens; não prometa o que o produto não faz.`,
+      });
+      budget.spend(model, res.tokensUsed);
+      report.callsMade += 1;
+      report.scripts.push({ product: product.title, script: res.content.slice(0, 2000) });
+    }
+  }
+
+  report.tokensUsed = budget.snapshot();
+  return report;
+}

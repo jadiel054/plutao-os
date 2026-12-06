@@ -411,6 +411,10 @@ export async function runAutonomousMissionServer(opts: {
 
   let completed = false;
   let dodResult: unknown = undefined;
+  // DoD reprovado NÃO é sucesso: a missão vai para CORRECTING (de onde pode
+  // ser retomada) e a execução retorna ok:false — antes ela ficava órfã em
+  // VERIFYING e o job virava SUCCEEDED (falso-sucesso do caminho principal).
+  let dodFailed = false;
   if (status === "VERIFYING") {
     const full = await getOwnedMission(missionId, userId);
     if (full) {
@@ -451,6 +455,16 @@ export async function runAutonomousMissionServer(opts: {
           status = t.status;
           completed = true;
         }
+      } else {
+        dodFailed = true;
+        const t = await transitionMissionStatus({
+          missionId,
+          userId,
+          toStatus: "CORRECTING",
+        });
+        if (t.ok) {
+          status = t.status;
+        }
       }
     }
   }
@@ -459,20 +473,22 @@ export async function runAutonomousMissionServer(opts: {
   const finalStatus = final ? String(final.status) : status;
 
   return {
-    ok: stepsOk > 0 || completed || graphRun.kind === "complete",
+    ok: (stepsOk > 0 || completed || graphRun.kind === "complete") && !dodFailed,
     missionId,
     finalStatus,
     allowedTransitions: nextStatuses(finalStatus),
     stepsOk,
     completed,
     executionId,
-    stopReason: "MISSION_GRAPH_COMPLETE",
-    message: completed
-      ? `Missão COMPLETED — ${stepsOk} passo(s), DoD OK`
-      : stepsOk > 0
-        ? `Execução ok (${stepsOk} passo(s)) — status: ${finalStatus}`
-        : "Grafo serial concluído; missão aguarda/terminou verificação global",
+    stopReason: dodFailed ? "MISSION_DOD_NOT_PASSED" : "MISSION_GRAPH_COMPLETE",
+    message: dodFailed
+      ? `DoD reprovado — missão em CORRECTING para correção; isto NÃO é sucesso`
+      : completed
+        ? `Missão COMPLETED — ${stepsOk} passo(s), DoD OK`
+        : stepsOk > 0
+          ? `Execução ok (${stepsOk} passo(s)) — status: ${finalStatus}`
+          : "Grafo serial concluído; missão aguarda/terminou verificação global",
     dod: dodResult,
-    error: undefined,
+    error: dodFailed ? "DOD_NOT_PASSED" : undefined,
   };
 }

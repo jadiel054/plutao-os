@@ -96,7 +96,10 @@ describe("runChatBuildFlow — estados da execução durável", () => {
       planText: "Plano de criação\n\nObjetivo: site de receitas\nEtapas previstas:\n- escrever index.html",
     });
     if (!flow.executed) throw new Error("esperava fluxo executado");
-    expect(flow.status).toBe("completed");
+    // O modelo só respondeu em texto, sem arquivo nem artifact: o prompt foi
+    // montado certo (é o que este teste verifica), mas a execução NÃO pode
+    // se declarar "completed" sem evidência — é "failed".
+    expect(flow.status).toBe("failed");
     const msgs = chatCompletionMock.mock.calls[0][1] as Array<{ role: string; content: string }>;
     const joined = msgs.map((m) => m.content).join("\n");
     expect(joined).toContain("crie um site de receitas");
