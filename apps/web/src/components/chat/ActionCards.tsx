@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { providerDisplayName } from "@/lib/chat/toolLogos";
 import { groupConsecutiveByProvider } from "@/lib/chat/toolGroups";
+import { extractResultLinks } from "@/lib/chat/resultLinks";
 import { ToolLogo } from "./ToolLogos";
 
 export type ToolCallItem = {
@@ -96,6 +97,9 @@ function OperationRow({ tc }: { tc: ToolCallItem }) {
     (tc.summaryOutput ? String(tc.summaryOutput) : "");
   const hasDetails = Boolean(requestText || responseText);
   const isPendingGate = tc.status === "GATE_PENDING";
+  // Resultado clicável (PR criada, deploy, etc.): link direto no card,
+  // sem precisar abrir o detalhe da operação.
+  const resultLinks = extractResultLinks(responseText || requestText);
 
   return (
     <li key={tc.id} className="min-w-0">
@@ -129,6 +133,18 @@ function OperationRow({ tc }: { tc: ToolCallItem }) {
         >
           {statusLabel(tc.status)}
         </span>
+        {resultLinks.map((link) => (
+          <a
+            key={link.url}
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shrink-0 rounded-lg border border-[var(--selo)]/40 bg-[var(--selo)]/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--selo)] hover:bg-[var(--selo)]/20 transition-colors"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {link.label} ↗
+          </a>
+        ))}
         {hasDetails && (
           <span className="text-[9px] opacity-50 shrink-0" aria-hidden>
             {open ? "▼" : "▶"}

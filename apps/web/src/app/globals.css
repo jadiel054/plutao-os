@@ -398,6 +398,35 @@ html.view-desktop .desktop-top-nav {
   }
 }
 
+/* Chat v2 — menu "mais ações": o dropdown precisa escapar do recorte
+   da barra temporária enquanto estiver aberto. */
+.msg-actions-wrap.msg-actions-menu-open {
+  max-height: none;
+  overflow: visible;
+  visibility: visible;
+  opacity: 1;
+  transform: translateY(0);
+  transition: max-height 320ms ease, opacity 320ms ease, transform 320ms ease;
+}
+
+@media (hover: hover) {
+  .chat-bubble:hover .msg-actions-wrap.msg-actions-menu-open {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+/* Chat v2 — troca de visualização da mensagem com transição suave. */
+.chat-message-view {
+  animation: chat-bubble-in 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-message-view {
+    animation: none;
+  }
+}
+
 /* Skeleton de carregamento de conteudos visuais */
 .chat-skeleton {
   animation: plutao-skeleton 1.4s ease-in-out infinite;
