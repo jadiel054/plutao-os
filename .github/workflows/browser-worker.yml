@@ -1,0 +1,285 @@
+# Plutão OS — worker de navegador no GitHub Actions.
+#
+# Substituto GRATUITO do worker piloto e2-micro (ver
+# apps/web/docs/WORKER_FREE_GOOGLE.md): o trial do Google Cloud ficou
+# bloqueado (sem cartão de crédito; Pix exigia pré-pagamento de R$ 200),
+# então o "computador" do Bot Loja vive aqui, no runner efêmero do Actions,
+# em vez de numa VM. O repo é público, então os minutos de Linux são grátis.
+#
+# O que cada execução faz (mesma ordem do setup da VM, e2-micro-setup.sh):
+#   1. checkout + Node 24 + npm ci + Chromium do Playwright
+#   2. build do app web (next build)
+#   3. sobe o app com `next start -p 3000` e PLUTAO_BROWSER_LOCAL=true
+#      (o "worker" é o próprio app Next.js, igual na VM)
+#   4. espera o health em /api/cron/runtime-worker/health
+#   5. dreno da fila: POST /api/cron/runtime-worker (até 3 lotes)
+#   6. rodada do Bot Loja: POST /api/bots/store/run { slot }
+#   7. para o servidor e sobe os logs/respostas como artefato
+#
+# Agenda (cron em UTC; America/Sao_Paulo é UTC-3 o ano todo, sem DST desde 2019):
+#   12:00 UTC = 09h triage   | 17:00 UTC = 14h ranking | 22:00 UTC = 19h closing
+#
+# Diferenças DELIBERADAS em relação à VM (não são bugs):
+#   - Sem processo sempre ligado: o runner nasce, roda e morre. Nada fica
+#     "no ar" entre as rodadas; o app em produção continua na Vercel.
+#   - Perfil de navegador FRESCO a cada execução (PLUTAO_BROWSER_PROFILE_DIR
+#     sob $RUNNER_TEMP): cookies/login NÃO sobrevivem entre rodadas. Para o
+#     Bot Loja v1 isso serve — a coleta lê páginas públicas sem login.
+#   - Nada persiste entre execuções (sem disco, sem sessão, sem fila local).
+#     O estado vive no Neon, igual na VM.
+#   - Máx. 6h por job; aqui o teto é 50 min. Agendamentos do Actions podem
+#     começar minutos atrasados — o slot tolera até +1h de atraso.
+#   - O dreno da fila a cada 2 min CONTINUA no workflow runtime_worker.yml
+#     (que chama a Vercel); o dreno aqui é bônus e exercita o servidor local.
+#
+# Segredos necessários (Settings → Secrets and variables → Actions → Secrets):
+#   DATABASE_URL   — mesmo valor da Vercel (Neon). Sem ele, o health dá 503.
+#   GROQ_API_KEY   — chave Groq das rodadas (ranking/closing usam o 70B).
+#   CRON_SECRET    — já existe (usado por runtime_worker.yml).
+# Variável (mesma tela, aba Variables — NÃO é segredo, só liga/desliga):
+#   PLUTAO_STORE_PRECONDITIONS_OK=true — SÓ depois de confirmar as 4
+#   pré-condições do Bot Loja (ver abaixo). Sem ela, a rodada recusa com
+#   412 e o workflow registra "gated" sem falhar.
+#
+# Pré-condições do Bot Loja (a rodada NÃO roda sem elas):
+#   (a) produto teste que ativou a conta de vendedor no ML está PAUSADO/EXCLUÍDO
+#   (b) elegibilidade de Afiliados ML confirmada
+#   (c) conta de Afiliado Shopee criada
+#   (d) GROQ_API_KEY ativa
+#
+# Como testar: Actions → Browser worker → Run workflow (slot: auto/triage/
+# ranking/closing). Com a variável desligada, o esperado é a rodada recusada
+# com 412 (gated) e o resto verde.
+name: Browser worker
+
+on:
+  schedule:
+    # 09h/14h/19h America/Sao_Paulo = 12:00/17:00/22:00 UTC.
+    - cron: "0 12,17,22 * * *"
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Store slot to run (auto resolves from America/Sao_Paulo time)"
+        required: false
+        default: auto
+        type: choice
+        options: [auto, triage, ranking, closing]
+
+permissions:
+  contents: read
+
+# 1 navegador por vez, como na VM: execuções nunca se sobrepõem.
+# cancel-in-progress: false — uma rodada em curso termina; a próxima espera.
+concurrency:
+  group: browser-worker
+  cancel-in-progress: false
+
+jobs:
+  browser-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      # Modelo global do worker (mesmos valores do WORKER_FREE_GOOGLE.md).
+      MODEL_PROVIDER: openai
+      MODEL_BASE_URL: https://api.groq.com/openai/v1
+      MODEL_NAME: llama-3.3-70b-versatile
+      # Backend local de navegador (ver browserExecutor.ts).
+      PLUTAO_BROWSER_LOCAL: "true"
+      NODE_OPTIONS: --max-old-space-size=2048
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check required secrets
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in DATABASE_URL GROQ_API_KEY CRON_SECRET; do
+            if [ -z "${!var:-}" ]; then missing+=("$var"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub secrets: ${missing[*]}. Add them in Settings → Secrets and variables → Actions → Secrets (same values as Vercel; never print them here)."
+            exit 1
+          fi
+          echo "All required secrets are set (values never printed)."
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: |
+          set -euo pipefail
+          npx playwright install --with-deps chromium
+          CHROMIUM_PATH="$(find "$HOME/.cache/ms-playwright" -maxdepth 2 \( -name 'headless_shell' -o -name 'chrome' \) 2>/dev/null | head -1)"
+          if [ -z "$CHROMIUM_PATH" ]; then
+            echo "::error::Chromium binary not found under ~/.cache/ms-playwright after install."
+            exit 1
+          fi
+          echo "Chromium at: $CHROMIUM_PATH"
+          echo "PLAYWRIGHT_CHROMIUM_PATH=$CHROMIUM_PATH" >> "$GITHUB_ENV"
+
+      - name: Build web app
+        run: npm run build -w apps/web
+        env:
+          NODE_ENV: production
+
+      - name: Resolve store slot
+        id: slot
+        run: |
+          set -euo pipefail
+          INPUT_SLOT="${{ inputs.slot || 'auto' }}"
+          if [ "$INPUT_SLOT" != "auto" ]; then
+            SLOT="$INPUT_SLOT"
+          else
+            # Hora local em America/Sao_Paulo; tolera até +1h de atraso do agendador.
+            HOUR="$(TZ=America/Sao_Paulo date +%H)"
+            case "$HOUR" in
+              09|10) SLOT="triage" ;;
+              14|15) SLOT="ranking" ;;
+              19|20) SLOT="closing" ;;
+              *)
+                echo "::error::No store slot for this hour (America/Sao_Paulo hour=$HOUR). Use workflow_dispatch with an explicit slot."
+                exit 1
+                ;;
+            esac
+          fi
+          echo "SLOT=$SLOT" >> "$GITHUB_ENV"
+          echo "slot=$SLOT" >> "$GITHUB_OUTPUT"
+          echo "Store slot: $SLOT"
+
+      - name: Start worker server
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          PLUTAO_BROWSER_PROFILE_DIR: ${{ runner.temp }}/plutao-browser-profile
+          PLUTAO_STORE_PRECONDITIONS_OK: ${{ vars.PLUTAO_STORE_PRECONDITIONS_OK }}
+        run: |
+          set -euo pipefail
+          mkdir -p browser-worker-out
+          LOG="$GITHUB_WORKSPACE/browser-worker-out/server.log"
+          PID_FILE="$GITHUB_WORKSPACE/browser-worker-out/server.pid"
+          cd apps/web
+          # setsid dá ao servidor seu próprio grupo de processos, para o
+          # passo de limpeza matar o `next start` e seus filhos juntos.
+          setsid nohup npx --no-install next start -p 3000 >> "$LOG" 2>&1 < /dev/null &
+          echo $! > "$PID_FILE"
+          echo "Worker server PID: $(cat "$PID_FILE")"
+          HEALTH_OK=0
+          for i in $(seq 1 24); do
+            code=$(curl -s -o "$GITHUB_WORKSPACE/browser-worker-out/health.json" -w '%{http_code}' \
+              --request GET "http://127.0.0.1:3000/api/cron/runtime-worker/health" \
+              --header "Authorization: Bearer $CRON_SECRET" \
+              --header 'Accept: application/json' || true)
+            echo "health attempt $i: HTTP $code"
+            if [ "$code" = "200" ]; then HEALTH_OK=1; break; fi
+            sleep 5
+          done
+          if [ "$HEALTH_OK" != "1" ]; then
+            echo "::error::Worker did not become healthy within ~2 min. Last health body:"
+            cat "$GITHUB_WORKSPACE/browser-worker-out/health.json" || true
+            echo "--- server.log (tail) ---"
+            tail -n 100 "$LOG" || true
+            exit 1
+          fi
+          echo "Worker healthy."
+          cat "$GITHUB_WORKSPACE/browser-worker-out/health.json"
+
+      - name: Drain runtime queue (localhost)
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          OUT="browser-worker-out/queue-drain.json"
+          # Até 3 lotes por execução, igual ao runtime_worker.yml.
+          for i in 1 2 3; do
+            code=$(curl -s -o "$OUT" -w '%{http_code}' --request POST \
+              "http://127.0.0.1:3000/api/cron/runtime-worker" \
+              --header "Authorization: Bearer $CRON_SECRET" \
+              --header 'Accept: application/json' \
+              --header 'Content-Type: application/json' \
+              --data '{}' || true)
+            echo "drain batch $i: HTTP $code"
+            cat "$OUT"
+            if [ "$code" != "200" ]; then
+              echo "::error::Queue drain failed with HTTP $code."
+              exit 1
+            fi
+            processed=$(python3 -c "import json; print(len(json.load(open('$OUT')).get('processed') or []))")
+            echo "batch $i processed=$processed"
+            if [ "$processed" = "0" ]; then echo "queue drained"; break; fi
+          done
+
+      - name: Run Bot Loja round (localhost)
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          OUT="browser-worker-out/store-run.json"
+          code=$(curl -s -o "$OUT" -w '%{http_code}' --request POST \
+            "http://127.0.0.1:3000/api/bots/store/run" \
+            --header "Authorization: Bearer $CRON_SECRET" \
+            --header 'Accept: application/json' \
+            --header 'Content-Type: application/json' \
+            --data "{\"slot\":\"$SLOT\"}" || true)
+          echo "store run ($SLOT): HTTP $code"
+          cat "$OUT"
+          if [ "$code" = "412" ]; then
+            echo "Store round GATED (412 STORE_PRECONDITIONS_NOT_CONFIRMED) — expected until PLUTAO_STORE_PRECONDITIONS_OK=true and the 4 preconditions are confirmed:"
+            echo "  (a) ML test product paused/excluded"
+            echo "  (b) ML Affiliates eligibility confirmed"
+            echo "  (c) Shopee affiliate account created"
+            echo "  (d) GROQ_API_KEY active"
+            exit 0
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error::Store run failed with HTTP $code."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          data = json.load(open("browser-worker-out/store-run.json"))
+          report = data.get("report") or {}
+          ranked = report.get("ranked") or []
+          scripts = report.get("scripts") or []
+          print(
+              f"slot={report.get('slot')} collected={report.get('collected')} "
+              f"ranked={len(ranked)} scripts={len(scripts)} "
+              f"tokens={report.get('tokensUsed')} fellBackTo8B={report.get('fellBackTo8B')} "
+              f"budgetExhausted={report.get('budgetExhausted')}"
+          )
+          if (report.get("collected") or 0) == 0:
+              print("::warning::Store round collected 0 listings — browser collect returned nothing (check Chromium / PLUTAO_BROWSER_LOCAL).")
+          PY
+
+      - name: Stop worker server
+        if: always()
+        run: |
+          if [ -f browser-worker-out/server.pid ]; then
+            PID="$(cat browser-worker-out/server.pid)"
+            kill -- "-$PID" 2>/dev/null || kill "$PID" 2>/dev/null || true
+            sleep 2
+            kill -9 -- "-$PID" 2>/dev/null || kill -9 "$PID" 2>/dev/null || true
+          fi
+          pkill -f "next-server" 2>/dev/null || true
+          echo "--- server.log (tail) ---"
+          tail -n 80 browser-worker-out/server.log || true
+
+      - name: Upload worker outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-worker-${{ github.run_id }}
+          path: browser-worker-out/
+          if-no-files-found: warn
+          retention-days: 7
