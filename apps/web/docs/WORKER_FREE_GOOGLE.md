@@ -98,6 +98,33 @@ reserva `deepseek-r1-distill-llama-70b` ou `gpt-oss-120b`.
 `MODEL_API_KEY` é a chave do provedor principal global — que pode ser a
 Apinex ou outro gateway — e nunca é tentada contra `api.groq.com`.
 
+## 6. Worker no GitHub Actions (substituto gratuito da VM)
+
+> Status 2026-12-06: o trial do Google Cloud ficou bloqueado (sem cartão de
+> crédito; Pix exigia pré-pagamento de R$ 200). O workflow
+> `.github/workflows/browser-worker.yml` replica o desenho da VM o mais
+> perto possível, sem custo: o repo é público, então os minutos de Linux
+> do Actions são gratuitos.
+>
+> Cada execução (09h/14h/19h America/Sao_Paulo = 12:00/17:00/22:00 UTC, +
+> `workflow_dispatch`): checkout, Node 24, `npm ci`, Chromium do Playwright,
+> `next build`, `next start -p 3000` com `PLUTAO_BROWSER_LOCAL=true`,
+> health, dreno da fila (localhost) e rodada do Bot Loja (localhost).
+>
+> Diferenças deliberadas vs VM: sem processo sempre ligado; perfil de
+> navegador fresco a cada execução (sem login persistido); nada persiste
+> entre execuções; máx. 50 min por execução; agendamentos podem atrasar
+> minutos (o slot tolera +1h). O dreno da fila a cada 2 min continua no
+> `runtime_worker.yml` (Vercel).
+>
+> Segredos (Actions → Secrets): `DATABASE_URL`, `GROQ_API_KEY`,
+> `CRON_SECRET` (já existe). Variável (Actions → Variables):
+> `PLUTAO_STORE_PRECONDITIONS_OK=true` só após as 4 pré-condições da
+> seção 4 — sem ela a rodada recusa com 412 e o workflow registra "gated".
+> Artefatos de cada execução (7 dias): `server.log`, `health.json`,
+> `queue-drain.json`, `store-run.json`. A rota v1 não salva screenshots em
+> disco, então não há imagens no artefato — só o texto coletado no relatório.
+
 ## 4. Checklist manual antes da primeira rodada do Bot Loja
 
 1. Pausar/excluir o produto teste no ML (não vender como loja).
