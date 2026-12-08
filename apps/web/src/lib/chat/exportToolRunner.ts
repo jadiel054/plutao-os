@@ -148,7 +148,8 @@ export async function detectAndExecuteExportTool(opts: {
   const startedAt = new Date();
   const inputJson = JSON.stringify(payload);
 
-  const res = await runExportTool(capability, inputJson, opts.executionId || "chat", opts.userId);
+  // Front 2 — com missão, o export é persistido em `artifacts` (download no Cockpit).
+  const res = await runExportTool(capability, inputJson, opts.executionId || "chat", opts.userId, opts.missionId ?? undefined);
   const durationMs = Date.now() - startedAt.getTime();
   const timestamp = startedAt.toISOString();
 

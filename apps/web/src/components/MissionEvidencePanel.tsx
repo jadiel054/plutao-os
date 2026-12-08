@@ -1,5 +1,7 @@
 "use client";
 
+import { parseExportEvidence } from "@/lib/missions/exportEvidence";
+
 export type EvidenceDisplayItem = {
   id: string;
   type: string;
@@ -73,6 +75,8 @@ export function MissionEvidencePanel({
       {ordered.map((e) => {
         const pretty = tryPretty(e.content);
         const isJson = pretty !== e.content;
+        // Front 2 — evidência de export com artefato persistido: link de download.
+        const exportRef = parseExportEvidence(e.content);
         return (
           <article
             key={e.id}
@@ -95,6 +99,21 @@ export function MissionEvidencePanel({
                 <p className="text-[var(--text-primary)] leading-relaxed m-0 break-words">{e.content}</p>
               )}
             </div>
+            {exportRef?.artifactId ? (
+              <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-1.5">
+                <a
+                  href={`/api/artifacts/${exportRef.artifactId}/content`}
+                  download={exportRef.path.replace(/^exports\//, "")}
+                  className="rounded-lg bg-[var(--selo)] px-3 py-1 text-[11px] font-semibold text-[var(--base)]"
+                >
+                  Baixar artefato
+                </a>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  {exportRef.path}
+                  {exportRef.sizeBytes != null ? ` · ${exportRef.sizeBytes} B` : ""}
+                </span>
+              </footer>
+            ) : null}
           </article>
         );
       })}

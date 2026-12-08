@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
-import { auditEvents, executions, runtimeJobs, tasks } from "@plutao/db";
+import { artifacts, auditEvents, executions, runtimeJobs, tasks } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/session";
 import { getOwnedMission, parseEvidence } from "@/lib/missions/ownership";
+import { isPreviewableArtifactType } from "@/lib/missions/missionArtifacts";
 import { verifyDefinitionOfDone } from "@/lib/missions/dod";
 import { assessMissionRuntimeConsistency } from "@/lib/runtime/missionRuntimeConsistency";
 
@@ -21,7 +22,7 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
 
   try {
     const db = getDb();
-    const [taskRows, executionRows, jobRows, telemetryRows] = await Promise.all([
+    const [taskRows, executionRows, jobRows, telemetryRows, artifactRows] = await Promise.all([
       db
         .select({
           id: tasks.id,
@@ -76,6 +77,20 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
         .where(and(eq(auditEvents.userId, user.id), eq(auditEvents.type, "runtime.telemetry")))
         .orderBy(desc(auditEvents.createdAt))
         .limit(100),
+      // Front 2 — artefatos duráveis da missão (owner-checked por mission+user).
+      db
+        .select({
+          id: artifacts.id,
+          name: artifacts.name,
+          type: artifacts.type,
+          size: artifacts.size,
+          metadata: artifacts.metadata,
+          createdAt: artifacts.createdAt,
+        })
+        .from(artifacts)
+        .where(and(eq(artifacts.missionId, missionId), eq(artifacts.userId, user.id)))
+        .orderBy(desc(artifacts.createdAt))
+        .limit(50),
     ]);
 
     const telemetry = telemetryRows.filter((row) => {
@@ -94,6 +109,23 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
       missionStatus: mission.status,
       execution: executionRows[0] ?? null,
       jobs: jobRows,
+    });
+
+    // Front 2 — só metadados públicos do artefato (nunca blobUrl/conteúdo).
+    const artifactsList = artifactRows.map((row) => {
+      const metadata = row.metadata && typeof row.metadata === "object" ? (row.metadata as Record<string, unknown>) : {};
+      const encoding = typeof metadata.encoding === "string" ? metadata.encoding : null;
+      return {
+        id: row.id,
+        name: row.name,
+        type: row.type,
+        size: row.size,
+        format: typeof metadata.format === "string" ? metadata.format : null,
+        path: typeof metadata.path === "string" ? metadata.path : null,
+        isBinary: metadata.isBinary === true,
+        previewable: isPreviewableArtifactType(row.type, encoding),
+        createdAt: row.createdAt,
+      };
     });
 
     return NextResponse.json({
@@ -116,6 +148,7 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
       executions: executionRows,
       runtimeJobs: jobRows,
       evidence,
+      artifacts: artifactsList,
       dod,
       runtimeConsistency,
       telemetry,
