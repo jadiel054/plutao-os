@@ -120,7 +120,7 @@ jobs:
         run: |
           set -euo pipefail
           npx playwright install --with-deps chromium
-          CHROMIUM_PATH="$(find "$HOME/.cache/ms-playwright" -maxdepth 2 \( -name 'headless_shell' -o -name 'chrome' \) 2>/dev/null | head -1)"
+          CHROMIUM_PATH="$(find "$HOME/.cache/ms-playwright" -maxdepth 3 \( -name 'headless_shell' -o -name 'chrome' \) 2>/dev/null | head -1)"
           if [ -z "$CHROMIUM_PATH" ]; then
             echo "::error::Chromium binary not found under ~/.cache/ms-playwright after install."
             exit 1
