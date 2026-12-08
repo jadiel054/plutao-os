@@ -22,7 +22,6 @@ import { serializeBotMissionContext, type SerializedBotMemory } from "./runtime"
 import { recallBotMemories } from "./memories";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
-import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { resolveUserBotCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 import { isMissionStatus, TERMINAL_STATUSES } from "@/lib/missions/lifecycle";
 
@@ -427,9 +426,8 @@ export async function delegateTaskToBot(
       executionId = queued.execution.id ?? "";
       jobId = queued.job.id ?? "";
       jobStatus = String(queued.job.status);
-      if (jobStatus.toUpperCase() === "PENDING") {
-        await publishRuntimeWorkerWake("mission_enqueued");
-      }
+      // O wake mission_enqueued é publicado dentro de
+      // enqueueMissionExecutionJob (wakePendingJob).
     } else {
       // Informação de apoio (id/do job existente); falha de consulta não
       // invalida a missão já deduplicada.
@@ -613,9 +611,8 @@ async function ensureInboxJob(
       maxAttempts: 20,
     });
     const jobStatus = String(queuedJob.job.status ?? "PENDING");
-    if (jobStatus.toUpperCase() === "PENDING") {
-      await publishRuntimeWorkerWake("mission_enqueued");
-    }
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob).
     // Reparo: restaura o ciclo "queued" (a mensagem podia estar "failed").
     try {
       await getDb()

@@ -5,7 +5,6 @@ import { checkMcpRateLimit } from "@/lib/mcp/audit";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { ensureExecutionsTable } from "@/lib/runtime/ensure";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
-import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { resolveUserCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 
 export const runtime = "nodejs";
@@ -51,9 +50,8 @@ export async function POST(req: NextRequest) {
       requestId: `nix-live-${requestKey}`,
       maxAttempts: 20,
     });
-    if (String(queued.job.status).toUpperCase() === "PENDING") {
-      await publishRuntimeWorkerWake("mission_enqueued");
-    }
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob).
     return NextResponse.json({
       ok: true,
       missionId: created.mission.id,

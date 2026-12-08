@@ -205,7 +205,8 @@ export async function recoverMissionRuntime(
       maxAttempts: 10 + serialOrder.length * 4,
       requestId,
     });
-    await publishRuntimeWorkerWake("mission_enqueued").catch(() => null);
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob).
     await recordRuntimeTelemetry({
       userId,
       requestId,

@@ -118,6 +118,15 @@ const SPECS: Record<RuntimeQueueErrorCode, ErrorSpec> = {
 /** Marcador gravado em `runtime_jobs.last_error` quando a recuperação devolve o job à fila. */
 export const RECOVERED_EXPIRED_LEASE_ERROR = "RECOVERED_EXPIRED_LEASE";
 
+/**
+ * Marcador gravado em `runtime_jobs.last_error` quando o publish do wake do
+ * worker (`publishRuntimeWorkerWake`) falha no enqueue. O wake falho deixava
+ * de ser um `console.warn` invisível e passa a aparecer no detalhe da missão
+ * (o claim limpa `lastError`, então o marcador some quando o worker enfim
+ * reivindica o job). Nunca carrega detalhe do provedor — só o código.
+ */
+export const WAKE_PUBLISH_FAILED = "WAKE_PUBLISH_FAILED";
+
 export function newRuntimeErrorReference(prefix: "q" | "p" | "r" = "q"): string {
   return `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
 }

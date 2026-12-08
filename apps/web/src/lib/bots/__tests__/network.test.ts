@@ -303,7 +303,10 @@ describe("delegateTaskToBot", () => {
     expect(String(input.context)).toContain("[perfil:bot-1]");
     expect(String(input.context)).toContain('"depth":1');
     expect(state.enqueues).toHaveLength(1);
-    expect(state.wakes).toContain("mission_enqueued");
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob) — o enqueue aqui é mockado,
+    // então o wake não é observável nesta camada; o contrato é coberto por
+    // durableJobsWake.test.ts.
     const delegation = state.botMessages.find((m) => m.kind === "delegation");
     expect(delegation?.recipientId).toBe("bot-1");
     expect(delegation?.body).toBe("Preparar relatório semanal");
