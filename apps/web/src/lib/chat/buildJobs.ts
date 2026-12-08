@@ -14,6 +14,7 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { runtimeJobs, writeGates } from "@plutao/db";
 import { getDb } from "@/lib/db";
+import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { sanitizeError } from "@/lib/security/sanitize";
 import {
   CHAT_BUILD_PLAN_CAPABILITY,
@@ -114,6 +115,16 @@ export async function enqueueChatBuildJob(opts: {
     .returning();
   const job = inserted[0] ?? (await getActiveChatBuildJob(opts.userId, opts.conversationId));
   if (!job) throw new Error("CHAT_BUILD_JOB_NOT_CREATED");
+  // Acorda o worker (Vercel Queues) só quando este enqueue realmente inseriu
+  // o job. Sem isso, missões criadas pelo Chat dependiam só do cron de 2 min
+  // do GitHub Actions — que não dispara de forma confiável — e ficavam
+  // PENDING até o botão manual. O wake é só um sinal: o job no banco continua
+  // sendo a fonte de verdade e o publish nunca derruba o enqueue (retorna
+  // "disabled"/"failed" em vez de lançar). Se o insert sofreu conflito e o
+  // job foi recuperado, quem publicou o wake foi o enqueue concorrente.
+  if (inserted[0]) {
+    await publishRuntimeWorkerWake("mission_enqueued");
+  }
   return { job, created: true as const };
 }
 
