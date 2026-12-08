@@ -15,6 +15,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { runtimeJobs, writeGates } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
+import { WAKE_PUBLISH_FAILED } from "@/lib/runtime/runtimeJobErrors";
 import { sanitizeError } from "@/lib/security/sanitize";
 import {
   CHAT_BUILD_PLAN_CAPABILITY,
@@ -122,8 +123,20 @@ export async function enqueueChatBuildJob(opts: {
   // sendo a fonte de verdade e o publish nunca derruba o enqueue (retorna
   // "disabled"/"failed" em vez de lançar). Se o insert sofreu conflito e o
   // job foi recuperado, quem publicou o wake foi o enqueue concorrente.
+  // Se o publish falhar, o código WAKE_PUBLISH_FAILED fica em lastError do
+  // job (visível no detalhe da missão) em vez de sumir num console.warn.
   if (inserted[0]) {
-    await publishRuntimeWorkerWake("mission_enqueued");
+    const wake = await publishRuntimeWorkerWake("mission_enqueued");
+    if (wake === "failed") {
+      try {
+        await db
+          .update(runtimeJobs)
+          .set({ lastError: WAKE_PUBLISH_FAILED })
+          .where(eq(runtimeJobs.id, inserted[0].id));
+      } catch {
+        // Best-effort: o job já está persistido; o cron é o caminho de recuperação.
+      }
+    }
   }
   return { job, created: true as const };
 }

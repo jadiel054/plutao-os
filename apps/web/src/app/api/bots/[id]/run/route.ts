@@ -6,7 +6,6 @@ import { serializeBotMissionContext, type SerializedBotMemory } from "@/lib/bots
 import { recallBotMemories } from "@/lib/bots/memories";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
-import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { resolveUserBotCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 import { ensureExecutionsTable } from "@/lib/runtime/ensure";
 
@@ -74,9 +73,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       requestId: `bot-${id}-${idempotencyKey.slice(0, 40)}`,
       maxAttempts: 20,
     });
-    if (String(queued.job.status).toUpperCase() === "PENDING") {
-      await publishRuntimeWorkerWake("mission_enqueued");
-    }
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob).
     return NextResponse.json({
       ok: true,
       botId: id,

@@ -3,8 +3,9 @@ import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-
 import { executions, runtimeJobs } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { sanitizeError } from "@/lib/security/sanitize";
-import { RECOVERED_EXPIRED_LEASE_ERROR } from "./runtimeJobErrors";
+import { RECOVERED_EXPIRED_LEASE_ERROR, WAKE_PUBLISH_FAILED } from "./runtimeJobErrors";
 import { queueExecution } from "./service";
+import { publishRuntimeWorkerWake } from "./workerQueue";
 
 export const RUNTIME_JOB_LEASE_MS = 8 * 60 * 1000;
 export const RUNTIME_JOB_RETRY_DELAY_MS = 30 * 1000;
@@ -95,6 +96,33 @@ export function resolveRuntimeJobOutcome(
   return { action: "retry", status: "PENDING", reason: result?.error ?? "EXECUTION_STATE_UNKNOWN" };
 }
 
+/**
+ * Acorda o worker para um job PENDING recém-(re)enfileirado. O wake é
+ * publicado aqui, no ponto único de enqueue — e não em cada chamador — porque
+ * foi exatamente um chamador sem publish (`maybeCreateAutoMission`, caminho do
+ * chat) que deixou a missão 1444a107 PENDING por ~14 min no reteste pós-merge
+ * #233+#234, enquanto a #234 só tinha coberto `enqueueChatBuildJob`. Se o
+ * publish falhar, o código WAKE_PUBLISH_FAILED fica em `lastError` do job:
+ * o wake falho deixa de ser um `console.warn` invisível e passa a aparecer no
+ * detalhe da missão (o claim limpa `lastError`, então o marcador some quando
+ * o worker reivindica o job). Best-effort: o job já está persistido e o cron
+ * é o caminho de recuperação — nada aqui derruba o enqueue.
+ */
+async function wakePendingJob(job: { id: string; status: string | null }): Promise<void> {
+  if (String(job.status).toUpperCase() !== "PENDING") return;
+  try {
+    const result = await publishRuntimeWorkerWake("mission_enqueued");
+    if (result === "failed") {
+      await getDb()
+        .update(runtimeJobs)
+        .set({ lastError: WAKE_PUBLISH_FAILED })
+        .where(eq(runtimeJobs.id, job.id));
+    }
+  } catch {
+    // O job já está persistido; o cron é o caminho de recuperação.
+  }
+}
+
 export async function enqueueMissionExecutionJob(opts: {
   missionId: string;
   userId: string;
@@ -146,7 +174,9 @@ export async function enqueueMissionExecutionJob(opts: {
       })
       .where(eq(runtimeJobs.id, row.id))
       .returning();
-    return { job: requeued ?? row, execution, created: false as const };
+    const job = requeued ?? row;
+    await wakePendingJob(job);
+    return { job, execution, created: false as const };
   }
 
   const [job] = await db
@@ -164,6 +194,7 @@ export async function enqueueMissionExecutionJob(opts: {
     })
     .returning();
   if (!job) throw new Error("JOB_NOT_CREATED");
+  await wakePendingJob(job);
   return { job, execution, created: true as const };
 }
 

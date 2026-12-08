@@ -327,10 +327,12 @@ describe("inbox durável da rede interna (entrega real)", () => {
     expect(String(input.context)).toContain("Compile o relatório de vendas");
     expect(String(input.context)).toContain('"depth":1'); // profundidade 0 + 1 do inbox
 
-    // Enfileirada no runtime durável com wake do worker.
+    // Enfileirada no runtime durável. O wake mission_enqueued é publicado
+    // dentro de enqueueMissionExecutionJob (wakePendingJob) — o enqueue aqui
+    // é mockado, então o wake não é observável nesta camada; o contrato é
+    // coberto por durableJobsWake.test.ts.
     expect(state.enqueues).toHaveLength(1);
     expect(state.enqueues[0].missionId).toBe(result.ok ? result.missionId : null);
-    expect(state.wakes).toContain("mission_enqueued");
 
     // Item de inbox reivindicado (idempotente) e sem duplicação.
     const stored = state.botMessages[0];
@@ -721,7 +723,10 @@ describe("recuperação da inbox após falha de enqueue (nunca presa)", () => {
       repaired: true,
     });
     expect(state.enqueues).toHaveLength(1);
-    expect(state.wakes).toContain("mission_enqueued");
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob) — o enqueue aqui é mockado,
+    // então o wake não é observável nesta camada; o contrato é coberto por
+    // durableJobsWake.test.ts.
     expect(state.botMessages[0].status).toBe("queued");
   });
 
@@ -821,7 +826,10 @@ describe("recuperação da inbox após falha de enqueue (nunca presa)", () => {
     const result = await enqueueBotInboxProcessing({ messageId: message.id as string, userId: "user-1" });
     expect(result).toMatchObject({ ok: true, queued: true, repaired: true });
     expect(state.enqueues).toHaveLength(2); // novo job persistido
-    expect(state.wakes).toContain("mission_enqueued");
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob) — o enqueue aqui é mockado,
+    // então o wake não é observável nesta camada; o contrato é coberto por
+    // durableJobsWake.test.ts.
     expect(state.botMessages[0].status).toBe("queued");
 
     state.runtimeJobs[1].status = "CANCELLED";

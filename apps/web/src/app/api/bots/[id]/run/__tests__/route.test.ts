@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
     instructions: "Use evidências", tools: ["note", "filesystem"], knowledge: [], model: null as string | null,
     memoryEnabled: true, welcomeMessage: null, status: "active", isArchived: false, isFavorite: false,
   },
-  createMission: vi.fn(), ensure: vi.fn(), enqueue: vi.fn(), wake: vi.fn(),
+  createMission: vi.fn(), ensure: vi.fn(), enqueue: vi.fn(),
   resolveModel: vi.fn(async () => ({ ok: true, config: {}, route: {}, preferredModel: null, selectedModel: null, source: "account" })),
   serialize: vi.fn((context: string | null, bot: { name: string; model: string | null }) =>
     `<plutao-bot-runtime:v1>${JSON.stringify({ context, name: bot.name, model: bot.model })}</plutao-bot-runtime:v1>`
@@ -22,7 +22,6 @@ vi.mock("@/lib/bots/runtime", () => ({
 vi.mock("@/lib/missions/createMissionRecord", () => ({ createMissionRecord: mocks.createMission }));
 vi.mock("@/lib/runtime/ensure", () => ({ ensureExecutionsTable: mocks.ensure }));
 vi.mock("@/lib/runtime/durableJobs", () => ({ enqueueMissionExecutionJob: mocks.enqueue }));
-vi.mock("@/lib/runtime/workerQueue", () => ({ publishRuntimeWorkerWake: mocks.wake }));
 vi.mock("@/lib/runtime/model/resolveUserConfig", () => ({ resolveUserBotCloudModelConfig: mocks.resolveModel }));
 vi.mock("@/lib/bots/memories", () => ({
   recallBotMemories: vi.fn(async () => [{ id: "mem-1", content: "fato útil", kind: "confirmed" }]),
@@ -54,7 +53,10 @@ describe("POST /api/bots/:id/run", () => {
       idempotencyKey: "bot:bot-1:run-123",
     }));
     expect(mocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({ missionId: "mission-1", userId: "u-1" }));
-    expect(mocks.wake).toHaveBeenCalledWith("mission_enqueued");
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob) — o enqueue aqui é mockado,
+    // então o wake não é observável nesta camada; o contrato é coberto por
+    // durableJobsWake.test.ts.
   });
 
   it("resolves the bot's own model before enqueueing", async () => {

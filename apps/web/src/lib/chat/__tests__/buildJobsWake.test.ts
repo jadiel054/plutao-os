@@ -7,6 +7,8 @@ const { dbState, wakeMock } = vi.hoisted(() => ({
     activeSequence: [] as Array<Array<{ id: string }>>,
     // Linhas devolvidas pelo insert ... returning().
     insertedRows: [] as Array<{ id: string }>,
+    // Patches passados para update().set(...) — inclui o marcador de falha do wake.
+    updatePatches: [] as Array<Record<string, unknown>>,
   },
   wakeMock: vi.fn(async (_reason: string) => "published" as const),
 }));
@@ -22,7 +24,18 @@ vi.mock("@/lib/db", () => {
   insertChain.values = vi.fn(() => insertChain);
   insertChain.onConflictDoNothing = vi.fn(() => insertChain);
   insertChain.returning = vi.fn(() => Promise.resolve(dbState.insertedRows));
-  const mockDb = { ...selectChain, insert: vi.fn(() => insertChain) };
+  const updateChain: Record<string, unknown> = {};
+  updateChain.set = vi.fn((patch: Record<string, unknown>) => {
+    dbState.updatePatches.push(patch);
+    return updateChain;
+  });
+  updateChain.where = vi.fn(() => updateChain);
+  updateChain.returning = vi.fn(() => Promise.resolve([]));
+  const mockDb = {
+    ...selectChain,
+    insert: vi.fn(() => insertChain),
+    update: vi.fn(() => updateChain),
+  };
   return { getDb: () => mockDb };
 });
 
@@ -44,6 +57,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   dbState.activeSequence = [];
   dbState.insertedRows = [];
+  dbState.updatePatches = [];
+  // clearAllMocks não restaura implementações: cada teste que muda o
+  // retorno do wake precisa ser desfeito aqui.
+  wakeMock.mockResolvedValue("published" as never);
 });
 
 describe("enqueueChatBuildJob publica o wake do worker", () => {
@@ -93,5 +110,26 @@ describe("enqueueChatBuildJob publica o wake do worker", () => {
     expect(result.job.id).toBe("job-novo");
     expect(result.created).toBe(true);
     expect(wakeMock).toHaveBeenCalledWith("mission_enqueued");
+  });
+
+  it("grava WAKE_PUBLISH_FAILED em lastError quando o publish falha", async () => {
+    wakeMock.mockResolvedValue("failed" as never);
+    dbState.activeSequence = [[]];
+    dbState.insertedRows = [{ id: "job-novo" }];
+
+    const result = await enqueueChatBuildJob(OPTS);
+
+    expect(result.job.id).toBe("job-novo");
+    expect(result.created).toBe(true);
+    expect(dbState.updatePatches).toContainEqual({ lastError: "WAKE_PUBLISH_FAILED" });
+  });
+
+  it("não marca lastError quando o publish funciona", async () => {
+    dbState.activeSequence = [[]];
+    dbState.insertedRows = [{ id: "job-novo" }];
+
+    await enqueueChatBuildJob(OPTS);
+
+    expect(dbState.updatePatches).toEqual([]);
   });
 });

@@ -4,7 +4,6 @@ import { getOwnedConversation, getOwnedMission, getOwnedTaskInMission } from "@/
 import { isMissionStatus, TERMINAL_STATUSES } from "@/lib/missions/lifecycle";
 import { ensureExecutionsTable } from "@/lib/runtime/ensure";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
-import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { createRequestId, recordRuntimeTelemetry } from "@/lib/observability/runtimeTelemetry";
 import { sanitizeError } from "@/lib/security/sanitize";
 import { getMissionGraphSerialOrder } from "@plutao/domain";
@@ -120,9 +119,10 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       },
     });
 
-    if (jobStatus === "PENDING") {
-      await publishRuntimeWorkerWake("mission_enqueued");
-    }
+    // O wake mission_enqueued é publicado dentro de
+    // enqueueMissionExecutionJob (wakePendingJob) — sem ele aqui, um chamador
+    // sem publish (caso do chat, missão 1444a107) deixava o job PENDING sem
+    // acordar o worker.
 
     return NextResponse.json(
       {
