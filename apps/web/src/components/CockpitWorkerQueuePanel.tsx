@@ -2,10 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  deriveWorkerStatus,
+  describeProcessOutcome,
+  describeTriggerState,
   formatQueueProcessSummary,
   parseQueueErrorBody,
   summarizeQueueProcessResponse,
   type QueueClientError,
+  type QueueProcessOutcome,
   type QueueProcessSummaryView,
 } from "@/lib/runtime/queueClient";
 
@@ -25,6 +29,13 @@ type QueueHealth = {
   stalePending?: number;
   oldestPendingAt: string | null;
   oldestWaitingApprovalAt: string | null;
+  lastActivityAt?: string | null;
+  lastSucceededAt?: string | null;
+  trigger?: {
+    wakeEnabled: boolean;
+    queueEnabled: boolean;
+    vercelEnv: string | null;
+  } | null;
 };
 
 type ProcessedEntryView = { id: string; status: string; error?: string };
@@ -51,6 +62,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
   const [loadError, setLoadError] = useState<QueueClientError | null>(null);
   const [processError, setProcessError] = useState<QueueClientError | null>(null);
   const [lastSummary, setLastSummary] = useState<QueueProcessSummaryView | null>(null);
+  const [lastOutcome, setLastOutcome] = useState<QueueProcessOutcome | null>(null);
   const [lastEntries, setLastEntries] = useState<ProcessedEntryView[]>([]);
   const [lastRecovery, setLastRecovery] = useState<{ recovered: number; failed: number; stalePending: number } | null>(
     null
@@ -113,8 +125,17 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
       setLastRecovery(parsed.recovery);
       const queueData = (data as { queue?: QueueHealth } | null)?.queue;
       if (queueData) setQueue(queueData);
-      const line = formatQueueProcessSummary(parsed.summary);
-      onNotify(line, parsed.summary.failed > 0 ? "warning" : "success", "Worker");
+      const outcome = describeProcessOutcome(
+        parsed.summary,
+        queueData?.counts ?? null
+      );
+      setLastOutcome(outcome);
+      if (outcome.kind === "processed") {
+        const line = formatQueueProcessSummary(parsed.summary);
+        onNotify(line, parsed.summary.failed > 0 ? "warning" : "success", "Worker");
+      } else {
+        onNotify(outcome.message, "info", "Worker");
+      }
       await refresh();
     } catch {
       const error: QueueClientError = {
@@ -131,6 +152,8 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
   };
 
   const c = queue?.counts;
+  const workerStatus = queue ? deriveWorkerStatus(queue) : null;
+  const triggerWarning = queue ? describeTriggerState(queue.trigger ?? null) : null;
   const failedEntries = lastEntries.filter((entry) => entry.status === "FAILED" || entry.status === "ERROR");
 
   return (
@@ -212,6 +235,29 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
         <p className="text-xs font-mono text-[var(--text-muted)]">Carregando contagens…</p>
       ) : (
         <>
+          {triggerWarning && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
+              <p className="text-[11px] text-amber-300/90">{triggerWarning}</p>
+            </div>
+          )}
+
+          {workerStatus?.status === "unavailable" && queue && (
+            <div className="rounded-xl border border-red-500/40 bg-red-500/5 p-3 space-y-1">
+              <p className="text-xs font-semibold text-red-200">
+                Worker indisponível — sem drenagem{" "}
+                {queue.lastActivityAt ? `há ${formatAge(queue.lastActivityAt)}` : "nunca houve drenagem"}.
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Última atividade do worker:{" "}
+                {queue.lastActivityAt
+                  ? new Date(queue.lastActivityAt).toLocaleString("pt-BR")
+                  : "nunca"}{" "}
+                · PENDING mais antigo: {formatAge(queue.oldestPendingAt)}. O cron automático não está
+                drenando — use &quot;Processar fila agora&quot;.
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             {(
               [
@@ -248,6 +294,13 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
             </span>
             <span>PENDING mais antigo: {formatAge(queue?.oldestPendingAt ?? null)}</span>
             <span>WAITING mais antigo: {formatAge(queue?.oldestWaitingApprovalAt ?? null)}</span>
+            <span>
+              Última atividade do worker:{" "}
+              {queue?.lastActivityAt ? formatAge(queue.lastActivityAt) : "nunca"}
+            </span>
+            <span>
+              Último sucesso: {queue?.lastSucceededAt ? formatAge(queue.lastSucceededAt) : "nunca"}
+            </span>
             {queue?.checkedAt && (
               <span>check: {new Date(queue.checkedAt).toLocaleTimeString("pt-BR")}</span>
             )}
@@ -256,8 +309,11 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
           {lastSummary && (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--base)] p-3 space-y-1">
               <p className="text-[11px] font-mono text-[var(--selo)]">
-                {formatQueueProcessSummary(lastSummary)}
+                {lastOutcome?.message ?? formatQueueProcessSummary(lastSummary)}
               </p>
+              {lastOutcome?.detail && (
+                <p className="text-[10px] font-mono text-[var(--text-muted)]">{lastOutcome.detail}</p>
+              )}
               {lastRecovery && (lastRecovery.recovered > 0 || lastRecovery.failed > 0) && (
                 <p className="text-[10px] font-mono text-[var(--text-muted)]">
                   recuperação: {lastRecovery.recovered} devolvido(s) à fila
@@ -277,7 +333,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
             </div>
           )}
 
-          {(c?.pending ?? 0) > 0 && (
+          {(c?.pending ?? 0) > 0 && workerStatus?.status !== "unavailable" && (
             <p className="text-[11px] text-amber-400/90">
               Há {c!.pending} job(s) pendente(s). Use &quot;Processar fila agora&quot; ou aguarde o cron (~2 min).
             </p>
