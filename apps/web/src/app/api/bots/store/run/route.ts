@@ -23,7 +23,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { chatCompletion } from "@/lib/runtime/model/client";
 import { resolveCloudModelConfig } from "@/lib/runtime/model/resolveConfig";
-import { executeBrowserSteps, getLocalBrowserConfig } from "@/lib/runtime/tools/browserExecutor";
+import { executeBrowserSteps, getLocalBrowserConfig, type BrowserSessionStateResult } from "@/lib/runtime/tools/browserExecutor";
+import { BROWSER_SESSION_SCOPE_STORE } from "@/lib/computer/browserSessionState";
 import {
   STORE_NICHES,
   STORE_SLOTS,
@@ -48,7 +49,10 @@ function groqConfig(model: "llama-3.1-8b-instant" | "llama-3.3-70b-versatile") {
 }
 
 /** Coleta best-effort v1: navega na busca e extrai o texto da página. */
-async function collectFromBrowser(niche: { id: string; label: string }): Promise<StoreListing[]> {
+async function collectFromBrowser(
+  niche: { id: string; label: string },
+  onSessionState?: (sessionState: BrowserSessionStateResult | undefined) => void
+): Promise<StoreListing[]> {
   const browser = getLocalBrowserConfig();
   if (!browser.enabled) return [];
   const query = encodeURIComponent(`${niche.label} barato`);
@@ -57,10 +61,18 @@ async function collectFromBrowser(niche: { id: string; label: string }): Promise
   // estiver logada no perfil do navegador do worker.
   const url = `https://lista.mercadolivre.com.br/${query}`;
   try {
-    const { results } = await executeBrowserSteps([
-      { type: "navigate", url },
-      { type: "extract", selector: "body" },
-    ]);
+    // M2 (caminho gratuito): a sessão do navegador (cookies/localStorage)
+    // sobrevive entre execuções do runner no Neon (cifrada, escopo "store").
+    // Sem a chave de cifragem ou sem a migration 0046, a coleta segue em
+    // páginas públicas e o estado é reportado (nunca falha silenciosamente).
+    const { results, sessionState } = await executeBrowserSteps(
+      [
+        { type: "navigate", url },
+        { type: "extract", selector: "body" },
+      ],
+      { session: { scope: BROWSER_SESSION_SCOPE_STORE } }
+    );
+    onSessionState?.(sessionState);
     const text = results[1]?.text ?? "";
     if (!text) return [];
     // Parser tolerante v1: pares (título, preço R$) no texto extraído.
@@ -99,6 +111,9 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    // A coleta roda 1x por nicho; o resumo da sessão agrega as chamadas
+    // (restaurou em alguma? persistiu em alguma? primeiro erro visto).
+    let browserSession: BrowserSessionStateResult | undefined;
     const report = await runStoreRound({
       slot,
       niches: [...STORE_NICHES],
@@ -111,9 +126,18 @@ export async function POST(req: NextRequest) {
           (res.usage?.promptTokens ?? 0) + (res.usage?.completionTokens ?? 0);
         return { content: res.content, tokensUsed };
       },
-      collect: collectFromBrowser,
+      collect: (niche) =>
+        collectFromBrowser(niche, (sessionState) => {
+          if (!sessionState) return;
+          browserSession = {
+            restored: browserSession?.restored || sessionState.restored,
+            persisted: browserSession?.persisted || sessionState.persisted,
+            loadError: browserSession?.loadError ?? sessionState.loadError,
+            persistError: browserSession?.persistError ?? sessionState.persistError,
+          };
+        }),
     });
-    return NextResponse.json({ ok: true, report });
+    return NextResponse.json({ ok: true, report, browserSession });
   } catch (error) {
     const message = error instanceof Error ? error.message : "STORE_RUN_FAILED";
     const status = message.startsWith("STORE_PRECONDITIONS_NOT_CONFIRMED") ? 412 : 500;

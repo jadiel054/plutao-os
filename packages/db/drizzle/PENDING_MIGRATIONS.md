@@ -28,6 +28,7 @@
 | 0042 | `0042_bot_lifecycle_generation.sql` | `agents.lifecycle_generation` (contador monotônico; fencing/CAS de arquivar/restaurar) |
 | 0043 | `0043_session_authorized_generation.sql` | `computer_sessions.authorized_generation` (a reserva só confirma se a geração atual é a que a autorizou) |
 | 0044–0045 | — | Já existem em produção (posteriores a esta cadeia) |
+| 0046 | `0046_browser_session_states.sql` | **NOVA, NÃO aplicada** — tabela `browser_session_states` (M2, caminho gratuito: estado durável da sessão de navegador do Bot Loja, cifrado). Aplicar manualmente no Neon (SQL Editor) antes de ativar a persistência; sem ela o executor segue funcionando (coleta pública) e apenas registra que a persistência falhou. |
 
 ## Como conferir (somente leitura, sem aplicar nada)
 
