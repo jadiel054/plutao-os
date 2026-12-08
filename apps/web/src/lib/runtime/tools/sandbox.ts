@@ -32,6 +32,7 @@ export type SandboxErrorCode =
   | "NOT_A_FILE"
   | "NOT_A_DIRECTORY"
   | "PERMISSION_DENIED"
+  | "STORAGE_ERROR"
   | "UNSUPPORTED_OPERATION";
 
 export class SandboxSecurityError extends Error {

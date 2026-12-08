@@ -129,6 +129,38 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
   return { writes, reads, toolResults, modelSteps };
 }
 
+const PATH_FRAGMENT_RE = /[\w./-]+\.[A-Za-z0-9]{2,5}\b|[\w.-]+\/[\w./-]+/g;
+const QUOTED_FRAGMENT_RE = /"([^"]{1,200})"|'([^']{1,200})'|«([^»]{1,200})»/g;
+const NUMBER_FRAGMENT_RE = /\b\d+(?:[.,]\d+)+\b|\b\d{2,}\b/g;
+
+/**
+ * Extrai os literais verificáveis de um critério da DoD: paths, trechos entre
+ * aspas, números e palavras únicas (keyword/identificador).
+ *
+ * Frases em prosa — ex.: o DoD padrão das missões criadas no chat,
+ * "Artefato solicitado entregue e verificado com evidências reais." — não têm
+ * literal verificável: evidência de ferramenta é JSON de tool_result e nunca
+ * vai conter a frase. Exigir substring dela reprova missões que entregaram o
+ * artefato (produção: missão "Página de Teste Café" — DoD 0/1 apesar do
+ * exports/pagina-teste-cafe.html gerado). O efeito real continua coberto
+ * pelos checks has_tool_result / generic_tool_progress.
+ */
+export function extractVerifiableFragments(token: string): string[] {
+  const fragments: string[] = [];
+  const push = (value: string | undefined | null) => {
+    if (typeof value === "string") {
+      const v = value.trim();
+      if (v.length >= 2 && !fragments.includes(v)) fragments.push(v);
+    }
+  };
+  for (const m of token.matchAll(PATH_FRAGMENT_RE)) push(m[0]);
+  for (const m of token.matchAll(QUOTED_FRAGMENT_RE)) push(m[1] ?? m[2] ?? m[3]);
+  for (const m of token.matchAll(NUMBER_FRAGMENT_RE)) push(m[0]);
+  // Palavra única: keyword, path ou identificador — verificável por substring.
+  if (!/\s/.test(token)) push(token);
+  return fragments;
+}
+
 /** Heurística: path + conteúdo esperados a partir do objective. */
 export function parseObjectiveHints(objective: string): {
   path?: string;
@@ -215,23 +247,36 @@ export function verifyDefinitionOfDone(input: {
   }
 
   if (dodText.length > 0) {
-    // DoD explícito: exige que o texto (ou trechos) apareça em alguma evidência
+    // DoD explícito: exige que os literais verificáveis apareçam em alguma
+    // evidência. Critérios em prosa não têm literal — não entram no cálculo.
     const tokens = dodText
       .split(/[\n;,|]+/)
       .map((t) => t.trim())
       .filter((t) => t.length >= 3);
     const blob = input.evidence.map((e) => String(e.content ?? "")).join("\n");
-    let matched = 0;
-    for (const t of tokens) {
-      if (blob.includes(t)) matched++;
+    const checkable = tokens
+      .map((token) => ({ token, fragments: extractVerifiableFragments(token) }))
+      .filter((item) => item.fragments.length > 0);
+    if (checkable.length === 0) {
+      checks.push({
+        id: "explicit_dod",
+        label: "Definition of Done explícita refletida nas evidências",
+        passed: true,
+        detail: "DoD em prosa — sem literais verificáveis; efeito real confirmado por tool_result",
+      });
+    } else {
+      let matched = 0;
+      for (const item of checkable) {
+        if (item.fragments.some((fragment) => blob.includes(fragment))) matched++;
+      }
+      const ratio = matched / checkable.length;
+      checks.push({
+        id: "explicit_dod",
+        label: "Definition of Done explícita refletida nas evidências",
+        passed: ratio >= 0.5,
+        detail: `literais ${matched}/${checkable.length}`,
+      });
     }
-    const ratio = tokens.length === 0 ? 1 : matched / tokens.length;
-    checks.push({
-      id: "explicit_dod",
-      label: "Definition of Done explícita refletida nas evidências",
-      passed: ratio >= 0.5,
-      detail: `tokens ${matched}/${tokens.length || 0}`,
-    });
   }
 
   // Missão sem hint de arquivo: ainda exige evidência de ferramenta

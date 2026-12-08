@@ -62,4 +62,83 @@ describe("Definition of Done for execution evidence", () => {
 
     expect(result.passed).toBe(false);
   });
+
+  it("passes when the mission delivered its artifact despite a prose DoD (production: Página de Teste Café)", () => {
+    // O DoD padrão das missões criadas no chat é uma frase em prosa; ela
+    // nunca aparece literalmente no JSON de tool_result. Antes, o check
+    // explicit_dod reprovava a missão (tokens 0/1) mesmo com o artefato
+    // gerado — falso-negativo que mandava a missão para CORRECTING/FAILED.
+    const result = verifyDefinitionOfDone({
+      objective:
+        "Crie um sistema de teste bem simples chamado 'Página de Teste Café': uma página única (one-page site) com um título, um parágrafo curto e um botão. Execute como missão e entregue a página pronta.",
+      definitionOfDone: "Artefato solicitado entregue e verificado com evidências reais.",
+      evidence: [
+        {
+          id: "ev-model",
+          type: "model_step",
+          source: "model:plutao-primary",
+          content: "Vou gerar a página e exportar como HTML.",
+        },
+        {
+          id: "ev-tool",
+          type: "tool_result",
+          source: "tool_dispatcher",
+          content:
+            'tool:files.export_html → {"path":"exports/pagina-teste-cafe.html","sizeBytes":1732,"format":"html"}',
+        },
+      ],
+    });
+
+    expect(result.passed).toBe(true);
+    expect(result.checks.find((check) => check.id === "explicit_dod")?.passed).toBe(true);
+  });
+
+  it("still enforces a literal DoD keyword when the evidence does not contain it", () => {
+    const result = verifyDefinitionOfDone({
+      ...base,
+      evidence: [
+        {
+          id: "ev-tool",
+          type: "tool_result",
+          source: "tool_dispatcher",
+          content: "tool:github → (0):\n(nada encontrado)",
+        },
+      ],
+    });
+
+    expect(result.passed).toBe(false);
+    expect(result.checks.find((check) => check.id === "explicit_dod")?.passed).toBe(false);
+  });
+
+  it("enforces a path literal from the DoD only when it is missing from the evidence", () => {
+    const withPath = verifyDefinitionOfDone({
+      objective: "Entregar a página pronta",
+      definitionOfDone: "Entregar exports/relatorio.html pronto",
+      evidence: [
+        {
+          id: "ev-tool",
+          type: "tool_result",
+          source: "tool_dispatcher",
+          content:
+            'tool:files.export_html → {"path":"exports/relatorio.html","sizeBytes":900,"format":"html"}',
+        },
+      ],
+    });
+    expect(withPath.checks.find((check) => check.id === "explicit_dod")?.passed).toBe(true);
+
+    const withoutPath = verifyDefinitionOfDone({
+      objective: "Entregar a página pronta",
+      definitionOfDone: "Entregar exports/relatorio.html pronto",
+      evidence: [
+        {
+          id: "ev-tool",
+          type: "tool_result",
+          source: "tool_dispatcher",
+          content:
+            'tool:files.export_html → {"path":"exports/outra-pagina.html","sizeBytes":900,"format":"html"}',
+        },
+      ],
+    });
+    expect(withoutPath.checks.find((check) => check.id === "explicit_dod")?.passed).toBe(false);
+  });
 });
