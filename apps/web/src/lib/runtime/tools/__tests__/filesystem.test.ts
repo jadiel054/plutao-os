@@ -104,6 +104,61 @@ describe("Filesystem Tool - Happy Path Tests", () => {
       expect(output.entries[0].name).toBe("file.txt");
       expect(output.entries[0].type).toBe("file");
     });
+
+    it("should list a missing directory as empty instead of failing (production retry: list exports)", async () => {
+      // Na retomada de uma missão, o agente lista `exports` num namespace
+      // novo (ou numa instância serverless sem o store em memória). Antes,
+      // isso lançava NOT_A_DIRECTORY e o tool devolvia PERMISSION_DENIED —
+      // a retomada morria em segundos sem poder recriar o artefato.
+      const result = await runFilesystem(
+        JSON.stringify({ action: "list", payload: { path: "exports" } }),
+        TEST_EXECUTION_ID,
+        TEST_USER_ID
+      );
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const output = JSON.parse(result.output) as { entries: Array<{ name: string; type: string }> };
+      expect(output.entries).toEqual([]);
+    });
+
+    it("should still fail listing a path that exists as a file", async () => {
+      await filesystemWrite("file.txt", "content", TEST_EXECUTION_ID, TEST_USER_ID);
+
+      const result = await runFilesystem(
+        JSON.stringify({ action: "list", payload: { path: "file.txt" } }),
+        TEST_EXECUTION_ID,
+        TEST_USER_ID
+      );
+
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe("NOT_A_DIRECTORY");
+    });
+
+    it("should not mislabel an unknown storage error as PERMISSION_DENIED", async () => {
+      const base = new InMemoryStorage();
+      const failing = {
+        getFile: base.getFile.bind(base),
+        writeFile: base.writeFile.bind(base),
+        listDirectory: async () => {
+          throw new Error("boom");
+        },
+        createDirectory: base.createDirectory.bind(base),
+        statPath: base.statPath.bind(base),
+      };
+      setStorageBackend(failing as unknown as Parameters<typeof setStorageBackend>[0]);
+
+      const result = await runFilesystem(
+        JSON.stringify({ action: "list", payload: { path: "" } }),
+        TEST_EXECUTION_ID,
+        TEST_USER_ID
+      );
+
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.error).toBe("STORAGE_ERROR");
+    });
   });
 
   describe("filesystem.read", () => {

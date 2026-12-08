@@ -129,10 +129,14 @@ export class InMemoryStorage implements StorageBackend {
       // Se existir mas não for diretório, erro
       throw new Error("NOT_A_DIRECTORY");
     }
-    
-    // Se não existir, só permite se for a raiz (normalizedPath === "")
+
+    // Diretório inexistente lista vazio (o `stat` distingue "missing" de
+    // vazio). Antes isso lançava NOT_A_DIRECTORY e o tool filesystem
+    // rotulava como PERMISSION_DENIED: na retomada de uma missão o agente
+    // listava `exports` num namespace novo e morria sem poder recriar o
+    // artefato — quando o correto é ver a pasta vazia e gerar de novo.
     if (!entry && normalizedPath !== "") {
-      throw new Error("NOT_A_DIRECTORY");
+      return [];
     }
     
     const prefix = normalizedPath ? `${normalizedPath}${sep}` : "";
@@ -348,12 +352,16 @@ export class LocalFilesystemStorage implements StorageBackend {
       
       return result;
     } catch {
-      // If directory doesn't exist or is not a directory, check if it's the root
-      // For root path, return empty array
-      if (sanitizedPath === "." || sanitizedPath === "") {
-        return [];
+      // Diretório inexistente lista vazio (o `stat` distingue "missing" de
+      // vazio — mesmo comportamento do backend em memória). Só é erro quando
+      // o caminho existe e não é diretório.
+      try {
+        const existing = await stat(fullPath);
+        if (!existing.isDirectory()) throw new Error("NOT_A_DIRECTORY");
+      } catch (e) {
+        if (e instanceof Error && e.message === "NOT_A_DIRECTORY") throw e;
       }
-      throw new Error("NOT_A_DIRECTORY");
+      return [];
     }
   }
   

@@ -376,12 +376,20 @@ export async function runFilesystem(
       };
     }
 
-    // Erro desconhecido
+    // Erro desconhecido — nunca rotular como PERMISSION_DENIED: esse código só
+    // existe aqui e já mascarou um diretório inexistente como "permissão
+    // negada" (produção: retry da missão "Página de Teste Café" morreu em 6s
+    // ao listar `exports` num namespace novo). Devolve o código real quando
+    // conhecido; o resto vira STORAGE_ERROR, sem vazar detalhe interno.
+    const unknownCode =
+      error instanceof Error && error.message === "NOT_A_DIRECTORY"
+        ? "NOT_A_DIRECTORY"
+        : "STORAGE_ERROR";
     return {
       ok: false,
       tool: "filesystem",
       input,
-      error: "PERMISSION_DENIED",
+      error: unknownCode,
       durationMs: Date.now() - start,
     };
   }
