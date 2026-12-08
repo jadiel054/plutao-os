@@ -7,6 +7,13 @@
  * arquivos. A missão chegava a COMPLETED com DoD PASSED, mas o artefato não
  * tinha download nem preview (`/exports/...` → 404).
  *
+ * O mesmo buraco existia no outro caminho de escrita: a tool `filesystem`
+ * (write) também só escrevia no storage em memória e nunca persistia nada —
+ * provado em produção (missão 1e95dfe3, pós-PR #236): o arquivo `index.html`
+ * (585 bytes) foi escrito pela missão, a missão completou com DoD PASSED e a
+ * seção "Artefatos gerados" ficou em (0). Por isso `persistMissionFile`
+ * persiste os writes do filesystem da mesma forma que o export.
+ *
  * Decisão de design — reutilizar a tabela `artifacts` (Postgres/Neon, já no
  * stack, migration 0003, sem migration nova e sem variável de ambiente nova):
  *  - formatos texto (html, md): conteúdo íntegro em `artifacts.content`;
@@ -35,6 +42,9 @@ export type MissionExportFormat = "pdf" | "xlsx" | "markdown" | "html";
 
 /** Origem registrada em `artifacts.metadata.source` para artefatos de missão. */
 export const MISSION_EXPORT_SOURCE = "mission_export";
+
+/** Origem de arquivos escritos pela missão via a tool `filesystem` (write). */
+export const MISSION_FILE_SOURCE = "mission_file";
 
 /** Formatos texto são guardados íntegros; binários vão em base64. */
 export function isTextExportFormat(format: MissionExportFormat): boolean {
@@ -94,6 +104,42 @@ function metadataOf(row: { metadata: unknown }): Record<string, unknown> {
 }
 
 /**
+ * Núcleo compartilhado de persistência: checa a posse da missão, reutiliza
+ * a linha existente no retry do dispatcher (mesmo path + size) e insere.
+ * Devolve null quando a missão não pertence ao usuário (nunca persiste
+ * artefato alheio). Lança em erro de banco — o chamador converte em
+ * `ARTIFACT_PERSIST_FAILED`.
+ */
+async function insertMissionArtifactRow(opts: {
+  userId: string;
+  missionId: string;
+  values: MissionArtifactValues;
+  source: string;
+  path: string;
+}): Promise<string | null> {
+  const mission = await getOwnedMission(opts.missionId, opts.userId);
+  if (!mission) return null;
+
+  const db = getDb();
+
+  const existing = await db
+    .select({ id: artifacts.id, size: artifacts.size, metadata: artifacts.metadata })
+    .from(artifacts)
+    .where(and(eq(artifacts.missionId, opts.missionId), eq(artifacts.userId, opts.userId)));
+
+  const duplicate = existing.find(
+    (row) =>
+      row.size === opts.values.size &&
+      metadataOf(row).source === opts.source &&
+      metadataOf(row).path === opts.path
+  );
+  if (duplicate) return duplicate.id;
+
+  const [inserted] = await db.insert(artifacts).values(opts.values).returning();
+  return inserted?.id ?? null;
+}
+
+/**
  * Persiste o artefato da missão e devolve o id. Devolve null quando a missão
  * não pertence ao usuário (nunca persiste artefato alheio). Lança em erro de
  * banco — o chamador converte em `ARTIFACT_PERSIST_FAILED`.
@@ -106,25 +152,67 @@ export async function persistMissionExport(opts: {
   format: MissionExportFormat;
   content: Buffer;
 }): Promise<string | null> {
-  const mission = await getOwnedMission(opts.missionId, opts.userId);
-  if (!mission) return null;
-
   const values = buildMissionArtifactValues(opts);
-  const db = getDb();
+  return insertMissionArtifactRow({
+    userId: opts.userId,
+    missionId: opts.missionId,
+    values,
+    source: MISSION_EXPORT_SOURCE,
+    path: opts.path,
+  });
+}
 
-  const existing = await db
-    .select({ id: artifacts.id, size: artifacts.size, metadata: artifacts.metadata })
-    .from(artifacts)
-    .where(and(eq(artifacts.missionId, opts.missionId), eq(artifacts.userId, opts.userId)));
+/**
+ * Arquivo escrito pela missão via a tool `filesystem` (write).
+ *
+ * O write do filesystem é sempre texto (o conteúdo da tool é string) — por
+ * isso não há variante binária/base64 aqui: o conteúdo vai íntegro em
+ * `artifacts.content`. O tipo vem da extensão (com sniffing do conteúdo para
+ * nomes sem extensão); o teto de 1 MB do filesystem (`MAX_FILE_SIZE`) cabe
+ * na coluna. O `path` é o mesmo caminho que a tool escreveu (e que aparece
+ * na evidência `tool:filesystem → {...}`).
+ */
+export function buildMissionFileValues(opts: {
+  userId: string;
+  missionId: string;
+  name: string;
+  path: string;
+  content: Buffer;
+}): MissionArtifactValues {
+  const text = opts.content.toString("utf-8");
+  const { type } = detectArtifactType(opts.name, text);
+  return {
+    userId: opts.userId,
+    missionId: opts.missionId,
+    name: opts.name,
+    type,
+    size: opts.content.length,
+    content: text,
+    metadata: {
+      source: MISSION_FILE_SOURCE,
+      path: opts.path,
+    },
+  };
+}
 
-  const duplicate = existing.find(
-    (row) =>
-      row.size === values.size &&
-      metadataOf(row).source === MISSION_EXPORT_SOURCE &&
-      metadataOf(row).path === opts.path
-  );
-  if (duplicate) return duplicate.id;
-
-  const [inserted] = await db.insert(artifacts).values(values).returning();
-  return inserted?.id ?? null;
+/**
+ * Persiste um arquivo escrito pela missão e devolve o id. Mesmas regras do
+ * export: só a missão do usuário, dedupe no retry (mesmo path + size),
+ * null quando a missão não é do usuário, lança em erro de banco.
+ */
+export async function persistMissionFile(opts: {
+  userId: string;
+  missionId: string;
+  name: string;
+  path: string;
+  content: Buffer;
+}): Promise<string | null> {
+  const values = buildMissionFileValues(opts);
+  return insertMissionArtifactRow({
+    userId: opts.userId,
+    missionId: opts.missionId,
+    values,
+    source: MISSION_FILE_SOURCE,
+    path: opts.path,
+  });
 }
