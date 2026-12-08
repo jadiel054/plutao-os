@@ -23,8 +23,12 @@
 #   - Sem processo sempre ligado: o runner nasce, roda e morre. Nada fica
 #     "no ar" entre as rodadas; o app em produção continua na Vercel.
 #   - Perfil de navegador FRESCO a cada execução (PLUTAO_BROWSER_PROFILE_DIR
-#     sob $RUNNER_TEMP): cookies/login NÃO sobrevivem entre rodadas. Para o
-#     Bot Loja v1 isso serve — a coleta lê páginas públicas sem login.
+#     sob $RUNNER_TEMP) — mas a SESSÃO (cookies/localStorage do Playwright)
+#     sobrevive no Neon (tabela browser_session_states, migration 0046,
+#     cifrada com PLUTAO_BROWSER_STATE_SECRET; ver
+#     apps/web/docs/M2_PERSISTENT_COMPUTER_FREE.md). Sem o segredo, a sessão
+#     não persiste e o bot coleta só páginas públicas (o relatório registra
+#     o motivo em `browserSession`). Para o Bot Loja v1 isso serve.
 #   - Nada persiste entre execuções (sem disco, sem sessão, sem fila local).
 #     O estado vive no Neon, igual na VM.
 #   - Máx. 6h por job; aqui o teto é 50 min. Agendamentos do Actions podem
@@ -95,6 +99,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          PLUTAO_BROWSER_STATE_SECRET: ${{ secrets.PLUTAO_BROWSER_STATE_SECRET }}
         run: |
           set -euo pipefail
           missing=()
@@ -106,6 +111,12 @@ jobs:
             exit 1
           fi
           echo "All required secrets are set (values never printed)."
+          # PLUTAO_BROWSER_STATE_SECRET (M2): aviso, NÃO falha. Sem ele a
+          # sessão do navegador não persiste no Neon e o bot coleta só
+          # páginas públicas — o relatório registra o motivo.
+          if [ -z "${PLUTAO_BROWSER_STATE_SECRET:-}" ]; then
+            echo "::warning::PLUTAO_BROWSER_STATE_SECRET not set — browser session will NOT persist between runs (public pages only). Create the GitHub secret (any random string >= 16 chars) to enable it."
+          fi
 
       - name: Setup Node 24
         uses: actions/setup-node@v4
@@ -162,6 +173,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          PLUTAO_BROWSER_STATE_SECRET: ${{ secrets.PLUTAO_BROWSER_STATE_SECRET }}
           PLUTAO_BROWSER_PROFILE_DIR: ${{ runner.temp }}/plutao-browser-profile
           PLUTAO_STORE_PRECONDITIONS_OK: ${{ vars.PLUTAO_STORE_PRECONDITIONS_OK }}
         run: |
