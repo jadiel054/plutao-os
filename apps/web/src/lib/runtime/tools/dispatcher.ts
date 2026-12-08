@@ -95,7 +95,9 @@ async function dispatchLocal(
     case "note":
       return runNote(input);
     case "filesystem":
-      return await runFilesystem(input, opts.executionId, opts.userId);
+      // O write de uma missão é persistido em `artifacts` na mesma invocação
+      // (download/preview no Cockpit) — mesmo contrato do export.
+      return await runFilesystem(input, opts.executionId, opts.userId, opts.missionId ?? undefined);
     case "bots.search":
       return await runBotsSearch(input, opts);
     case "bots.status":

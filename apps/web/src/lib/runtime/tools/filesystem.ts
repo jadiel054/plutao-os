@@ -19,6 +19,7 @@ import {
 } from "./storage";
 import { SandboxSecurityError, SandboxErrorCode } from "./sandbox";
 import { sandboxNamespace } from "./namespace";
+import { persistMissionFile } from "@/lib/missions/missionArtifacts";
 import type { ToolResult } from "./types";
 
 // Limite de tamanho para leitura/escrita de arquivos (1MB para V1)
@@ -65,6 +66,12 @@ export type FilesystemReadOutput = {
 export type FilesystemWriteOutput = {
   path: string;
   size: number;
+  /**
+   * Id da linha durável em `artifacts` quando o write foi persistido para
+   * uma missão (mesmo papel do `artifactId` do export). Ausente sem missão
+   * ou quando a persistência não se aplica.
+   */
+  artifactId?: string;
 };
 
 export type FilesystemMkdirOutput = {
@@ -250,11 +257,21 @@ async function statPath(
  * Executa uma operação do filesystem tool
  * 
  * NOTE: Esta função agora recebe executionId para isolamento por execução
+ *
+ * Quando `missionId` é informado, um write bem-sucedido é persistido de
+ * forma durável em `artifacts` (Postgres) na mesma invocação que gerou os
+ * bytes — sem isso o arquivo viveria só no storage em memória e sumiria na
+ * próxima invocação serverless, e a seção "Artefatos gerados" do Cockpit
+ * ficaria em (0) mesmo com a missão COMPLETED (produção, missão 1e95dfe3).
+ * A falha de persistência reprova a tool (`ARTIFACT_PERSIST_FAILED`), o
+ * mesmo contrato do export: o agente regenera o arquivo no retry, e o
+ * dedupe por path+size evita duplicar a linha.
  */
 export async function runFilesystem(
   input: string,
   executionId?: string,
-  userId?: string
+  userId?: string,
+  missionId?: string
 ): Promise<ToolResult> {
   const start = Date.now();
 
@@ -323,11 +340,41 @@ export async function runFilesystem(
 
       case "write": {
         const result = await writeFileContent(effectiveExecutionId, payload as FilesystemWriteInput);
+        let artifactId: string | undefined;
+        if (missionId && userId) {
+          const written = payload as FilesystemWriteInput;
+          const text = typeof written.content === "string" ? written.content : String(written.content ?? "");
+          let persisted: string | null = null;
+          try {
+            persisted = await persistMissionFile({
+              userId,
+              missionId,
+              name: result.path.split("/").pop() || result.path,
+              path: result.path,
+              content: Buffer.from(text, "utf-8"),
+            });
+          } catch (err) {
+            console.error(
+              "[runFilesystem] persistência do artefato falhou",
+              err instanceof Error ? err.message : String(err)
+            );
+          }
+          if (!persisted) {
+            return {
+              ok: false,
+              tool: "filesystem",
+              input,
+              error: "ARTIFACT_PERSIST_FAILED",
+              durationMs: Date.now() - start,
+            };
+          }
+          artifactId = persisted;
+        }
         return {
           ok: true,
           tool: "filesystem",
           input,
-          output: JSON.stringify(result),
+          output: JSON.stringify({ ...result, ...(artifactId ? { artifactId } : {}) }),
           durationMs: Date.now() - start,
         };
       }
@@ -412,8 +459,8 @@ export async function filesystemRead(path: string, executionId?: string, userId?
   return JSON.parse(result.output) as FilesystemReadOutput;
 }
 
-export async function filesystemWrite(path: string, content: string, executionId?: string, userId?: string): Promise<FilesystemWriteOutput> {
-  const result = await runFilesystem(JSON.stringify({ action: "write", payload: { path, content } }), executionId, userId);
+export async function filesystemWrite(path: string, content: string, executionId?: string, userId?: string, missionId?: string): Promise<FilesystemWriteOutput> {
+  const result = await runFilesystem(JSON.stringify({ action: "write", payload: { path, content } }), executionId, userId, missionId);
   if (!result.ok) {
     throw new SandboxSecurityError(result.error as SandboxErrorCode, result.error);
   }
