@@ -133,6 +133,149 @@ export function formatQueueProcessSummary(summary: QueueProcessSummaryView): str
   return parts.join(" · ");
 }
 
+/**
+ * Silêncio máximo tolerado do worker antes de declarar indisponibilidade:
+ * 5 min = 2+ ciclos perdidos do cron de ~2 min, abaixo do limiar de 15 min
+ * de PENDING antigo. Um job em execução pode levar minutos, mas o lease é
+ * renovado por heartbeat — silêncio aqui significa que nada foi tocado.
+ */
+export const WORKER_SILENCE_MS = 5 * 60 * 1000;
+
+export type QueueHealthInput = {
+  counts: {
+    pending: number;
+    running: number;
+    waitingApproval: number;
+    succeeded: number;
+    failed: number;
+    cancelled: number;
+  };
+  expiredRunningLeases?: number;
+  stalePending?: number;
+  oldestPendingAt?: string | null;
+  lastActivityAt?: string | null;
+  trigger?: {
+    wakeEnabled: boolean;
+    queueEnabled: boolean;
+    vercelEnv: string | null;
+  } | null;
+};
+
+export type WorkerStatus = "empty" | "healthy" | "unavailable";
+
+function ageMs(iso: string | null | undefined, nowMs: number): number | null {
+  if (!iso) return null;
+  const ms = nowMs - new Date(iso).getTime();
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+/**
+ * Estado operacional do worker a partir do health da fila (função pura).
+ *
+ * - "empty": nenhum job neste escopo — nada a drenar, não é alarme.
+ * - "unavailable": há trabalho pendente/travado E nenhuma atividade do
+ *   worker há mais que WORKER_SILENCE_MS (ou nunca houve atividade). É o
+ *   caso do incidente de 08/12: missão PENDING por 8 min sem nenhuma
+ *   execução do workflow, enquanto a UI dizia "aguarde o cron (~2 min)".
+ * - "healthy": todo o resto — inclusive PENDING recente (ainda dentro da
+ *   cadência) e PENDING antigo com o worker ativo (ele está ocupado com
+ *   outro job; um job pode levar minutos).
+ */
+export function deriveWorkerStatus(
+  health: QueueHealthInput,
+  nowMs: number = Date.now()
+): { status: WorkerStatus; silenceMs: number | null } {
+  const c = health.counts;
+  const total =
+    c.pending + c.running + c.waitingApproval + c.succeeded + c.failed + c.cancelled;
+  if (total === 0) return { status: "empty", silenceMs: null };
+
+  const silenceMs = ageMs(health.lastActivityAt, nowMs);
+  const silent = silenceMs === null || silenceMs > WORKER_SILENCE_MS;
+  const oldestPendingMs = ageMs(health.oldestPendingAt, nowMs);
+  const stuckWork =
+    (c.pending > 0 && oldestPendingMs !== null && oldestPendingMs > WORKER_SILENCE_MS) ||
+    (health.stalePending ?? 0) > 0 ||
+    (health.expiredRunningLeases ?? 0) > 0;
+
+  return { status: stuckWork && silent ? "unavailable" : "healthy", silenceMs };
+}
+
+export type QueueProcessOutcomeKind = "processed" | "empty" | "nothing_claimable";
+
+/**
+ * Aviso do acionador por wake (null quando não há nada a avisar).
+ *
+ * Quando o wake está desligado, missões criadas no chat não acordam o
+ * worker — o dreno depende só do cron do GitHub, que já ficou 2h sem
+ * disparar (08/12) e já deixou uma missão PENDING 14 min sem claim
+ * (reteste pós-#234). O Cockpit mostra o motivo exato em vez de deixar
+ * o usuário descobrir no reteste manual.
+ */
+export function describeTriggerState(
+  trigger: QueueHealthInput["trigger"]
+): string | null {
+  if (!trigger || trigger.wakeEnabled) return null;
+  if (!trigger.queueEnabled) {
+    return "Acionador por wake desligado: RUNTIME_WORKER_QUEUE_ENABLED não está ligado neste servidor — missões do chat não acordam o worker; o dreno depende só do cron do GitHub.";
+  }
+  return `Acionador por wake desligado: ambiente ${trigger.vercelEnv ?? "desconhecido"} (o wake só dispara em production).`;
+}
+
+export type QueueProcessOutcome = {
+  kind: QueueProcessOutcomeKind;
+  message: string;
+  detail: string | null;
+};
+
+/**
+ * Resultado do "Processar fila agora" em linguagem de aceito/ignorado/falhou
+ * (falha HTTP continua no caminho de erro do painel, não aqui).
+ *
+ * - processed: o pedido foi aceito e processou jobs — linha do resumo real.
+ * - empty: aceito, fila vazia — nada a processar.
+ * - nothing_claimable: aceito, mas nenhum job foi processado agora — os
+ *   restantes não estavam elegíveis (Write Gate, em execução em outra
+ *   invocação, ou fora da janela). Não é falha: o pedido chegou ao servidor.
+ */
+export function describeProcessOutcome(
+  summary: QueueProcessSummaryView,
+  counts: QueueHealthInput["counts"] | null
+): QueueProcessOutcome {
+  if (summary.processed > 0) {
+    return { kind: "processed", message: formatQueueProcessSummary(summary), detail: null };
+  }
+  const remaining =
+    summary.remaining ??
+    (counts ? counts.pending + counts.running + counts.waitingApproval : null);
+  if (remaining === 0) {
+    return {
+      kind: "empty",
+      message: "Solicitação aceita — fila vazia, nada a processar.",
+      detail: null,
+    };
+  }
+  if (remaining === null) {
+    return {
+      kind: "nothing_claimable",
+      message: "Solicitação aceita — nenhum job processado agora.",
+      detail: "Não foi possível confirmar os restantes (a leitura da fila falhou).",
+    };
+  }
+  const waiting = counts?.waitingApproval ?? 0;
+  const pending = counts?.pending ?? 0;
+  return {
+    kind: "nothing_claimable",
+    message: `Solicitação aceita — nenhum job processado agora (restantes ${remaining}).`,
+    detail:
+      waiting > 0
+        ? `${waiting} job(s) aguardando Write Gate — aprove o card no chat.`
+        : pending > 0
+          ? "Nenhum job pendente estava elegível para reivindicação agora."
+          : "Jobs restantes em execução em outra invocação.",
+  };
+}
+
 export function formatQueueError(error: QueueClientError): string {
   return error.reference ? `${error.code} · ${error.message} (ref ${error.reference})` : `${error.code} · ${error.message}`;
 }

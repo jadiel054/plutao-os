@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  deriveWorkerStatus,
+  describeProcessOutcome,
+  describeTriggerState,
   formatQueueError,
   formatQueueProcessSummary,
   parseQueueErrorBody,
   summarizeQueueProcessResponse,
+  type QueueHealthInput,
 } from "../queueClient";
 import {
   classifyRuntimeQueueError,
@@ -149,5 +153,201 @@ describe("runtimeJobErrors", () => {
     spy.mockRestore();
     expect(logged).toContain("q_y");
     expect(logged).not.toContain("supersecret");
+  });
+});
+
+describe("deriveWorkerStatus", () => {
+  const now = new Date("2026-10-08T04:00:00.000Z").getTime();
+  const minutesAgo = (m: number) => new Date(now - m * 60_000).toISOString();
+
+  function health(over: Partial<QueueHealthInput> = {}): QueueHealthInput {
+    return {
+      counts: {
+        pending: 0,
+        running: 0,
+        waitingApproval: 0,
+        succeeded: 0,
+        failed: 0,
+        cancelled: 0,
+      },
+      expiredRunningLeases: 0,
+      stalePending: 0,
+      oldestPendingAt: null,
+      lastActivityAt: null,
+      ...over,
+    };
+  }
+
+  it("fila vazia não é alarme (empty)", () => {
+    expect(deriveWorkerStatus(health(), now).status).toBe("empty");
+  });
+
+  it("PENDING recente sem atividade ainda é saudável (dentro da cadência)", () => {
+    const status = deriveWorkerStatus(
+      health({
+        counts: { pending: 1, running: 0, waitingApproval: 0, succeeded: 0, failed: 0, cancelled: 0 },
+        oldestPendingAt: minutesAgo(0.5),
+        lastActivityAt: null,
+      }),
+      now
+    );
+    expect(status.status).toBe("healthy");
+  });
+
+  it("caso de 08/12: PENDING há 8 min sem nenhuma atividade do worker é indisponível", () => {
+    const status = deriveWorkerStatus(
+      health({
+        counts: { pending: 1, running: 0, waitingApproval: 0, succeeded: 0, failed: 0, cancelled: 0 },
+        oldestPendingAt: minutesAgo(8),
+        lastActivityAt: null,
+      }),
+      now
+    );
+    expect(status.status).toBe("unavailable");
+    expect(status.silenceMs).toBeNull();
+  });
+
+  it("PENDING antigo com última atividade há 30 min é indisponível", () => {
+    const status = deriveWorkerStatus(
+      health({
+        counts: { pending: 2, running: 0, waitingApproval: 0, succeeded: 1, failed: 0, cancelled: 0 },
+        oldestPendingAt: minutesAgo(20),
+        lastActivityAt: minutesAgo(30),
+      }),
+      now
+    );
+    expect(status.status).toBe("unavailable");
+    expect(status.silenceMs).toBe(30 * 60_000);
+  });
+
+  it("PENDING antigo com o worker ativo há 1 min é saudável (worker ocupado)", () => {
+    const status = deriveWorkerStatus(
+      health({
+        counts: { pending: 2, running: 1, waitingApproval: 0, succeeded: 1, failed: 0, cancelled: 0 },
+        oldestPendingAt: minutesAgo(20),
+        lastActivityAt: minutesAgo(1),
+      }),
+      now
+    );
+    expect(status.status).toBe("healthy");
+  });
+
+  it("PENDING antigo (stale) sem atividade é indisponível", () => {
+    const status = deriveWorkerStatus(
+      health({
+        counts: { pending: 2, running: 0, waitingApproval: 0, succeeded: 0, failed: 0, cancelled: 0 },
+        stalePending: 2,
+        oldestPendingAt: minutesAgo(20),
+        lastActivityAt: null,
+      }),
+      now
+    );
+    expect(status.status).toBe("unavailable");
+  });
+
+  it("lease expirado sem atividade é indisponível", () => {
+    const status = deriveWorkerStatus(
+      health({
+        counts: { pending: 0, running: 1, waitingApproval: 0, succeeded: 0, failed: 0, cancelled: 0 },
+        expiredRunningLeases: 1,
+        lastActivityAt: minutesAgo(60),
+      }),
+      now
+    );
+    expect(status.status).toBe("unavailable");
+  });
+
+  it("só WAITING_APPROVAL sem atividade é saudável (espera humana, não worker)", () => {
+    const status = deriveWorkerStatus(
+      health({
+        counts: { pending: 0, running: 0, waitingApproval: 2, succeeded: 0, failed: 0, cancelled: 0 },
+        lastActivityAt: null,
+      }),
+      now
+    );
+    expect(status.status).toBe("healthy");
+  });
+});
+
+describe("describeProcessOutcome", () => {
+  const counts = { pending: 0, running: 0, waitingApproval: 0, succeeded: 0, failed: 0, cancelled: 0 };
+
+  it("processou jobs: resumo real (aceito + processado)", () => {
+    const outcome = describeProcessOutcome(
+      { processed: 2, succeeded: 1, failed: 1, cancelled: 0, requeued: 0, remaining: 3 },
+      counts
+    );
+    expect(outcome.kind).toBe("processed");
+    expect(outcome.message).toBe("Processados 2 · falhas 1 · ok 1 · restantes 3");
+    expect(outcome.detail).toBeNull();
+  });
+
+  it("fila vazia: aceito, nada a processar", () => {
+    const outcome = describeProcessOutcome(
+      { processed: 0, succeeded: 0, failed: 0, cancelled: 0, requeued: 0, remaining: 0 },
+      counts
+    );
+    expect(outcome.kind).toBe("empty");
+    expect(outcome.message).toContain("fila vazia");
+  });
+
+  it("nada processado com WAITING: aceito, explica o Write Gate", () => {
+    const outcome = describeProcessOutcome(
+      { processed: 0, succeeded: 0, failed: 0, cancelled: 0, requeued: 0, remaining: 2 },
+      { ...counts, waitingApproval: 2 }
+    );
+    expect(outcome.kind).toBe("nothing_claimable");
+    expect(outcome.message).toContain("nenhum job processado");
+    expect(outcome.detail).toContain("Write Gate");
+  });
+
+  it("nada processado com PENDING: aceito, explica que nada estava elegível", () => {
+    const outcome = describeProcessOutcome(
+      { processed: 0, succeeded: 0, failed: 0, cancelled: 0, requeued: 0, remaining: 2 },
+      { ...counts, pending: 2 }
+    );
+    expect(outcome.kind).toBe("nothing_claimable");
+    expect(outcome.detail).toContain("elegível");
+  });
+
+  it("restantes desconhecidos: aceito, admite que não confirmou", () => {
+    const outcome = describeProcessOutcome(
+      { processed: 0, succeeded: 0, failed: 0, cancelled: 0, requeued: 0, remaining: null },
+      null
+    );
+    expect(outcome.kind).toBe("nothing_claimable");
+    expect(outcome.detail).toContain("leitura da fila falhou");
+  });
+});
+
+describe("describeTriggerState", () => {
+  it("sem trigger (resposta antiga) não avisa nada", () => {
+    expect(describeTriggerState(undefined)).toBeNull();
+    expect(describeTriggerState(null)).toBeNull();
+  });
+
+  it("wake ligado não avisa nada", () => {
+    expect(
+      describeTriggerState({ wakeEnabled: true, queueEnabled: true, vercelEnv: "production" })
+    ).toBeNull();
+  });
+
+  it("flag desligada aponta RUNTIME_WORKER_QUEUE_ENABLED", () => {
+    const message = describeTriggerState({
+      wakeEnabled: false,
+      queueEnabled: false,
+      vercelEnv: "production",
+    });
+    expect(message).toContain("RUNTIME_WORKER_QUEUE_ENABLED");
+    expect(message).toContain("cron do GitHub");
+  });
+
+  it("flag ligada fora de production aponta o ambiente", () => {
+    const message = describeTriggerState({
+      wakeEnabled: false,
+      queueEnabled: true,
+      vercelEnv: "preview",
+    });
+    expect(message).toContain("preview");
   });
 });
