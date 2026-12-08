@@ -2,6 +2,7 @@ import { storageWrite } from "./storage";
 import { sanitizeHtmlFragment } from "@/lib/security/htmlSanitize";
 import { sandboxNamespace } from "./namespace";
 import { SandboxSecurityError } from "./sandbox";
+import { persistMissionExport } from "@/lib/missions/missionArtifacts";
 import type { ToolName, ToolResult } from "./types";
 
 export const MAX_EXPORT_SIZE = 5 * 1024 * 1024; // 5MB limit
@@ -39,6 +40,25 @@ export type ExportResult = {
   path: string;
   sizeBytes: number;
   format: "pdf" | "xlsx" | "markdown" | "html";
+  /**
+   * Front 2 — id da linha durável em `artifacts` quando o export foi
+   * persistido para uma missão. Vai para a evidência (`tool:... → {...}`) e é
+   * o que o Cockpit usa para o link de download/preview. Ausente no chat
+   * (sem missão) e quando a persistência não se aplica.
+   */
+  artifactId?: string;
+};
+
+/**
+ * Front 2 — o export devolve os bytes junto com o resultado. O `storageWrite`
+ * acima grava no backend da execução (em memória no serverless, que não
+ * sobrevive entre invocações); a persistência durável precisa dos bytes aqui,
+ * sem reler o storage — o backend local lê binário como UTF-8 e corromperia
+ * pdf/xlsx na releitura.
+ */
+export type ExportFile = {
+  result: ExportResult;
+  content: Buffer;
 };
 
 /**
@@ -101,7 +121,7 @@ function wrapText(
 export async function exportPdf(
   input: ExportPdfInput,
   executionId: string = "default"
-): Promise<ExportResult> {
+): Promise<ExportFile> {
   const { PDFDocument, rgb, StandardFonts } = await import("pdf-lib");
 
   const sanitized = sanitizeFilename(input.filename || "documento.pdf", ".pdf");
@@ -222,9 +242,12 @@ export async function exportPdf(
   });
 
   return {
-    path: targetPath,
-    sizeBytes: written.size,
-    format: "pdf",
+    result: {
+      path: targetPath,
+      sizeBytes: written.size,
+      format: "pdf",
+    },
+    content: pdfBuffer,
   };
 }
 
@@ -235,7 +258,7 @@ export async function exportPdf(
 export async function exportXlsx(
   input: ExportXlsxInput,
   executionId: string = "default"
-): Promise<ExportResult> {
+): Promise<ExportFile> {
   const ExcelJSModule = await import("exceljs");
   const ExcelJS = ExcelJSModule.default || ExcelJSModule;
 
@@ -276,9 +299,12 @@ export async function exportXlsx(
   });
 
   return {
-    path: targetPath,
-    sizeBytes: written.size,
-    format: "xlsx",
+    result: {
+      path: targetPath,
+      sizeBytes: written.size,
+      format: "xlsx",
+    },
+    content: xlsxBuffer,
   };
 }
 
@@ -289,7 +315,7 @@ export async function exportXlsx(
 export async function exportMarkdown(
   input: ExportMarkdownInput,
   executionId: string = "default"
-): Promise<ExportResult> {
+): Promise<ExportFile> {
   const sanitized = sanitizeFilename(input.filename || "nota.md", ".md");
   const targetPath = `exports/${sanitized}`;
 
@@ -322,9 +348,12 @@ ${bodyText}`;
   });
 
   return {
-    path: targetPath,
-    sizeBytes: written.size,
-    format: "markdown",
+    result: {
+      path: targetPath,
+      sizeBytes: written.size,
+      format: "markdown",
+    },
+    content: mdBuffer,
   };
 }
 
@@ -344,7 +373,7 @@ function escapeHtml(text: string): string {
 export async function exportHtml(
   input: ExportHtmlInput,
   executionId: string = "default"
-): Promise<ExportResult> {
+): Promise<ExportFile> {
   const sanitized = sanitizeFilename(input.filename || "pagina.html", ".html");
   const targetPath = `exports/${sanitized}`;
 
@@ -418,20 +447,31 @@ export async function exportHtml(
   });
 
   return {
-    path: targetPath,
-    sizeBytes: written.size,
-    format: "html",
+    result: {
+      path: targetPath,
+      sizeBytes: written.size,
+      format: "html",
+    },
+    content: htmlBuffer,
   };
 }
 
 /**
  * Single runner entrypoint for runtime export tools.
+ *
+ * Front 2 — quando `missionId` é informado, o artefato é persistido de forma
+ * durável em `artifacts` (Postgres) na mesma invocação que gerou os bytes.
+ * Sem isso o arquivo viveria só no storage em memória e sumiria na próxima
+ * invocação serverless. A falha de persistência reprova a tool
+ * (`ARTIFACT_PERSIST_FAILED`) para o agente regenerar — declarar sucesso sem
+ * artefato alcançável era o bug original.
  */
 export async function runExportTool(
   name: string,
   input: string,
   executionId?: string,
-  userId?: string
+  userId?: string,
+  missionId?: string
 ): Promise<ToolResult> {
   const start = Date.now();
   let parsedInput: Record<string, unknown> = {};
@@ -455,19 +495,19 @@ export async function runExportTool(
     // Fica dentro do try: userId/executionId malformado vira erro tratado
     // (SandboxSecurityError → código), nunca exceção crua nem caminho inválido.
     const namespace = sandboxNamespace(userId, executionId);
-    let result: ExportResult;
+    let exported: ExportFile;
     switch (name) {
       case "files.export_pdf":
-        result = await exportPdf(parsedInput as ExportPdfInput, namespace);
+        exported = await exportPdf(parsedInput as ExportPdfInput, namespace);
         break;
       case "files.export_xlsx":
-        result = await exportXlsx(parsedInput as ExportXlsxInput, namespace);
+        exported = await exportXlsx(parsedInput as ExportXlsxInput, namespace);
         break;
       case "files.export_markdown":
-        result = await exportMarkdown(parsedInput as ExportMarkdownInput, namespace);
+        exported = await exportMarkdown(parsedInput as ExportMarkdownInput, namespace);
         break;
       case "files.export_html":
-        result = await exportHtml(parsedInput as ExportHtmlInput, namespace);
+        exported = await exportHtml(parsedInput as ExportHtmlInput, namespace);
         break;
       default:
         return {
@@ -477,6 +517,36 @@ export async function runExportTool(
           error: `UNKNOWN_EXPORT_TOOL: ${name}`,
           durationMs: Date.now() - start,
         };
+    }
+
+    const result: ExportResult = { ...exported.result };
+    if (missionId && userId) {
+      let artifactId: string | null = null;
+      try {
+        artifactId = await persistMissionExport({
+          userId,
+          missionId,
+          name: result.path.replace(/^exports\//, ""),
+          path: result.path,
+          format: result.format,
+          content: exported.content,
+        });
+      } catch (err) {
+        console.error(
+          "[runExportTool] persistência do artefato falhou",
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+      if (!artifactId) {
+        return {
+          ok: false,
+          tool: name,
+          input,
+          error: "ARTIFACT_PERSIST_FAILED",
+          durationMs: Date.now() - start,
+        };
+      }
+      result.artifactId = artifactId;
     }
 
     return {

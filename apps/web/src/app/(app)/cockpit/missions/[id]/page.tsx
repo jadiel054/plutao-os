@@ -7,6 +7,7 @@ import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, type ToastMessage, type ToastType } from "@/components/Toast";
 import { MissionTimeline, buildMissionTimeline } from "@/components/MissionTimeline";
 import { MissionEvidencePanel } from "@/components/MissionEvidencePanel";
+import { MissionArtifactsPanel, type MissionArtifactDisplay } from "@/components/MissionArtifactsPanel";
 import { MissionApprovalPanel } from "@/components/MissionApprovalPanel";
 import { MissionDoDPanel } from "@/components/MissionDoDPanel";
 import { ConversationEventsPanel } from "@/components/ConversationEventsPanel";
@@ -30,7 +31,7 @@ type RuntimeConsistency = {
   executionId?: string | null;
   executionStatus?: string | null;
 };
-type OverviewData = { mission: MissionData; tasks: TaskData[]; executions: ExecutionData[]; runtimeJobs: JobData[]; evidence: EvidenceData[]; dod?: { passed?: boolean; summary?: string; checks?: Array<{ id: string; label: string; passed: boolean; detail?: string }> }; runtimeConsistency?: RuntimeConsistency | null; telemetry: unknown[]; lastUpdated?: string };
+type OverviewData = { mission: MissionData; tasks: TaskData[]; executions: ExecutionData[]; runtimeJobs: JobData[]; evidence: EvidenceData[]; artifacts?: MissionArtifactDisplay[]; dod?: { passed?: boolean; summary?: string; checks?: Array<{ id: string; label: string; passed: boolean; detail?: string }> }; runtimeConsistency?: RuntimeConsistency | null; telemetry: unknown[]; lastUpdated?: string };
 
 function tone(status: string) {
   const value = status.toUpperCase();
@@ -271,6 +272,8 @@ export default function MissionDetailPage({ params }: Props) {
             </section>
           </div>
         </div>
+
+        <MissionArtifactsPanel artifacts={overview.artifacts ?? []} />
 
         <div className="grid gap-5 lg:grid-cols-2">
           <MissionEvidencePanel items={overview.evidence ?? []} />

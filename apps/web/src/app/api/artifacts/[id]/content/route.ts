@@ -8,13 +8,31 @@ export const runtime = "nodejs";
 
 type Ctx = { params: Promise<{ id: string }> };
 
+/**
+ * Front 2 — download do artefato do PRÓPRIO usuário (owner-checked).
+ *
+ * Fontes, nesta ordem:
+ *  1. Vercel Blob privado (`metadata.blobUrl`) — uploads do usuário;
+ *  2. conteúdo durável em `artifacts.content` — exports de missão:
+ *     texto íntegro (html/md) ou binário em base64 (`metadata.encoding`).
+ *
+ * Sempre `Content-Disposition: attachment` (nunca inline): o HTML gerado pelo
+ * modelo nunca executa na origem do app. Binário sem blob nem base64 (ex.:
+ * PDF de upload antigo sem blob) continua 404, como antes.
+ */
 export async function GET(_req: Request, ctx: Ctx) {
   const user = await getSessionUser();
   if (!user) return new Response("UNAUTHORIZED", { status: 401 });
 
   const { id } = await ctx.params;
   const [row] = await getDb()
-    .select({ metadata: artifacts.metadata, type: artifacts.type, size: artifacts.size })
+    .select({
+      name: artifacts.name,
+      metadata: artifacts.metadata,
+      type: artifacts.type,
+      size: artifacts.size,
+      content: artifacts.content,
+    })
     .from(artifacts)
     .where(and(eq(artifacts.id, id), eq(artifacts.userId, user.id)))
     .limit(1);
@@ -32,6 +50,7 @@ export async function GET(_req: Request, ctx: Ctx) {
           headers: {
             "Content-Type": blob.headers.get("content-type") || row.type,
             "Content-Length": blob.headers.get("content-length") || String(row.size),
+            "Content-Disposition": `attachment; filename="${safeFilename(row.name)}"`,
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
           },
@@ -42,5 +61,47 @@ export async function GET(_req: Request, ctx: Ctx) {
     }
   }
 
+  const stored = decodeStoredContent(row.content, row.type, metadata);
+  if (stored) {
+    return new Response(new Uint8Array(stored), {
+      status: 200,
+      headers: {
+        "Content-Type": row.type,
+        "Content-Length": String(stored.length),
+        "Content-Disposition": `attachment; filename="${safeFilename(row.name)}"`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+
   return new Response("Conteúdo privado indisponível", { status: 404 });
+}
+
+/** Nome seguro para `Content-Disposition`: sem aspas, CR/LF ou barra. */
+export function safeFilename(name: string): string {
+  const clean = (name || "artifact").replace(/["\r\n\\/]/g, "_").trim();
+  return clean || "artifact";
+}
+
+/**
+ * Decodifica o conteúdo guardado no banco. Devolve null quando o artefato não
+ * tem bytes servíveis aqui (binário sem base64 — ex.: imagem/PDF de upload
+ * cuja única cópia era o blob; o `content` deles é só placeholder/extrato).
+ */
+export function decodeStoredContent(
+  content: string | null | undefined,
+  type: string,
+  metadata: Record<string, unknown>
+): Buffer | null {
+  if (!content) return null;
+  if (metadata.encoding === "base64") {
+    if (!/^[A-Za-z0-9+/=\s]*$/.test(content)) return null;
+    return Buffer.from(content, "base64");
+  }
+  // Texto íntegro no banco (html/md/json/texto).
+  if (type.startsWith("text/") || type === "application/json") {
+    return Buffer.from(content, "utf-8");
+  }
+  return null;
 }

@@ -30,6 +30,7 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
         type: artifacts.type,
         size: artifacts.size,
         content: artifacts.content,
+        metadata: artifacts.metadata,
       })
       .from(artifacts)
       .where(and(eq(artifacts.id, id), eq(artifacts.userId, user.id)))
@@ -39,7 +40,13 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
       return NextResponse.json({ error: "Artifact não encontrado" }, { status: 404 });
     }
 
-    if (row.type.startsWith("image/") || row.type === "application/pdf") {
+    // Front 2 — binário de missão é guardado em base64: não é texto.
+    const metadata = row.metadata && typeof row.metadata === "object" ? (row.metadata as Record<string, unknown>) : {};
+    if (
+      row.type.startsWith("image/") ||
+      row.type === "application/pdf" ||
+      metadata.encoding === "base64"
+    ) {
       return NextResponse.json(
         { error: "Tipo não pré-visualizável como texto" },
         { status: 415 },

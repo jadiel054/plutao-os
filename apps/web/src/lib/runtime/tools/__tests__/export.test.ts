@@ -47,9 +47,9 @@ describe("Export Tools Package", () => {
         EXEC_ID
       );
 
-      expect(res.path).toBe("exports/relatorio_mensal.pdf");
-      expect(res.format).toBe("pdf");
-      expect(res.sizeBytes).toBeGreaterThan(0);
+      expect(res.result.path).toBe("exports/relatorio_mensal.pdf");
+      expect(res.result.format).toBe("pdf");
+      expect(res.result.sizeBytes).toBeGreaterThan(0);
 
       const fileData = await storageRead(EXEC_ID, { path: "exports/relatorio_mensal.pdf" });
       expect(fileData).not.toBeNull();
@@ -82,9 +82,9 @@ describe("Export Tools Package", () => {
         EXEC_ID
       );
 
-      expect(res.path).toBe("exports/vendas_2026.xlsx");
-      expect(res.format).toBe("xlsx");
-      expect(res.sizeBytes).toBeGreaterThan(0);
+      expect(res.result.path).toBe("exports/vendas_2026.xlsx");
+      expect(res.result.format).toBe("xlsx");
+      expect(res.result.sizeBytes).toBeGreaterThan(0);
 
       const fileData = await storageRead(EXEC_ID, { path: "exports/vendas_2026.xlsx" });
       expect(fileData).not.toBeNull();
@@ -111,8 +111,8 @@ describe("Export Tools Package", () => {
         EXEC_ID
       );
 
-      expect(res.path).toBe("exports/notas.md");
-      expect(res.format).toBe("markdown");
+      expect(res.result.path).toBe("exports/notas.md");
+      expect(res.result.format).toBe("markdown");
 
       const fileData = await storageRead(EXEC_ID, { path: "exports/notas.md" });
       expect(fileData).not.toBeNull();
@@ -139,8 +139,8 @@ describe("Export Tools Package", () => {
         EXEC_ID
       );
 
-      expect(res.path).toBe("exports/pagina.html");
-      expect(res.format).toBe("html");
+      expect(res.result.path).toBe("exports/pagina.html");
+      expect(res.result.format).toBe("html");
 
       const fileData = await storageRead(EXEC_ID, { path: "exports/pagina.html" });
       expect(fileData).not.toBeNull();

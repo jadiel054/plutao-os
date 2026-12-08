@@ -89,7 +89,7 @@ function failedKnowledge(tool: string, error?: string): OperationalKnowledge {
 async function dispatchLocal(
   name: ToolName,
   input: string,
-  opts: { executionId?: string; userId: string; conversationId?: string | null }
+  opts: { executionId?: string; userId: string; conversationId?: string | null; missionId?: string | null }
 ): Promise<ToolResult> {
   switch (name) {
     case "note":
@@ -169,7 +169,9 @@ async function dispatchLocal(
     case "files.export_xlsx":
     case "files.export_markdown":
     case "files.export_html":
-      return await runExportTool(name, input, opts.executionId, opts.userId);
+      // Front 2 — a missão é dona do artefato: o export é persistido em
+      // `artifacts` na mesma invocação (download/preview no Cockpit).
+      return await runExportTool(name, input, opts.executionId, opts.userId, opts.missionId ?? undefined);
     default: {
       const _exhaustive: never = name;
       return {
@@ -346,6 +348,7 @@ export async function dispatchTool(opts: {
     executionId: opts.executionId,
     userId: opts.userId,
     conversationId: cp.conversationId ?? null,
+    missionId: execution.missionId,
   });
 
 
@@ -402,6 +405,7 @@ export async function dispatchTool(opts: {
           executionId: opts.executionId,
           userId: opts.userId,
           conversationId: cp.conversationId ?? null,
+          missionId: execution.missionId,
         });
         if (retry.ok) {
           result = retry;
