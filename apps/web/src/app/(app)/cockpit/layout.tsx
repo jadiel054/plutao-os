@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { CockpitComputerSessionsPanel } from "@/components/CockpitComputerSessionsPanel";
 import { CockpitWorkerQueuePanel } from "@/components/CockpitWorkerQueuePanel";
 import { ToastContainer, type ToastMessage, type ToastType } from "@/components/Toast";
 
 /**
- * Cockpit layout — injects the durable worker queue panel above the page body.
- * Panel toasts are local to this layout.
+ * Cockpit layout — injects the durable worker queue panel and the M2 computer
+ * sessions panel above the page body. Panel toasts are local to this layout.
  */
 export default function CockpitLayout({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -19,8 +20,9 @@ export default function CockpitLayout({ children }: { children: React.ReactNode 
 
   return (
     <>
-      <div className="mx-auto max-w-4xl w-full px-4 pt-6">
+      <div className="mx-auto max-w-4xl w-full px-4 pt-6 space-y-4">
         <CockpitWorkerQueuePanel onNotify={addToast} />
+        <CockpitComputerSessionsPanel />
       </div>
       {children}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

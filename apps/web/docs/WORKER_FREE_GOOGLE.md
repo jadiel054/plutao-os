@@ -113,6 +113,15 @@ serverless ela continua recusada, sem armazenamento local). Sem a migration
 registra a falha (`terminalSession.persistError`). Para ativar: aplicar a
 migration 0047 no Neon (o segredo já existe se a #238 foi ativada).
 
+**Visibilidade das sessões no Cockpit (M2, terceira fatia):** o painel
+"Sessões do computador" mostra, por escopo, se o login do navegador e o
+contexto do terminal estão salvos no Neon (último save e tamanho do estado
+cifrado) — só metadados, sem decifrar, sem expor cookies/env/saídas. Tabela
+ausente aparece como "Inativa — migration 0046/0047 não aplicada", então o
+painel também serve para conferir a ativação das duas primeiras fatias sem
+abrir o `store-run.json`. Nenhuma mudança no worker: o painel lê o Neon
+direto (`GET /api/computer/sessions`, só o usuário autenticado).
+
 Modelos por etapa (o código já resolve via `groq/...`, não por variável):
 triagem `llama-3.1-8b-instant`; ranking/roteiros `llama-3.3-70b-versatile`;
 reserva `deepseek-r1-distill-llama-70b` ou `gpt-oss-120b`.
