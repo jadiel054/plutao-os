@@ -20,7 +20,7 @@
 | Wake (gatilho de dreno) | Sim | Vercel Queue `plutao-runtime-worker` + `publishRuntimeWorkerWake` no enqueue central (PR #236). Provado em produção 2026-12-08. |
 | Perfil do navegador (cookies/login) | **Não** | `browserExecutor.ts` usa `launchPersistentContext` com `PLUTAO_BROWSER_PROFILE_DIR` — sobrevive só no mesmo disco. No Actions, o perfil fica em `$RUNNER_TEMP` (header de `browser-worker.yml`): fresco a cada execução. |
 | `storageState` do Playwright | **Não existia** | Nenhum uso de `storageState` no código (grep). É a primeira fatia desta PR. |
-| Sessões de terminal | **Não** | A tool `process` é por execução e confinada; na Vercel recusa sem armazenamento local. Não há shell persistente. |
+| Sessões de terminal | **Sim (contexto)** | Segunda fatia: cwd + env + histórico no Neon (`terminal_sessions`, migration 0047, cifrado). Não há shell persistente — cada comando ainda é um processo novo; o que sobrevive é o CONTEXTO, recriado a cada execução. |
 | Arquivos locais no Vercel | **Não** | Efêmero por execução (`FILESYSTEM_STORAGE_TYPE=local` só num host real). Arquivos de missão sobrevivem só via tabela `artifacts`. |
 | Memória em processo (`InMemoryStorage`) | **Não** | Por execução; foi a causa-raiz do 404 de exports (PR #233). |
 | Agendamento de 2 min do Actions | **Não confiável** | Workflow `runtime_worker.yml` (`*/2 * * * *`): 0 execuções na janela 07:00–09:00 UTC em 2026-12-08 (verificado no GitHub). Quando dispara, funciona. **Nada pode depender dele.** |
@@ -35,7 +35,7 @@ tratados como rascunho.
 |---|---|---|---|
 | Missões/jobs/artefatos | Neon (existente) | tabelas | runtime |
 | Sessão do navegador | Neon (`browser_session_states`, migration 0046) | `storageState` Playwright CIFRADO (AES-256-GCM) | só o worker (executor local) |
-| Sessão de terminal (futuro) | Neon (a desenhar) | log de comandos + snapshot de cwd/env | worker |
+| Sessão de terminal (futuro) | Neon (`terminal_sessions`, migration 0047) | log de comandos + snapshot de cwd/env, CIFRADO | worker (tool `process`, segunda fatia) |
 | Arquivos do computador (futuro) | Neon `artifacts` ou tabela própria | bytes (base64 p/ binário, teto 5 MB como artifacts) | worker |
 | Gatilhos/rotinas | Vercel Queue (wake) + Actions (3 rodadas/dia) | — | enqueue central + workflows |
 
@@ -78,6 +78,50 @@ tratados como rascunho.
 - Não há "continuar logado" entre rodadas do Actions sem o segredo e sem a
   migration 0046 — os dois são pré-requisitos (ver §6).
 
+## 3b. Segunda fatia — sessão de terminal durável (esta PR)
+
+**O que implementa:**
+
+- Migration 0047 + tabela `terminal_sessions` (`scope` PK,
+  `state_encrypted`, timestamps). Aplicação manual no Neon (padrão da casa);
+  sem a tabela a tool `process` segue funcionando e só registra a falha.
+- `apps/web/src/lib/computer/terminalSessionState.ts` — `save` / `load` /
+  `clear` por escopo, validação de forma (cwd relativo à sandbox, sem `..`;
+  env só com chaves `^[A-Z_][A-Z0-9_]*$`), tetos (50 entradas de histórico,
+  4 KB de saída por entrada, 256 KB por estado, 64 vars de env), erros
+  tipados (`TERMINAL_STATE_*`).
+- Cifragem AES-256-GCM com chave `PLUTAO_TERMINAL_STATE_SECRET` (dedicada),
+  com fallback para `PLUTAO_BROWSER_STATE_SECRET` e a cadeia de segredos de
+  conectores — quem já criou o segredo do navegador (ativação da #238) já
+  tem persistência de terminal sem criar outro segredo; um segredo dedicado
+  continua disponível para girar a chave do terminal sem tocar na do
+  navegador. **Sem chave, salvar RECUSA**
+  (`TERMINAL_STATE_ENCRYPTION_UNAVAILABLE`) — a saída de um comando pode
+  conter segredos e nunca vai em texto claro para o banco.
+- `process.ts` — modo `session: { scope }` no input da tool: carrega o
+  estado → cwd efetivo = `cwd` da chamada, ou o salvo na sessão → env
+  efetivo = env salvo + `env` da chamada → executa → anexa o comando ao
+  histórico (cmd, args, exit code, saída truncada) → persiste o estado
+  (cwd efetivo + env + histórico). Retorna `terminalSession: { restored,
+  persisted, loadError?, persistError? }` — sempre visível. Falha ao
+  carregar ou persistir NÃO invalida o comando. Sem `session`, o
+  comportamento legado não muda. `env` sem `session` é recusado na
+  validação. O env da sessão é definido PELO AGENTE, nunca por segredos do
+  servidor (o filho nasce com env limpo + env da sessão).
+- Workflow `browser-worker.yml`: `SOFTWARE_FACTORY_PROCESS_ENABLED=1` no env
+  do servidor (a tool só roda no worker, com armazenamento local; na Vercel
+  serverless ela continua recusada).
+
+**O que NÃO cobre (limite honesto desta fatia):**
+
+- Não há shell persistente: cada comando ainda é um processo novo (o runner
+  morre em ≤50 min/job). O que sobrevive é o CONTEXTO (cwd + env +
+  histórico), recriado a cada execução — não um `tmux`/`screen` de verdade.
+- Não há `cd` (shell não é invocado): o cwd muda pelo campo `cwd` da tool,
+  e é esse valor que persiste.
+- O histórico é resumo (últimos 50 comandos, 4 KB de saída cada), não log
+  completo — saída longa é truncada ao salvar.
+
 ## 4. Gatilhos — trabalho contínuo sem depender do agendamento de 2 min
 
 - **Dreno da fila de missões:** o wake via Vercel Queue (PR #236) é o
@@ -96,8 +140,8 @@ tratados como rascunho.
 ## 5. Fora de escopo no caminho gratuito (dito com honestidade)
 
 - **Terminal persistente entre execuções:** não existe shell sempre ligado.
-  O que dá para fazer: registrar comandos + saídas no Neon e recriar o
-  contexto (cwd, env) a cada execução. Um `tmux`/`screen` de verdade exige
+  O que a segunda fatia faz: registrar comandos + saídas no Neon e recriar
+  o contexto (cwd, env) a cada execução. Um `tmux`/`screen` de verdade exige
   host persistente (fora do caminho gratuito).
 - **Navegador sempre ligado / sessão de horas:** o runner morre em no
   máximo 50 min por job (teto do workflow) e o Chromium vive só durante o
@@ -116,6 +160,8 @@ tratados como rascunho.
 
 ## 6. Ativação (após o merge)
 
+### Primeira fatia — sessão do navegador
+
 1. Aplicar a migration 0046 no Neon (SQL Editor, idempotente).
 2. Criar o secret `PLUTAO_BROWSER_STATE_SECRET` no GitHub (Settings →
    Secrets and variables → Actions; string aleatória ≥ 16 caracteres).
@@ -126,6 +172,24 @@ tratados como rascunho.
 4. Sem os passos 1–2, o worker segue funcionando (coleta pública) e o
    relatório registra `persistError` — o teste de ativação é justamente
    verificar que o campo existe e muda de valor entre as rodadas.
+
+### Segunda fatia — sessão de terminal
+
+1. Aplicar a migration 0047 no Neon (SQL Editor, idempotente).
+2. Nenhum segredo novo é obrigatório: `PLUTAO_TERMINAL_STATE_SECRET` é
+   opcional — sem ele, a chave é o segredo do navegador (passo 2 da
+   primeira fatia). Criar um segredo dedicado só se quiser girar a chave
+   do terminal sem tocar na do navegador.
+3. Teste ao vivo: uma missão que usa a tool `process` com
+   `session: { scope: "store" }` — primeiro comando com `cwd: "sub"`
+   (ex.: `node --version`), segundo comando sem `cwd` (ex.:
+   `node -e console.log(process.cwd())`). O segundo deve rodar dentro de
+   `sub` e o retorno deve trazer `terminalSession.restored: true` no
+   segundo e `persisted: true` nos dois. O teste roda no worker do Actions
+   (a tool recusa na Vercel serverless, sem armazenamento local); a missão
+   pode ser drenada pelo próprio `browser-worker`.
+4. Sem o passo 1, a tool segue funcionando (cada comando com cwd explícito)
+   e apenas registra `persistError`.
 
 ## 7. Segurança
 

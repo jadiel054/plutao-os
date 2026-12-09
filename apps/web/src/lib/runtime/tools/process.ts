@@ -17,6 +17,16 @@
  * Limitação documentada (não vendida como isolamento absoluto): o confinamento
  * aqui é de workspace + allowlist + env limpo. Execute em ambiente dedicado
  * (container/VM) para isolamento em nível de SO. Veja docs/SOFTWARE_FACTORY.md.
+ *
+ * M2 (caminho gratuito) — sessão de terminal durável:
+ * com `session: { scope }` no input, o cwd + env + histórico da sessão são
+ * restaurados do Neon (`terminal_sessions`, migration 0047, cifrado) antes de
+ * executar e persistidos ao fim — o terminal "lembra" onde estava e o que
+ * rodou entre execuções do worker. Sem `session`, o comportamento legado não
+ * muda (cada comando nasce na raiz do workspace, sem memória). O retorno
+ * carrega `terminalSession: { restored, persisted, loadError?, persistError? }`
+ * — sempre visível, nunca silencioso. Falha ao carregar ou persistir NÃO
+ * invalida o comando: a sessão é um auxílio, não um pré-requisito.
  */
 
 import { spawn } from "node:child_process";
@@ -26,6 +36,15 @@ import {
 } from "./storage";
 import { resolveSandboxPath } from "./sandbox";
 import { sandboxNamespace } from "./namespace";
+import {
+  TerminalSessionStateError,
+  appendTerminalHistory,
+  emptyTerminalSessionState,
+  isValidTerminalEnv,
+  loadTerminalSessionState,
+  saveTerminalSessionState,
+  type TerminalSessionState,
+} from "@/lib/computer/terminalSessionState";
 import type { ToolResult } from "./types";
 
 const MAX_TIMEOUT_MS = 120_000;
@@ -79,6 +98,18 @@ export type ProcessToolInput = {
   args?: string[];
   cwd?: string;
   timeoutMs?: number;
+  /** M2: sessão de terminal durável — restaura cwd/env/histórico do escopo. */
+  session?: { scope: string };
+  /** M2: variáveis de env da sessão (só com `session`; definidas pelo agente). */
+  env?: Record<string, string>;
+};
+
+/** Resumo da sessão de terminal no retorno (M2) — nunca silencioso. */
+export type TerminalSessionResult = {
+  restored: boolean;
+  persisted: boolean;
+  loadError?: string;
+  persistError?: string;
 };
 
 export function parseProcessInput(input: string): { ok: true; value: ProcessToolInput } | { ok: false; error: string } {
@@ -104,6 +135,27 @@ export function parseProcessInput(input: string): { ok: true; value: ProcessTool
   if (obj.timeoutMs !== undefined && (typeof obj.timeoutMs !== "number" || !Number.isFinite(obj.timeoutMs))) {
     return { ok: false, error: "'timeoutMs' deve ser número" };
   }
+  if (obj.session !== undefined) {
+    if (
+      !obj.session ||
+      typeof obj.session !== "object" ||
+      typeof (obj.session as Record<string, unknown>).scope !== "string" ||
+      !((obj.session as Record<string, unknown>).scope as string).trim() ||
+      ((obj.session as Record<string, unknown>).scope as string).length > 128 ||
+      /\s/.test((obj.session as Record<string, unknown>).scope as string)
+    ) {
+      return { ok: false, error: "'session.scope' deve ser string sem espaços, até 128 caracteres" };
+    }
+  }
+  if (obj.env !== undefined && !isValidTerminalEnv(obj.env)) {
+    return {
+      ok: false,
+      error: "'env' deve ser objeto { CHAVE: valor } (chaves A-Z_, até 64 vars, valores até 4 KB)",
+    };
+  }
+  if (obj.env !== undefined && obj.session === undefined) {
+    return { ok: false, error: "'env' exige 'session' (o env só vive dentro de uma sessão de terminal)" };
+  }
   return {
     ok: true,
     value: {
@@ -111,6 +163,11 @@ export function parseProcessInput(input: string): { ok: true; value: ProcessTool
       args: (obj.args ?? []).map(String),
       cwd: typeof obj.cwd === "string" ? obj.cwd : undefined,
       timeoutMs: typeof obj.timeoutMs === "number" ? obj.timeoutMs : undefined,
+      session:
+        obj.session !== undefined
+          ? { scope: (obj.session as Record<string, unknown>).scope as string }
+          : undefined,
+      env: obj.env !== undefined ? (obj.env as Record<string, string>) : undefined,
     },
   };
 }
@@ -136,12 +193,19 @@ function truncate(buf: Buffer, maxBytes: number): { text: string; truncated: boo
 }
 
 export type ProcessRunResult =
-  | (ToolResult & { ok: true; exitCode: number | null; timedOut: boolean; truncated: boolean })
+  | (ToolResult & {
+      ok: true;
+      exitCode: number | null;
+      timedOut: boolean;
+      truncated: boolean;
+      terminalSession?: TerminalSessionResult;
+    })
   | (ToolResult & {
       ok: false;
       error: string;
       exitCode?: number | null;
       timedOut?: boolean;
+      terminalSession?: TerminalSessionResult;
     });
 
 export async function runProcess(
@@ -167,7 +231,7 @@ export async function runProcess(
     return { ok: false, tool: "process", input, error: parsed.error, durationMs: Date.now() - started };
   }
 
-  const { cmd, args = [], cwd, timeoutMs } = parsed.value;
+  const { cmd, args = [], cwd, timeoutMs, session, env: envInput } = parsed.value;
 
   if (COMMAND_DENYLIST.has(cmd)) {
     return { ok: false, tool: "process", input, error: `comando recusado: '${cmd}' está na denylist`, durationMs: Date.now() - started };
@@ -230,10 +294,54 @@ export async function runProcess(
     };
   }
 
-  let cwdDir = workspaceDir;
-  if (cwd) {
+  // M2 — sessão de terminal durável: restaura cwd/env/histórico do escopo.
+  // Falha ao carregar NÃO invalida o comando (terminal fresco + código visível).
+  let terminalSession: TerminalSessionResult | undefined;
+  let sessionState: TerminalSessionState = emptyTerminalSessionState();
+  if (session) {
+    terminalSession = { restored: false, persisted: false };
     try {
-      cwdDir = await resolveSandboxPath(cwd, workspaceDir);
+      const saved = await loadTerminalSessionState(session.scope);
+      if (saved) {
+        sessionState = saved;
+        terminalSession.restored = true;
+      }
+    } catch (error) {
+      terminalSession.loadError =
+        error instanceof TerminalSessionStateError ? error.code : "TERMINAL_STATE_UNAVAILABLE";
+    }
+    if (envInput) {
+      sessionState = { ...sessionState, env: { ...sessionState.env, ...envInput } };
+    }
+  }
+
+  // cwd efetivo: o da chamada tem precedência; sem ele, o salvo na sessão;
+  // sem sessão, a raiz do workspace. É o cwd efetivo que persiste ao fim.
+  const effectiveCwd = cwd ?? (session ? sessionState.cwd : undefined);
+  const sessionEnv = session ? sessionState.env : {};
+
+  // Persiste o contexto da sessão (cwd efetivo + comando no histórico).
+  // Falha ao persistir NÃO invalida o comando (código visível no retorno).
+  const persistTerminalSession = async (exitCode: number | null, output: string): Promise<void> => {
+    if (!session || !terminalSession) return;
+    try {
+      const next = appendTerminalHistory(
+        { ...sessionState, cwd: effectiveCwd ?? "." },
+        { cmd, args, exitCode, output }
+      );
+      await saveTerminalSessionState(session.scope, next);
+      sessionState = next;
+      terminalSession.persisted = true;
+    } catch (error) {
+      terminalSession.persistError =
+        error instanceof TerminalSessionStateError ? error.code : "TERMINAL_STATE_UNAVAILABLE";
+    }
+  };
+
+  let cwdDir = workspaceDir;
+  if (effectiveCwd) {
+    try {
+      cwdDir = await resolveSandboxPath(effectiveCwd, workspaceDir);
     } catch (error) {
       return {
         ok: false,
@@ -241,6 +349,7 @@ export async function runProcess(
         input,
         error: `cwd recusado: ${error instanceof Error ? error.message : String(error)}`,
         durationMs: Date.now() - started,
+        ...(terminalSession ? { terminalSession } : {}),
       };
     }
   }
@@ -254,7 +363,7 @@ export async function runProcess(
       (resolvePromise, rejectPromise) => {
         const child = spawn(cmd, args, {
           cwd: cwdDir,
-          env: buildChildEnv(cwdDir) as unknown as NodeJS.ProcessEnv,
+          env: buildChildEnv(cwdDir, sessionEnv) as unknown as NodeJS.ProcessEnv,
           shell: false,
           stdio: ["ignore", "pipe", "pipe"] as const,
         });
@@ -315,6 +424,9 @@ export async function runProcess(
       exitInfo,
     ].filter(Boolean) as string[];
 
+    const runOutput = outputParts.join("\n") || "(sem saída)";
+    await persistTerminalSession(result.code, runOutput);
+
     if (!ok) {
       const detail = [stderr.text.trim(), stdout.text.trim()]
         .filter(Boolean)
@@ -328,6 +440,7 @@ export async function runProcess(
         durationMs,
         exitCode: result.code,
         timedOut: result.timedOut,
+        ...(terminalSession ? { terminalSession } : {}),
       };
     }
 
@@ -335,19 +448,23 @@ export async function runProcess(
       ok: true,
       tool: "process",
       input,
-      output: outputParts.join("\n") || "(sem saída)",
+      output: runOutput,
       durationMs,
       exitCode: result.code,
       timedOut: result.timedOut,
       truncated: stdout.truncated || stderr.truncated,
+      ...(terminalSession ? { terminalSession } : {}),
     };
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await persistTerminalSession(null, message);
     return {
       ok: false,
       tool: "process",
       input,
-      error: error instanceof Error ? error.message : String(error),
+      error: message,
       durationMs: Date.now() - started,
+      ...(terminalSession ? { terminalSession } : {}),
     };
   }
 }

@@ -1016,3 +1016,24 @@ export const browserSessionStates = pgTable("browser_session_states", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * M2 (caminho gratuito) — estado durável da sessão de terminal.
+ * Migration: 0047_terminal_sessions.
+ *
+ * O estado do terminal de um escopo (cwd relativo à sandbox + env da sessão
+ * + histórico dos últimos comandos), CIFRADO (AES-256-GCM; ver
+ * `apps/web/src/lib/computer/terminalSessionState.ts`). O `scope` é a chave
+ * lógica do dono do estado — `store` (Bot Loja) na segunda fatia;
+ * `bot:<uuid>` / `mission:<uuid>` quando sessões de bot/missão usarem o
+ * mesmo mecanismo. A linha NUNCA é servida por rota de usuário: só a tool
+ * `process`, no worker, lê e escreve. Sem a tabela, a tool segue
+ * funcionando (cada comando com cwd explícito) e apenas registra que a
+ * persistência falhou.
+ */
+export const terminalSessions = pgTable("terminal_sessions", {
+  scope: text("scope").primaryKey(),
+  stateEncrypted: text("state_encrypted").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
