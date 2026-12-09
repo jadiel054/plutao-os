@@ -89,6 +89,17 @@ Nunca no chat, nunca no código. Só no Vercel (produção) e no worker.
 | `PLAYWRIGHT_CHROMIUM_PATH` | ex.: `/usr/bin/chromium-browser` | só no worker |
 | `PLUTAO_BROWSER_PROFILE_DIR` | ex.: `/home/$USER/.plutao/browser-profile` | só no worker |
 | `PLUTAO_STORE_PRECONDITIONS_OK` | `true` (só após cumprir as 4 pré-condições do Bot Loja) | só no worker |
+| `PLUTAO_BROWSER_STATE_SECRET` | string aleatória ≥ 16 caracteres (qualquer gerador; nunca no chat/código) | só no worker (GitHub secret) |
+
+**Sessão do navegador (M2, primeira fatia):** o `storageState` do Playwright
+(cookies + localStorage do Bot Loja) persiste no Neon, cifrado com
+`PLUTAO_BROWSER_STATE_SECRET` — ver `apps/web/docs/M2_PERSISTENT_COMPUTER_FREE.md`.
+Sem o segredo o worker NÃO falha: a coleta segue em páginas públicas e o
+relatório da rodada registra `browserSession.persistError =
+BROWSER_STATE_ENCRYPTION_UNAVAILABLE`. Sem a migration 0046 aplicada, idem
+(a persistência falha e é registrada). Para ativar de verdade: (1) aplicar a
+migration 0046 no Neon; (2) criar o secret `PLUTAO_BROWSER_STATE_SECRET` no
+GitHub (Settings → Secrets and variables → Actions).
 
 Modelos por etapa (o código já resolve via `groq/...`, não por variável):
 triagem `llama-3.1-8b-instant`; ranking/roteiros `llama-3.3-70b-versatile`;

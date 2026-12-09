@@ -997,3 +997,22 @@ export const supervisionActions = pgTable(
     index("supervision_actions_user_mission_idx").on(t.userId, t.missionId, t.createdAt),
   ]
 );
+
+/**
+ * M2 (caminho gratuito) — estado durável da sessão de navegador.
+ * Migration: 0046_browser_session_states.
+ *
+ * O `storageState` do Playwright (cookies + localStorage) de um escopo, CIFRADO
+ * (AES-256-GCM; ver `apps/web/src/lib/computer/browserSessionState.ts`). O
+ * `scope` é a chave lógica do dono do estado — `store` (Bot Loja) na primeira
+ * fatia; `bot:<uuid>` quando sessões de bot usarem o mesmo mecanismo. A linha
+ * NUNCA é servida por rota de usuário: só código do servidor no worker lê e
+ * escreve. Sem a tabela, o executor segue funcionando (coleta pública) e
+ * apenas registra que a persistência falhou.
+ */
+export const browserSessionStates = pgTable("browser_session_states", {
+  scope: text("scope").primaryKey(),
+  storageStateEncrypted: text("storage_state_encrypted").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

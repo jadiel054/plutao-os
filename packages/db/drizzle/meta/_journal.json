@@ -288,6 +288,13 @@
       "when": 1796722800000,
       "tag": "0045_nix_deep_knowledge",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796737919926,
+      "tag": "0046_browser_session_states",
+      "breakpoints": true
     }
   ]
 }
