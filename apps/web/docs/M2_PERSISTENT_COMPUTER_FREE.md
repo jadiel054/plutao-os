@@ -21,6 +21,7 @@
 | Perfil do navegador (cookies/login) | **Não** | `browserExecutor.ts` usa `launchPersistentContext` com `PLUTAO_BROWSER_PROFILE_DIR` — sobrevive só no mesmo disco. No Actions, o perfil fica em `$RUNNER_TEMP` (header de `browser-worker.yml`): fresco a cada execução. |
 | `storageState` do Playwright | **Não existia** | Nenhum uso de `storageState` no código (grep). É a primeira fatia desta PR. |
 | Sessões de terminal | **Sim (contexto)** | Segunda fatia: cwd + env + histórico no Neon (`terminal_sessions`, migration 0047, cifrado). Não há shell persistente — cada comando ainda é um processo novo; o que sobrevive é o CONTEXTO, recriado a cada execução. |
+| Visibilidade das sessões no Cockpit | **Sim** | Terceira fatia: painel "Sessões do computador" — metadados por escopo (último save, tamanho do estado cifrado), sem decifrar. Mostra se a persistência está ativa e se o bot continua logado, sem expor cookies/env/saídas. |
 | Arquivos locais no Vercel | **Não** | Efêmero por execução (`FILESYSTEM_STORAGE_TYPE=local` só num host real). Arquivos de missão sobrevivem só via tabela `artifacts`. |
 | Memória em processo (`InMemoryStorage`) | **Não** | Por execução; foi a causa-raiz do 404 de exports (PR #233). |
 | Agendamento de 2 min do Actions | **Não confiável** | Workflow `runtime_worker.yml` (`*/2 * * * *`): 0 execuções na janela 07:00–09:00 UTC em 2026-12-08 (verificado no GitHub). Quando dispara, funciona. **Nada pode depender dele.** |
@@ -122,6 +123,48 @@ tratados como rascunho.
 - O histórico é resumo (últimos 50 comandos, 4 KB de saída cada), não log
   completo — saída longa é truncada ao salvar.
 
+## 3c. Terceira fatia — sessões do computador no Cockpit (esta PR)
+
+**O que implementa:**
+
+- `apps/web/src/lib/computer/computerSessionHealth.ts` — `getComputerSessionHealth()`:
+  lê SÓ METADADOS das duas tabelas (`scope`, `updated_at`, `octet_length` do
+  blob cifrado). O estado NUNCA é decifrado aqui — o servidor do Cockpit
+  (Vercel) nem tem a chave (ela vive só no GitHub secret do worker), e o
+  blob cifrado nunca sai do banco para o cliente. Tabela ausente (42P01)
+  NÃO é erro: é o estado `tableExists: false` — é justamente o que o painel
+  precisa mostrar para a ativação (§6). Outro erro de banco vira
+  `readError: true` (o painel mostra "erro ao ler", nunca um estado
+  inventado). Linhas malformadas são ignoradas.
+- `apps/web/src/lib/computer/computerSessionHealthView.ts` — módulo seguro
+  para o cliente (mesmo split de `queueClient.ts` / `runtimeJobHealth.ts`):
+  tipos + `deriveComputerSessionKindStatus()` (`active` / `empty` /
+  `inactive` / `error`, função pura) + `describeComputerSessionKind()` (linha
+  em pt-BR) + parse/erro tipado da resposta.
+- `GET /api/computer/sessions` — somente leitura, só o usuário autenticado
+  (`requireUser`, como `/api/runtime/queue`); toda saída é JSON tipado
+  (`code`/`message`/`retryable`/`reference`); 401 sem login (o painel some,
+  sem erro visível).
+- `CockpitComputerSessionsPanel` — painel no layout do Cockpit, abaixo do
+  painel da fila, atualizando a cada 30s: por tipo (Navegador / Terminal),
+  estado (Ativa / Sem sessões / Inativa / Erro ao ler), linha em pt-BR e, por
+  escopo, último save e tamanho do estado cifrado.
+- Sem migration nova, sem segredo novo, sem mudança no workflow.
+
+**O que NÃO cobre (limite honesto desta fatia):**
+
+- O painel mostra o ÚLTIMO SAVE por escopo, não o detalhe
+  restored/persisted de cada rodada — esse detalhe continua no
+  `store-run.json` da rodada (a rota do Bot Loja já devolve `browserSession`).
+  Registrar o último restore exigiria nova tabela/migration e escrita no
+  caminho quente do executor — fora desta fatia.
+- O painel nunca afirma "segredo configurado": o segredo vive só no worker
+  (GitHub Actions) e o servidor do Cockpit não tem como saber se ele existe.
+  O que o painel afirma é o que o banco prova: tabela existe, há sessão
+  salva, último save há X.
+- Nenhum cookie, variável de env, comando ou saída aparece no painel — por
+  construção (o servidor não decifra), não por filtro.
+
 ## 4. Gatilhos — trabalho contínuo sem depender do agendamento de 2 min
 
 - **Dreno da fila de missões:** o wake via Vercel Queue (PR #236) é o
@@ -190,6 +233,17 @@ tratados como rascunho.
    pode ser drenada pelo próprio `browser-worker`.
 4. Sem o passo 1, a tool segue funcionando (cada comando com cwd explícito)
    e apenas registra `persistError`.
+
+### Terceira fatia — visibilidade no Cockpit
+
+1. Nenhum passo de ativação: o painel lê o que já existe no Neon e mostra
+   o estado de cada tipo — "Inativa — migration 0046/0047 não aplicada" até
+   os passos acima serem feitos, "Sem sessões" com a tabela pronta, "Ativa"
+   com a primeira sessão salva. É o jeito de conferir a ativação das duas
+   primeiras fatias sem abrir o `store-run.json`.
+2. Verificação ao vivo: com as migrations aplicadas e uma rodada do
+   Bot Loja (ou um comando `process` com session) executada, o painel do
+   Cockpit deve mostrar o escopo `store` com o último save recente.
 
 ## 7. Segurança
 
