@@ -29,6 +29,13 @@
 #     apps/web/docs/M2_PERSISTENT_COMPUTER_FREE.md). Sem o segredo, a sessão
 #     não persiste e o bot coleta só páginas públicas (o relatório registra
 #     o motivo em `browserSession`). Para o Bot Loja v1 isso serve.
+#   - O TERMINAL também persiste o contexto (cwd + env + histórico) no Neon
+#     (tabela terminal_sessions, migration 0047, cifrada; o segredo do
+#     navegador serve de fallback — ver M2_PERSISTENT_COMPUTER_FREE.md). A
+#     tool `process` está habilitada neste worker
+#     (SOFTWARE_FACTORY_PROCESS_ENABLED=1): sem shell, só binários da
+#     allowlist, confinada à sandbox. Sem a migration 0047, cada comando
+#     nasce na raiz do workspace e a sessão só registra a falha.
 #   - Nada persiste entre execuções (sem disco, sem sessão, sem fila local).
 #     O estado vive no Neon, igual na VM.
 #   - Máx. 6h por job; aqui o teto é 50 min. Agendamentos do Actions podem
@@ -176,6 +183,9 @@ jobs:
           PLUTAO_BROWSER_STATE_SECRET: ${{ secrets.PLUTAO_BROWSER_STATE_SECRET }}
           PLUTAO_BROWSER_PROFILE_DIR: ${{ runner.temp }}/plutao-browser-profile
           PLUTAO_STORE_PRECONDITIONS_OK: ${{ vars.PLUTAO_STORE_PRECONDITIONS_OK }}
+          # M2 — terminal durável: habilita a tool `process` neste worker
+          # (sem shell, allowlist, sandbox). A sessão persiste no Neon.
+          SOFTWARE_FACTORY_PROCESS_ENABLED: "1"
         run: |
           set -euo pipefail
           mkdir -p browser-worker-out
