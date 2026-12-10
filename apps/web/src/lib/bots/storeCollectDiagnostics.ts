@@ -17,15 +17,28 @@
  * mostraram que as duas formas de URL de busca retornam centenas de
  * resultados com preços, então o formato da URL não é o problema.
  *
+ * Evidência da run #10 (2026-12-09, após a PR #241): nos 4 nichos,
+ * `navigated: true`, `pageTitle: ""`, `textLength: 243` IDÊNTICO,
+ * `priceMatches: 0`, `looksLikeVerification: false`. O navegador vê a
+ * mesma página mínima em todas as buscas — mas o conteúdo exato dela
+ * era desconhecido, porque o diagnóstico capturava só metadados. A
+ * amostra truncada (`textSample`) existe para identificar essa página:
+ * muro com outras palavras, página de erro genérica ou conteúdo
+ * inesperado — sem assumir a causa antes de ler a amostra.
+ *
  * O que este módulo registra por nicho (em `store-run.json`, campo
  * `collectDiagnostics`): título da página, tamanho do texto extraído,
  * se o texto parece página de verificação/captcha (heurística) e o erro
- * real quando houver. O diagnóstico NUNCA inclui o conteúdo do texto
- * extraído, cookies ou segredos — só metadados — e nunca pode quebrar a
- * rodada: a emissão é best-effort e isolada por try/catch na rota.
+ * real quando houver. Desde a fatia de identificação da página de 243
+ * caracteres (run #10), o diagnóstico inclui SOMENTE uma amostra
+ * truncada a 500 caracteres do texto do body da página pública de
+ * busca (`textSample`, whitespace normalizado) — sem cookies, sem
+ * headers de auth, sem conteúdo de páginas logadas. O diagnóstico
+ * nunca pode quebrar a rodada: a emissão é best-effort e isolada por
+ * try/catch na rota.
  */
 
-/** Um diagnóstico por nicho coletado na rodada. Só metadados — sem texto da página, sem cookies, sem segredos. */
+/** Um diagnóstico por nicho coletado na rodada. Metadados + SOMENTE uma amostra truncada do texto da página pública de busca — sem cookies, sem segredos. */
 export type StoreCollectDiagnostic = {
   /** id do nicho (ex.: "casa-util"). */
   niche: string;
@@ -43,12 +56,25 @@ export type StoreCollectDiagnostic = {
   priceMatches: number;
   /** Heurística: título/texto contêm marcadores de verificação/captcha. */
   looksLikeVerification: boolean;
+  /**
+   * Amostra do texto do body (whitespace normalizado, truncada a 500
+   * caracteres — ver COLLECT_DIAGNOSTIC_TEXT_SAMPLE_LIMIT). Presente
+   * SOMENTE quando a navegação extraiu texto não-vazio; ausente nos
+   * caminhos de erro e com o navegador desabilitado. Serve para
+   * identificar a página vista (ex.: a página mínima de 243 caracteres
+   * da run #10). Nunca inclui cookies, headers de auth ou conteúdo de
+   * páginas logadas — a coleta só visita a busca pública.
+   */
+  textSample?: string;
   /** Erro real do passo ou da execução (mensagem, truncada a 200 caracteres). */
   error?: string;
 };
 
 /** Teto de caracteres guardados de título/erro no diagnóstico. */
 export const COLLECT_DIAGNOSTIC_TEXT_LIMIT = 200;
+
+/** Teto de caracteres da amostra do texto do body (`textSample`). */
+export const COLLECT_DIAGNOSTIC_TEXT_SAMPLE_LIMIT = 500;
 
 /** Amostra do texto usada pela heurística (início do body). */
 export const COLLECT_DIAGNOSTIC_SAMPLE_LIMIT = 2000;
@@ -95,7 +121,11 @@ export function countPriceMatches(text: string): number {
 
 /**
  * Monta o diagnóstico de um nicho a partir do que o executor devolveu.
- * Função pura; nunca inclui o conteúdo do texto — só metadados.
+ * Função pura. Inclui SOMENTE uma amostra truncada a 500 caracteres do
+ * texto do body (whitespace normalizado), quando o texto é não-vazio —
+ * nunca o texto completo, nunca cookies ou segredos. A heurística
+ * `looksLikeVerification` continua usando a amostra de 2000 caracteres
+ * (COLLECT_DIAGNOSTIC_SAMPLE_LIMIT), sem relação com este limite.
  */
 export function buildCollectDiagnostic(input: {
   niche: string;
@@ -120,6 +150,14 @@ export function buildCollectDiagnostic(input: {
       input.text.slice(0, COLLECT_DIAGNOSTIC_SAMPLE_LIMIT)
     ),
   };
+  // Amostra truncada do texto, SOMENTE quando a navegação extraiu texto
+  // não-vazio: nos caminhos de erro e com o navegador desabilitado o
+  // campo fica ausente. Normaliza o whitespace (colapsa quebras/espaços
+  // múltiplos, trim) antes de truncar a 500 caracteres.
+  const normalizedText = input.text.replace(/\s+/g, " ").trim();
+  if (normalizedText) {
+    diagnostic.textSample = normalizedText.slice(0, COLLECT_DIAGNOSTIC_TEXT_SAMPLE_LIMIT);
+  }
   if (input.error) {
     diagnostic.error = input.error.slice(0, COLLECT_DIAGNOSTIC_TEXT_LIMIT);
   }

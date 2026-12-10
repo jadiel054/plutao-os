@@ -220,6 +220,27 @@ runner.
   rodada. O campo prova que salvar/restaurar funciona, não separa
   restore dentro da rodada de restore entre rodadas.
 
+**Identificação da página de 243 caracteres (run #10, fatia seguinte):**
+
+- **O que foi instrumentado agora:** `buildCollectDiagnostic()` passa
+  a incluir `textSample` — amostra do texto do body da página pública
+  de busca, com whitespace normalizado (quebras/espaços múltiplos
+  colapsados, trim) e truncada a 500 caracteres — SOMENTE quando a
+  navegação extraiu texto não-vazio; nos caminhos de erro e com o
+  navegador desabilitado o campo fica ausente. A heurística
+  `looksLikeVerification` não mudou: continua usando a amostra de 2000
+  caracteres. Sem cookies, sem headers de auth, sem conteúdo de páginas
+  logadas: a coleta só visita a busca pública.
+- **Como verificar ao vivo:** disparar o `browser-worker` (slot
+  triage) e ler `textSample` por nicho em `store-run.json` (no artefato
+  da run). A amostra deve dizer o que é a página mínima de 243
+  caracteres que as runs #7/#8/#10 viram em todos os nichos.
+- **Ressalvas:** a amostra pode revelar muro com outras palavras
+  (sem os marcadores da heurística), página de erro genérica ou
+  conteúdo inesperado — não assuma a causa antes da rodada. Se a
+  amostra não bastar para identificar a página, o screenshot do
+  navegador fica como opção de fatia seguinte.
+
 ## 4. Gatilhos — trabalho contínuo sem depender do agendamento de 2 min
 
 - **Dreno da fila de missões:** o wake via Vercel Queue (PR #236) é o

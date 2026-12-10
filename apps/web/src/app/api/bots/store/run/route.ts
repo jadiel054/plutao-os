@@ -18,8 +18,10 @@
  * executor local de navegador (browserExecutor); sem backend de browser no
  * ambiente, a coleta retorna vazia e a rodada reporta isso — nunca inventa
  * listings. A resposta inclui `collectDiagnostics` (1 por nicho): título
- * da página, tamanho do texto, se parece muro de verificação e o erro
- * real — para diagnosticar `collected: 0` sem expor conteúdo da página.
+ * da página, tamanho do texto, se parece muro de verificação, o erro
+ * real e uma amostra truncada a 500 caracteres do texto da página
+ * pública de busca (`textSample`) — para diagnosticar `collected: 0`
+ * identificando a página vista, sem expor cookies ou segredos.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -67,10 +69,12 @@ async function collectFromBrowser(
   // segundo o doc) entra como segunda fonte quando a sessão de afiliado
   // estiver logada no perfil do navegador do worker.
   const url = `https://lista.mercadolivre.com.br/${query}`;
-  // Diagnóstico best-effort (runs #7/#8: collected 0 sem nenhuma pista):
+  // Diagnóstico best-effort (runs #7/#8/#10: collected 0 sem nenhuma pista):
   // registra o que a coleta viu por nicho — título, tamanho do texto, se
-  // parece muro de verificação e o erro real. Nunca quebra a rodada e
-  // nunca inclui conteúdo da página, cookies ou segredos.
+  // parece muro de verificação, o erro real e uma amostra truncada a 500
+  // caracteres do texto da página pública (`textSample`, que flui de
+  // `buildCollectDiagnostic` a partir do `text` já passado aqui). Nunca
+  // quebra a rodada e nunca inclui o texto completo, cookies ou segredos.
   const emitDiagnostic = (diagnostic: StoreCollectDiagnostic) => {
     try {
       onDiagnostic?.(diagnostic);
@@ -172,7 +176,8 @@ export async function POST(req: NextRequest) {
     // A coleta roda 1x por nicho; o resumo da sessão agrega as chamadas
     // (restaurou em alguma? persistiu em alguma? primeiro erro visto).
     // O diagnóstico agrega 1 entrada por nicho (título, tamanho do texto,
-    // muro de verificação, erro real) — ver storeCollectDiagnostics.ts.
+    // muro de verificação, erro real e amostra truncada do texto) — ver
+    // storeCollectDiagnostics.ts.
     let browserSession: BrowserSessionStateResult | undefined;
     const collectDiagnostics: StoreCollectDiagnostic[] = [];
     const report = await runStoreRound({
