@@ -1,6 +1,34 @@
 import type { ModelConfig, ModelMessage, ModelProviderId, ModelStepResult, ModelToolProposal } from "./types";
 
 /**
+ * Modelos de raciocínio da Groq (gpt-oss-20b/120b): os tokens de
+ * raciocínio consomem o mesmo orçamento de conclusão que a resposta
+ * (Groq docs/reasoning). Com o teto antigo (max_tokens: 1024) o
+ * raciocínio podia comer o orçamento inteiro e devolver content vazio.
+ * Por isso, para esses modelos, usa-se max_completion_tokens com folga +
+ * reasoning_effort "low". `max_tokens` está depreciado na Groq em favor
+ * de `max_completion_tokens` (docs/api-reference). `include_reasoning`
+ * NÃO é enviado: a Groq devolve o raciocínio no campo `reasoning`
+ * separado, fora de `content`.
+ */
+export const GPT_OSS_MAX_COMPLETION_TOKENS = 4096;
+
+export function isGptOssModel(model: string): boolean {
+  return model.includes("gpt-oss");
+}
+
+/** Parâmetros de conclusão por modelo (só o teto/raciocínio mudam). */
+export function completionParamsForModel(model: string): Record<string, unknown> {
+  if (isGptOssModel(model)) {
+    return {
+      max_completion_tokens: GPT_OSS_MAX_COMPLETION_TOKENS,
+      reasoning_effort: "low",
+    };
+  }
+  return { max_tokens: 1024 };
+}
+
+/**
  * Sanitiza mensagens para enviar ao provedor de IA.
  * Mantém apenas 'role', 'content' e campos padronizados para chamadas compatíveis.
  * Descarta qualquer propriedade interna ou extra (ex.: 'source').
@@ -37,7 +65,7 @@ export async function* streamChatCompletion(
       model: config.model,
       messages: sanitizeMessagesForProvider(messages),
       temperature: 0.2,
-      max_tokens: 1024,
+      ...completionParamsForModel(config.model),
       stream: true,
     }),
   });
@@ -120,7 +148,7 @@ export async function chatCompletion(
       model: config.model,
       messages: sanitizeMessagesForProvider(messages),
       temperature: 0.2,
-      max_tokens: 1024,
+      ...completionParamsForModel(config.model),
     }),
   });
 

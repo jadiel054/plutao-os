@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
-  row: { preferredModel: "groq/llama-3.3-70b-versatile", plan: "caronte" },
+  row: { preferredModel: "groq/gpt-oss-120b", plan: "caronte" },
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -18,7 +18,7 @@ import { resolveUserBotCloudModelConfig } from "../resolveUserConfig";
 
 beforeEach(() => {
   vi.unstubAllEnvs();
-  state.row = { preferredModel: "groq/llama-3.3-70b-versatile", plan: "caronte" };
+  state.row = { preferredModel: "groq/gpt-oss-120b", plan: "caronte" };
 });
 
 describe("resolveUserBotCloudModelConfig", () => {
@@ -63,8 +63,8 @@ describe("resolveUserBotCloudModelConfig", () => {
     const result = await resolveUserBotCloudModelConfig("u-1", null);
 
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.config.model).toBe("llama-3.3-70b-versatile");
+    if (result.ok) expect(result.config.model).toBe("openai/gpt-oss-120b");
     expect(result.source).toBe("account");
-    expect(result.selectedModel).toBe("groq/llama-3.3-70b-versatile");
+    expect(result.selectedModel).toBe("groq/gpt-oss-120b");
   });
 });
