@@ -94,9 +94,10 @@ jobs:
     timeout-minutes: 50
     env:
       # Modelo global do worker (mesmos valores do WORKER_FREE_GOOGLE.md).
+      # gpt-oss-120b: a Groq desligou o llama-3.3-70b-versatile em 2026-08-16.
       MODEL_PROVIDER: openai
       MODEL_BASE_URL: https://api.groq.com/openai/v1
-      MODEL_NAME: llama-3.3-70b-versatile
+      MODEL_NAME: openai/gpt-oss-120b
       # Backend local de navegador (ver browserExecutor.ts).
       PLUTAO_BROWSER_LOCAL: "true"
       NODE_OPTIONS: --max-old-space-size=2048
