@@ -22,9 +22,21 @@
  * `priceMatches: 0`, `looksLikeVerification: false`. O navegador vê a
  * mesma página mínima em todas as buscas — mas o conteúdo exato dela
  * era desconhecido, porque o diagnóstico capturava só metadados. A
- * amostra truncada (`textSample`) existe para identificar essa página:
- * muro com outras palavras, página de erro genérica ou conteúdo
- * inesperado — sem assumir a causa antes de ler a amostra.
+ * Evidência da run #11 (2026-12-09, após a PR #242): o `textSample`
+ * idêntico nos 4 nichos é o texto estático da parede de verificação de
+ * risco do ML ("Mercado Libre - Donde comprar y vender de todo Hubo un
+ * error accediendo a esta pagina... Ir a la página principal"). Teste
+ * com curl mostrou o mecanismo: o edge do ML detecta o tráfego de bot
+ * e responde 302 para
+ * `https://www.mercadolivre.com.br/captcha/wall/web-risk-verification?go_url=...&tid=...`
+ * com header `x-is-search-bot: true` — NÃO é captcha visível; é uma
+ * parede que roda JS e redireciona de volta ao `go_url` se o navegador
+ * parecer humano o bastante. Por isso `looksLikeVerification` era false
+ * (o texto estático não contém os marcadores) e a parede não era
+ * detectável: o diagnóstico não registrava a URL final após o navigate.
+ * Desde a fatia de endurecimento, o diagnóstico inclui `finalUrl` (URL
+ * após o navigate, truncada a 200) e `blockedByWall` (true quando a URL
+ * final é a parede de verificação).
  *
  * O que este módulo registra por nicho (em `store-run.json`, campo
  * `collectDiagnostics`): título da página, tamanho do texto extraído,
@@ -56,6 +68,16 @@ export type StoreCollectDiagnostic = {
   priceMatches: number;
   /** Heurística: título/texto contêm marcadores de verificação/captcha. */
   looksLikeVerification: boolean;
+  /**
+   * URL final da página após o navigate (após redirects e a espera
+   * best-effort), truncada a 200 caracteres. Ausente quando o executor
+   * não a devolveu (navegador desabilitado / erro antes do navigate).
+   * A parede de verificação é visível AQUI, não no texto: a URL final
+   * vira `/captcha/wall/web-risk-verification?...`.
+   */
+  finalUrl?: string;
+  /** A URL final é a parede de verificação do ML (ver isBlockedByWallUrl). */
+  blockedByWall: boolean;
   /**
    * Amostra do texto do body (whitespace normalizado, truncada a 500
    * caracteres — ver COLLECT_DIAGNOSTIC_TEXT_SAMPLE_LIMIT). Presente
@@ -114,6 +136,17 @@ export function looksLikeVerificationPage(pageTitle: string, textSample: string)
   return VERIFICATION_MARKERS.some((marker) => haystack.includes(marker));
 }
 
+/**
+ * A URL é a parede de verificação de risco do ML? A parede vive em
+ * `/captcha/wall/web-risk-verification` — o edge responde 302 para ela
+ * quando detecta tráfego de bot (run #11, header `x-is-search-bot: true`).
+ * Função pura, case-insensitive. URL vazia nunca é parede.
+ */
+export function isBlockedByWallUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  return lower.includes("/captcha/") || lower.includes("web-risk-verification");
+}
+
 /** Conta as ocorrências do padrão de preço (R$ 0,00) no texto extraído. */
 export function countPriceMatches(text: string): number {
   return (text.match(/R\$\s?[\d.]+,\d{2}/g) ?? []).length;
@@ -135,6 +168,8 @@ export function buildCollectDiagnostic(input: {
   pageTitle: string;
   text: string;
   priceMatches: number;
+  /** URL final após o navigate (do executor); ausente quando não devolvida. */
+  finalUrl?: string;
   error?: string;
 }): StoreCollectDiagnostic {
   const diagnostic: StoreCollectDiagnostic = {
@@ -149,7 +184,12 @@ export function buildCollectDiagnostic(input: {
       input.pageTitle,
       input.text.slice(0, COLLECT_DIAGNOSTIC_SAMPLE_LIMIT)
     ),
+    blockedByWall: isBlockedByWallUrl(input.finalUrl ?? ""),
   };
+  // URL final truncada a 200, SOMENTE quando o executor a devolveu.
+  if (input.finalUrl) {
+    diagnostic.finalUrl = input.finalUrl.slice(0, COLLECT_DIAGNOSTIC_TEXT_LIMIT);
+  }
   // Amostra truncada do texto, SOMENTE quando a navegação extraiu texto
   // não-vazio: nos caminhos de erro e com o navegador desabilitado o
   // campo fica ausente. Normaliza o whitespace (colapsa quebras/espaços

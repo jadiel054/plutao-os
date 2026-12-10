@@ -241,6 +241,49 @@ runner.
   amostra não bastar para identificar a página, o screenshot do
   navegador fica como opção de fatia seguinte.
 
+**Endurecimento do navegador + URL final no diagnóstico (run #11, fatia seguinte):**
+
+- **Evidência da run #11 (2026-12-09, após a PR #242):** o `textSample`
+  idêntico nos 4 nichos é o texto estático da parede de verificação de
+  risco do ML ("Mercado Libre - Donde comprar y vender de todo Hubo un
+  error accediendo a esta pagina... Ir a la página principal"). Teste
+  com curl revelou o mecanismo: o edge do ML detecta o tráfego de bot e
+  responde **302** para
+  `https://www.mercadolivre.com.br/captcha/wall/web-risk-verification?go_url=...&tid=...`
+  com header `x-is-search-bot: true`. NÃO é captcha visível: é uma
+  parede que roda JS e, se o navegador parecer humano o bastante,
+  redireciona de volta para o `go_url`. Por isso
+  `looksLikeVerification` era `false` (o texto estático não contém os
+  marcadores da heurística) e a parede não era detectável — o
+  diagnóstico não registrava a URL final após o navigate.
+- **O que esta fatia muda (sem novas dependências):**
+  - `browserExecutor.ts` — contexto com opções "human-like" exportadas
+    (`HUMAN_LIKE_CONTEXT_OPTIONS`): userAgent de Chrome 131 em Linux
+    (o runner é Ubuntu), viewport 1280x720, locale `pt-BR`, timezone
+    `America/Sao_Paulo`, header `Accept-Language: pt-BR,pt;q=0.9` —
+    nos dois modos (sessão Neon e perfil em disco). Após o navigate,
+    espera best-effort de até 15s por `networkidle` (nunca falha o
+    passo): se a parede de JS passar e redirecionar de volta ao
+    `go_url`, a coleta pega os resultados; se não passar, a rodada
+    segue normalmente.
+  - `storeCollectDiagnostics.ts` — o diagnóstico ganha `finalUrl`
+    (URL após o navigate, truncada a 200) e `blockedByWall` (true
+    quando a URL final contém `/captcha/` ou `web-risk-verification`,
+    via helper puro `isBlockedByWallUrl`). A API pública do ML segue
+    descartada como fallback (403 por IP/reputação, não por header).
+- **Como verificar ao vivo:** disparar o `browser-worker` (slot
+  triage) e ler `finalUrl` / `blockedByWall` / `textSample` por nicho
+  em `store-run.json` (no artefato da run). Se `blockedByWall: true`,
+  a parede barrou a coleta; se `finalUrl` for a URL de busca e
+  `textSample` trouxer resultados com preços, o endurecimento
+  funcionou.
+- **Ressalva honesta:** se o edge continuar barrando por IP de
+  datacenter do GitHub, o endurecimento de fingerprint não basta. Os
+  próximos caminhos são a coleta com a sessão logada (depende do
+  Jadiel semear o login no perfil/sessão) ou a API oficial do ML com
+  OAuth (depende de decisão dele) — sem prometer resultado nesta
+  fatia.
+
 ## 4. Gatilhos — trabalho contínuo sem depender do agendamento de 2 min
 
 - **Dreno da fila de missões:** o wake via Vercel Queue (PR #236) é o

@@ -10,6 +10,8 @@ const { fakeContext, fakeBrowser, fakeChromium } = vi.hoisted(() => {
   const fakePage = {
     goto: vi.fn().mockResolvedValue(undefined),
     title: vi.fn().mockResolvedValue("Example Domain"),
+    url: vi.fn().mockReturnValue("https://example.com"),
+    waitForLoadState: vi.fn().mockResolvedValue(undefined),
     locator: vi.fn(() => ({
       first: () => ({
         waitFor: vi.fn().mockResolvedValue(undefined),
@@ -59,7 +61,7 @@ import {
   loadBrowserSessionState,
   saveBrowserSessionState,
 } from "@/lib/computer/browserSessionState";
-import { executeBrowserSteps } from "../browserExecutor";
+import { executeBrowserSteps, HUMAN_LIKE_CONTEXT_OPTIONS } from "../browserExecutor";
 
 const SAVED_STATE = {
   cookies: [{ name: "session", value: "abc", domain: ".shopee.com.br", path: "/" }],
@@ -81,10 +83,14 @@ describe("executeBrowserSteps — modo sessão (M2)", () => {
     expect(result.ok).toBe(true);
     expect(result.results).toHaveLength(1);
     expect(result.results[0].ok).toBe(true);
+    expect(result.results[0].url).toBe("https://example.com");
     expect(loadBrowserSessionState).toHaveBeenCalledWith("store");
     expect(fakeChromium.launch).toHaveBeenCalledTimes(1);
     expect(fakeChromium.launchPersistentContext).not.toHaveBeenCalled();
-    expect(fakeBrowser.newContext).toHaveBeenCalledWith({ storageState: SAVED_STATE });
+    expect(fakeBrowser.newContext).toHaveBeenCalledWith({
+      ...HUMAN_LIKE_CONTEXT_OPTIONS,
+      storageState: SAVED_STATE,
+    });
     expect(saveBrowserSessionState).toHaveBeenCalledWith(
       "store",
       expect.objectContaining({ cookies: expect.any(Array) })
@@ -98,7 +104,7 @@ describe("executeBrowserSteps — modo sessão (M2)", () => {
     vi.mocked(loadBrowserSessionState).mockResolvedValue(null);
     const result = await executeBrowserSteps([NAVIGATE], { session: { scope: "store" } });
     expect(result.ok).toBe(true);
-    expect(fakeBrowser.newContext).toHaveBeenCalledWith({});
+    expect(fakeBrowser.newContext).toHaveBeenCalledWith({ ...HUMAN_LIKE_CONTEXT_OPTIONS });
     expect(result.sessionState).toEqual({ restored: false, persisted: true });
   });
 
@@ -108,7 +114,7 @@ describe("executeBrowserSteps — modo sessão (M2)", () => {
     );
     const result = await executeBrowserSteps([NAVIGATE], { session: { scope: "store" } });
     expect(result.ok).toBe(true);
-    expect(fakeBrowser.newContext).toHaveBeenCalledWith({});
+    expect(fakeBrowser.newContext).toHaveBeenCalledWith({ ...HUMAN_LIKE_CONTEXT_OPTIONS });
     expect(result.sessionState).toEqual({
       restored: false,
       persisted: true,
