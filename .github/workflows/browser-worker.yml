@@ -317,6 +317,100 @@ jobs:
           PY
           exit 0
 
+      # SPIKE (só nesta branch — não vai para a main): testa o scraper
+      # open-source omkarcloud/mercado-libre-scraper a partir do runner.
+      # O workflow próprio do spike (spike-ml-scraper.yml) não pode ser
+      # disparado pela UI porque o GitHub só lista workflows da main, por
+      # isso os passos dele vivem aqui, dentro do browser-worker, e os
+      # resultados caem em browser-worker-out/ (já vão para o artefato).
+      # Nenhum secret é usado nestes passos.
+      - name: Spike — setup Python for ML scraper
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Spike — clone omkarcloud ML scraper
+        run: |
+          git clone --depth 1 https://github.com/omkarcloud/mercado-libre-scraper.git /tmp/mercado-libre-scraper
+          git -C /tmp/mercado-libre-scraper rev-parse HEAD > browser-worker-out/scraper_commit.txt
+          cat browser-worker-out/scraper_commit.txt
+
+      - name: Spike — install scraper dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r /tmp/mercado-libre-scraper/requirements.txt
+
+      - name: Spike — start scraper API
+        run: |
+          cd /tmp/mercado-libre-scraper
+          nohup python run.py > /tmp/scraper.log 2>&1 &
+          echo $! > /tmp/scraper.pid
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+              echo "scraper up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "scraper did not start"
+          cat /tmp/scraper.log
+          exit 1
+
+      - name: Spike — one search (Casa Util barato, site MLB)
+        # continue-on-error: a resposta do scraper (sucesso OU erro) é a
+        # evidência do spike; a run não deve falhar por causa dela.
+        continue-on-error: true
+        run: |
+          set +e
+          curl -sS -m 300 -o browser-worker-out/spike-search.json \
+            -w 'search http_status=%{http_code} bytes=%{size_download}\n' \
+            "http://localhost:8000/products/search?site=MLB&query=Casa%20%C3%BAtil%20barato" \
+            | tee browser-worker-out/spike-search-http.txt
+          cat browser-worker-out/spike-search-http.txt
+          python3 - <<'EOF'
+          import json
+          try:
+              with open("browser-worker-out/spike-search.json", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception as e:
+              print(f"SPIKE RESULT: NO-JSON ({type(e).__name__}: {e})")
+              raise SystemExit(0)
+          if not isinstance(data, dict):
+              print(f"SPIKE RESULT: UNEXPECTED ({type(data).__name__})")
+              raise SystemExit(0)
+          print("top-level keys:", sorted(data.keys()))
+          if "error" in data:
+              print("SPIKE RESULT: BLOCKED/ERROR:", str(data["error"])[:500])
+              raise SystemExit(0)
+          results = data.get("results") or []
+          print(f"count={data.get('count')} per_page={data.get('per_page')} results_in_page={len(results)}")
+          if results:
+              first = results[0]
+              print("first result keys:", sorted(first.keys()) if isinstance(first, dict) else type(first).__name__)
+              if isinstance(first, dict):
+                  print("first title:", first.get("title"))
+                  print("first price:", first.get("price"))
+                  print("first sold_quantity:", first.get("sold_quantity"))
+              print("SPIKE RESULT: DATA")
+          else:
+              print("SPIKE RESULT: EMPTY (0 results, no error)")
+          EOF
+
+      - name: Spike — stop scraper API
+        if: always()
+        run: |
+          kill "$(cat /tmp/scraper.pid)" 2>/dev/null || true
+          cp /tmp/scraper.log browser-worker-out/spike-scraper.log 2>/dev/null || true
+          {
+            echo "spike run: ${{ github.run_id }}"
+            echo "date (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo -n "scraper commit: "
+            cat browser-worker-out/scraper_commit.txt 2>/dev/null || echo "clone failed"
+            echo -n "search: "
+            cat browser-worker-out/spike-search-http.txt 2>/dev/null || echo "search did not run"
+          } > browser-worker-out/spike-notes.txt
+          cat browser-worker-out/spike-notes.txt
+
       - name: Stop worker server
         if: always()
         run: |
