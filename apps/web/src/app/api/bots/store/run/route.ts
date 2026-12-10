@@ -17,7 +17,9 @@
  * fechamento 70B (com fallback 8B em 429, dentro do runner). Coleta via
  * executor local de navegador (browserExecutor); sem backend de browser no
  * ambiente, a coleta retorna vazia e a rodada reporta isso — nunca inventa
- * listings.
+ * listings. A resposta inclui `collectDiagnostics` (1 por nicho): título
+ * da página, tamanho do texto, se parece muro de verificação e o erro
+ * real — para diagnosticar `collected: 0` sem expor conteúdo da página.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -33,6 +35,11 @@ import {
   type StoreSlotId,
 } from "@/lib/bots/storeSchedule";
 import { runStoreRound, type StoreListing } from "@/lib/bots/storeRun";
+import {
+  buildCollectDiagnostic,
+  countPriceMatches,
+  type StoreCollectDiagnostic,
+} from "@/lib/bots/storeCollectDiagnostics";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -51,15 +58,41 @@ function groqConfig(model: "llama-3.1-8b-instant" | "llama-3.3-70b-versatile") {
 /** Coleta best-effort v1: navega na busca e extrai o texto da página. */
 async function collectFromBrowser(
   niche: { id: string; label: string },
-  onSessionState?: (sessionState: BrowserSessionStateResult | undefined) => void
+  onSessionState?: (sessionState: BrowserSessionStateResult | undefined) => void,
+  onDiagnostic?: (diagnostic: StoreCollectDiagnostic) => void
 ): Promise<StoreListing[]> {
   const browser = getLocalBrowserConfig();
-  if (!browser.enabled) return [];
   const query = encodeURIComponent(`${niche.label} barato`);
   // Busca pública do ML (subdomínio de lista). Shopee (prioridade do v1
   // segundo o doc) entra como segunda fonte quando a sessão de afiliado
   // estiver logada no perfil do navegador do worker.
   const url = `https://lista.mercadolivre.com.br/${query}`;
+  // Diagnóstico best-effort (runs #7/#8: collected 0 sem nenhuma pista):
+  // registra o que a coleta viu por nicho — título, tamanho do texto, se
+  // parece muro de verificação e o erro real. Nunca quebra a rodada e
+  // nunca inclui conteúdo da página, cookies ou segredos.
+  const emitDiagnostic = (diagnostic: StoreCollectDiagnostic) => {
+    try {
+      onDiagnostic?.(diagnostic);
+    } catch {
+      // Best-effort: falha do diagnóstico não invalida a coleta.
+    }
+  };
+  if (!browser.enabled) {
+    emitDiagnostic(
+      buildCollectDiagnostic({
+        niche: niche.id,
+        url,
+        browserEnabled: false,
+        navigateOk: false,
+        pageTitle: "",
+        text: "",
+        priceMatches: 0,
+        error: "BROWSER_BACKEND_NOT_CONFIGURED",
+      })
+    );
+    return [];
+  }
   try {
     // M2 (caminho gratuito): a sessão do navegador (cookies/localStorage)
     // sobrevive entre execuções do runner no Neon (cifrada, escopo "store").
@@ -74,6 +107,19 @@ async function collectFromBrowser(
     );
     onSessionState?.(sessionState);
     const text = results[1]?.text ?? "";
+    const stepError = results.find((r) => !r.ok)?.error;
+    emitDiagnostic(
+      buildCollectDiagnostic({
+        niche: niche.id,
+        url,
+        browserEnabled: true,
+        navigateOk: results[0]?.ok ?? false,
+        pageTitle: results[0]?.text ?? "",
+        text,
+        priceMatches: countPriceMatches(text),
+        ...(stepError ? { error: stepError } : {}),
+      })
+    );
     if (!text) return [];
     // Parser tolerante v1: pares (título, preço R$) no texto extraído.
     // Seletores exatos de ML/Shopee mudam com frequência; o texto é a fonte
@@ -90,7 +136,19 @@ async function collectFromBrowser(
       listings.push({ title: title.slice(0, 120), price, source: "mercado-livre" });
     }
     return listings;
-  } catch {
+  } catch (error) {
+    emitDiagnostic(
+      buildCollectDiagnostic({
+        niche: niche.id,
+        url,
+        browserEnabled: true,
+        navigateOk: false,
+        pageTitle: "",
+        text: "",
+        priceMatches: 0,
+        error: error instanceof Error ? error.message : "BROWSER_COLLECT_FAILED",
+      })
+    );
     return [];
   }
 }
@@ -113,7 +171,10 @@ export async function POST(req: NextRequest) {
   try {
     // A coleta roda 1x por nicho; o resumo da sessão agrega as chamadas
     // (restaurou em alguma? persistiu em alguma? primeiro erro visto).
+    // O diagnóstico agrega 1 entrada por nicho (título, tamanho do texto,
+    // muro de verificação, erro real) — ver storeCollectDiagnostics.ts.
     let browserSession: BrowserSessionStateResult | undefined;
+    const collectDiagnostics: StoreCollectDiagnostic[] = [];
     const report = await runStoreRound({
       slot,
       niches: [...STORE_NICHES],
@@ -127,17 +188,23 @@ export async function POST(req: NextRequest) {
         return { content: res.content, tokensUsed };
       },
       collect: (niche) =>
-        collectFromBrowser(niche, (sessionState) => {
-          if (!sessionState) return;
-          browserSession = {
-            restored: browserSession?.restored || sessionState.restored,
-            persisted: browserSession?.persisted || sessionState.persisted,
-            loadError: browserSession?.loadError ?? sessionState.loadError,
-            persistError: browserSession?.persistError ?? sessionState.persistError,
-          };
-        }),
+        collectFromBrowser(
+          niche,
+          (sessionState) => {
+            if (!sessionState) return;
+            browserSession = {
+              restored: browserSession?.restored || sessionState.restored,
+              persisted: browserSession?.persisted || sessionState.persisted,
+              loadError: browserSession?.loadError ?? sessionState.loadError,
+              persistError: browserSession?.persistError ?? sessionState.persistError,
+            };
+          },
+          (diagnostic) => {
+            collectDiagnostics.push(diagnostic);
+          }
+        ),
     });
-    return NextResponse.json({ ok: true, report, browserSession });
+    return NextResponse.json({ ok: true, report, browserSession, collectDiagnostics });
   } catch (error) {
     const message = error instanceof Error ? error.message : "STORE_RUN_FAILED";
     const status = message.startsWith("STORE_PRECONDITIONS_NOT_CONFIRMED") ? 412 : 500;
