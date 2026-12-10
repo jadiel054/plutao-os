@@ -11,6 +11,16 @@ const listings: StoreListing[] = [
 
 const niches = [{ id: "casa-util", label: "Casa útil" }];
 
+// 6 produtos ativos (nenhum descartado): o top 5 do ranking sai daqui.
+const sixListings: StoreListing[] = [
+  { title: "Liquidificador bom", price: 129, sold: 150, rating: 4.9, commissionRate: 0.12, source: "mercado-livre" },
+  { title: "Air fryer", price: 199, sold: 200, rating: 4.9, commissionRate: 0.1, source: "mercado-livre" },
+  { title: "Fone baratinho", price: 59, sold: 30, rating: 4.6, commissionRate: 0.05, source: "shopee" },
+  { title: "Cafeteira", price: 149, sold: 80, rating: 4.7, commissionRate: 0.08, source: "mercado-livre" },
+  { title: "Aspirador", price: 179, sold: 60, rating: 4.6, commissionRate: 0.07, source: "shopee" },
+  { title: "Panela cara", price: 899, sold: 5, rating: 4.2, commissionRate: 0.02, source: "mercado-livre" },
+];
+
 describe("Bot Loja — pontuação determinística", () => {
   it("pontua vendidos + avaliação + preço de impulso + comissão, sem achismo", () => {
     const scored = scoreListing(listings[0]);
@@ -76,8 +86,32 @@ describe("Bot Loja — runStoreRound", () => {
     expect(report.tokensUsed["openai/gpt-oss-20b"]).toBeGreaterThan(0);
   });
 
-  it("ranking: gera roteiros só para os 2 primeiros", async () => {
+  it("ranking: gera 1 roteiro por produto do top 5", async () => {
     const complete = vi.fn().mockResolvedValue({ content: "roteiro...", tokensUsed: 500 });
+    const report = await runStoreRound({
+      slot: STORE_SLOTS[1],
+      complete,
+      collect: async () => sixListings,
+      niches,
+      confirmPreconditions: true,
+    });
+    expect(report.scripts).toHaveLength(5);
+    expect(report.scripts.map((s) => s.product)).toEqual([
+      "Liquidificador bom",
+      "Air fryer",
+      "Fone baratinho",
+      "Cafeteira",
+      "Aspirador",
+    ]);
+    expect(report.scriptFailures).toEqual([]);
+    expect(report.callsMade).toBe(6); // 1 ranking + 5 roteiros
+  });
+
+  it("ranking: roteiro longo não é cortado em 2000 caracteres (run #16)", async () => {
+    const longScript = "x".repeat(3000);
+    const complete = vi.fn()
+      .mockResolvedValueOnce({ content: "ranking ok", tokensUsed: 100 })
+      .mockResolvedValue({ content: longScript, tokensUsed: 900 });
     const report = await runStoreRound({
       slot: STORE_SLOTS[1],
       complete,
@@ -85,7 +119,41 @@ describe("Bot Loja — runStoreRound", () => {
       niches,
       confirmPreconditions: true,
     });
-    expect(report.scripts).toHaveLength(2);
-    expect(report.scripts[0].product).toBe("Liquidificador bom");
+    expect(report.scripts).toHaveLength(3);
+    expect(report.scripts[0].script).toHaveLength(3000);
+  });
+
+  it("ranking: falha de roteiro no meio não zera os outros e é registrada", async () => {
+    const complete = vi.fn()
+      .mockResolvedValueOnce({ content: "ranking ok", tokensUsed: 100 })
+      .mockResolvedValueOnce({ content: "roteiro 1", tokensUsed: 100 })
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValue({ content: "roteiro...", tokensUsed: 100 });
+    const report = await runStoreRound({
+      slot: STORE_SLOTS[1],
+      complete,
+      collect: async () => sixListings,
+      niches,
+      confirmPreconditions: true,
+    });
+    expect(report.scripts).toHaveLength(4);
+    expect(report.scriptFailures).toEqual(["Air fryer"]);
+    expect(report.callsMade).toBe(5); // 1 ranking + 4 roteiros ok (a falha não conta)
+  });
+
+  it("ranking: conteúdo vazio não vira roteiro vazio", async () => {
+    const complete = vi.fn()
+      .mockResolvedValueOnce({ content: "ranking ok", tokensUsed: 100 })
+      .mockResolvedValue({ content: "   ", tokensUsed: 100 });
+    const report = await runStoreRound({
+      slot: STORE_SLOTS[1],
+      complete,
+      collect: async () => listings.slice(0, 3),
+      niches,
+      confirmPreconditions: true,
+    });
+    expect(report.scripts).toHaveLength(0);
+    expect(report.scriptFailures).toHaveLength(3);
+    expect(report.callsMade).toBe(1); // só o ranking; os roteiros vazios não contam
   });
 });

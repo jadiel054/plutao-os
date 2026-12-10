@@ -45,6 +45,8 @@ export type StoreRoundReport = {
   collected: number;
   ranked: StoreListingScore[];
   scripts: Array<{ product: string; script: string }>;
+  /** Títulos do top 5 sem roteiro (chamada de modelo falhou ou voltou vazia). */
+  scriptFailures: string[];
   dropped: string[];
   tokensUsed: { "openai/gpt-oss-20b": number; "openai/gpt-oss-120b": number };
   callsMade: number;
@@ -59,6 +61,22 @@ type ModelFn = (args: {
 }) => Promise<{ content: string; tokensUsed: number }>;
 
 type CollectFn = (niche: { id: string; label: string }) => Promise<StoreListing[]>;
+
+/**
+ * Roteiros por rodada de ranking: 1 por produto do top 5 (antes: só os 2
+ * primeiros — run #16 gerou 2 roteiros para 5 produtos ranqueados).
+ */
+export const RANKING_SCRIPT_COUNT = 5;
+
+/**
+ * Teto de caracteres por roteiro no relatório: um roteiro completo de 30s
+ * tem ~2,5–3 mil caracteres. O teto antigo (2000) cortava o roteiro no meio
+ * da frase — os 2 roteiros da run #16 tinham exatamente 2000 caracteres
+ * (o corte era do `slice`, não do teto de tokens do modelo: 2576 tokens em
+ * 3 chamadas, longe dos 4096 de conclusão por chamada). 6000 dá folga e
+ * ainda limita o tamanho do JSON do relatório.
+ */
+export const MAX_SCRIPT_CHARS = 6000;
 
 export function scoreListing(l: StoreListing): StoreListingScore {
   const reasons: string[] = [];
@@ -116,6 +134,7 @@ export async function runStoreRound(opts: {
     collected: 0,
     ranked: [],
     scripts: [],
+    scriptFailures: [],
     dropped: [],
     tokensUsed: { "openai/gpt-oss-20b": 0, "openai/gpt-oss-120b": 0 },
     callsMade: 0,
@@ -141,7 +160,7 @@ export async function runStoreRound(opts: {
 
   // 3. Modelo só onde o slot pede: ranking/closing reavalia o top 5 com o
   // 120B; triagem (20B) não chama o modelo para pontuar — a pontuação já é
-  // determinística. Roteiros (14h) só para os 2 primeiros.
+  // determinística. Roteiros (14h): 1 por produto do top 5.
   const needsModel = opts.slot.id !== "triage";
   if (needsModel && report.ranked.length > 0) {
     const top = report.ranked.slice(0, 5);
@@ -179,7 +198,7 @@ export async function runStoreRound(opts: {
   }
 
   if (opts.slot.id === "ranking") {
-    for (const product of report.ranked.slice(0, 2)) {
+    for (const product of report.ranked.slice(0, RANKING_SCRIPT_COUNT)) {
       if (report.callsMade >= opts.slot.maxCalls) break;
       const model: "openai/gpt-oss-120b" | "openai/gpt-oss-20b" = report.fellBackTo8B
         ? "openai/gpt-oss-20b"
@@ -188,13 +207,25 @@ export async function runStoreRound(opts: {
         report.budgetExhausted = true;
         break;
       }
-      const res = await opts.complete({
-        model,
-        prompt: `Crie 1 roteiro de vídeo curto (20–40s, faceless, sem aparecer) para vender como AFILIADO o produto: ${product.title} (R$ ${product.price}). Só texto falado + sugestão de imagens; não prometa o que o produto não faz.`,
-      });
-      budget.spend(model, res.tokensUsed);
-      report.callsMade += 1;
-      report.scripts.push({ product: product.title, script: res.content.slice(0, 2000) });
+      // Uma chamada de roteiro que falha (ou volta vazia) não derruba a
+      // rodada nem os outros roteiros: registra o título em
+      // `scriptFailures` e segue para o próximo produto. Antes, o erro
+      // subia e a rodada inteira falhava com store 500.
+      try {
+        const res = await opts.complete({
+          model,
+          prompt: `Crie 1 roteiro de vídeo curto (20–40s, faceless, sem aparecer) para vender como AFILIADO o produto: ${product.title} (R$ ${product.price}). Só texto falado + sugestão de imagens; não prometa o que o produto não faz.`,
+        });
+        if (!res.content.trim()) {
+          report.scriptFailures.push(product.title);
+          continue;
+        }
+        budget.spend(model, res.tokensUsed);
+        report.callsMade += 1;
+        report.scripts.push({ product: product.title, script: res.content.slice(0, MAX_SCRIPT_CHARS) });
+      } catch {
+        report.scriptFailures.push(product.title);
+      }
     }
   }
 

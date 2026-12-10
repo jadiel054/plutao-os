@@ -6,7 +6,9 @@
  * 3 rodadas por dia, America/Sao_Paulo, disparadas pelo Cloud Scheduler no
  * worker (e2-micro) — nada roda 24h:
  *   09h triagem   — modelo 20B barato, top 20 por nicho
- *   14h ranking   — modelo 120B SÓ no top 5 + 2 roteiros de vídeo
+ *   14h ranking   — modelo 120B SÓ no top 5 + 1 roteiro de vídeo por
+ *                   produto do top 5 (run #16 mostrou que só os 2
+ *                   primeiros não bastam: o top 5 inteiro vira conteúdo)
  *   19h fechamento — modelo 120B, pouco, ranking do dia + próximos 5
  *
  * Modelos Groq (2026-12-10): a Groq DESLIGOU `llama-3.1-8b-instant` e
