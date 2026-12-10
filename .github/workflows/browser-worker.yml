@@ -284,6 +284,39 @@ jobs:
               print("::warning::Store round collected 0 listings — browser collect returned nothing (check Chromium / PLUTAO_BROWSER_LOCAL).")
           PY
 
+      - name: Test Mercado Livre public API (diagnostic)
+        # Diagnóstico da coleta zerada (runs #7/#8): a API pública de busca
+        # do ML devolveu 403 a partir da VM — não se sabe se funciona a
+        # partir do runner. Este passo testa a partir do runner e registra
+        # o resultado em browser-worker-out/ml-api-test.json (vai para o
+        # artefato, junto com store-run.json). NUNCA falha a run: 403 ou
+        # erro de rede só é registrado, sem segredos impressos.
+        if: always()
+        run: |
+          set +e
+          mkdir -p browser-worker-out
+          OUT="browser-worker-out/ml-api-test.json"
+          BODY="browser-worker-out/ml-api-test.body"
+          API_URL="https://api.mercadolibre.com/sites/MLB/search?q=Casa%20%C3%BAtil%20barato&limit=5"
+          code=$(curl -s -o "$BODY" -w '%{http_code}' --max-time 30 "$API_URL" || true)
+          python3 - "$OUT" "$BODY" "$code" "$API_URL" <<'PY'
+          import json, sys
+          out, body_path, code, url = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          try:
+              raw = open(body_path, "rb").read()
+          except OSError:
+              raw = b""
+          data = {
+              "url": url,
+              "httpStatus": int(code) if code.isdigit() else 0,
+              "bytes": len(raw),
+              "head": raw[:500].decode("utf-8", "replace"),
+          }
+          json.dump(data, open(out, "w"), ensure_ascii=False, indent=2)
+          print(f"ML public API test: HTTP {code}, {len(raw)} bytes")
+          PY
+          exit 0
+
       - name: Stop worker server
         if: always()
         run: |
