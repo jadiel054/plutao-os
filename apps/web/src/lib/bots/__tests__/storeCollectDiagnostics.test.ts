@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCollectDiagnostic,
+  buildScraperCollectDiagnostic,
   countPriceMatches,
   isBlockedByWallUrl,
   looksLikeVerificationPage,
@@ -233,5 +234,45 @@ describe("Diagnóstico da coleta do Bot Loja", () => {
     });
     expect("finalUrl" in diagnostic).toBe(false);
     expect(diagnostic.blockedByWall).toBe(false);
+  });
+
+  it("monta o diagnóstico de uma tentativa do scraper com dados", () => {
+    const diagnostic = buildScraperCollectDiagnostic({
+      niche: "casa-util",
+      url: "http://127.0.0.1:8000/products/search?site=MLB&query=Casa%20%C3%BAtil%20barato",
+      httpStatus: 200,
+      totalCount: 638,
+      collected: 20,
+    });
+    expect(diagnostic).toEqual({
+      niche: "casa-util",
+      url: "http://127.0.0.1:8000/products/search?site=MLB&query=Casa%20%C3%BAtil%20barato",
+      browserEnabled: true,
+      navigated: true,
+      pageTitle: "",
+      textLength: 0,
+      priceMatches: 20,
+      looksLikeVerification: false,
+      blockedByWall: false,
+      source: "scraper",
+      scraperTotalCount: 638,
+    });
+    // O diagnóstico do scraper não carrega texto de página nem amostra.
+    expect("textSample" in diagnostic).toBe(false);
+  });
+
+  it("monta o diagnóstico de uma tentativa do scraper com erro", () => {
+    const diagnostic = buildScraperCollectDiagnostic({
+      niche: "beleza",
+      url: "http://127.0.0.1:8000/products/search?site=MLB&query=Beleza%20barato",
+      httpStatus: 403,
+      totalCount: 0,
+      collected: 0,
+      error: "SCRAPER_HTTP_403",
+    });
+    expect(diagnostic.navigated).toBe(false);
+    expect(diagnostic.source).toBe("scraper");
+    expect(diagnostic.error).toBe("SCRAPER_HTTP_403");
+    expect("scraperTotalCount" in diagnostic).toBe(false);
   });
 });

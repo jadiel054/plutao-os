@@ -13,8 +13,11 @@
 #      (o "worker" é o próprio app Next.js, igual na VM)
 #   4. espera o health em /api/cron/runtime-worker/health
 #   5. dreno da fila: POST /api/cron/runtime-worker (até 3 lotes)
-#   6. rodada do Bot Loja: POST /api/bots/store/run { slot }
-#   7. para o servidor e sobe os logs/respostas como artefato
+#   6. sidecar do scraper ML (Python, commit fixado): API em
+#      http://127.0.0.1:8000 — o app coleta por ele primeiro (fatia de
+#      integração da run #13) e cai para o navegador se ele falhar
+#   7. rodada do Bot Loja: POST /api/bots/store/run { slot }
+#   8. para o servidor e o sidecar; sobe os logs/respostas como artefato
 #
 # Agenda (cron em UTC; America/Sao_Paulo é UTC-3 o ano todo, sem DST desde 2019):
 #   12:00 UTC = 09h triage   | 17:00 UTC = 14h ranking | 22:00 UTC = 19h closing
@@ -183,6 +186,10 @@ jobs:
           PLUTAO_BROWSER_STATE_SECRET: ${{ secrets.PLUTAO_BROWSER_STATE_SECRET }}
           PLUTAO_BROWSER_PROFILE_DIR: ${{ runner.temp }}/plutao-browser-profile
           PLUTAO_STORE_PRECONDITIONS_OK: ${{ vars.PLUTAO_STORE_PRECONDITIONS_OK }}
+          # Coleta do Bot Loja via sidecar do scraper (fatia de integração
+          # da run #13): o app chama o scraper em localhost durante a
+          # rodada; sem o sidecar, cai para a coleta por navegador.
+          PLUTAO_ML_SCRAPER_URL: "http://127.0.0.1:8000"
           # M2 — terminal durável: habilita a tool `process` neste worker
           # (sem shell, allowlist, sandbox). A sessão persiste no Neon.
           SOFTWARE_FACTORY_PROCESS_ENABLED: "1"
@@ -241,6 +248,58 @@ jobs:
             echo "batch $i processed=$processed"
             if [ "$processed" = "0" ]; then echo "queue drained"; break; fi
           done
+
+      # Sidecar do scraper ML (fatia de integração da run #13): o mecanismo
+      # do omkarcloud/mercado-libre-scraper (curl_cffi + UA do webview do
+      # app Android do ML + skipWebview=true) é o único que devolveu dados
+      # a partir do runner (HTTP 200, 638 produtos no spike). O sidecar
+      # sobe ANTES da rodada do Bot Loja e o app o chama em localhost;
+      # sem ele, a coleta cai para o navegador. Estes passos NUNCA falham
+      # a run (continue-on-error): se o sidecar não subir, a rodada roda
+      # com a coleta por navegador e o diagnóstico registra a tentativa.
+      # Nenhum secret é entregue ao código de terceiro; o commit do
+      # scraper é fixado e verificado (o mesmo do spike).
+      - name: ML scraper — setup Python for sidecar
+        continue-on-error: true
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: ML scraper — clone pinned scraper
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/omkarcloud/mercado-libre-scraper.git /tmp/mercado-libre-scraper
+          HEAD_SHA="$(git -C /tmp/mercado-libre-scraper rev-parse HEAD)"
+          echo "$HEAD_SHA" > browser-worker-out/scraper_commit.txt
+          cat browser-worker-out/scraper_commit.txt
+          if [ "$HEAD_SHA" != "13580c8ae767b46340fa318cffd3afc7142cc9ea" ]; then
+            echo "::error::Scraper HEAD moved ($HEAD_SHA) — pinned commit is 13580c8ae767b46340fa318cffd3afc7142cc9ea. Update the pin deliberately, do not run an unreviewed revision."
+            exit 1
+          fi
+
+      - name: ML scraper — install sidecar dependencies
+        continue-on-error: true
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r /tmp/mercado-libre-scraper/requirements.txt
+
+      - name: ML scraper — start sidecar API
+        continue-on-error: true
+        run: |
+          cd /tmp/mercado-libre-scraper
+          nohup python run.py > /tmp/scraper.log 2>&1 &
+          echo $! > /tmp/scraper.pid
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+              echo "scraper sidecar up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::warning::Scraper sidecar did not start — store round will fall back to browser collect."
+          cat /tmp/scraper.log || true
+          exit 1
 
       - name: Run Bot Loja round (localhost)
         env:
@@ -329,6 +388,13 @@ jobs:
           pkill -f "next-server" 2>/dev/null || true
           echo "--- server.log (tail) ---"
           tail -n 80 browser-worker-out/server.log || true
+
+      - name: ML scraper — stop sidecar API
+        if: always()
+        run: |
+          kill "$(cat /tmp/scraper.pid)" 2>/dev/null || true
+          cp /tmp/scraper.log browser-worker-out/scraper.log 2>/dev/null || true
+          tail -n 40 browser-worker-out/scraper.log 2>/dev/null || echo "no scraper log (sidecar never started)"
 
       - name: Upload worker outputs
         if: always()

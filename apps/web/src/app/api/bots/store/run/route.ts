@@ -14,11 +14,14 @@
  * existentes e gera roteiros/links de afiliado para divulgação fora do ML.
  *
  * Modelos Groq por slot (resolveCloudModelConfig): triagem 8B, ranking e
- * fechamento 70B (com fallback 8B em 429, dentro do runner). Coleta via
- * executor local de navegador (browserExecutor); sem backend de browser no
- * ambiente, a coleta retorna vazia e a rodada reporta isso — nunca inventa
- * listings. A resposta inclui `collectDiagnostics` (1 por nicho): título
- * da página, tamanho do texto, se parece muro de verificação, a URL final
+ * fechamento 70B (com fallback 8B em 429, dentro do runner). Coleta, nesta
+ * ordem por nicho: (1) sidecar do scraper omkarcloud
+ * (`PLUTAO_ML_SCRAPER_URL`, provado na run #13: HTTP 200, 638 produtos —
+ * ver `storeScraperCollect.ts`); (2) se o sidecar estiver fora do ar, der
+ * erro ou voltar vazio, a coleta por navegador (`browserExecutor`) como
+ * fallback. Sem backend de browser no ambiente, a coleta retorna vazia e
+ * a rodada reporta isso — nunca inventa listings. A resposta inclui
+ * `collectDiagnostics` (1 por nicho por tentativa): título da página, tamanho do texto, se parece muro de verificação, a URL final
  * após o navigate (`finalUrl`) e se ela é a parede de verificação
  * (`blockedByWall`), o erro real e uma amostra truncada a 500 caracteres
  * do texto da página pública de busca (`textSample`) — para diagnosticar
@@ -40,9 +43,16 @@ import {
 import { runStoreRound, type StoreListing } from "@/lib/bots/storeRun";
 import {
   buildCollectDiagnostic,
+  buildScraperCollectDiagnostic,
   countPriceMatches,
   type StoreCollectDiagnostic,
 } from "@/lib/bots/storeCollectDiagnostics";
+import {
+  buildMlScraperSearchUrl,
+  fetchMlScraperListings,
+  getMlScraperBaseUrl,
+  MlScraperError,
+} from "@/lib/bots/storeScraperCollect";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -56,6 +66,76 @@ function groqConfig(model: "llama-3.1-8b-instant" | "llama-3.3-70b-versatile") {
   const resolved = resolveCloudModelConfig(`groq/${model}`);
   if (!resolved.ok) throw new Error(`GROQ_MODEL_UNAVAILABLE: ${resolved.error}`);
   return resolved.config;
+}
+
+/**
+ * Coleta via sidecar do scraper (fatia de integração da run #13).
+ * Devolve os listings, ou null quando o sidecar falhou/vazio — null é o
+ * sinal para cair para a coleta por navegador. O diagnóstico da tentativa
+ * (sucesso ou erro) sempre é emitido; a falha nunca quebra a rodada.
+ */
+async function collectFromScraper(
+  niche: { id: string; label: string },
+  baseUrl: string,
+  onDiagnostic?: (diagnostic: StoreCollectDiagnostic) => void
+): Promise<StoreListing[] | null> {
+  const query = `${niche.label} barato`;
+  const url = buildMlScraperSearchUrl(baseUrl, query);
+  try {
+    const { listings, totalCount, httpStatus } = await fetchMlScraperListings(baseUrl, query);
+    try {
+      onDiagnostic?.(
+        buildScraperCollectDiagnostic({
+          niche: niche.id,
+          url,
+          httpStatus,
+          totalCount,
+          collected: listings.length,
+        })
+      );
+    } catch {
+      // Best-effort: falha do diagnóstico não invalida a coleta.
+    }
+    return listings.length > 0 ? listings : null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "SCRAPER_FAILED";
+    const httpStatus = error instanceof MlScraperError ? (error.httpStatus ?? 0) : 0;
+    try {
+      onDiagnostic?.(
+        buildScraperCollectDiagnostic({
+          niche: niche.id,
+          url,
+          httpStatus,
+          totalCount: 0,
+          collected: 0,
+          error: message,
+        })
+      );
+    } catch {
+      // Best-effort: falha do diagnóstico não invalida a coleta.
+    }
+    return null;
+  }
+}
+
+/**
+ * Coleta de um nicho, nesta ordem: (1) sidecar do scraper, quando
+ * `PLUTAO_ML_SCRAPER_URL` está configurado (o workflow do browser-worker
+ * sobe o sidecar antes da rodada); (2) coleta por navegador como
+ * fallback, quando o scraper falhou ou voltou vazio. Sem a variável, só
+ * o navegador — comportamento anterior a esta fatia.
+ */
+async function collectForNiche(
+  niche: { id: string; label: string },
+  onSessionState?: (sessionState: BrowserSessionStateResult | undefined) => void,
+  onDiagnostic?: (diagnostic: StoreCollectDiagnostic) => void
+): Promise<StoreListing[]> {
+  const scraperBaseUrl = getMlScraperBaseUrl();
+  if (scraperBaseUrl) {
+    const fromScraper = await collectFromScraper(niche, scraperBaseUrl, onDiagnostic);
+    if (fromScraper) return fromScraper;
+  }
+  return collectFromBrowser(niche, onSessionState, onDiagnostic);
 }
 
 /** Coleta best-effort v1: navega na busca e extrai o texto da página. */
@@ -195,7 +275,7 @@ export async function POST(req: NextRequest) {
         return { content: res.content, tokensUsed };
       },
       collect: (niche) =>
-        collectFromBrowser(
+        collectForNiche(
           niche,
           (sessionState) => {
             if (!sessionState) return;
