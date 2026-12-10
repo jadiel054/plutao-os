@@ -7,10 +7,10 @@
  *   - `collect`: coleta de listings (navegador local no worker).
  *
  * Regras que o runner impõe (não são sugestão no prompt):
- *   - Orçamento de tokens por rodada E por dia (70B: 100k/dia; 8B: 500k/dia).
+ *   - Orçamento de tokens por rodada E por dia (120B: 100k/dia; 20B: 500k/dia).
  *     Ao atingir o teto, a rodada para com `budgetExhausted: true` — nunca
  *     estoura o free.
- *   - 429 no 70B → cai para o 8B na hora e continua (fallbackModel).
+ *   - 429 no 120B → cai para o 20B na hora e continua (fallbackModel).
  *   - Afiliado apenas: o runner NUNCA cria anúncio de vendedor, NUNCA
  *     publica produto e NUNCA finaliza compra. Só pontua listings existentes
  *     e gera roteiros/links de afiliado para divulgação FORA do ML/Shopee.
@@ -46,7 +46,7 @@ export type StoreRoundReport = {
   ranked: StoreListingScore[];
   scripts: Array<{ product: string; script: string }>;
   dropped: string[];
-  tokensUsed: { "llama-3.1-8b-instant": number; "llama-3.3-70b-versatile": number };
+  tokensUsed: { "openai/gpt-oss-20b": number; "openai/gpt-oss-120b": number };
   callsMade: number;
   fellBackTo8B: boolean;
   budgetExhausted: boolean;
@@ -54,7 +54,7 @@ export type StoreRoundReport = {
 };
 
 type ModelFn = (args: {
-  model: "llama-3.1-8b-instant" | "llama-3.3-70b-versatile";
+  model: "openai/gpt-oss-20b" | "openai/gpt-oss-120b";
   prompt: string;
 }) => Promise<{ content: string; tokensUsed: number }>;
 
@@ -79,8 +79,8 @@ export function scoreListing(l: StoreListing): StoreListingScore {
 }
 
 export class StoreTokenBudget {
-  private used = { "llama-3.1-8b-instant": 0, "llama-3.3-70b-versatile": 0 };
-  constructor(private dailyUsed: { "llama-3.1-8b-instant": number; "llama-3.3-70b-versatile": number } = { "llama-3.1-8b-instant": 0, "llama-3.3-70b-versatile": 0 }) {}
+  private used = { "openai/gpt-oss-20b": 0, "openai/gpt-oss-120b": 0 };
+  constructor(private dailyUsed: { "openai/gpt-oss-20b": number; "openai/gpt-oss-120b": number } = { "openai/gpt-oss-20b": 0, "openai/gpt-oss-120b": 0 }) {}
   remaining(model: keyof typeof GROQ_DAILY_BUDGETS): number {
     return GROQ_DAILY_BUDGETS[model] - this.dailyUsed[model] - this.used[model];
   }
@@ -90,7 +90,7 @@ export class StoreTokenBudget {
   spend(model: keyof typeof GROQ_DAILY_BUDGETS, tokens: number): void {
     this.used[model] += tokens;
   }
-  snapshot(): { "llama-3.1-8b-instant": number; "llama-3.3-70b-versatile": number } {
+  snapshot(): { "openai/gpt-oss-20b": number; "openai/gpt-oss-120b": number } {
     return { ...this.used };
   }
 }
@@ -100,7 +100,7 @@ export async function runStoreRound(opts: {
   complete: ModelFn;
   collect: CollectFn;
   niches: Array<{ id: string; label: string }>;
-  dailyUsed?: { "llama-3.1-8b-instant": number; "llama-3.3-70b-versatile": number };
+  dailyUsed?: { "openai/gpt-oss-20b": number; "openai/gpt-oss-120b": number };
   confirmPreconditions?: boolean;
 }): Promise<StoreRoundReport> {
   const pre = checkStoreRunPreconditions({ confirmPreconditions: opts.confirmPreconditions });
@@ -117,7 +117,7 @@ export async function runStoreRound(opts: {
     ranked: [],
     scripts: [],
     dropped: [],
-    tokensUsed: { "llama-3.1-8b-instant": 0, "llama-3.3-70b-versatile": 0 },
+    tokensUsed: { "openai/gpt-oss-20b": 0, "openai/gpt-oss-120b": 0 },
     callsMade: 0,
     fellBackTo8B: false,
     budgetExhausted: false,
@@ -140,7 +140,7 @@ export async function runStoreRound(opts: {
   report.ranked = active.slice(0, opts.slot.id === "triage" ? 20 : 5);
 
   // 3. Modelo só onde o slot pede: ranking/closing reavalia o top 5 com o
-  // 70B; triagem (8B) não chama o modelo para pontuar — a pontuação já é
+  // 120B; triagem (20B) não chama o modelo para pontuar — a pontuação já é
   // determinística. Roteiros (14h) só para os 2 primeiros.
   const needsModel = opts.slot.id !== "triage";
   if (needsModel && report.ranked.length > 0) {
@@ -149,7 +149,10 @@ export async function runStoreRound(opts: {
       `Reavalie estes ${top.length} produtos afiliados (título, preço, vendidos, avaliação, comissão) e devolva o ranking final com 1 linha de motivo por produto. Não invente dados; use só os listados:\n` +
       top.map((s, i) => `${i + 1}. ${s.title} | R$ ${s.price} | vendidos ${s.sold ?? "?"} | nota ${s.rating ?? "?"} | comissão ${(s.commissionRate ?? 0) * 100}%`).join("\n");
     const model = opts.slot.model;
-    const reserve = 4_000; // estimativa por chamada; o uso real vem do retorno
+    // Reserva por chamada: 6k — cobre prompt + teto de conclusão do
+    // gpt-oss (max_completion_tokens 4096, ver client.ts) com folga para
+    // os tokens de raciocínio; o uso real vem do retorno.
+    const reserve = 6_000;
     if (!budget.canSpend(model, reserve) || opts.slot.tokenBudget < reserve) {
       report.budgetExhausted = true;
       report.note = `Orçamento do ${model} insuficiente para a rodada.`;
@@ -162,7 +165,7 @@ export async function runStoreRound(opts: {
       } catch (error) {
         const status = (error as Error & { httpStatus?: number }).httpStatus;
         if (status === 429 && model !== opts.slot.fallbackModel) {
-          // 429 no 70B → cai para o 8B e continua.
+          // 429 no 120B → cai para o 20B e continua.
           report.fellBackTo8B = true;
           const res = await opts.complete({ model: opts.slot.fallbackModel, prompt });
           budget.spend(opts.slot.fallbackModel, res.tokensUsed);
@@ -178,10 +181,10 @@ export async function runStoreRound(opts: {
   if (opts.slot.id === "ranking") {
     for (const product of report.ranked.slice(0, 2)) {
       if (report.callsMade >= opts.slot.maxCalls) break;
-      const model: "llama-3.3-70b-versatile" | "llama-3.1-8b-instant" = report.fellBackTo8B
-        ? "llama-3.1-8b-instant"
-        : "llama-3.3-70b-versatile";
-      if (!budget.canSpend(model, 4_000)) {
+      const model: "openai/gpt-oss-120b" | "openai/gpt-oss-20b" = report.fellBackTo8B
+        ? "openai/gpt-oss-20b"
+        : "openai/gpt-oss-120b";
+      if (!budget.canSpend(model, 6_000)) {
         report.budgetExhausted = true;
         break;
       }

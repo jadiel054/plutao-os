@@ -50,7 +50,7 @@ describe("pickFallbackConfig", () => {
     vi.stubEnv("GROQ_API_KEY", "gk_test");
     vi.stubEnv("MODEL_API_KEY", "");
     vi.stubEnv("GEMINI_API_KEY", "");
-    const primary: ModelConfig = { provider: "openai", apiKey: "k", model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai/v1" };
+    const primary: ModelConfig = { provider: "openai", apiKey: "k", model: "openai/gpt-oss-120b", baseUrl: "https://api.groq.com/openai/v1" };
     const fb = pickFallbackConfig(primary);
     expect(fb).not.toBeNull();
     expect(fb!.provider + fb!.model + fb!.baseUrl).not.toBe(primary.provider + primary.model + primary.baseUrl);

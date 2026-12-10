@@ -40,6 +40,27 @@ const CLOUD_ROUTES: Record<string, CloudRoute> = {
     baseUrl: "https://api.groq.com/openai/v1",
     envKeys: ["GROQ_API_KEY", "MODEL_API_KEY"],
   },
+  // gpt-oss-20b (substituto do llama-3.1-8b-instant, desligado em 2026-08-16).
+  "openai/gpt-oss-20b": {
+    provider: "openai",
+    apiModel: "openai/gpt-oss-20b",
+    baseUrl: "https://api.groq.com/openai/v1",
+    envKeys: ["GROQ_API_KEY", "MODEL_API_KEY"],
+  },
+  // Formas "groq/<id>" usadas pelo Bot Loja (`groq/${model}`): resolução
+  // explícita para não depender da inferência por prefixo.
+  "groq/openai/gpt-oss-120b": {
+    provider: "openai",
+    apiModel: "openai/gpt-oss-120b",
+    baseUrl: "https://api.groq.com/openai/v1",
+    envKeys: ["GROQ_API_KEY", "MODEL_API_KEY"],
+  },
+  "groq/openai/gpt-oss-20b": {
+    provider: "openai",
+    apiModel: "openai/gpt-oss-20b",
+    baseUrl: "https://api.groq.com/openai/v1",
+    envKeys: ["GROQ_API_KEY", "MODEL_API_KEY"],
+  },
   "groq/deepseek-r1-distill-llama-70b": {
     provider: "openai",
     apiModel: "deepseek-r1-distill-llama-70b",
@@ -156,23 +177,26 @@ export function pickFallbackConfig(primary: ModelConfig): ModelConfig | null {
   // via getModelConfig() acima, então nada se perde aqui.
   const groqKey = process.env.GROQ_API_KEY?.trim();
   if (groqKey) {
+    // Fallback Groq vivo: llama-3.3-70b-versatile e deepseek-r1-distill
+    // foram desligados pela Groq em 2026-08-16 / 2025-10-02 — um fallback
+    // para modelo morto é o mesmo bug de novo. Substitutos oficiais.
     candidates.push({
       provider: "openai",
       apiKey: groqKey,
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-120b",
       baseUrl: "https://api.groq.com/openai/v1",
     });
-    // Quando a primária JÁ é a rota Groq/llama, oferecer um modelo DISTINTO
+    // Quando a primária JÁ é a rota Groq/gpt-oss-120b, oferecer um modelo DISTINTO
     // na MESMA rota (mesma chave), para o fallback não esbarrar em "sem
     // alternativa" quando só existe uma credencial configurada.
     if (
       primary.baseUrl === "https://api.groq.com/openai/v1" &&
-      primary.model !== "deepseek-r1-distill-llama-70b"
+      primary.model !== "openai/gpt-oss-20b"
     ) {
       candidates.push({
         provider: "openai",
         apiKey: groqKey,
-        model: "deepseek-r1-distill-llama-70b",
+        model: "openai/gpt-oss-20b",
         baseUrl: "https://api.groq.com/openai/v1",
       });
     }

@@ -5,15 +5,22 @@
  *
  * 3 rodadas por dia, America/Sao_Paulo, disparadas pelo Cloud Scheduler no
  * worker (e2-micro) — nada roda 24h:
- *   09h triagem   — modelo 8B barato, top 20 por nicho
- *   14h ranking   — modelo 70B SÓ no top 5 + 2 roteiros de vídeo
- *   19h fechamento — modelo 70B, pouco, ranking do dia + próximos 5
+ *   09h triagem   — modelo 20B barato, top 20 por nicho
+ *   14h ranking   — modelo 120B SÓ no top 5 + 2 roteiros de vídeo
+ *   19h fechamento — modelo 120B, pouco, ranking do dia + próximos 5
  *
- * Orçamento diário (limites free Groq por modelo):
- *   llama-3.1-8b-instant:      500k tokens/dia  (rodada usa ~30–50k)
- *   llama-3.3-70b-versatile:   100k tokens/dia  (rodada usa ~45–60k)
- * O 70B é o gargalo: nunca reanalisar os 20 com ele. Se bater 429 no 70B,
- * o runner cai para o 8B na hora e continua — não para a rodada.
+ * Modelos Groq (2026-12-10): a Groq DESLIGOU `llama-3.1-8b-instant` e
+ * `llama-3.3-70b-versatile` em 2026-08-16 (free/developer tier) e recomenda
+ * `openai/gpt-oss-20b` e `openai/gpt-oss-120b`. Os gpt-oss são modelos de
+ * raciocínio: os tokens de raciocínio contam no orçamento de conclusão
+ * (ver `client.ts`), por isso a reserva por chamada subiu para 6k.
+ *
+ * Orçamento diário (teto PRÓPRIO do app, conservador — não é o limite da
+ * Groq; serve para nunca estourar o free):
+ *   openai/gpt-oss-20b:    500k tokens/dia  (rodada usa ~30–50k)
+ *   openai/gpt-oss-120b:   100k tokens/dia  (rodada usa ~45–60k)
+ * O 120B é o gargalo: nunca reanalisar os 20 com ele. Se bater 429 no 120B,
+ * o runner cai para o 20B na hora e continua — não para a rodada.
  *
  * Afiliado vs vendedor (separação obrigatória, corrigida pelo Jadiel):
  * o bot trabalha SÓ como afiliado — o anúncio já existe e é do vendedor
@@ -32,8 +39,8 @@ export type StoreSlot = {
   /** Hora local (America/Sao_Paulo) em que o Scheduler dispara. */
   hour: number;
   label: string;
-  model: "llama-3.1-8b-instant" | "llama-3.3-70b-versatile";
-  fallbackModel: "llama-3.1-8b-instant";
+  model: "openai/gpt-oss-20b" | "openai/gpt-oss-120b";
+  fallbackModel: "openai/gpt-oss-20b";
   /** Teto de tokens do modelo principal nesta rodada. */
   tokenBudget: number;
   /** Máx. de chamadas de modelo nesta rodada. */
@@ -43,8 +50,8 @@ export type StoreSlot = {
 export const STORE_TIMEZONE = "America/Sao_Paulo";
 
 export const GROQ_DAILY_BUDGETS = {
-  "llama-3.1-8b-instant": 500_000,
-  "llama-3.3-70b-versatile": 100_000,
+  "openai/gpt-oss-20b": 500_000,
+  "openai/gpt-oss-120b": 100_000,
 } as const;
 
 export const STORE_SLOTS: StoreSlot[] = [
@@ -52,8 +59,8 @@ export const STORE_SLOTS: StoreSlot[] = [
     id: "triage",
     hour: 9,
     label: "Triagem da manhã",
-    model: "llama-3.1-8b-instant",
-    fallbackModel: "llama-3.1-8b-instant",
+    model: "openai/gpt-oss-20b",
+    fallbackModel: "openai/gpt-oss-20b",
     tokenBudget: 50_000,
     maxCalls: 25,
   },
@@ -61,8 +68,8 @@ export const STORE_SLOTS: StoreSlot[] = [
     id: "ranking",
     hour: 14,
     label: "Ranking + roteiros",
-    model: "llama-3.3-70b-versatile",
-    fallbackModel: "llama-3.1-8b-instant",
+    model: "openai/gpt-oss-120b",
+    fallbackModel: "openai/gpt-oss-20b",
     tokenBudget: 25_000,
     maxCalls: 10,
   },
@@ -70,8 +77,8 @@ export const STORE_SLOTS: StoreSlot[] = [
     id: "closing",
     hour: 19,
     label: "Fechamento do dia",
-    model: "llama-3.3-70b-versatile",
-    fallbackModel: "llama-3.1-8b-instant",
+    model: "openai/gpt-oss-120b",
+    fallbackModel: "openai/gpt-oss-20b",
     tokenBudget: 20_000,
     maxCalls: 8,
   },

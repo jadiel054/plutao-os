@@ -13,8 +13,10 @@
  * GROQ_API_KEY ativa. O bot NUNCA vende como loja: só pontua listings
  * existentes e gera roteiros/links de afiliado para divulgação fora do ML.
  *
- * Modelos Groq por slot (resolveCloudModelConfig): triagem 8B, ranking e
- * fechamento 70B (com fallback 8B em 429, dentro do runner). Coleta, nesta
+ * Modelos Groq por slot (resolveCloudModelConfig): triagem 20B, ranking e
+ * fechamento 120B (com fallback 20B em 429, dentro do runner). Os gpt-oss
+ * são modelos de raciocínio — a chamada usa max_completion_tokens +
+ * reasoning_effort low (ver client.ts). Coleta, nesta
  * ordem por nicho: (1) sidecar do scraper omkarcloud
  * (`PLUTAO_ML_SCRAPER_URL`, provado na run #13: HTTP 200, 638 produtos —
  * ver `storeScraperCollect.ts`); (2) se o sidecar estiver fora do ar, der
@@ -62,7 +64,7 @@ function authorized(req: NextRequest) {
   return Boolean(secret && req.headers.get("authorization") === `Bearer ${secret}`);
 }
 
-function groqConfig(model: "llama-3.1-8b-instant" | "llama-3.3-70b-versatile") {
+function groqConfig(model: "openai/gpt-oss-20b" | "openai/gpt-oss-120b") {
   const resolved = resolveCloudModelConfig(`groq/${model}`);
   if (!resolved.ok) throw new Error(`GROQ_MODEL_UNAVAILABLE: ${resolved.error}`);
   return resolved.config;

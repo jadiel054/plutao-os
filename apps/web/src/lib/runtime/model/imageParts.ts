@@ -3,7 +3,7 @@ import { get } from "@vercel/blob";
 
 // xAI Grok 4.6 aceita entrada de texto + imagem no formato OpenAI-compatible
 // (image_url), igual a OpenAI/Gemini — por isso "xai" entra aqui. Groq
-// (llama-3.3-70b-versatile etc.) continua fora: é texto-only e segue sendo
+// (openai/gpt-oss-120b etc.) continua fora: é texto-only e segue sendo
 // usado para triagem/análise por texto; visão só nos passos que precisam.
 export const VISION_CAPABLE_PROVIDERS: ModelProviderId[] = ["gemini", "openai", "xai"];
 

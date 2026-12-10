@@ -21,10 +21,10 @@ describe("Bot Loja — pontuação determinística", () => {
 });
 
 describe("Bot Loja — orçamento de tokens", () => {
-  it("não deixa gastar além do teto diário do 70B", () => {
-    const b = new StoreTokenBudget({ "llama-3.1-8b-instant": 0, "llama-3.3-70b-versatile": 99_000 });
-    expect(b.canSpend("llama-3.3-70b-versatile", 4_000)).toBe(false);
-    expect(b.canSpend("llama-3.1-8b-instant", 4_000)).toBe(true);
+  it("não deixa gastar além do teto diário do 120B", () => {
+    const b = new StoreTokenBudget({ "openai/gpt-oss-20b": 0, "openai/gpt-oss-120b": 99_000 });
+    expect(b.canSpend("openai/gpt-oss-120b", 4_000)).toBe(false);
+    expect(b.canSpend("openai/gpt-oss-20b", 4_000)).toBe(true);
   });
 });
 
@@ -42,7 +42,7 @@ describe("Bot Loja — runStoreRound", () => {
     expect(report.ranked[0].title).toBe("Liquidificador bom");
     expect(report.dropped).toEqual(["Fantasma sem venda"]);
     expect(complete).not.toHaveBeenCalled();
-    expect(report.tokensUsed["llama-3.3-70b-versatile"]).toBe(0);
+    expect(report.tokensUsed["openai/gpt-oss-120b"]).toBe(0);
   });
 
   it("recusa rodar sem pré-condições confirmadas", async () => {
@@ -56,7 +56,7 @@ describe("Bot Loja — runStoreRound", () => {
     ).rejects.toThrow("STORE_PRECONDITIONS_NOT_CONFIRMED");
   });
 
-  it("ranking: 429 no 70B cai para o 8B e continua", async () => {
+  it("ranking: 429 no 120B cai para o 20B e continua", async () => {
     const err = new Error("rate limited") as Error & { httpStatus?: number };
     err.httpStatus = 429;
     const complete = vi.fn()
@@ -71,9 +71,9 @@ describe("Bot Loja — runStoreRound", () => {
     });
     expect(report.fellBackTo8B).toBe(true);
     expect(report.callsMade).toBeGreaterThanOrEqual(1);
-    expect(complete.mock.calls[1][0].model).toBe("llama-3.1-8b-instant");
-    expect(report.tokensUsed["llama-3.3-70b-versatile"]).toBe(0);
-    expect(report.tokensUsed["llama-3.1-8b-instant"]).toBeGreaterThan(0);
+    expect(complete.mock.calls[1][0].model).toBe("openai/gpt-oss-20b");
+    expect(report.tokensUsed["openai/gpt-oss-120b"]).toBe(0);
+    expect(report.tokensUsed["openai/gpt-oss-20b"]).toBeGreaterThan(0);
   });
 
   it("ranking: gera roteiros só para os 2 primeiros", async () => {
