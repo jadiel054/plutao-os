@@ -90,6 +90,17 @@ export type StoreCollectDiagnostic = {
   textSample?: string;
   /** Erro real do passo ou da execução (mensagem, truncada a 200 caracteres). */
   error?: string;
+  /**
+   * Origem da coleta que gerou este diagnóstico. Ausente nas entradas
+   * antigas (navegador). "scraper" = sidecar omkarcloud (fatia de
+   * integração da run #13); "browser" = coleta por navegador.
+   */
+  source?: "browser" | "scraper";
+  /**
+   * Total de produtos informado pelo scraper (`count` da resposta).
+   * Presente SOMENTE em diagnósticos de scraper com resposta válida.
+   */
+  scraperTotalCount?: number;
 };
 
 /** Teto de caracteres guardados de título/erro no diagnóstico. */
@@ -197,6 +208,44 @@ export function buildCollectDiagnostic(input: {
   const normalizedText = input.text.replace(/\s+/g, " ").trim();
   if (normalizedText) {
     diagnostic.textSample = normalizedText.slice(0, COLLECT_DIAGNOSTIC_TEXT_SAMPLE_LIMIT);
+  }
+  if (input.error) {
+    diagnostic.error = input.error.slice(0, COLLECT_DIAGNOSTIC_TEXT_LIMIT);
+  }
+  return diagnostic;
+}
+
+/**
+ * Monta o diagnóstico de uma tentativa de coleta via sidecar do scraper
+ * (fatia de integração da run #13). Função pura. O scraper devolve JSON
+ * estruturado, não página HTML — por isso não há título/texto/amostra:
+ * `priceMatches` é o nº de listings com preço devolvidos, `textLength` é
+ * 0 e `looksLikeVerification`/`blockedByWall` são false. Em erro (HTTP !=
+ * 200, JSON inválido, sidecar fora do ar), `navigated` é false e o erro
+ * real vai truncado a 200 caracteres. Nunca inclui cookies ou segredos.
+ */
+export function buildScraperCollectDiagnostic(input: {
+  niche: string;
+  url: string;
+  httpStatus: number;
+  totalCount: number;
+  collected: number;
+  error?: string;
+}): StoreCollectDiagnostic {
+  const diagnostic: StoreCollectDiagnostic = {
+    niche: input.niche,
+    url: input.url,
+    browserEnabled: true,
+    navigated: input.httpStatus === 200 && !input.error,
+    pageTitle: "",
+    textLength: 0,
+    priceMatches: input.collected,
+    looksLikeVerification: false,
+    blockedByWall: false,
+    source: "scraper",
+  };
+  if (input.httpStatus === 200 && !input.error) {
+    diagnostic.scraperTotalCount = input.totalCount;
   }
   if (input.error) {
     diagnostic.error = input.error.slice(0, COLLECT_DIAGNOSTIC_TEXT_LIMIT);
