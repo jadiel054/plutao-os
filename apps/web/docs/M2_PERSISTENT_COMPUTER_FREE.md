@@ -165,6 +165,61 @@ tratados como rascunho.
 - Nenhum cookie, variável de env, comando ou saída aparece no painel — por
   construção (o servidor não decifra), não por filtro.
 
+## 3d. Diagnóstico da coleta zerada do Bot Loja (runs #7/#8)
+
+**O que aconteceu ao vivo (2026-12-09):** com a flag
+`PLUTAO_STORE_PRECONDITIONS_OK=true` (ML-only, Shopee pendente), as runs
+#7 e #8 do `browser-worker` (slot triage) terminaram Success, loja HTTP
+200 e `browserSession: { restored: true, persisted: true }` — a sessão
+persistente funciona — mas `collected: 0` nas duas, sem produtos
+rankeados. Antes desta fatia, a coleta engolia qualquer erro em silêncio
+(`catch { return []; }`): o relatório não dizia se a página veio vazia,
+se o ML mostrou o muro de verificação ou se o navegador nem subiu.
+
+**Hipótese a provar com evidência (não assumir):** o Mercado Livre exibe
+o muro de verificação de segurança (reCAPTCHA) antes dos resultados para
+navegador headless com IP de datacenter do GitHub, e a coleta extrai o
+texto dessa página — sem nenhum preço. Testes no navegador comum
+mostraram que as duas formas de URL de busca retornam centenas de
+resultados com preços, então o formato da URL não é o problema. A API
+pública de busca do ML (`api.mercadolibre.com/sites/MLB/search`) devolveu
+403 a partir da VM — não se sabe se funciona a partir do runner.
+
+**O que esta fatia implementa:**
+
+- `storeCollectDiagnostics.ts` — `buildCollectDiagnostic()` (função
+  pura, testada): 1 diagnóstico por nicho com título da página, tamanho
+  do texto extraído, nº de preços encontrados, se parece muro de
+  verificação/captcha (heurística por marcadores) e o erro real quando
+  houver. Só metadados — nunca o conteúdo do texto, cookies ou segredos.
+  A emissão é best-effort e isolada: nunca quebra a rodada.
+- Rota do Bot Loja (`POST /api/bots/store/run`): a resposta passa a
+  incluir `collectDiagnostics` (1 por nicho) ao lado de `browserSession`.
+- Workflow `browser-worker.yml`: passo "Test Mercado Livre public API
+  (diagnostic)" — faz `curl` na API pública a partir do runner e salva
+  HTTP status + primeiros 500 bytes em
+  `browser-worker-out/ml-api-test.json` (vai para o artefato). O passo
+  tem `if: always()` e nunca falha a run: 403 ou erro de rede só é
+  registrado.
+
+**Verificação ao vivo:** disparar o `browser-worker` (slot triage) e ler
+o artefato: `store-run.json` deve trazer `collectDiagnostics` (título,
+`textLength`, `priceMatches`, `looksLikeVerification`, `error` por
+nicho) e `ml-api-test.json` deve trazer o `httpStatus` da API a partir do
+runner.
+
+**Ressalvas (o que NÃO foi provado):**
+
+- O muro de verificação continua hipótese até a rodada com diagnóstico
+  mostrar `looksLikeVerification: true` com título de verificação.
+- A API pública pode dar 403 também no runner — o teste só registra o
+  fato, e esta fatia NÃO implementa fallback para a API.
+- `browserSession` agrega as 4 coletas de nicho: na run #7,
+  `restored: true` já apareceu na primeira rodada destravada, porque os
+  nichos seguintes restauram o que o primeiro salvou dentro da mesma
+  rodada. O campo prova que salvar/restaurar funciona, não separa
+  restore dentro da rodada de restore entre rodadas.
+
 ## 4. Gatilhos — trabalho contínuo sem depender do agendamento de 2 min
 
 - **Dreno da fila de missões:** o wake via Vercel Queue (PR #236) é o
