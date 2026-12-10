@@ -1,0 +1,161 @@
+# Spike — omkarcloud/mercado-libre-scraper no runner do GitHub Actions.
+#
+# PERGUNTA QUE ESTE SPIKE RESPONDE: o scraper open-source
+# omkarcloud/mercado-libre-scraper (MIT) devolve dados do Mercado Livre
+# a partir do runner do GitHub Actions — o mesmo IP de datacenter que o
+# Bot Loja usa e que hoje só recebe a parede /gz/account-verification
+# (run #12) e 403 na API pública sem token?
+#
+# POR QUE TESTAR ELE: o mecanismo dele é diferente do nosso. Em vez de
+# navegador headless, ele usa curl_cffi (TLS com impersonação de Chrome)
+# com a identidade do webview do app Android do ML
+# ("MercadoLibre-Android/10.300.1 ...") + o flag `skipWebview=true`, que
+# segundo o próprio código (mercado_libre/fetch.py) faz o servidor renderizar
+# a página mobile completa com o estado embutido, sem a parede de verificação
+# — "from every exit tried (AR/US/BR/MX residential, the datacenter account,
+# even a home IP), with no challenge". Se isso for verdade no runner, a coleta
+# do Bot Loja tem um caminho pronto e grátis; se der 403/erro, confirma o
+# bloqueio por IP e a rota OAuth/catálogo continua sendo a principal.
+#
+# COMO FUNCIONA (lido no README e no código do scraper, commit 13580c8):
+#   1. git clone do repo público + pip install -r requirements.txt
+#      (bottle, cheroot, curl_cffi, marshmallow — sem pins de versão)
+#   2. python run.py sobe a API local em http://localhost:8000
+#      (Bottle + Cheroot; /health responde {"status": "ok", ...})
+#   3. UMA busca: GET /products/search?site=MLB&query=Casa%20%C3%BAtil%20barato
+#      (site=MLB é o Brasil; query é o termo; 50 resultados por página)
+#   4. a resposta (sucesso OU erro) vai para spike-out/search.json e vira
+#      artefato; o passo da busca nunca falha a run — o artefato é a evidência.
+#
+# O QUE ESTE WORKFLOW NÃO FAZ (de propósito):
+#   - Não usa NENHUM secret do repo (nada de DATABASE_URL, GROQ_API_KEY,
+#     CRON_SECRET ou token do ML). Só `permissions: contents: read`.
+#   - Não roda o Bot Loja, não toca no banco (Neon) nem em produção.
+#   - Não é agendado: só workflow_dispatch, manual, uma vez.
+#   - Não vai para a main: fica na branch do spike; depois do resultado,
+#     a decisão é apagar o workflow ou transformar em coleta real.
+#
+# RISCOS (honestos): código de terceiro (13 stars, 8 commits, criado em
+# 2026-10-26) roda no runner efêmero; o runner é descartado ao fim da run
+# e o workflow não entrega nenhum secret a ele, mas o código não foi
+# auditado linha a linha — o spike é justamente o teste controlado dele.
+# O artefato tem retention de 3 dias e só contém a resposta da busca.
+#
+# COMO RODAR: Actions → "Spike — omkarcloud ML scraper" → Run workflow
+# (branch feat/spike-ml-scraper) → baixar o artefato spike-ml-scraper e ler
+# spike-out/search.json. Se vierem produtos com preço = o scraper passa pelo
+# portão; se vier {"error": ...} ou 403 = confirma o bloqueio por IP.
+
+name: Spike — omkarcloud ML scraper
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike-ml-scraper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout plutao-os
+        uses: actions/checkout@v4
+
+      - name: Prepare spike output dir
+        run: mkdir -p spike-out
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Clone omkarcloud mercado-libre-scraper
+        run: |
+          git clone --depth 1 https://github.com/omkarcloud/mercado-libre-scraper.git /tmp/mercado-libre-scraper
+          git -C /tmp/mercado-libre-scraper rev-parse HEAD > spike-out/scraper_commit.txt
+          cat spike-out/scraper_commit.txt
+
+      - name: Install scraper dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r /tmp/mercado-libre-scraper/requirements.txt
+
+      - name: Start scraper API
+        run: |
+          cd /tmp/mercado-libre-scraper
+          nohup python run.py > /tmp/scraper.log 2>&1 &
+          echo $! > /tmp/scraper.pid
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+              echo "scraper up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "scraper did not start"
+          cat /tmp/scraper.log
+          exit 1
+
+      - name: Run one search (Casa Util barato, site MLB)
+        # continue-on-error: a resposta do scraper (sucesso OU erro) é a
+        # evidência do spike; a run não deve falhar por causa dela.
+        continue-on-error: true
+        run: |
+          set +e
+          curl -sS -m 300 -o spike-out/search.json \
+            -w 'search http_status=%{http_code} bytes=%{size_download}\n' \
+            "http://localhost:8000/products/search?site=MLB&query=Casa%20%C3%BAtil%20barato" \
+            | tee spike-out/search_http.txt
+          cat spike-out/search_http.txt
+          python3 - <<'EOF'
+          import json
+          try:
+              with open("spike-out/search.json", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception as e:
+              print(f"SPIKE RESULT: NO-JSON ({type(e).__name__}: {e})")
+              raise SystemExit(0)
+          if not isinstance(data, dict):
+              print(f"SPIKE RESULT: UNEXPECTED ({type(data).__name__})")
+              raise SystemExit(0)
+          print("top-level keys:", sorted(data.keys()))
+          if "error" in data:
+              print("SPIKE RESULT: BLOCKED/ERROR:", str(data["error"])[:500])
+              raise SystemExit(0)
+          results = data.get("results") or []
+          print(f"count={data.get('count')} per_page={data.get('per_page')} results_in_page={len(results)}")
+          if results:
+              first = results[0]
+              print("first result keys:", sorted(first.keys()) if isinstance(first, dict) else type(first).__name__)
+              if isinstance(first, dict):
+                  print("first title:", first.get("title"))
+                  print("first price:", first.get("price"))
+                  print("first sold_quantity:", first.get("sold_quantity"))
+              print("SPIKE RESULT: DATA")
+          else:
+              print("SPIKE RESULT: EMPTY (0 results, no error)")
+          EOF
+
+      - name: Stop scraper API
+        if: always()
+        run: |
+          kill "$(cat /tmp/scraper.pid)" 2>/dev/null || true
+          cp /tmp/scraper.log spike-out/scraper.log 2>/dev/null || true
+          {
+            echo "spike run: ${{ github.run_id }}"
+            echo "date (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo -n "scraper commit: "
+            cat spike-out/scraper_commit.txt 2>/dev/null || echo "clone failed"
+            echo -n "search: "
+            cat spike-out/search_http.txt 2>/dev/null || echo "search did not run"
+          } > spike-out/spike_notes.txt
+          cat spike-out/spike_notes.txt
+
+      - name: Upload spike artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-ml-scraper
+          path: spike-out/
+          retention-days: 3
