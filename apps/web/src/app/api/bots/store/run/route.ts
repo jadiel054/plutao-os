@@ -18,10 +18,11 @@
  * executor local de navegador (browserExecutor); sem backend de browser no
  * ambiente, a coleta retorna vazia e a rodada reporta isso — nunca inventa
  * listings. A resposta inclui `collectDiagnostics` (1 por nicho): título
- * da página, tamanho do texto, se parece muro de verificação, o erro
- * real e uma amostra truncada a 500 caracteres do texto da página
- * pública de busca (`textSample`) — para diagnosticar `collected: 0`
- * identificando a página vista, sem expor cookies ou segredos.
+ * da página, tamanho do texto, se parece muro de verificação, a URL final
+ * após o navigate (`finalUrl`) e se ela é a parede de verificação
+ * (`blockedByWall`), o erro real e uma amostra truncada a 500 caracteres
+ * do texto da página pública de busca (`textSample`) — para diagnosticar
+ * `collected: 0` identificando a página vista, sem expor cookies ou segredos.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -121,6 +122,7 @@ async function collectFromBrowser(
         pageTitle: results[0]?.text ?? "",
         text,
         priceMatches: countPriceMatches(text),
+        finalUrl: results[0]?.url,
         ...(stepError ? { error: stepError } : {}),
       })
     );

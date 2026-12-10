@@ -42,16 +42,39 @@ import {
   saveBrowserSessionState,
   type BrowserStorageState,
 } from "@/lib/computer/browserSessionState";
-import type { BrowserContext, Page } from "playwright-core";
+import type { BrowserContext, BrowserContextOptions, Page } from "playwright-core";
 
 export type BrowserStepResult = {
   action: BrowserAction;
   ok: boolean;
   /** Texto extraído (extract) ou título da página após navigate. */
   text?: string;
+  /** URL final da página após o navigate (após redirects e a espera best-effort). */
+  url?: string;
   /** Screenshot PNG em base64 (screenshot). */
   screenshotBase64?: string;
   error?: string;
+};
+
+/**
+ * Opções de contexto "parecidas com humano" (sem novas deps).
+ *
+ * Evidência (run #11, 2026-12-09): o edge do ML detecta o tráfego de bot
+ * e responde 302 para a parede de verificação
+ * (`/captcha/wall/web-risk-verification`, header `x-is-search-bot: true`).
+ * Antes desta fatia o executor lançava o Chromium sem nenhuma
+ * personalização (sem userAgent, viewport, locale ou timezone), o que
+ * facilita a detecção. Estas opções aproximam o navegador do runner
+ * (Ubuntu) de um Chrome real em Linux — não garantem passar pela parede
+ * (ver M2_PERSISTENT_COMPUTER_FREE.md §3d).
+ */
+export const HUMAN_LIKE_CONTEXT_OPTIONS: BrowserContextOptions = {
+  userAgent:
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  viewport: { width: 1280, height: 720 },
+  locale: "pt-BR",
+  timezoneId: "America/Sao_Paulo",
+  extraHTTPHeaders: { "Accept-Language": "pt-BR,pt;q=0.9" },
 };
 
 export type LocalBrowserConfig = {
@@ -136,7 +159,20 @@ async function runBrowserSteps(
           waitUntil: "domcontentloaded",
           timeout: navigationTimeoutMs,
         });
-        results.push({ action, ok: true, text: await page.title().catch(() => "") });
+        // Best-effort (run #11): a parede de verificação do ML roda JS e,
+        // se o navegador parecer humano o bastante, redireciona de volta
+        // ao go_url — dar tempo ao redirect sem nunca falhar o passo.
+        try {
+          await page.waitForLoadState("networkidle", { timeout: 15_000 });
+        } catch {
+          // Ignorado: a coleta segue com a página como está.
+        }
+        results.push({
+          action,
+          ok: true,
+          text: await page.title().catch(() => ""),
+          url: page.url(),
+        });
       } else if (decision.action.type === "extract") {
         const el = page.locator(decision.action.selector).first();
         await el.waitFor({ state: "attached", timeout: 10_000 });
@@ -243,6 +279,7 @@ export async function executeBrowserSteps(
 
   const context = await chromium.launchPersistentContext(config.profileDir, {
     headless: true,
+    ...HUMAN_LIKE_CONTEXT_OPTIONS,
     ...(config.executablePath ? { executablePath: config.executablePath } : {}),
   });
   try {
@@ -282,7 +319,10 @@ async function executeBrowserStepsWithSession(
 
   const browser = await chromium.launch({ headless: true });
   try {
-    const context = await browser.newContext(saved ? { storageState: saved } : {});
+    const context = await browser.newContext({
+      ...HUMAN_LIKE_CONTEXT_OPTIONS,
+      ...(saved ? { storageState: saved } : {}),
+    });
     try {
       const page = context.pages()[0] ?? (await context.newPage());
       const results = await runBrowserSteps(page, actions, decisions, navigationTimeoutMs);

@@ -3,7 +3,7 @@ import { execSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { executeBrowserSteps, getLocalBrowserConfig } from "../browserExecutor";
+import { executeBrowserSteps, getLocalBrowserConfig, HUMAN_LIKE_CONTEXT_OPTIONS } from "../browserExecutor";
 
 /**
  * Prova end-to-end do backend mínimo de navegador: navigate + extract +
@@ -58,6 +58,15 @@ const hasChromium = Boolean(chromiumPath);
 const runRealBrowserE2E = hasChromium && process.env.PLUTAO_BROWSER_E2E === "1";
 
 describe("browserExecutor (local Playwright)", () => {
+  it("opções de contexto human-like: UA de Chrome em Linux, locale e timezone pt-BR", () => {
+    expect(HUMAN_LIKE_CONTEXT_OPTIONS.userAgent).toContain("X11; Linux x86_64");
+    expect(HUMAN_LIKE_CONTEXT_OPTIONS.userAgent).toContain("Chrome/131.0.0.0");
+    expect(HUMAN_LIKE_CONTEXT_OPTIONS.locale).toBe("pt-BR");
+    expect(HUMAN_LIKE_CONTEXT_OPTIONS.timezoneId).toBe("America/Sao_Paulo");
+    expect(HUMAN_LIKE_CONTEXT_OPTIONS.viewport).toEqual({ width: 1280, height: 720 });
+    expect(HUMAN_LIKE_CONTEXT_OPTIONS.extraHTTPHeaders?.["Accept-Language"]).toContain("pt-BR");
+  });
+
   it("desabilitado sem backend configurado", () => {
     const config = getLocalBrowserConfig();
     if (process.env.PLAYWRIGHT_CHROMIUM_PATH || process.env.PLUTAO_BROWSER_LOCAL) {
