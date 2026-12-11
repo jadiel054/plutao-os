@@ -7,6 +7,7 @@
  * próprios. Aqui ficam busca, favoritos, ativos e arquivados.
  */
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Header } from "@/components/Header";
 import { BotAvatar } from "@/components/bots/BotAvatar";
@@ -161,6 +162,20 @@ function BotsPageInner() {
             duplique para criar variações ou arquive o que não usa mais.
           </p>
         </section>
+
+        <Link
+          href="/bots/loja"
+          className="block rounded-2xl border border-[var(--selo)]/40 bg-[var(--selo)]/5 p-5 space-y-1 hover:bg-[var(--selo)]/10 transition-colors"
+        >
+          <span className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">
+            BOT LOJA · AFILIADO MERCADO LIVRE
+          </span>
+          <span className="block text-base font-bold">Painel do Bot Loja →</span>
+          <span className="block text-xs text-[var(--text-muted)] leading-relaxed">
+            Rodadas das 9h/14h/19h com top 5 e roteiros, histórico completo e ações: rodar agora,
+            escolher produto, salvar link de afiliado e marcar vídeo postado.
+          </span>
+        </Link>
 
         <section className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative w-full sm:max-w-sm">

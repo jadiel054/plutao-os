@@ -28,6 +28,12 @@
  * (`blockedByWall`), o erro real e uma amostra truncada a 500 caracteres
  * do texto da página pública de busca (`textSample`) — para diagnosticar
  * `collected: 0` identificando a página vista, sem expor cookies ou segredos.
+ *
+ * Painel (migration 0048): toda rodada — sucesso ou falha (412/500) — é
+ * persistida em `store_runs` (best-effort; `persisted` na resposta) para
+ * o painel /bots/loja. Pedidos de rodada manual feitos no painel sem
+ * token de disparo (`store_run_requests` pendentes) são consumidos aqui:
+ * o slot pedido roda logo após a rodada principal, com o worker de pé.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -55,6 +61,13 @@ import {
   getMlScraperBaseUrl,
   MlScraperError,
 } from "@/lib/bots/storeScraperCollect";
+import {
+  buildStoreRunFailureRow,
+  buildStoreRunRow,
+  listPendingStoreRunRequests,
+  markStoreRunRequestsConsumed,
+  persistStoreRun,
+} from "@/lib/bots/storeRunHistory";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -241,33 +254,37 @@ async function collectFromBrowser(
   }
 }
 
-export async function POST(req: NextRequest) {
-  if (!authorized(req)) {
-    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
-  }
-  const body = (await req.json().catch(() => ({}))) as {
-    slot?: StoreSlotId;
-    confirmPreconditions?: boolean;
-  };
-  const slot: StoreSlot | null = body.slot
-    ? STORE_SLOTS.find((s) => s.id === body.slot) ?? null
-    : resolveStoreSlot(new Date());
-  if (!slot) {
-    return new NextResponse(null, { status: 204 });
-  }
-
+/**
+ * Executa UMA rodada do slot e persiste o resultado no Neon
+ * (`store_runs`, migration 0048) para o painel /bots/loja — sucesso ou
+ * falha (412/500 também viram linha, com `ok: false`). Persistir é
+ * best-effort: falha ao gravar nunca derruba a rodada; o retorno carrega
+ * `persisted` para a verificação ao vivo enxergar.
+ */
+async function executeAndPersistRound(
+  slot: StoreSlot,
+  confirmPreconditions?: boolean
+): Promise<{
+  ok: boolean;
+  status: number;
+  persisted: boolean;
+  report?: Awaited<ReturnType<typeof runStoreRound>>;
+  browserSession?: BrowserSessionStateResult;
+  collectDiagnostics?: StoreCollectDiagnostic[];
+  error?: string;
+}> {
+  // A coleta roda 1x por nicho; o resumo da sessão agrega as chamadas
+  // (restaurou em alguma? persistiu em alguma? primeiro erro visto).
+  // O diagnóstico agrega 1 entrada por nicho (título, tamanho do texto,
+  // muro de verificação, erro real e amostra truncada do texto) — ver
+  // storeCollectDiagnostics.ts.
+  let browserSession: BrowserSessionStateResult | undefined;
+  const collectDiagnostics: StoreCollectDiagnostic[] = [];
   try {
-    // A coleta roda 1x por nicho; o resumo da sessão agrega as chamadas
-    // (restaurou em alguma? persistiu em alguma? primeiro erro visto).
-    // O diagnóstico agrega 1 entrada por nicho (título, tamanho do texto,
-    // muro de verificação, erro real e amostra truncada do texto) — ver
-    // storeCollectDiagnostics.ts.
-    let browserSession: BrowserSessionStateResult | undefined;
-    const collectDiagnostics: StoreCollectDiagnostic[] = [];
     const report = await runStoreRound({
       slot,
       niches: [...STORE_NICHES],
-      confirmPreconditions: body.confirmPreconditions,
+      confirmPreconditions,
       complete: async ({ model, prompt }) => {
         const res = await chatCompletion(groqConfig(model), [
           { role: "user", content: prompt },
@@ -293,10 +310,82 @@ export async function POST(req: NextRequest) {
           }
         ),
     });
-    return NextResponse.json({ ok: true, report, browserSession, collectDiagnostics });
+    const { persisted } = await persistStoreRun(
+      buildStoreRunRow(report, collectDiagnostics, browserSession)
+    );
+    return { ok: true, status: 200, persisted, report, browserSession, collectDiagnostics };
   } catch (error) {
     const message = error instanceof Error ? error.message : "STORE_RUN_FAILED";
     const status = message.startsWith("STORE_PRECONDITIONS_NOT_CONFIRMED") ? 412 : 500;
-    return NextResponse.json({ error: message }, { status });
+    const { persisted } = await persistStoreRun(buildStoreRunFailureRow(slot.id, message));
+    return { ok: false, status, persisted, error: message };
   }
+}
+
+/**
+ * Consome pedidos de rodada manual feitos no painel sem token de disparo
+ * (`store_run_requests` pendentes): roda cada slot pedido (distinto do
+ * slot que acabou de rodar — pedido do mesmo slot já foi satisfeito pela
+ * rodada atual) logo após a rodada principal, enquanto o worker/sidecar
+ * ainda estão de pé. Best-effort de ponta a ponta: nada aqui pode quebrar
+ * a resposta da rodada principal.
+ */
+async function consumePendingStoreRunRequests(
+  justRanSlot: StoreSlotId
+): Promise<Array<{ slot: string; ok: boolean }>> {
+  const consumed: Array<{ slot: string; ok: boolean }> = [];
+  try {
+    const pending = await listPendingStoreRunRequests();
+    if (pending.length === 0) return consumed;
+    const slotsToRun = new Map<StoreSlotId, StoreSlot>();
+    for (const request of pending) {
+      if (request.slot === justRanSlot) continue;
+      const slot = STORE_SLOTS.find((s) => s.id === request.slot);
+      if (slot) slotsToRun.set(slot.id, slot);
+    }
+    for (const slot of slotsToRun.values()) {
+      const result = await executeAndPersistRound(slot);
+      consumed.push({ slot: slot.id, ok: result.ok });
+    }
+    await markStoreRunRequestsConsumed(pending.map((request) => request.id));
+  } catch (error) {
+    console.warn(
+      "[store/run] consumir pedidos pendentes falhou (rodada principal intacta):",
+      error instanceof Error ? error.message : "unknown"
+    );
+  }
+  return consumed;
+}
+
+export async function POST(req: NextRequest) {
+  if (!authorized(req)) {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const body = (await req.json().catch(() => ({}))) as {
+    slot?: StoreSlotId;
+    confirmPreconditions?: boolean;
+  };
+  const slot: StoreSlot | null = body.slot
+    ? STORE_SLOTS.find((s) => s.id === body.slot) ?? null
+    : resolveStoreSlot(new Date());
+  if (!slot) {
+    return new NextResponse(null, { status: 204 });
+  }
+
+  const result = await executeAndPersistRound(slot, body.confirmPreconditions);
+  const consumedRequests = await consumePendingStoreRunRequests(slot.id);
+  if (!result.ok) {
+    return NextResponse.json(
+      { error: result.error, persisted: result.persisted, consumedRequests },
+      { status: result.status }
+    );
+  }
+  return NextResponse.json({
+    ok: true,
+    report: result.report,
+    browserSession: result.browserSession,
+    collectDiagnostics: result.collectDiagnostics,
+    persisted: result.persisted,
+    consumedRequests,
+  });
 }

@@ -28,8 +28,9 @@
 | 0042 | `0042_bot_lifecycle_generation.sql` | `agents.lifecycle_generation` (contador monotônico; fencing/CAS de arquivar/restaurar) |
 | 0043 | `0043_session_authorized_generation.sql` | `computer_sessions.authorized_generation` (a reserva só confirma se a geração atual é a que a autorizou) |
 | 0044–0045 | — | Já existem em produção (posteriores a esta cadeia) |
-| 0046 | `0046_browser_session_states.sql` | **NOVA, NÃO aplicada** — tabela `browser_session_states` (M2, caminho gratuito: estado durável da sessão de navegador do Bot Loja, cifrado). Aplicar manualmente no Neon (SQL Editor) antes de ativar a persistência; sem ela o executor segue funcionando (coleta pública) e apenas registra que a persistência falhou. |
-| 0047 | `0047_terminal_sessions.sql` | **NOVA, NÃO aplicada** — tabela `terminal_sessions` (M2, caminho gratuito: estado durável da sessão de terminal — cwd + env + histórico de comandos, cifrado). Aplicar manualmente no Neon (SQL Editor); sem ela a tool `process` segue funcionando (cada comando com cwd explícito) e apenas registra que a persistência falhou. |
+| 0046 | `0046_browser_session_states.sql` | Tabela `browser_session_states` (M2, caminho gratuito: estado durável da sessão de navegador do Bot Loja, cifrado). **APLICADA em produção em 2026-12-09** (junto com a 0047). |
+| 0047 | `0047_terminal_sessions.sql` | Tabela `terminal_sessions` (M2, caminho gratuito: estado durável da sessão de terminal — cwd + env + histórico de comandos, cifrado). **APLICADA em produção em 2026-12-09** (junto com a 0046). |
+| 0048 | `0048_store_runs.sql` | **NOVA, NÃO aplicada** — tabela `store_runs` (histórico das rodadas do Bot Loja para o painel `/bots/loja`). Aplicar manualmente no Neon (SQL Editor) com autorização; sem ela as rodadas rodam normal (persistência best-effort) e o painel mostra "ainda não ativado". |
 
 ## Como conferir (somente leitura, sem aplicar nada)
 
