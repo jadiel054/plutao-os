@@ -1037,3 +1037,69 @@ export const terminalSessions = pgTable("terminal_sessions", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Bot Loja — histórico das rodadas para o painel (/bots/loja).
+ * Migration: 0048_store_runs.
+ *
+ * Uma linha por rodada de `POST /api/bots/store/run` (agendada ou manual),
+ * incluindo rodadas que falharam (`ok = false` + `error`): é o que o painel
+ * mostra para acompanhar tudo sem abrir o artefato do GitHub Actions.
+ * Conteúdo público (listings + roteiros + diagnósticos resumidos) — nenhum
+ * segredo; `browserSession` guarda só booleanos/códigos de erro.
+ *
+ * Sem `user_id`: a rota da rodada é autenticada por CRON_SECRET, mesmo
+ * isolamento de `browser_session_states` (0046). A leitura do painel exige
+ * login. Sem a tabela, a rodada roda normal (persistência best-effort) e o
+ * painel mostra "ainda não ativado".
+ */
+export const storeRuns = pgTable(
+  "store_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slot: text("slot").notNull(),
+    ok: boolean("ok").notNull(),
+    error: text("error"),
+    collected: integer("collected").notNull().default(0),
+    ranked: jsonb("ranked").notNull().default([]),
+    scripts: jsonb("scripts").notNull().default([]),
+    scriptFailures: jsonb("script_failures").notNull().default([]),
+    dropped: jsonb("dropped").notNull().default([]),
+    tokensUsed: jsonb("tokens_used").notNull().default({}),
+    callsMade: integer("calls_made").notNull().default(0),
+    fellBack: boolean("fell_back").notNull().default(false),
+    budgetExhausted: boolean("budget_exhausted").notNull().default(false),
+    note: text("note"),
+    diagnostics: jsonb("diagnostics").notNull().default([]),
+    browserSession: jsonb("browser_session"),
+    /**
+     * Status operável por produto (painel): mapa chaveado por URL do
+     * produto (ou título) → { chosen, affiliateLink, videoPosted,
+     * scriptUsed }. Ver migration 0048 para a justificativa do jsonb.
+     */
+    itemStatus: jsonb("item_status").notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("store_runs_created_at_idx").on(table.createdAt.desc())]
+);
+
+/**
+ * Bot Loja — pedidos de rodada manual feitos no painel (/bots/loja).
+ * Migration: 0048_store_runs.
+ *
+ * Com token de disparo configurado no app, o pedido vira workflow_dispatch
+ * imediato no browser-worker (`status = dispatched`); sem token, fica
+ * `pending` e o worker consome na próxima execução, rodando o slot pedido
+ * logo após a rodada agendada (`status = consumed` + `consumed_at`).
+ */
+export const storeRunRequests = pgTable(
+  "store_run_requests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    slot: text("slot").notNull(),
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  },
+  (table) => [index("store_run_requests_status_idx").on(table.status, table.createdAt)]
+);
