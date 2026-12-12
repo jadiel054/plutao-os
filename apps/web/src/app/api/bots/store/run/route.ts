@@ -34,6 +34,14 @@
  * o painel /bots/loja. Pedidos de rodada manual feitos no painel sem
  * token de disparo (`store_run_requests` pendentes) são consumidos aqui:
  * o slot pedido roda logo após a rodada principal, com o worker de pé.
+ *
+ * Agendamento (2026-12-11): o `schedule` do GitHub atrasa/descarta
+ * disparos (em 2026-12-11 nenhuma das 3 rodadas disparou), então o
+ * workflow tenta várias vezes por slot em minutos deslocados e manda
+ * `"source": "schedule"`; se o slot já rodou OK nas últimas 3h, a
+ * tentativa pula com 200 `{ skipped: true }` (deduplicação). Sem `slot`
+ * no corpo, a resolução tolera disparo até 2h59 atrasado
+ * (`resolveStoreSlotWithTolerance`).
  */
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -44,7 +52,7 @@ import { BROWSER_SESSION_SCOPE_STORE } from "@/lib/computer/browserSessionState"
 import {
   STORE_NICHES,
   STORE_SLOTS,
-  resolveStoreSlot,
+  resolveStoreSlotWithTolerance,
   type StoreSlot,
   type StoreSlotId,
 } from "@/lib/bots/storeSchedule";
@@ -67,6 +75,7 @@ import {
   listPendingStoreRunRequests,
   markStoreRunRequestsConsumed,
   persistStoreRun,
+  recentOkStoreRun,
 } from "@/lib/bots/storeRunHistory";
 
 export const runtime = "nodejs";
@@ -364,12 +373,35 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
     slot?: StoreSlotId;
     confirmPreconditions?: boolean;
+    /** "schedule" = tentativa do agendador (deduplicável); resto = manual. */
+    source?: string;
   };
   const slot: StoreSlot | null = body.slot
     ? STORE_SLOTS.find((s) => s.id === body.slot) ?? null
-    : resolveStoreSlot(new Date());
+    : resolveStoreSlotWithTolerance(new Date());
   if (!slot) {
     return new NextResponse(null, { status: 204 });
+  }
+
+  // Deduplicação das tentativas agendadas (frente do agendamento,
+  // 2026-12-11): o schedule do GitHub dispara várias tentativas
+  // redundantes por slot porque atrasa/descarta disparos; se este slot já
+  // rodou OK nas últimas 3h, esta tentativa pula sem rodar (200, não é
+  // erro). Rodada manual nunca deduplica. Pedidos pendentes do painel
+  // são consumidos mesmo no skip — o worker já está de pé.
+  if (body.source === "schedule") {
+    const alreadyRanAt = await recentOkStoreRun(slot.id);
+    if (alreadyRanAt) {
+      const consumedRequests = await consumePendingStoreRunRequests(slot.id);
+      return NextResponse.json({
+        ok: true,
+        skipped: true,
+        reason: "ALREADY_RAN_RECENTLY",
+        slot: slot.id,
+        alreadyRanAt: alreadyRanAt.toISOString(),
+        consumedRequests,
+      });
+    }
   }
 
   const result = await executeAndPersistRound(slot, body.confirmPreconditions);

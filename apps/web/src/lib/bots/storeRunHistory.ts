@@ -204,7 +204,6 @@ export async function listStoreRuns(limit = 50): Promise<StoreRunsListing> {
 }
 
 export type StoreRunItemStatusPatch = Partial<StoreRunItemStatus>;
-
 export type UpdateItemStatusResult =
   | { ok: true; itemStatus: Record<string, StoreRunItemStatus> }
   | { ok: false; code: "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "INVALID_PATCH" | "TABLE_MISSING" | "UPDATE_FAILED" };
@@ -280,6 +279,74 @@ export async function updateStoreRunItemStatus(
       error instanceof Error ? error.message : "unknown"
     );
     return { ok: false, code: "UPDATE_FAILED" };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Deduplicação das tentativas agendadas (frente do agendamento, 2026-12-11)
+// ---------------------------------------------------------------------------
+
+/**
+ * Janela de deduplicação: uma rodada OK do mesmo slot dentro das últimas
+ * 3h faz a tentativa agendada seguinte pular sem rodar. Os slots são
+ * espaçados de 5h (09h/14h/19h), então 3h nunca bloqueia o slot
+ * seguinte; as tentativas redundantes do schedule caem a ≤45 min uma da
+ * outra e um disparo atrasado dentro da tolerância (≤2h59) também é
+ * coberto. Rodada que FALHOU (`ok: false`) NÃO deduplica — a próxima
+ * tentativa roda de novo, que é exatamente o ponto da redundância.
+ * Rodada manual (painel/workflow_dispatch) nunca passa por aqui.
+ */
+export const STORE_RUN_DEDUPE_WINDOW_MS = 3 * 60 * 60 * 1000;
+
+export type StoreRunDedupeRow = {
+  slot: string;
+  ok: boolean;
+  createdAt: Date | string;
+};
+
+/** Decisão pura (testável sem banco): houve rodada OK recente deste slot? */
+export function recentOkStoreRunAt(
+  rows: StoreRunDedupeRow[],
+  slot: string,
+  now: Date,
+  windowMs: number = STORE_RUN_DEDUPE_WINDOW_MS
+): Date | null {
+  const cutoff = now.getTime() - windowMs;
+  let latest: Date | null = null;
+  for (const row of rows) {
+    if (row.slot !== slot || !row.ok) continue;
+    const at = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt);
+    if (Number.isNaN(at.getTime()) || at.getTime() < cutoff) continue;
+    if (!latest || at.getTime() > latest.getTime()) latest = at;
+  }
+  return latest;
+}
+
+/**
+ * Consulta a deduplicação no Neon. Best-effort no sentido seguro: erro de
+ * leitura ou tabela ausente devolve `null` (não deduplica) — a rodada
+ * roda; nunca bloqueia uma rodada por falha da consulta.
+ */
+export async function recentOkStoreRun(
+  slot: string,
+  now: Date = new Date()
+): Promise<Date | null> {
+  try {
+    const db = getDb();
+    const rows = await db
+      .select({ slot: storeRuns.slot, ok: storeRuns.ok, createdAt: storeRuns.createdAt })
+      .from(storeRuns)
+      .orderBy(desc(storeRuns.createdAt))
+      .limit(20);
+    return recentOkStoreRunAt(rows, slot, now);
+  } catch (error) {
+    if (!isMissingTableError(error)) {
+      console.warn(
+        "[storeRunHistory] consulta de deduplicação falhou (rodada segue):",
+        error instanceof Error ? error.message : "unknown"
+      );
+    }
+    return null;
   }
 }
 
