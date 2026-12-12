@@ -21,6 +21,18 @@
 #
 # Agenda (cron em UTC; America/Sao_Paulo é UTC-3 o ano todo, sem DST desde 2019):
 #   12:00 UTC = 09h triage   | 17:00 UTC = 14h ranking | 22:00 UTC = 19h closing
+# O `schedule` do GitHub atrasa e DESCARTA disparos sob carga — pior no
+# topo da hora (documentação do GitHub). Em 2026-12-11 nenhuma das 3
+# rodadas disparou com o cron antigo (`0 12,17,22 * * *`); a única
+# execução do dia foi um disparo atrasado às 01:57 recusado pela guarda
+# de slot. Por isso cada slot tem 4 tentativas em minutos deslocados
+# (:07/:22/:37/:52) e a rota deduplica: se o slot já rodou OK nas
+# últimas 3h, a tentativa pula sem rodar (source=schedule). Disparo
+# atrasado até 2h59 ainda roda o slot; fora da janela, skip gracioso
+# (verde, sem build) em vez de falha vermelha. Camada independente: os
+# Vercel Cron Jobs em apps/web/vercel.json chamam /api/cron/store-round,
+# que deduplica e dispara este workflow (com token) ou enfileira o
+# pedido (sem token).
 #
 # Diferenças DELIBERADAS em relação à VM (não são bugs):
 #   - Sem processo sempre ligado: o runner nasce, roda e morre. Nada fica
@@ -68,8 +80,12 @@ name: Browser worker
 
 on:
   schedule:
-    # 09h/14h/19h America/Sao_Paulo = 12:00/17:00/22:00 UTC.
-    - cron: "0 12,17,22 * * *"
+    # 09h/14h/19h America/Sao_Paulo = 12/17/22 UTC. 4 tentativas por slot
+    # em minutos deslocados (o topo da hora é o pior horário do schedule
+    # do GitHub); a deduplicação na rota impede rodada duplicada.
+    - cron: "7,22,37,52 12 * * *"
+    - cron: "7,22,37,52 17 * * *"
+    - cron: "7,22,37,52 22 * * *"
   workflow_dispatch:
     inputs:
       slot:
@@ -89,10 +105,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Resolve o slot ANTES de instalar/buildar: disparo fora da janela
+  # (atrasado demais) pula em segundos, sem gastar o build. Tolerância:
+  # slot roda de slotHour até slotHour+2 (09:00–11:59 triage etc.).
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      slot: ${{ steps.slot.outputs.slot }}
+      source: ${{ steps.slot.outputs.source }}
+      skip: ${{ steps.slot.outputs.skip }}
+    steps:
+      - name: Resolve store slot
+        id: slot
+        run: |
+          set -euo pipefail
+          INPUT_SLOT="${{ inputs.slot || 'auto' }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            SOURCE="schedule"
+          else
+            SOURCE="manual"
+          fi
+          SKIP="false"
+          if [ "$INPUT_SLOT" != "auto" ]; then
+            SLOT="$INPUT_SLOT"
+          else
+            HOUR="$(TZ=America/Sao_Paulo date +%H)"
+            case "$HOUR" in
+              09|10|11) SLOT="triage" ;;
+              14|15|16) SLOT="ranking" ;;
+              19|20|21) SLOT="closing" ;;
+              *)
+                SLOT=""
+                SKIP="true"
+                echo "::notice::No store slot for this hour (America/Sao_Paulo hour=$HOUR) — disparo fora da janela (atrasado demais?); pulando sem erro. Use workflow_dispatch com slot explícito para rodar agora."
+                ;;
+            esac
+          fi
+          echo "slot=$SLOT" >> "$GITHUB_OUTPUT"
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+          echo "Store slot: ${SLOT:-none} (source=$SOURCE skip=$SKIP)"
+
   browser-worker:
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
+      SLOT: ${{ needs.resolve.outputs.slot }}
+      STORE_SOURCE: ${{ needs.resolve.outputs.source }}
       # Modelo global do worker (mesmos valores do WORKER_FREE_GOOGLE.md).
       # gpt-oss-120b: a Groq desligou o llama-3.3-70b-versatile em 2026-08-16.
       MODEL_PROVIDER: openai
@@ -154,30 +216,6 @@ jobs:
         run: npm run build -w apps/web
         env:
           NODE_ENV: production
-
-      - name: Resolve store slot
-        id: slot
-        run: |
-          set -euo pipefail
-          INPUT_SLOT="${{ inputs.slot || 'auto' }}"
-          if [ "$INPUT_SLOT" != "auto" ]; then
-            SLOT="$INPUT_SLOT"
-          else
-            # Hora local em America/Sao_Paulo; tolera até +1h de atraso do agendador.
-            HOUR="$(TZ=America/Sao_Paulo date +%H)"
-            case "$HOUR" in
-              09|10) SLOT="triage" ;;
-              14|15) SLOT="ranking" ;;
-              19|20) SLOT="closing" ;;
-              *)
-                echo "::error::No store slot for this hour (America/Sao_Paulo hour=$HOUR). Use workflow_dispatch with an explicit slot."
-                exit 1
-                ;;
-            esac
-          fi
-          echo "SLOT=$SLOT" >> "$GITHUB_ENV"
-          echo "slot=$SLOT" >> "$GITHUB_OUTPUT"
-          echo "Store slot: $SLOT"
 
       - name: Start worker server
         env:
@@ -313,8 +351,8 @@ jobs:
             --header "Authorization: Bearer $CRON_SECRET" \
             --header 'Accept: application/json' \
             --header 'Content-Type: application/json' \
-            --data "{\"slot\":\"$SLOT\"}" || true)
-          echo "store run ($SLOT): HTTP $code"
+            --data "{\"slot\":\"$SLOT\",\"source\":\"$STORE_SOURCE\"}" || true)
+          echo "store run ($SLOT, source=$STORE_SOURCE): HTTP $code"
           cat "$OUT"
           if [ "$code" = "412" ]; then
             echo "Store round GATED (412 STORE_PRECONDITIONS_NOT_CONFIRMED) — expected until PLUTAO_STORE_PRECONDITIONS_OK=true and the 4 preconditions are confirmed:"
@@ -331,6 +369,9 @@ jobs:
           python3 - <<'PY'
           import json
           data = json.load(open("browser-worker-out/store-run.json"))
+          if data.get("skipped"):
+              print(f"slot={data.get('slot')} SKIPPED ({data.get('reason')}, alreadyRanAt={data.get('alreadyRanAt')}) — tentativa redundante deduplicada, rodada já tinha rodado OK.")
+              raise SystemExit(0)
           report = data.get("report") or {}
           ranked = report.get("ranked") or []
           scripts = report.get("scripts") or []

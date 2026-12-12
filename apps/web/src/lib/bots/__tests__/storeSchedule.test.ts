@@ -5,6 +5,7 @@ import {
   STORE_SLOTS,
   checkStoreRunPreconditions,
   resolveStoreSlot,
+  resolveStoreSlotWithTolerance,
 } from "../storeSchedule";
 
 afterEach(() => {
@@ -41,6 +42,19 @@ describe("Bot Loja — agenda 09h/14h/19h (America/Sao_Paulo)", () => {
     expect(resolveStoreSlot(new Date("2026-12-06T17:05:00Z"))?.id).toBe("ranking");
     expect(resolveStoreSlot(new Date("2026-12-06T22:45:00Z"))?.id).toBe("closing");
     expect(resolveStoreSlot(new Date("2026-12-06T15:00:00Z"))).toBeNull();
+  });
+
+  it("tolerância: disparo atrasado até 2h59 ainda roda o slot (2026-12-11)", () => {
+    // Horários em America/Sao_Paulo (-03): UTC = SP + 3h.
+    expect(resolveStoreSlotWithTolerance(new Date("2026-12-11T12:07:00Z"))?.id).toBe("triage"); // 09:07
+    expect(resolveStoreSlotWithTolerance(new Date("2026-12-11T13:30:00Z"))?.id).toBe("triage"); // 10:30
+    expect(resolveStoreSlotWithTolerance(new Date("2026-12-11T14:59:00Z"))?.id).toBe("triage"); // 11:59
+    expect(resolveStoreSlotWithTolerance(new Date("2026-12-11T15:00:00Z"))).toBeNull(); // 12:00
+    expect(resolveStoreSlotWithTolerance(new Date("2026-12-11T19:45:00Z"))?.id).toBe("ranking"); // 16:45
+    expect(resolveStoreSlotWithTolerance(new Date("2026-12-12T00:30:00Z"))?.id).toBe("closing"); // 21:30
+    expect(resolveStoreSlotWithTolerance(new Date("2026-12-12T01:00:00Z"))).toBeNull(); // 22:00
+    // A run #18 (disparo atrasado às 01:57 -03) cai fora: skip, não falha.
+    expect(resolveStoreSlotWithTolerance(new Date("2026-12-11T04:57:00Z"))).toBeNull();
   });
 
   it("recusa rodar sem a confirmação humana das pré-condições", () => {

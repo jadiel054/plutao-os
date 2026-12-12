@@ -106,6 +106,35 @@ export function resolveStoreSlot(date: Date, timeZone = STORE_TIMEZONE): StoreSl
 }
 
 /**
+ * Tolerância para disparo atrasado do agendador (frente do agendamento,
+ * 2026-12-11): o `schedule` do GitHub Actions atrasa e descarta disparos
+ * sob carga — pior no topo da hora (documentação do GitHub) — e em
+ * 2026-12-11 NENHUMA das 3 rodadas disparou; a única execução do dia foi
+ * um disparo atrasado às 01:57 recusado pela guarda de slot. Com a
+ * tolerância, um disparo que chega até `STORE_SLOT_TOLERANCE_HOURS` horas
+ * depois da hora do slot ainda roda AQUELE slot (09:00–11:59 → triage,
+ * 14:00–16:59 → ranking, 19:00–21:59 → closing); fora disso, null — o
+ * chamador pula sem erro em vez de falhar vermelho. A deduplicação
+ * (`hasRecentOkStoreRun`) impede a rodada de rodar duas vezes quando
+ * mais de uma tentativa redundante dispara.
+ */
+export const STORE_SLOT_TOLERANCE_HOURS = 2;
+
+export function resolveStoreSlotWithTolerance(
+  date: Date,
+  timeZone = STORE_TIMEZONE
+): StoreSlot | null {
+  const hour = Number(
+    new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hour12: false }).format(date)
+  ) % 24;
+  return (
+    STORE_SLOTS.find(
+      (s) => hour >= s.hour && hour <= s.hour + STORE_SLOT_TOLERANCE_HOURS
+    ) ?? null
+  );
+}
+
+/**
  * Pré-condições humanas da v1 (não verificáveis automaticamente — o código
  * NÃO inventa que elas foram cumpridas). A rodada só roda com
  * `PLUTAO_STORE_PRECONDITIONS_OK=true` no worker ou `confirmPreconditions`

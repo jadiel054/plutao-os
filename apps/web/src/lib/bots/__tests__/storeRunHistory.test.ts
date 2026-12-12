@@ -71,6 +71,8 @@ import {
   isStoreDispatchConfigured,
   listStoreRuns,
   persistStoreRun,
+  recentOkStoreRun,
+  recentOkStoreRunAt,
   sanitizeItemStatusPatch,
   updateStoreRunItemStatus,
 } from "../storeRunHistory";
@@ -337,5 +339,58 @@ describe("filterStoreRuns / parseStoreRunsBody", () => {
     expect(parsed?.pendingRequests).toHaveLength(1);
     expect(parseStoreRunsBody({ ok: false })).toBeNull();
     expect(parseStoreRunsBody(null)).toBeNull();
+  });
+});
+
+describe("deduplicação das tentativas agendadas (agendamento 2026-12-11)", () => {
+  const NOW = new Date("2026-12-11T17:37:00.000Z"); // 14:37 -03, 2ª tentativa do ranking
+
+  it("rodada OK recente do mesmo slot deduplica; a mais recente vence", () => {
+    const at = recentOkStoreRunAt(
+      [
+        { slot: "ranking", ok: true, createdAt: new Date("2026-12-11T17:10:00.000Z") },
+        { slot: "ranking", ok: true, createdAt: "2026-12-11T17:22:00.000Z" },
+      ],
+      "ranking",
+      NOW
+    );
+    expect(at?.toISOString()).toBe("2026-12-11T17:22:00.000Z");
+  });
+
+  it("falha recente NÃO deduplica — a próxima tentativa roda de novo", () => {
+    expect(
+      recentOkStoreRunAt(
+        [{ slot: "ranking", ok: false, createdAt: new Date("2026-12-11T17:22:00.000Z") }],
+        "ranking",
+        NOW
+      )
+    ).toBeNull();
+  });
+
+  it("rodada OK de outro slot ou fora da janela de 3h não deduplica", () => {
+    expect(
+      recentOkStoreRunAt(
+        [
+          { slot: "triage", ok: true, createdAt: new Date("2026-12-11T17:22:00.000Z") },
+          // Ranking de ontem (5h+ atrás nunca bloqueia o slot seguinte).
+          { slot: "ranking", ok: true, createdAt: new Date("2026-12-11T14:30:00.000Z") },
+        ],
+        "ranking",
+        NOW
+      )
+    ).toBeNull();
+  });
+
+  it("recentOkStoreRun lê do banco e devolve a rodada recente", async () => {
+    state.runs = [
+      { slot: "ranking", ok: true, createdAt: new Date("2026-12-11T17:10:00.000Z") },
+    ];
+    const at = await recentOkStoreRun("ranking", NOW);
+    expect(at?.toISOString()).toBe("2026-12-11T17:10:00.000Z");
+  });
+
+  it("recentOkStoreRun com banco fora do ar devolve null (rodada segue)", async () => {
+    state.failWith = new Error("connection refused");
+    await expect(recentOkStoreRun("ranking", NOW)).resolves.toBeNull();
   });
 });
