@@ -24,6 +24,15 @@ import { ToastContainer, type ToastMessage, type ToastType } from "@/components/
 import { ApprovalsInbox } from "@/components/bots/store/ApprovalsInbox";
 import { ChatTab } from "@/components/bots/store/ChatTab";
 import { ComputerTab } from "@/components/bots/store/ComputerTab";
+import { VaultTab } from "@/components/bots/store/VaultTab";
+import {
+  parseStorePublicationsBody,
+  type StorePublicationsPayload,
+} from "@/lib/bots/storePublicationView";
+import {
+  parseBotMandateBody,
+  type BotMandatePayload,
+} from "@/lib/bots/botMandateView";
 import {
   EMPTY_STORE_RUN_ITEM_STATUS,
   approvedBatchEntries,
@@ -57,12 +66,13 @@ const SLOT_BUTTONS: Array<{ id: StoreRunSlotId; label: string }> = [
   { id: "closing", label: "Fechamento" },
 ];
 
-type StoreTab = "fila" | "computador" | "chat";
+type StoreTab = "fila" | "computador" | "chat" | "cofre";
 
 const TAB_BUTTONS: Array<{ id: StoreTab; label: string }> = [
   { id: "fila", label: "Fila" },
   { id: "computador", label: "Computador" },
   { id: "chat", label: "Chat" },
+  { id: "cofre", label: "Cofre" },
 ];
 
 function formatPrice(price: number): string {
@@ -111,6 +121,9 @@ export default function BotLojaPanelPage() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [activeTab, setActiveTab] = useState<StoreTab>("fila");
   const [videosPayload, setVideosPayload] = useState<StoreVideosPayload | null>(null);
+  const [publicationsPayload, setPublicationsPayload] =
+    useState<StorePublicationsPayload | null>(null);
+  const [mandatePayload, setMandatePayload] = useState<BotMandatePayload | null>(null);
 
   const addToast = useCallback((message: string, type: ToastType = "info", title?: string) => {
     setToasts((prev) => [...prev, { id: crypto.randomUUID(), message, type, title }]);
@@ -152,6 +165,23 @@ export default function BotLojaPanelPage() {
         }
       } catch {
         /* painel de rodadas não depende dos vídeos */
+      }
+      // Publicações + mandato (F4): evidência e prontidão, best-effort.
+      try {
+        const [publicationsRes, mandateRes] = await Promise.all([
+          fetch("/api/bots/store/publications", { cache: "no-store" }),
+          fetch("/api/bots/store/mandate", { cache: "no-store" }),
+        ]);
+        if (publicationsRes.ok) {
+          setPublicationsPayload(
+            parseStorePublicationsBody(await publicationsRes.json().catch(() => null))
+          );
+        }
+        if (mandateRes.ok) {
+          setMandatePayload(parseBotMandateBody(await mandateRes.json().catch(() => null)));
+        }
+      } catch {
+        /* fila não depende da publicação */
       }
       setSelectedId((current) =>
         current && parsed.runs.some((run) => run.id === current)
@@ -332,6 +362,35 @@ export default function BotLojaPanelPage() {
     [addToast, refresh]
   );
 
+  /**
+   * Publicar Reel aprovado no Instagram (F4): mandato + cofre + Write
+   * Gate no servidor. Recusa vem com o motivo (sem token, sem
+   * declaração, teto do dia) — o toast mostra como resolver.
+   */
+  const publishVideo = useCallback(
+    async (video: StoreVideoRecord) => {
+      setBusyAction(`publish:${video.id}`);
+      try {
+        const res = await fetch(`/api/bots/store/videos/${video.id}/publish`, {
+          method: "POST",
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          addToast(body?.message ?? "Não consegui publicar agora.", "error");
+          await refresh();
+          return;
+        }
+        addToast(body?.message ?? "Reel publicado no Instagram.", "success");
+        await refresh();
+      } catch {
+        addToast("Erro de rede ao publicar — confira o estado antes de tentar de novo.", "error");
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [addToast, refresh]
+  );
+
   const copyText = useCallback(
     async (text: string, successMessage: string) => {
       try {
@@ -451,6 +510,7 @@ export default function BotLojaPanelPage() {
 
         {activeTab === "computador" && <ComputerTab />}
         {activeTab === "chat" && <ChatTab onOpenTab={setActiveTab} />}
+        {activeTab === "cofre" && <VaultTab />}
 
         {activeTab === "fila" && (
           <>
@@ -1109,6 +1169,107 @@ export default function BotLojaPanelPage() {
                                           </button>
                                         )}
                                       </div>
+                                      {video.state === "approved" && (
+                                        <div className="rounded-lg border border-[var(--border)] p-2 space-y-2">
+                                          <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+                                            PUBLICAÇÃO INSTAGRAM
+                                          </p>
+                                          {(() => {
+                                            const publication =
+                                              publicationsPayload?.publications.find(
+                                                (entry) =>
+                                                  entry.videoId === video.id &&
+                                                  entry.channel === "instagram"
+                                              ) ?? null;
+                                            if (publication?.state === "published") {
+                                              return (
+                                                <p className="text-xs text-emerald-300">
+                                                  ✓ Publicado
+                                                  {publication.publishedAt
+                                                    ? ` em ${formatWhen(publication.publishedAt)}`
+                                                    : ""}
+                                                  {publication.permalink ? (
+                                                    <>
+                                                      {" · "}
+                                                      <a
+                                                        href={publication.permalink}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="underline"
+                                                      >
+                                                        Ver Reel
+                                                      </a>
+                                                    </>
+                                                  ) : (
+                                                    ""
+                                                  )}
+                                                </p>
+                                              );
+                                            }
+                                            const missing: string[] = [];
+                                            if (publicationsPayload && !publicationsPayload.tableExists) {
+                                              missing.push("publicação ainda não ativada (migration 0051)");
+                                            } else {
+                                              if (!mandatePayload?.hasInstagramCredential)
+                                                missing.push("token do Meta no cofre");
+                                              if (!mandatePayload?.mandate)
+                                                missing.push("mandato de publicação");
+                                              else if (
+                                                !mandatePayload.mandate.constraints.declaredAccount
+                                              )
+                                                missing.push("conta declarada no ML");
+                                              else if (
+                                                mandatePayload.publishedToday >=
+                                                mandatePayload.mandate.constraints.maxPerDay
+                                              )
+                                                missing.push("teto do dia atingido");
+                                            }
+                                            return (
+                                              <>
+                                                {publication?.state === "publishing" && (
+                                                  <p className="text-xs text-amber-300">
+                                                    Instagram processando — clique Publicar de novo
+                                                    para concluir (não duplica).
+                                                  </p>
+                                                )}
+                                                {publication?.state === "failed" &&
+                                                  publication.error && (
+                                                    <p className="text-xs text-red-300">
+                                                      Última tentativa falhou: {publication.error}
+                                                    </p>
+                                                  )}
+                                                {missing.length > 0 ? (
+                                                  <p className="text-xs text-[var(--text-muted)]">
+                                                    Falta: {missing.join(", ")}.{" "}
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setActiveTab("cofre")}
+                                                      className="underline font-semibold cursor-pointer"
+                                                    >
+                                                      Abrir aba Cofre
+                                                    </button>
+                                                  </p>
+                                                ) : (
+                                                  <button
+                                                    type="button"
+                                                    disabled={
+                                                      busyAction === `publish:${video.id}`
+                                                    }
+                                                    onClick={() => void publishVideo(video)}
+                                                    className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                                  >
+                                                    {busyAction === `publish:${video.id}`
+                                                      ? "Publicando…"
+                                                      : publication?.state === "publishing"
+                                                        ? "Concluir publicação"
+                                                        : "Publicar no Instagram"}
+                                                  </button>
+                                                )}
+                                              </>
+                                            );
+                                          })()}
+                                        </div>
+                                      )}
                                     </>
                                   ) : videoCandidate?.eligible ? (
                                     <button

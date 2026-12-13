@@ -267,6 +267,18 @@ const DECLARATIONS: Record<ConnectorProviderId, Declaration[]> = {
       notes: "Requer configuração: Página do Facebook com conta Instagram Business vinculada.",
       evidence: ["lib/connectors/manifests/meta.ts"],
     },
+    {
+      capability: "instagram_publish_reel",
+      mode: "write",
+      notes:
+        "F4 do executor: serviço dedicado publica Reel na conta profissional própria (Standard Access) com token do cofre do bot, mandato escopado (teto diário, conta declarada, item aprovado) e Write Gate. Sem token/mandato/declaração, recusa explicando — nunca publica em silêncio.",
+      evidence: [
+        "lib/bots/storeInstagramPublish.ts",
+        "lib/bots/botVault.ts",
+        "lib/bots/botMandate.ts",
+        "app/api/bots/store/videos/[id]/publish/route.ts",
+      ],
+    },
   ],
   artemis: [
     {

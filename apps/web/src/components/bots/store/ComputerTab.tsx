@@ -25,7 +25,10 @@ type ActivityEventKind =
   | "round_skipped"
   | "video_render_started"
   | "video_render_finished"
-  | "video_render_failed";
+  | "video_render_failed"
+  | "instagram_publish_started"
+  | "instagram_publish_finished"
+  | "instagram_publish_failed";
 
 type ActivityEvent = {
   id: string;

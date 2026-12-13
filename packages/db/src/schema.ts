@@ -1207,3 +1207,152 @@ export const storeVideos = pgTable(
     index("store_videos_created_at_idx").on(table.createdAt.desc()),
   ]
 );
+
+/**
+ * Cofre de credenciais do bot (F4 do executor).
+ * Migration: 0051_bot_vault_mandates_publications.
+ *
+ * Formato final (sem retrabalho): uma linha por credencial guardada pelo
+ * Jadiel para um bot — site/rótulo, usuário MASCARADO (a listagem nunca
+ * mostra o usuário inteiro nem o segredo), segredo cifrado AES-256-GCM
+ * (`lib/connectors/crypto.ts`, mesma chave de ambiente dos tokens de
+ * conectores — nenhum segredo de ambiente novo) e último uso. O valor
+ * NUNCA volta ao cliente depois de salvo, nunca entra em log nem no
+ * contexto do modelo; o runtime decifra só no servidor, no momento do
+ * uso (`lib/bots/botVault.ts`).
+ *
+ * `purpose` identifica o uso programático (ex.: "instagram_publish" é a
+ * primeira credencial real — token do Meta; "generic" para o resto).
+ * No máximo UMA credencial ativa por (usuário, bot, purpose) fora do
+ * genérico: salvar de novo substitui (rotação de token sem duplicar).
+ * `metadata` guarda dados não-secretos do uso (ex.: igUserId/username).
+ *
+ * Modelo de confiança honesto: a chave de cifra fica em segredo de
+ * ambiente; protege contra vazamento só do banco e exposição casual,
+ * não contra comprometimento total do servidor. Sem a tabela, a aba
+ * Cofre mostra "ainda não ativado" e nada quebra.
+ */
+export const botCredentials = pgTable(
+  "bot_credentials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    botId: uuid("bot_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    /** Site/serviço da credencial (ex.: "instagram.com"). */
+    site: text("site").notNull(),
+    /** Rótulo humano (ex.: "Token Meta — publicação Instagram"). */
+    label: text("label").notNull(),
+    /** Usuário mascarado para exibição (ex.: "j***l"); nunca o inteiro. */
+    usernameMasked: text("username_masked"),
+    /** Uso programático: "instagram_publish" | "generic" | futuros. */
+    purpose: text("purpose").notNull().default("generic"),
+    /** Segredo cifrado AES-256-GCM (iv:tag:ciphertext em base64url). */
+    secretEncrypted: text("secret_encrypted").notNull(),
+    /** Dados NÃO-secretos do uso (ex.: { igUserId, username }). */
+    metadata: jsonb("metadata").notNull().default({}),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("bot_credentials_user_bot_idx").on(table.userId, table.botId),
+    uniqueIndex("bot_credentials_user_bot_purpose_uidx")
+      .on(table.userId, table.botId, table.purpose)
+      .where(sql`"purpose" <> 'generic'`),
+  ]
+);
+
+/**
+ * Mandato por bot (F4 do executor; desenho em
+ * autonomia-travas-estudo-2026-12-12.md).
+ * Migration: 0051_bot_vault_mandates_publications.
+ *
+ * Autorização prévia, escopada e com limites, concedida pelo Jadiel a um
+ * bot para UMA capability canônica (ex.: "meta.instagram_publish_reel").
+ * `constraints` jsonb: { maxPerDay, targets, declaredAccount, ... } —
+ * a validação de domínio (teto do dia, conta declarada, item aprovado)
+ * acontece no serviço da capability; o `guardWrite` revalida a linha
+ * (existe, é do usuário/bot, capability casa, não revogada/expirada)
+ * antes de auto-aprovar o gate. Fora do mandato → card humano ou recusa
+ * explicada, nunca execução silenciosa.
+ *
+ * No máximo um mandato ATIVO por (usuário, bot, capability): conceder de
+ * novo atualiza os limites; revogar marca `revoked_at` (histórico fica).
+ */
+export const botMandates = pgTable(
+  "bot_mandates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    botId: uuid("bot_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    /** Capability canônica `provider.capability`. */
+    capability: text("capability").notNull(),
+    /** Limites do mandato (maxPerDay, targets, declaredAccount, ...). */
+    constraints: jsonb("constraints").notNull().default({}),
+    /** Quem concedeu (ex.: "jadiel" via painel). */
+    grantedBy: text("granted_by").notNull().default("jadiel"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("bot_mandates_user_bot_idx").on(table.userId, table.botId),
+    uniqueIndex("bot_mandates_user_bot_capability_active_uidx")
+      .on(table.userId, table.botId, table.capability)
+      .where(sql`"revoked_at" IS NULL`),
+  ]
+);
+
+/**
+ * Publicações de vídeos da fila (F4 Instagram; F5 YouTube reusa).
+ * Migration: 0051_bot_vault_mandates_publications.
+ *
+ * Uma linha por (vídeo, canal): estado do ciclo
+ * publishing → published | failed, evidência (media id, permalink,
+ * horário, gate que autorizou) e erro honesto quando falha. O
+ * `container_id` do Instagram fica gravado para retomar a publicação
+ * se o processamento do container passar do tempo da requisição —
+ * clicar Publicar de novo continua de onde parou, sem duplicar post.
+ * Nunca guarda token nem segredo.
+ */
+export const storePublications = pgTable(
+  "store_publications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    videoId: uuid("video_id")
+      .notNull()
+      .references(() => storeVideos.id, { onDelete: "cascade" }),
+    /** "instagram" | "youtube" (F5). */
+    channel: text("channel").notNull(),
+    /** publishing | published | failed */
+    state: text("state").notNull().default("publishing"),
+    /** Conta alvo (ex.: ig user id) — alvo do mandato, não segredo. */
+    accountId: text("account_id"),
+    /** Container de mídia do Instagram aguardando processamento. */
+    containerId: text("container_id"),
+    mediaId: text("media_id"),
+    permalink: text("permalink"),
+    /** Write gate que autorizou esta publicação (auditoria). */
+    gateId: uuid("gate_id"),
+    /** Mandato que cobriu a publicação, quando foi o caso. */
+    mandateId: uuid("mandate_id"),
+    error: text("error"),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("store_publications_video_channel_uidx").on(table.videoId, table.channel),
+    index("store_publications_channel_state_idx").on(table.channel, table.state),
+    index("store_publications_published_at_idx").on(table.publishedAt.desc()),
+  ]
+);

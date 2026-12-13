@@ -39,7 +39,10 @@ export type StoreActivityEventKind =
   | "round_skipped"
   | "video_render_started"
   | "video_render_finished"
-  | "video_render_failed";
+  | "video_render_failed"
+  | "instagram_publish_started"
+  | "instagram_publish_finished"
+  | "instagram_publish_failed";
 
 export type StoreActivityEventRecord = {
   id: string;
@@ -293,10 +296,10 @@ export async function listStoreActivityEvents(
       .select({ runKey: storeActivityEvents.runKey })
       .from(storeActivityEvents)
       .groupBy(storeActivityEvents.runKey)
-      // Só rodadas reais e renders de vídeo ocupam o feed; skip de
-      // dedupe é ruído de auditoria.
+      // Só rodadas reais, renders de vídeo e publicações ocupam o feed;
+      // skip de dedupe é ruído de auditoria.
       .having(
-        sql`bool_or(${storeActivityEvents.kind} in ('round_started', 'video_render_started'))`
+        sql`bool_or(${storeActivityEvents.kind} in ('round_started', 'video_render_started', 'instagram_publish_started'))`
       )
       .orderBy(desc(sql`max(${storeActivityEvents.createdAt})`))
       .limit(clamped);

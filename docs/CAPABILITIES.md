@@ -32,7 +32,7 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | `cloudflare` | 6 | 4 | 2 | 6 |
 | `github` | 16 | 11 | 5 | 16 |
 | `maestro` | 1 | 0 | 1 | 1 |
-| `meta` | 4 | 4 | 0 | 0 |
+| `meta` | 5 | 4 | 1 | 1 |
 | `neon` | 3 | 3 | 0 | 3 |
 | `playwright` | 1 | 0 | 1 | 1 |
 | `render` | 5 | 3 | 2 | 5 |
@@ -106,6 +106,7 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | `pages_list` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/meta.ts |
 | `instagram_account_get` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/meta.ts |
 | `instagram_media_list` | read | **não** | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/manifests/meta.ts |
+| `instagram_publish_reel` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/bots/storeInstagramPublish.ts, lib/bots/botVault.ts, lib/bots/botMandate.ts, app/api/bots/store/videos/[id]/publish/route.ts |
 
 ## Provedor: `neon`
 

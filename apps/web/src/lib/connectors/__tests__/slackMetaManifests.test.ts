@@ -144,6 +144,12 @@ describe("manifestos Slack e Meta", () => {
   it("capabilities de Slack/Meta são fail-closed (requer configuração)", () => {
     for (const manifest of [slackManifest, metaManifest]) {
       for (const cap of manifest.capabilities) {
+        // Exceção F4: instagram_publish_reel executa por serviço dedicado
+        // (cofre do bot + mandato + Write Gate), não pelo runner genérico.
+        if (manifest.provider === "meta" && cap.name === "instagram_publish_reel") {
+          expect(evaluateCapability(manifest.provider, cap.name).allowed).toBe(true);
+          continue;
+        }
         const decision = evaluateCapability(manifest.provider, cap.name);
         expect(decision.allowed).toBe(false);
         const reason = capabilityBlockReason(manifest.provider, cap.name);
@@ -161,6 +167,9 @@ describe("manifestos Slack e Meta", () => {
     expect(slackMeta.length).toBe(
       slackManifest.capabilities.length + metaManifest.capabilities.length
     );
-    for (const entry of slackMeta) expect(entry.enabled).toBe(false);
+    for (const entry of slackMeta) {
+      // Só a publicação do Instagram (F4, serviço dedicado) é habilitada.
+      expect(entry.enabled).toBe(entry.id === "meta.instagram_publish_reel");
+    }
   });
 });

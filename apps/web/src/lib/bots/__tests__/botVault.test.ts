@@ -1,0 +1,144 @@
+/**
+ * Cofre do bot (F4): máscara, validação de entrada, DTO sem segredo e
+ * cifra AES-256-GCM (round-trip) reusando lib/connectors/crypto.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  maskUsername,
+  parseBotVaultBody,
+  validateBotCredentialInput,
+} from "../botVaultView";
+import { toBotCredentialRecord } from "../botVault";
+import { decryptToken, encryptToken } from "@/lib/connectors/crypto";
+
+describe("maskUsername", () => {
+  it("mantém primeira e última letra", () => {
+    expect(maskUsername("jadielalves")).toBe("j***s");
+    expect(maskUsername("@jadiel_a_ofc")).toBe("@***c");
+  });
+  it("curto demais ou vazio não vaza", () => {
+    expect(maskUsername("ab")).toBe("***");
+    expect(maskUsername("")).toBeNull();
+    expect(maskUsername(null)).toBeNull();
+    expect(maskUsername(undefined)).toBeNull();
+  });
+});
+
+describe("validateBotCredentialInput", () => {
+  const base = {
+    site: "instagram.com",
+    label: "Token Meta",
+    username: "@jadiel_a_ofc",
+    purpose: "instagram_publish",
+    secret: "EAAG-token-de-teste",
+    igUserId: "17841400008460056",
+  };
+
+  it("aceita credencial de publicação completa e monta metadata sem segredo", () => {
+    const result = validateBotCredentialInput(base);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.input.metadata).toEqual({
+        igUserId: "17841400008460056",
+        username: "jadiel_a_ofc",
+      });
+      expect(JSON.stringify(result.input.metadata)).not.toContain("EAAG");
+    }
+  });
+
+  it("exige ID numérico da conta para publicar", () => {
+    const result = validateBotCredentialInput({ ...base, igUserId: "jadiel" });
+    expect(result.ok).toBe(false);
+  });
+
+  it("recusa segredo vazio, finalidade inválida e site vazio", () => {
+    expect(validateBotCredentialInput({ ...base, secret: "  " }).ok).toBe(false);
+    expect(validateBotCredentialInput({ ...base, purpose: "outra" }).ok).toBe(false);
+    expect(validateBotCredentialInput({ ...base, site: "" }).ok).toBe(false);
+    expect(validateBotCredentialInput(null).ok).toBe(false);
+  });
+
+  it("genérica não exige igUserId", () => {
+    const result = validateBotCredentialInput({
+      site: "plutao-os.vercel.app",
+      label: "Conta Plutão (testes)",
+      username: "jadiel",
+      purpose: "generic",
+      secret: "senha-de-teste",
+    });
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe("DTO do cofre nunca carrega segredo", () => {
+  it("toBotCredentialRecord não inclui secret nem cifrado", () => {
+    const record = toBotCredentialRecord({
+      id: "cred-1",
+      userId: "user-1",
+      botId: "bot-1",
+      site: "instagram.com",
+      label: "Token Meta",
+      usernameMasked: "j***c",
+      purpose: "instagram_publish",
+      secretEncrypted: "iv:tag:ciphertext-secreto",
+      metadata: { igUserId: "17841400008460056" },
+      lastUsedAt: null,
+      createdAt: new Date("2026-12-13T00:00:00Z"),
+      updatedAt: new Date("2026-12-13T00:00:00Z"),
+    });
+    const serialized = JSON.stringify(record);
+    expect(serialized).not.toContain("ciphertext-secreto");
+    expect(serialized).not.toContain("secret");
+    expect(record.usernameMasked).toBe("j***c");
+  });
+
+  it("parser do cliente descarta linha que venha com campo de segredo", () => {
+    const parsed = parseBotVaultBody({
+      tableExists: true,
+      credentials: [
+        {
+          id: "ok",
+          site: "instagram.com",
+          label: "Token",
+          usernameMasked: "j***c",
+          purpose: "instagram_publish",
+          metadata: {},
+          lastUsedAt: null,
+          createdAt: "",
+          updatedAt: "",
+        },
+        {
+          id: "vazou",
+          site: "instagram.com",
+          label: "Token",
+          secretEncrypted: "iv:tag:abc",
+          purpose: "instagram_publish",
+        },
+      ],
+    });
+    expect(parsed.credentials.map((c) => c.id)).toEqual(["ok"]);
+  });
+});
+
+describe("cifra do cofre (AES-256-GCM via connectors/crypto)", () => {
+  const original = process.env.CONNECTOR_TOKEN_SECRET;
+  beforeEach(() => {
+    process.env.CONNECTOR_TOKEN_SECRET = "segredo-de-teste-do-cofre-f4";
+  });
+  afterEach(() => {
+    if (original === undefined) delete process.env.CONNECTOR_TOKEN_SECRET;
+    else process.env.CONNECTOR_TOKEN_SECRET = original;
+  });
+
+  it("cifra e decifra de volta, sem o valor aparecer no cifrado", () => {
+    const secret = "EAAG-token-meta-super-secreto";
+    const encrypted = encryptToken(secret);
+    expect(encrypted).not.toContain(secret);
+    expect(encrypted.split(":")).toHaveLength(3);
+    expect(decryptToken(encrypted)).toBe(secret);
+  });
+
+  it("cada cifra usa IV novo (mesmo valor, cifrados diferentes)", () => {
+    expect(encryptToken("mesmo")).not.toBe(encryptToken("mesmo"));
+  });
+});
