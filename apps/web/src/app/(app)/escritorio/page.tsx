@@ -12,7 +12,7 @@ import { OfficeFloor } from "@/components/office/OfficeFloor";
 
 export default function EscritorioPage() {
   return (
-    <main className="min-h-screen bg-[var(--base)]">
+    <main className="min-h-screen bg-[var(--base)] pb-24 md:pb-8">
       <Header />
       <div className="mx-auto w-full max-w-6xl px-4 py-6">
         <div className="mb-6">

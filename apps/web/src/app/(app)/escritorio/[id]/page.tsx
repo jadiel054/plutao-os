@@ -69,7 +69,7 @@ export default function BotRoomPage() {
     AUTONOMY_LABELS[level ?? "standard"] ?? AUTONOMY_LABELS.standard;
 
   return (
-    <main className="min-h-screen bg-[var(--base)]">
+    <main className="min-h-screen bg-[var(--base)] pb-24 md:pb-8">
       <Header />
 
       {loading ? (

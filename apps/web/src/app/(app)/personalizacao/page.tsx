@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
 import { SettingsVoiceSection } from "@/components/SettingsVoiceSection";
 import { AppearancePersonalization } from "@/components/personalization/AppearancePersonalization";
@@ -151,7 +150,7 @@ export default function PersonalizationPage() {
           {activeTab === "chat" && <ChatPreferencesSection onNotify={addToast} />}
         </div>
       </main>
-      <MobileNav />
+      
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

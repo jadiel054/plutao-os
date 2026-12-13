@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { DataControlsSection } from "@/components/DataControlsSection";
@@ -17,7 +16,8 @@ import { SettingsMcpGrantsSection } from "@/components/SettingsMcpGrantsSection"
 import { SettingsVoiceSection } from "@/components/SettingsVoiceSection";
 import { SettingsAppearanceSection } from "@/components/SettingsAppearanceSection";
 import { applyFontScale } from "@/components/FontScaleBootstrap";
-import { writeAppearancePrefs } from "@/lib/appearance";
+import { readAppearancePrefs, writeAppearancePrefs } from "@/lib/appearance";
+import { DEFAULT_PALETTE, isPaletteId, type PaletteId } from "@/lib/preferences/palettes";
 import { ConsentCenterShortcut } from "@/components/ConsentCenterShortcut";
 import { useModelMode } from "@/hooks/useModelMode";
 
@@ -87,6 +87,7 @@ export default function SettingsPage() {
   const [densityMode, setDensityMode] = useState<"comfortable" | "compact">("comfortable");
   const [language, setLanguage] = useState<"pt-BR" | "en-US">("pt-BR");
   const [fontScale, setFontScaleState] = useState<FontScale>("default");
+  const [palette, setPaletteState] = useState<PaletteId>(DEFAULT_PALETTE);
   const { mode } = useModelMode();
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const addToast = useCallback((message: string, type: ToastType = "info", title?: string) => {
@@ -98,6 +99,11 @@ export default function SettingsPage() {
     });
   }, []);
   const dismissToast = useCallback((id: string) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
+  const setPalette = useCallback((value: PaletteId) => {
+    setPaletteState(value);
+    // Prévia ao vivo: aplica os tokens na hora e persiste mesclando.
+    writeAppearancePrefs({ palette: value });
+  }, []);
   const setFontScale = useCallback((value: FontScale) => {
     setFontScaleState(value);
     applyFontScale(value);
@@ -166,6 +172,12 @@ export default function SettingsPage() {
         if (appearance?.fontScale === "small" || appearance?.fontScale === "default" || appearance?.fontScale === "large" || appearance?.fontScale === "xlarge") {
           setFontScale(appearance.fontScale);
         }
+        if (isPaletteId(appearance?.palette)) {
+          setPalette(appearance.palette);
+        } else {
+          const local = readAppearancePrefs();
+          if (isPaletteId(local.palette)) setPaletteState(local.palette);
+        }
       }
 
       // Fallback para cache local se server-side não retornou preferências de notificação
@@ -220,7 +232,7 @@ export default function SettingsPage() {
     } finally {
       setLoading(false);
     }
-  }, [router, addToast, setFontScale]);
+  }, [router, addToast, setFontScale, setPalette]);
 
   useEffect(() => {
     void loadData();
@@ -249,7 +261,7 @@ export default function SettingsPage() {
         soundTasks,
         soundAlerts,
       };
-      const appearancePayload = { fontScale };
+      const appearancePayload = { fontScale, palette };
 
       // Persistir preferências de notificação server-side
       await fetch("/api/user/preferences", {
@@ -264,7 +276,7 @@ export default function SettingsPage() {
       }
       // Aparência: escrita canônica MESCLANDO, aplicando imediatamente (mesma aba)
       // e notificando via CustomEvent — tema/densidade/idioma valem sem reload.
-      writeAppearancePrefs({ theme: themeMode, density: densityMode, language, fontScale });
+      writeAppearancePrefs({ theme: themeMode, density: densityMode, language, fontScale, palette });
       addToast("Configurações salvas com sucesso!", "success", "Salvo");
     } catch {
       addToast("Erro ao salvar algumas configurações", "error");
@@ -385,7 +397,7 @@ export default function SettingsPage() {
         </div>
         <div className="space-y-6">
           {activeTab === "ia" && <SettingsModelsSection onNotify={addToast} />}
-          {activeTab === "aparencia" && <SettingsAppearanceSection fontScale={fontScale} setFontScale={setFontScale} />}
+          {activeTab === "aparencia" && <SettingsAppearanceSection fontScale={fontScale} setFontScale={setFontScale} palette={palette} setPalette={setPalette} />}
           {activeTab === "conectores" && <SettingsConnectorsSection onNotify={addToast} />}
           {activeTab === "voz" && <SettingsVoiceSection onNotify={addToast} />}
           {activeTab === "perfil" && (
@@ -438,7 +450,7 @@ export default function SettingsPage() {
           {activeTab === "sobre" && <SettingsAboutSection />}
         </div>
       </main>
-      <MobileNav />
+      
       <ConfirmModal
         isOpen={isClearModalOpen}
         title="Limpar cache e preferências?"

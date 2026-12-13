@@ -3,7 +3,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { filterCuratedModels } from "@/lib/models/curatedCatalog";
 import { isNativeCapacitor } from "@/lib/auth/mobileOAuth";
 import {
@@ -532,7 +531,7 @@ export default function ModelosPage() {
           Licenças e links pertencem aos autores dos modelos. “Verificado” é uma curadoria futura do Plutão. Baixar ou importar um GGUF grava o arquivo no armazenamento seguro do app para inferência on-device no APK.
         </p>
       </main>
-      <MobileNav />
+      
     </div>
   );
 }

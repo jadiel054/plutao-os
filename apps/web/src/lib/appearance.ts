@@ -11,6 +11,7 @@
  */
 
 import { ACCENT_PRESETS, isAccent, type AccentPreference } from "@/lib/preferences/personalization";
+import { DEFAULT_PALETTE, isPaletteId, paletteMeta, type PaletteId } from "@/lib/preferences/palettes";
 
 export const APPEARANCE_KEY = "plutao_pref_appearance";
 export const APPEARANCE_CHANGED_EVENT = "plutao:appearance-changed";
@@ -29,6 +30,8 @@ export type AppearancePrefs = {
   fontScale?: FontScale;
   /** Cor de destaque (allowlist) — aplicada em `--selo`. */
   accent?: AccentPreference;
+  /** Paleta pré-instalada (allowlist) — tokens completos via data-palette. */
+  palette?: PaletteId;
 };
 
 const FONT_MULTIPLIERS: Record<FontScale, string> = {
@@ -57,6 +60,7 @@ export function mergeAppearance(
   if (partial.language !== undefined && isLanguage(partial.language)) next.language = partial.language;
   if (partial.fontScale !== undefined && isFontScale(partial.fontScale)) next.fontScale = partial.fontScale;
   if (partial.accent !== undefined && isAccent(partial.accent)) next.accent = partial.accent;
+  if (partial.palette !== undefined && isPaletteId(partial.palette)) next.palette = partial.palette;
   return next;
 }
 
@@ -75,12 +79,12 @@ export function readAppearancePrefs(): AppearancePrefs {
 export function applyAppearancePrefs(p: AppearancePrefs): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  const theme = isTheme(p.theme) ? p.theme : "dark";
-  const resolved =
-    theme === "system"
-      ? window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"
-      : theme;
-  root.setAttribute("data-theme", resolved);
+  // Paleta é a fonte dos tokens; o modo claro/escuro acompanha a paleta
+  // escolhida (papel quente/areia são claras). Sem paleta salva, vale a
+  // identidade padrão noite índigo + âmbar.
+  const palette = isPaletteId(p.palette) ? p.palette : DEFAULT_PALETTE;
+  root.setAttribute("data-palette", palette);
+  root.setAttribute("data-theme", paletteMeta(palette).mode);
   root.setAttribute("data-density", p.density === "compact" ? "compact" : "comfortable");
   root.lang = p.language === "en-US" ? "en-US" : "pt-BR";
   if (isAccent(p.accent)) {

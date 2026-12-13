@@ -14,6 +14,7 @@ import {
 } from "@/lib/preferences/personalization";
 import { fetchPreferences, patchPreferences } from "@/lib/preferences/client";
 import { applyFontScale, readAppearancePrefs, writeAppearancePrefs } from "@/lib/appearance";
+import { DEFAULT_PALETTE, isPaletteId, type PaletteId } from "@/lib/preferences/palettes";
 
 type Props = {
   onNotify: (message: string, type?: "success" | "info" | "warning" | "error", title?: string) => void;
@@ -29,6 +30,7 @@ export function AppearancePersonalization({ onNotify }: Props) {
   const [theme, setTheme] = useState<ThemePreference>("dark");
   const [accent, setAccent] = useState<AccentPreference | null>(null);
   const [fontScale, setFontScaleState] = useState<FontScalePreference>("default");
+  const [palette, setPaletteState] = useState<PaletteId>(DEFAULT_PALETTE);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -50,11 +52,17 @@ export function AppearancePersonalization({ onNotify }: Props) {
         : isFontScale(local.fontScale)
           ? local.fontScale
           : "default";
+      const nextPalette = isPaletteId(appearance?.palette)
+        ? appearance.palette
+        : isPaletteId(local.palette)
+          ? local.palette
+          : DEFAULT_PALETTE;
+      setPaletteState(nextPalette);
       setTheme(nextTheme);
       setAccent(nextAccent);
       setFontScaleState(nextScale);
       // Aplica imediatamente (tema/acento/fonte) sem exigir reload.
-      writeAppearancePrefs({ theme: nextTheme, fontScale: nextScale, ...(nextAccent ? { accent: nextAccent } : {}) });
+      writeAppearancePrefs({ theme: nextTheme, fontScale: nextScale, palette: nextPalette, ...(nextAccent ? { accent: nextAccent } : {}) });
       setLoading(false);
     })();
     return () => {
@@ -63,7 +71,7 @@ export function AppearancePersonalization({ onNotify }: Props) {
   }, []);
 
   const persist = useCallback(
-    async (partial: { theme?: ThemePreference; accent?: AccentPreference | null; fontScale?: FontScalePreference }) => {
+    async (partial: { theme?: ThemePreference; accent?: AccentPreference | null; fontScale?: FontScalePreference; palette?: PaletteId }) => {
       setSaving(true);
       try {
         const res = await patchPreferences({ appearance: partial });
@@ -93,6 +101,12 @@ export function AppearancePersonalization({ onNotify }: Props) {
       if (typeof document !== "undefined") document.documentElement.style.removeProperty("--selo");
     }
     void persist({ accent: value });
+  };
+
+  const handlePalette = (value: PaletteId) => {
+    setPaletteState(value);
+    writeAppearancePrefs({ palette: value });
+    void persist({ palette: value });
   };
 
   const handleFontScale = (value: FontScalePreference) => {
@@ -184,7 +198,7 @@ export function AppearancePersonalization({ onNotify }: Props) {
         </div>
       </section>
 
-      <SettingsAppearanceSection fontScale={fontScale} setFontScale={handleFontScale} />
+      <SettingsAppearanceSection fontScale={fontScale} setFontScale={handleFontScale} palette={palette} setPalette={handlePalette} />
     </div>
   );
 }

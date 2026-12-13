@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
 import { BrowserSessionWorkspace } from "@/components/computer/BrowserSessionWorkspace";
 import { sendComputerInput } from "@/lib/computer/client";
@@ -317,15 +316,30 @@ export default function NavigatorPage() {
                   {provider.detected.map((detected) => (
                     <li
                       key={detected.kind}
-                      className="rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs text-[var(--text-secondary)]"
+                      className="flex min-w-0 items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs text-[var(--text-secondary)]"
                     >
-                      <span className="font-mono text-[var(--text-primary)]">{detected.kind}</span>
-                      {" — "}
-                      {detected.configured
-                        ? "detectado como executável no servidor"
-                        : detected.invalidEnvNames.length > 0
-                          ? `variável presente mas inválida na forma: ${detected.invalidEnvNames.join(", ")}`
-                          : `falta criar na Vercel (Production): ${detected.missingEnvNames.join(", ")}`}
+                      <span
+                        aria-hidden
+                        className={`h-2 w-2 shrink-0 rounded-full ${detected.configured ? "bg-[var(--success)]" : "bg-[var(--warning)]"}`}
+                      />
+                      <span className="min-w-0 flex-1 break-words">
+                        <span className="font-mono text-[var(--text-primary)]">{detected.kind}</span>
+                        {" — "}
+                        {detected.configured
+                          ? "detectado como executável no servidor"
+                          : detected.invalidEnvNames.length > 0
+                            ? `variável presente mas inválida na forma: ${detected.invalidEnvNames.join(", ")}`
+                            : `falta criar na Vercel (Production): ${detected.missingEnvNames.join(", ")}`}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-medium ${
+                          detected.configured
+                            ? "border-[var(--success)]/40 text-[var(--success)]"
+                            : "border-[var(--border-strong)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {detected.configured ? "Ativo" : "Indisponível"}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -504,7 +518,7 @@ export default function NavigatorPage() {
           ) : null}
         </section>
       </main>
-      <MobileNav />
+      
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

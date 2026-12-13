@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
 import { CockpitAgentFab } from "@/components/CockpitAgentFab";
 import { CockpitComputerInterventionPanel } from "@/components/CockpitComputerInterventionPanel";
@@ -210,7 +209,7 @@ export default function CockpitPage() {
 
         {error && <p className="text-xs text-red-400 font-mono">{error}</p>}
       </main>
-      <MobileNav />
+      
       <CockpitAgentFab missionId={null} />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

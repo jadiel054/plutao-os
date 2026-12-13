@@ -15,6 +15,8 @@
  *  - `activePersonaId` só vale se apontar para uma persona existente.
  */
 
+import { isPaletteId } from "./palettes";
+
 export type ThemePreference = "dark" | "light" | "system";
 export type FontScalePreference = "small" | "default" | "large" | "xlarge";
 export type AccentPreference = "turquesa" | "azul" | "violeta" | "ambar" | "rosa" | "verde";
@@ -89,6 +91,8 @@ export type AppearancePreferences = {
   fontScale?: FontScalePreference;
   theme?: ThemePreference;
   accent?: AccentPreference;
+  /** Paleta pré-instalada (allowlist em palettes.ts). */
+  palette?: import("./palettes").PaletteId;
 };
 
 export const DEFAULT_CHAT_DISPLAY: ChatDisplayPreferences = {
@@ -322,6 +326,10 @@ export function sanitizeAppearance(input: unknown): SanitizeResult<AppearancePre
   if ("accent" in a) {
     if (!isAccent(a.accent)) return { ok: false, error: "appearance.accent inválido" };
     out.accent = a.accent;
+  }
+  if ("palette" in a) {
+    if (!isPaletteId(a.palette)) return { ok: false, error: "appearance.palette inválido" };
+    out.palette = a.palette;
   }
   return { ok: true, value: out };
 }

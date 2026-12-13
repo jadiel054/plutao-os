@@ -19,7 +19,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, type ToastMessage, type ToastType } from "@/components/Toast";
 import { ApprovalsInbox } from "@/components/bots/store/ApprovalsInbox";
 import { ChatTab } from "@/components/bots/store/ChatTab";
@@ -1542,7 +1541,7 @@ export default function BotLojaPanelPage() {
           </>
         )}
       </main>
-      <MobileNav />
+      
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

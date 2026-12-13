@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, type ToastMessage, type ToastType } from "@/components/Toast";
 import { ConnectorsExperience } from "@/components/connectors/ConnectorsExperience";
 
@@ -64,7 +63,7 @@ export default function ConnectorsPage() {
           <p className="text-xs font-mono text-[var(--text-muted)]">Verificando sessão…</p>
         )}
       </main>
-      <MobileNav />
+      
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

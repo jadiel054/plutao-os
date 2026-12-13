@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { SECONDARY_NAV } from "@/components/DesktopNav";
+import { CpuIcon, HomeIcon, MenuIcon, MessageSquareIcon, ServerIcon, UsersIcon } from "@/components/Icons";
 
 const primaryItems = [
   { href: "/chat", label: "Chat", kind: "chat" as const },
@@ -39,7 +40,7 @@ export function MobileNav() {
   return (
     <>
       {moreOpen ? (
-        <div className="sm:hidden fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Mais destinos">
+        <div className="md:hidden fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Mais destinos">
           <button
             type="button"
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
@@ -72,7 +73,7 @@ export function MobileNav() {
                 >
                   <span className="block text-sm font-medium">{item.label}</span>
                   {item.description ? (
-                    <span className="mt-0.5 block text-[10px] leading-snug text-[var(--text-muted)]">
+                    <span className="mt-0.5 block text-xs leading-snug text-[var(--text-muted)]">
                       {item.description}
                     </span>
                   ) : null}
@@ -84,7 +85,7 @@ export function MobileNav() {
       ) : null}
 
       <nav
-        className="mobile-bottom-nav mobile-safe-bottom sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--surface)]/95 backdrop-blur-md border-t border-[var(--border)] px-2 pt-1.5 shadow-lg"
+        className="mobile-bottom-nav mobile-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--surface)]/95 backdrop-blur-md border-t border-[var(--border)] px-2 pt-1.5 shadow-lg"
         aria-label="Navegação móvel"
       >
         <div className="flex items-center justify-around max-w-lg mx-auto">
@@ -99,10 +100,8 @@ export function MobileNav() {
                   active ? "text-[var(--selo)]" : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
                 }`}
               >
-                <span className="text-[11px] font-semibold tracking-wide uppercase opacity-90 h-5 flex items-center">
-                  {item.kind === "chat" ? "Chat" : item.kind === "bots" ? "Bots" : item.kind === "escritorio" ? "Esc." : item.kind === "cockpit" ? "Ckpt" : "Nav"}
-                </span>
-                <span className="text-[10px] font-medium">{item.label}</span>
+                {item.kind === "chat" ? <MessageSquareIcon /> : item.kind === "bots" ? <CpuIcon /> : item.kind === "escritorio" ? <UsersIcon /> : item.kind === "cockpit" ? <HomeIcon /> : <ServerIcon />}
+                <span className="text-xs font-medium">{item.label}</span>
               </Link>
             );
           })}
@@ -115,10 +114,8 @@ export function MobileNav() {
               moreActive ? "text-[var(--selo)]" : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
             }`}
           >
-            <span className="text-[11px] font-semibold tracking-wide uppercase opacity-90 h-5 flex items-center">
-              Mais
-            </span>
-            <span className="text-[10px] font-medium">Menu</span>
+            <MenuIcon />
+            <span className="text-xs font-medium">Mais</span>
           </button>
         </div>
       </nav>

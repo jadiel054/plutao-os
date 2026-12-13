@@ -3,7 +3,6 @@
 import { use, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, type ToastMessage, type ToastType } from "@/components/Toast";
 import { MissionTimeline, buildMissionTimeline } from "@/components/MissionTimeline";
 import { MissionEvidencePanel } from "@/components/MissionEvidencePanel";
@@ -298,7 +297,7 @@ export default function MissionDetailPage({ params }: Props) {
           </section>
         </div>
       </main>
-      <MobileNav />
+      
       <ToastContainer toasts={toasts} onDismiss={(toastId) => setToasts((current) => current.filter((toast) => toast.id !== toastId))} />
     </div>
   );

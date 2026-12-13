@@ -3,6 +3,7 @@ import { NixVoiceAssist } from "@/components/chat/NixVoiceAssist";
 import { NixLiveControl } from "@/components/chat/NixLiveControl";
 import { NixVoiceOrb } from "@/components/chat/NixVoiceOrb";
 import { AppearanceApplier } from "@/components/AppearanceApplier";
+import { MobileNav } from "@/components/MobileNav";
 
 /**
  * Layout do grupo (app): voz global em TODAS as páginas autenticadas.
@@ -21,6 +22,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <AppearanceApplier />
       <NixVoiceAssist variant="embedded" />
       <NixLiveControl variant="embedded" />
+      <MobileNav />
       <NixVoiceOrb />
     </>
   );

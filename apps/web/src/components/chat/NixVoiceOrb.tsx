@@ -281,7 +281,7 @@ export function NixVoiceOrb() {
       : STATE_LABEL[sessionState];
 
   return (
-    <div className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-50 flex flex-col items-end gap-2 sm:bottom-6 sm:right-6">
+    <div className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-50 flex flex-col items-end gap-2 md:bottom-6 md:right-6">
       {open && (
         <section
           data-testid="nix-voice-panel"
