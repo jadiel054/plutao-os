@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import type { ConnectorPublicView } from "@plutao/domain";
+import type { ConnectorListingEntry } from "@/lib/connectors/listing";
+import { ConfirmDialog, EmptyState, SkeletonList } from "@/components/ui/foundation";
 
 const STATUS_LABEL: Record<string, string> = {
   disconnected: "Desconectado",
@@ -26,7 +27,7 @@ export function ConnectorsSheet({
     onNotifyRef.current = onNotify;
   });
 
-  const [connectors, setConnectors] = useState<ConnectorPublicView[]>([]);
+  const [connectors, setConnectors] = useState<ConnectorListingEntry[]>([]);
   const [userPlan, setUserPlan] = useState<{ id: string; label: string; connectorsMax: number } | null>(null);
   const [disconnectingProvider, setDisconnectingProvider] = useState<{ provider: string; displayName: string } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -75,7 +76,7 @@ export function ConnectorsSheet({
     }
   }
 
-  async function disconnect(provider: "github" | "vercel") {
+  async function disconnect(provider: string) {
     setBusy(provider);
     try {
       const res = await fetch(`/api/connectors/${provider}/disconnect`, { method: "POST" });
@@ -114,26 +115,23 @@ export function ConnectorsSheet({
     }
   }
 
-  function onToggle(c: ConnectorPublicView) {
+  // Sem no-op silencioso (fatia 5): quem não conecta daqui vai para a
+  // página honesta de conectores, onde o estado real e o caminho estão.
+  function onToggle(c: ConnectorListingEntry) {
     if (c.status === "connected") {
-      setDisconnectingProvider({
-        provider: c.provider,
-        displayName: c.displayName,
-      });
+      setDisconnectingProvider({ provider: c.provider, displayName: c.displayName });
       return;
     }
-
-    if (c.provider === "github") {
-      void connectGitHub();
-    } else if (c.provider === "vercel") {
-      setVercelPanel(true);
-    }
+    if (c.provider === "github") void connectGitHub();
+    else if (c.provider === "vercel") setVercelPanel(true);
+    else window.location.href = "/conectores";
   }
 
-  function startConnect(c: ConnectorPublicView) {
+  function startConnect(c: ConnectorListingEntry) {
     setExploreOpen(false);
     if (c.provider === "github") void connectGitHub();
     else if (c.provider === "vercel") setVercelPanel(true);
+    else window.location.href = "/conectores";
   }
 
   if (!open) return null;
@@ -162,7 +160,7 @@ export function ConnectorsSheet({
         </div>
 
         <div className="space-y-2 mb-4">
-          <Link href="/configuracoes?tab=conectores" onClick={onClose} className="flex items-center gap-3 w-full rounded-2xl bg-[var(--base)]/80 border border-[var(--border)] px-4 py-3.5 text-sm text-[var(--text-primary)]">
+          <Link href="/conectores" onClick={onClose} className="flex min-h-11 items-center gap-3 w-full rounded-2xl bg-[var(--base)]/80 border border-[var(--border)] px-4 py-3.5 text-sm text-[var(--text-primary)]">
             <span aria-hidden>⇄</span> Gerenciar Conectores
           </Link>
           <button type="button" onClick={() => setMenuOpen(true)} className="flex items-center gap-3 w-full rounded-2xl bg-[var(--base)]/80 border border-[var(--border)] px-4 py-3.5 text-sm text-[var(--text-primary)]">
@@ -194,11 +192,11 @@ export function ConnectorsSheet({
                       </span>
                       <div className="min-w-0">
                         <p className="text-sm font-medium truncate">{c.displayName}</p>
-                        <p className="text-[10px] font-mono text-[var(--text-muted)]">{STATUS_LABEL[c.status] ?? c.status}</p>
+                        <p className="text-[10px] font-mono text-[var(--text-muted)]">{STATUS_LABEL[c.status] ?? c.status} · {c.honesty?.label ?? ""}</p>
                       </div>
                     </div>
                     <span className="text-[11px] text-[var(--selo)] shrink-0">
-                      {c.status === "connected" ? "Ativo" : "Conectar"}
+                      {c.status === "connected" ? "Ativo" : c.provider === "github" || c.provider === "vercel" ? "Conectar" : "Gerenciar"}
                     </span>
                   </button>
                 </li>
@@ -224,7 +222,17 @@ export function ConnectorsSheet({
         ) : null}
 
         {loading ? (
-          <p className="text-xs font-mono text-[var(--text-muted)] text-center py-4">Carregando…</p>
+          <SkeletonList rows={3} />
+        ) : connectors.length === 0 ? (
+          <EmptyState
+            title="Nenhum conector carregado"
+            description="Não foi possível ler o estado dos conectores agora. Abra a página de conectores para ver o estado real."
+            action={
+              <Link href="/conectores" onClick={onClose} className="inline-flex min-h-11 items-center rounded-xl border border-[var(--border)] px-4 text-xs font-semibold">
+                Abrir Conectores
+              </Link>
+            }
+          />
         ) : (
           <ul className="space-y-2">
             {connectors.map((c) => {
@@ -239,6 +247,7 @@ export function ConnectorsSheet({
                       <p className="text-sm font-medium truncate">{c.displayName}</p>
                       <p className="text-[10px] font-mono text-[var(--text-muted)] truncate">
                         {STATUS_LABEL[c.status] ?? c.status}
+                        {c.honesty ? ` · ${c.honesty.label}` : ""}
                         {c.accountLogin ? ` · @${c.accountLogin}` : ""}
                       </p>
                     </div>
@@ -259,48 +268,27 @@ export function ConnectorsSheet({
           </ul>
         )}
 
-        {disconnectingProvider ? (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-            <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4 shadow-2xl">
-              <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                  Desconectar {disconnectingProvider.displayName}?
-                </h3>
-                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                  Seu plano permite até {userPlan?.connectorsMax ?? 1} conectores ativos.
-                </p>
-              </div>
-
-              {connectors.filter((c) => c.status === "connected").length >= (userPlan?.connectorsMax ?? 1) ? (
-                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300 font-medium">
-                  Reconectar depois pode ser bloqueado pelo limite do plano.
-                </div>
-              ) : null}
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setDisconnectingProvider(null)}
-                  className="px-3.5 py-2 rounded-xl border border-[var(--border)] text-xs text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => {
-                    const targetProvider = disconnectingProvider.provider as "github" | "vercel";
-                    setDisconnectingProvider(null);
-                    void disconnect(targetProvider);
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-red-500/90 hover:bg-red-500 text-white text-xs font-semibold transition-colors disabled:opacity-40"
-                >
-                  Desconectar
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
+        <ConfirmDialog
+          open={disconnectingProvider !== null}
+          title={disconnectingProvider ? `Desconectar ${disconnectingProvider.displayName}?` : "Desconectar?"}
+          detail={{
+            does: "Apaga as credenciais cifradas deste conector e o agente deixa de usar as ferramentas dele imediatamente.",
+            doesNot: "Não revoga o acesso no site do provedor — para isso, revogue lá também.",
+            target: disconnectingProvider?.displayName,
+            reversible: true,
+            reversibleNote: `dá para reconectar; seu plano permite até ${userPlan?.connectorsMax ?? 1} conectores ativos`,
+            requestedBy: "Você, nesta tela",
+          }}
+          confirmLabel="Desconectar"
+          busy={busy !== null}
+          onCancel={() => setDisconnectingProvider(null)}
+          onConfirm={() => {
+            if (!disconnectingProvider) return;
+            const provider = disconnectingProvider.provider;
+            setDisconnectingProvider(null);
+            void disconnect(provider);
+          }}
+        />
       </div>
     </div>
   );

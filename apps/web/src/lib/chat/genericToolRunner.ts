@@ -37,78 +37,65 @@ type MatchedIntent = {
   missingParams: string[];
 };
 
+function extractArgs(text: string, defaultAccountLogin?: string | null): Record<string, unknown> {
+  const extractedArgs: Record<string, unknown> = {};
+  const fullRepoMatch = text.match(/\b([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\b/);
+  if (fullRepoMatch) {
+    extractedArgs.owner = fullRepoMatch[1];
+    extractedArgs.repo = fullRepoMatch[2];
+  } else {
+    const singleRepoMatch = text.match(/(?:repositório|repo)\s+([a-zA-Z0-9_.-]+)/i);
+    if (singleRepoMatch) extractedArgs.repo = singleRepoMatch[1];
+    if (defaultAccountLogin && !extractedArgs.owner) extractedArgs.owner = defaultAccountLogin;
+  }
+  const numberMatch = text.match(/(?:issue|pr|pull|#)\s*#?(\d+)/i);
+  if (numberMatch) extractedArgs.number = parseInt(numberMatch[1], 10);
+  const projMatch = text.match(/(?:projeto|project)\s+([a-zA-Z0-9_.-]+)/i);
+  if (projMatch) extractedArgs.projectId = projMatch[1];
+  const branchMatch = text.match(/branch\s+([a-zA-Z0-9_.-]+)/i);
+  if (branchMatch) extractedArgs.branchId = branchMatch[1];
+  const depMatch = text.match(/deployment\s+([a-zA-Z0-9_.-]+)/i);
+  if (depMatch) extractedArgs.deploymentId = depMatch[1];
+  return extractedArgs;
+}
+
 export function detectCapabilityIntent(text: string, defaultAccountLogin?: string | null): MatchedIntent | null {
   const t = text.toLowerCase();
+  const args = extractArgs(text, defaultAccountLogin);
+  const build = (manifest: ConnectorManifest, capability: CapabilityManifest): MatchedIntent => ({
+    manifest,
+    capability,
+    args,
+    missingParams: (capability.requiredArgs ?? []).filter(
+      (r) => args[r] === undefined || args[r] === ""
+    ),
+  });
 
+  // 1) Palavra-chave específica vence (a mais longa): "clientes stripe" é
+  // customers_list, não a primeira capability do manifesto. Sem isso,
+  // Neon/Stripe só alcançavam a 1ª leitura (auditoria F7).
+  let best: { manifest: ConnectorManifest; capability: CapabilityManifest; score: number } | null = null;
   for (const manifest of Object.values(CONNECTOR_MANIFESTS)) {
     if (manifest.runtimeOnly) continue;
-    const isProviderMatch =
-      t.includes(manifest.provider) ||
-      t.includes(manifest.displayName.toLowerCase());
-
     for (const cap of manifest.capabilities) {
-      const keywordMatches = cap.intentKeywords?.some((kw) => t.includes(kw.toLowerCase()));
-
-      if (isProviderMatch || keywordMatches) {
-        // Extract parameters from user text
-        const extractedArgs: Record<string, unknown> = {};
-
-        // Extract owner/repo
-        const fullRepoMatch = text.match(/\b([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\b/);
-        if (fullRepoMatch) {
-          extractedArgs.owner = fullRepoMatch[1];
-          extractedArgs.repo = fullRepoMatch[2];
-        } else {
-          const singleRepoMatch = text.match(/(?:repositório|repo)\s+([a-zA-Z0-9_.-]+)/i);
-          if (singleRepoMatch) {
-            extractedArgs.repo = singleRepoMatch[1];
-          }
-          if (defaultAccountLogin && !extractedArgs.owner) {
-            extractedArgs.owner = defaultAccountLogin;
-          }
-        }
-
-        // Extract number (issue number)
-        const numberMatch = text.match(/(?:issue|pr|pull|#)\s*#?(\d+)/i);
-        if (numberMatch) {
-          extractedArgs.number = parseInt(numberMatch[1], 10);
-        }
-
-        // Extract projectId / project name
-        const projMatch = text.match(/(?:projeto|project)\s+([a-zA-Z0-9_.-]+)/i);
-        if (projMatch) {
-          extractedArgs.projectId = projMatch[1];
-        }
-
-        // Extract branchId
-        const branchMatch = text.match(/branch\s+([a-zA-Z0-9_.-]+)/i);
-        if (branchMatch) {
-          extractedArgs.branchId = branchMatch[1];
-        }
-
-        // Extract deploymentId
-        const depMatch = text.match(/deployment\s+([a-zA-Z0-9_.-]+)/i);
-        if (depMatch) {
-          extractedArgs.deploymentId = depMatch[1];
-        }
-
-        // Check required arguments
-        const reqs = cap.requiredArgs ?? [];
-        const missing = reqs.filter((r) => extractedArgs[r] === undefined || extractedArgs[r] === "");
-
-        // Verify if capability matches specific action intent
-        if (keywordMatches || isProviderMatch) {
-          return {
-            manifest,
-            capability: cap,
-            args: extractedArgs,
-            missingParams: missing,
-          };
+      for (const kw of cap.intentKeywords ?? []) {
+        const keyword = kw.toLowerCase();
+        if (t.includes(keyword) && (!best || keyword.length > best.score)) {
+          best = { manifest, capability: cap, score: keyword.length };
         }
       }
     }
   }
+  if (best) return build(best.manifest, best.capability);
 
+  // 2) Só o nome do provedor: primeira leitura declarada.
+  for (const manifest of Object.values(CONNECTOR_MANIFESTS)) {
+    if (manifest.runtimeOnly) continue;
+    if (t.includes(manifest.provider) || t.includes(manifest.displayName.toLowerCase())) {
+      const cap = manifest.capabilities.find((c) => c.mode === "read") ?? manifest.capabilities[0];
+      if (cap) return build(manifest, cap);
+    }
+  }
   return null;
 }
 

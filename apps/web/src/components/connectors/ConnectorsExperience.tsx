@@ -10,11 +10,13 @@ import {
   categoryLabel,
   countConnectorEntriesByState,
   filterConnectorEntries,
+  groupConnectorEntries,
   listConnectorCategories,
   type CapabilityStatusMap,
   type ConnectorDisplayState,
   type ConnectorListingEntry,
 } from "@/lib/connectors/listing";
+import { ConfirmDialog, EmptyState, SkeletonList } from "@/components/ui/foundation";
 
 type UserPlan = { id: string; label: string; connectorsMax: number };
 
@@ -92,8 +94,11 @@ function authModeLabel(mode: ConnectorManifest["authMode"]): string {
 
 export function ConnectorsExperience({
   onNotify,
+  embedded = false,
 }: {
   onNotify?: (message: string, type?: "success" | "error" | "info" | "warning") => void;
+  /** true quando dentro de Configurações: sem cabeçalho/rodapé duplicados. */
+  embedded?: boolean;
 }) {
   const onNotifyRef = useRef(onNotify);
   useEffect(() => {
@@ -123,6 +128,56 @@ export function ConnectorsExperience({
   const [inputChatId, setInputChatId] = useState("");
 
   const [disconnectTarget, setDisconnectTarget] = useState<{ provider: string; displayName: string } | null>(null);
+  // Grupos e cards recolhidos por padrão (pedido do Jadiel, estilo cards de
+  // paleta); busca/filtro abre os grupos que têm resultado.
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
+  const [testResults, setTestResults] = useState<
+    Record<string, { ok: boolean; message: string; testedAt: string }>
+  >({});
+
+  function toggleIn(setter: typeof setExpandedGroups, key: string) {
+    setter((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  async function testConnection(entry: ConnectorListingEntry) {
+    setBusy(`${entry.provider}-test`);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/connectors/${entry.provider}/test`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        accountLogin?: string | null;
+        testedAt?: string;
+      };
+      const testedAt = data.testedAt ?? new Date().toISOString();
+      if (!res.ok || data.ok !== true) {
+        const message =
+          typeof data.error === "string" ? data.error : `Teste do ${entry.displayName} falhou.`;
+        setTestResults((prev) => ({ ...prev, [entry.provider]: { ok: false, message, testedAt } }));
+        onNotifyRef.current?.(message, "error");
+        return;
+      }
+      const message = `${entry.displayName} respondeu${data.accountLogin ? ` · ${data.accountLogin}` : ""}. Conexão provada.`;
+      setTestResults((prev) => ({ ...prev, [entry.provider]: { ok: true, message, testedAt } }));
+      onNotifyRef.current?.(message, "success");
+    } catch {
+      const message = `Erro de rede ao testar ${entry.displayName}.`;
+      setTestResults((prev) => ({
+        ...prev,
+        [entry.provider]: { ok: false, message, testedAt: new Date().toISOString() },
+      }));
+      onNotifyRef.current?.(message, "error");
+    } finally {
+      setBusy(null);
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -190,7 +245,6 @@ export function ConnectorsExperience({
       void load();
     }
     // Nome amigável vem dos manifestos; o efeito não reexecuta a cada load.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load, manifests]);
 
   async function startOAuth(provider: string) {
@@ -311,6 +365,7 @@ export function ConnectorsExperience({
 
   return (
     <section className="space-y-6">
+      {embedded ? null : (
       <header className="space-y-2">
         <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">
           Catálogo oficial · estado real
@@ -336,6 +391,7 @@ export function ConnectorsExperience({
           </div>
         </div>
       </header>
+      )}
 
       {inlineError ? (
         <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200 space-y-1">
@@ -458,44 +514,70 @@ export function ConnectorsExperience({
       </div>
 
       {loading ? (
-        <p className="text-xs font-mono text-[var(--text-muted)]">Carregando conectores…</p>
+        <SkeletonList rows={4} />
       ) : entries.length === 0 && !inlineError ? (
-        <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-6 text-center space-y-2">
-          <p className="text-sm font-semibold text-[var(--text-primary)]">Nenhum conector no catálogo</p>
-          <p className="text-xs text-[var(--text-muted)]">
-            O catálogo veio vazio. Verifique se a migration de conectores foi aplicada e recarregue a página.
-          </p>
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-hover)]"
-          >
-            Recarregar
-          </button>
-        </div>
+        <EmptyState
+          title="Nenhum conector no catálogo"
+          description="O catálogo veio vazio. Verifique se a migration de conectores foi aplicada e recarregue a página."
+          action={
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="min-h-11 rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:bg-[var(--surface-hover)]"
+            >
+              Recarregar
+            </button>
+          }
+        />
       ) : filtered.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-6 text-center space-y-2">
-          <p className="text-sm font-semibold text-[var(--text-primary)]">
-            Nenhum conector corresponde aos filtros
-          </p>
-          <p className="text-xs text-[var(--text-muted)]">
-            Ajuste a busca, a categoria ou o estado. Há {entries.length} conectores no catálogo.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setQuery("");
-              setCategory("todas");
-              setStateFilter("todos");
-            }}
-            className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--surface-hover)]"
-          >
-            Limpar filtros
-          </button>
-        </div>
+        <EmptyState
+          title="Nenhum conector corresponde aos filtros"
+          description={`Ajuste a busca, a categoria ou o estado. Há ${entries.length} conectores no catálogo.`}
+          action={
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setCategory("todas");
+                setStateFilter("todos");
+              }}
+              className="min-h-11 rounded-xl border border-[var(--border)] px-4 text-xs font-semibold hover:bg-[var(--surface-hover)]"
+            >
+              Limpar filtros
+            </button>
+          }
+        />
       ) : (
-        <ul className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {filtered.map((entry) => {
+        <div className="space-y-3">
+          {groupConnectorEntries(filtered).map((group, groupIndex) => {
+            const groupOpen = hasFilters || expandedGroups.has(group.category);
+            const groupConnected = group.entries.filter((e) => e.displayState === "connected").length;
+            return (
+              <section
+                key={group.category}
+                className="plutao-stagger-in overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]"
+                style={{ animationDelay: `${groupIndex * 60}ms` }}
+              >
+                <button
+                  type="button"
+                  aria-expanded={groupOpen}
+                  onClick={() => toggleIn(setExpandedGroups, group.category)}
+                  className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-semibold text-[var(--text-primary)]">
+                      {group.label}
+                    </span>
+                    <span className="block text-[11px] text-[var(--text-muted)]">
+                      {group.entries.length} conector{group.entries.length === 1 ? "" : "es"}
+                      {groupConnected > 0 ? ` · ${groupConnected} conectado${groupConnected === 1 ? "" : "s"}` : ""}
+                    </span>
+                  </span>
+                  <span aria-hidden className="shrink-0 text-[var(--selo)]">{groupOpen ? "▾" : "▸"}</span>
+                </button>
+                {groupOpen ? (
+                  <ul className="grid grid-cols-1 gap-3 border-t border-[var(--border)] p-3 lg:grid-cols-2">
+          {group.entries.map((entry, entryIndex) => {
             const manifest = manifestByProvider.get(entry.provider);
             const style = STATE_STYLE[entry.displayState];
             const isConnected = entry.status === "connected";
@@ -503,12 +585,17 @@ export function ConnectorsExperience({
               entry.authMode === "oauth" ? oauthProviders[entry.provider] ?? null : null;
             const tokenOpen = tokenProvider === entry.provider;
             const providerError = actionError?.provider === entry.provider ? actionError.message : null;
-            const supportsToken = entry.authMode === "token" || Boolean(manifest?.tokenConfig);
+            const supportsToken =
+              entry.honesty.connectableHere &&
+              (entry.authMode === "token" || Boolean(manifest?.tokenConfig));
+            const cardOpen = expandedCards.has(entry.provider);
+            const testResult = testResults[entry.provider];
 
             return (
               <li
                 key={entry.provider}
-                className={`rounded-2xl border p-4 space-y-4 ${
+                style={{ animationDelay: `${entryIndex * 50}ms` }}
+                className={`plutao-stagger-in rounded-2xl border p-4 space-y-4 ${
                   entry.displayState === "attention" || entry.displayState === "expired"
                     ? "border-amber-500/40 bg-[var(--surface)]"
                     : "border-[var(--border)] bg-[var(--surface)]"
@@ -540,6 +627,33 @@ export function ConnectorsExperience({
                   </span>
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded-full border px-2.5 py-1 text-[10px] font-bold ${
+                      entry.honesty.level === "full"
+                        ? "border-[var(--success)]/40 text-[var(--success)]"
+                        : entry.honesty.level === "partial"
+                          ? "border-[var(--warning)]/40 text-[var(--warning)]"
+                          : "border-[var(--danger)]/40 text-[var(--danger)]"
+                    }`}
+                  >
+                    {entry.honesty.label}
+                  </span>
+                  <button
+                    type="button"
+                    aria-expanded={cardOpen}
+                    onClick={() => toggleIn(setExpandedCards, entry.provider)}
+                    className="ml-auto min-h-11 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--text-secondary)]"
+                  >
+                    {cardOpen ? "Fechar detalhes" : "Detalhes e ações"}
+                  </button>
+                </div>
+
+                {cardOpen ? (
+                <>
+                <p className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {entry.honesty.detail}
+                </p>
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 space-y-2 text-[11px]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-mono uppercase tracking-wider text-[10px] text-[var(--text-muted)]">
@@ -766,13 +880,38 @@ export function ConnectorsExperience({
                   </div>
                 ) : null}
 
+                {testResult ? (
+                  <p
+                    role={testResult.ok ? "status" : "alert"}
+                    className={`rounded-xl border p-3 text-[11px] leading-relaxed ${
+                      testResult.ok
+                        ? "border-[var(--success)]/40 text-[var(--success)]"
+                        : "border-[var(--danger)]/40 text-[var(--danger)]"
+                    }`}
+                  >
+                    {testResult.message}{" "}
+                    <span className="font-mono text-[var(--text-muted)]">
+                      · testado às {new Date(testResult.testedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                    </span>
+                  </p>
+                ) : null}
+
                 <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-3">
-                  {entry.authMode === "oauth" ? (
+                  {entry.honesty.actionHref ? (
+                    <Link
+                      href={entry.honesty.actionHref}
+                      className="inline-flex min-h-11 items-center rounded-xl bg-[var(--selo)] px-3.5 text-xs font-semibold text-[var(--base)]"
+                    >
+                      {entry.honesty.actionLabel ?? "Abrir onde a credencial mora"}
+                    </Link>
+                  ) : null}
+
+                  {entry.authMode === "oauth" && entry.honesty.connectableHere ? (
                     <button
                       type="button"
                       disabled={busy !== null}
                       onClick={() => void startOAuth(entry.provider)}
-                      className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all disabled:opacity-40 ${
+                      className={`min-h-11 rounded-xl px-3.5 text-xs font-semibold transition-all disabled:opacity-40 ${
                         entry.displayState === "attention" || entry.displayState === "expired"
                           ? "bg-amber-500 text-black hover:bg-amber-400"
                           : "bg-[var(--selo)] text-[var(--base)] hover:opacity-90"
@@ -793,9 +932,20 @@ export function ConnectorsExperience({
                       type="button"
                       disabled={busy !== null}
                       onClick={() => openTokenForm(entry.provider)}
-                      className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs hover:bg-[var(--surface-hover)] disabled:opacity-40"
+                      className="min-h-11 rounded-xl border border-[var(--border)] px-3 text-xs hover:bg-[var(--surface-hover)] disabled:opacity-40"
                     >
                       {tokenOpen ? "Fechar token" : isConnected ? "Atualizar token" : "Conectar com token"}
+                    </button>
+                  ) : null}
+
+                  {isConnected && entry.honesty.testable ? (
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void testConnection(entry)}
+                      className="min-h-11 rounded-xl border border-[var(--selo)]/50 px-3 text-xs font-semibold text-[var(--selo)] disabled:opacity-40"
+                    >
+                      {busy === `${entry.provider}-test` ? "Testando…" : "Testar conexão"}
                     </button>
                   ) : null}
 
@@ -806,68 +956,59 @@ export function ConnectorsExperience({
                       onClick={() =>
                         setDisconnectTarget({ provider: entry.provider, displayName: entry.displayName })
                       }
-                      className="ml-auto rounded-xl border border-rose-500/40 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
+                      className="ml-auto min-h-11 rounded-xl border border-[var(--danger)]/40 px-3 text-xs text-[var(--danger)] disabled:opacity-40"
                     >
                       Desconectar
                     </button>
                   ) : null}
                 </div>
+                </>
+                ) : null}
               </li>
             );
           })}
-        </ul>
+                  </ul>
+                ) : null}
+              </section>
+            );
+          })}
+        </div>
       )}
 
-      <footer className="text-[10px] font-mono text-[var(--text-muted)]">
-        Gerenciamento legado continua em{" "}
-        <Link href="/configuracoes?tab=conectores" className="underline hover:text-[var(--text-secondary)]">
-          Configurações → Conectores
-        </Link>
-        .
-      </footer>
+      {embedded ? null : (
+        <footer className="text-[11px] text-[var(--text-muted)]">
+          A mesma lista, com o mesmo estado, aparece em{" "}
+          <Link href="/configuracoes?tab=conectores" className="underline hover:text-[var(--text-secondary)]">
+            Configurações → Conectores
+          </Link>
+          .
+        </footer>
+      )}
 
-      {disconnectTarget ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="disconnect-title"
-            className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl"
-          >
-            <h2 id="disconnect-title" className="text-sm font-semibold text-[var(--text-primary)]">
-              Desconectar {disconnectTarget.displayName}?
-            </h2>
-            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-              As credenciais cifradas deste conector serão apagadas e o Executor deixa de usar as
-              ferramentas dele imediatamente.
-              {planMax !== null && connectedCount >= planMax
-                ? ` Seu plano ${userPlan?.label ?? ""} permite ${planMax} conector(es) ativo(s); reconectar pode ser bloqueado pelo limite.`
-                : ""}
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDisconnectTarget(null)}
-                className="rounded-xl border border-[var(--border)] px-3.5 py-2 text-xs hover:bg-[var(--surface-hover)]"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => {
-                  const provider = disconnectTarget.provider;
-                  setDisconnectTarget(null);
-                  void disconnect(provider);
-                }}
-                className="rounded-xl bg-rose-500/90 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-40"
-              >
-                Desconectar
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <ConfirmDialog
+        open={disconnectTarget !== null}
+        title={disconnectTarget ? `Desconectar ${disconnectTarget.displayName}?` : "Desconectar?"}
+        detail={{
+          does: "Apaga as credenciais cifradas deste conector e o agente deixa de usar as ferramentas dele imediatamente.",
+          doesNot: "Não revoga o acesso no site do provedor — para isso, revogue lá também.",
+          target: disconnectTarget?.displayName,
+          reversible: true,
+          reversibleNote:
+            planMax !== null && connectedCount >= planMax
+              ? `dá para reconectar, mas seu plano ${userPlan?.label ?? ""} permite ${planMax} conector(es) ativo(s) e reconectar pode ser bloqueado pelo limite`
+              : "dá para reconectar depois pelo mesmo caminho",
+          requestedBy: "Você, nesta tela",
+        }}
+        confirmLabel="Desconectar"
+        busy={busy !== null}
+        onCancel={() => setDisconnectTarget(null)}
+        onConfirm={() => {
+          if (!disconnectTarget) return;
+          const provider = disconnectTarget.provider;
+          setDisconnectTarget(null);
+          void disconnect(provider);
+        }}
+      />
     </section>
   );
 }
