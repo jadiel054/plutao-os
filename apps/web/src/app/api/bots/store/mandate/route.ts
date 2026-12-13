@@ -3,31 +3,60 @@ import { hasBotCredential } from "@/lib/bots/botVault";
 import {
   getActiveBotMandate,
   revokeInstagramMandate,
+  revokeYoutubeMandate,
   upsertInstagramMandate,
+  upsertYoutubeMandate,
 } from "@/lib/bots/botMandate";
-import { parseInstagramPublishConstraints } from "@/lib/bots/botMandateView";
+import {
+  parseInstagramPublishConstraints,
+  YOUTUBE_PUBLISH_CAPABILITY,
+  type PublishChannel,
+} from "@/lib/bots/botMandateView";
 import { countInstagramPublicationsToday } from "@/lib/bots/storeInstagramPublish";
+import { countYoutubePublicationsToday } from "@/lib/bots/storeYoutubePublish";
+
+function parseChannel(value: unknown): PublishChannel {
+  return value === "youtube" ? "youtube" : "instagram";
+}
 import { newRuntimeErrorReference, safeJsonResponse } from "@/lib/runtime/runtimeJobErrors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/bots/store/mandate — mandato de publicação do Bot Loja (F4)
- * + prontidão (token no cofre? publicações de hoje?). Sem a migration
- * 0051: `{ tableExists: false, mandate: null, ... }`.
+ * GET /api/bots/store/mandate — mandatos de publicação do Bot Loja
+ * (Instagram F4 + YouTube F5) + prontidão (credencial no cofre?
+ * publicações de hoje?). Sem a migration 0051:
+ * `{ tableExists: false, mandate: null, youtubeMandate: null, ... }`.
  */
 export async function GET() {
   const reference = newRuntimeErrorReference("r");
   try {
     const user = await requireUser();
     const listing = await getActiveBotMandate(user.id);
-    const [publishedToday, hasInstagramCredential] = await Promise.all([
+    const youtubeListing = await getActiveBotMandate(user.id, YOUTUBE_PUBLISH_CAPABILITY);
+    const [
+      publishedToday,
+      hasInstagramCredential,
+      youtubePublishedToday,
+      hasYoutubeCredential,
+    ] = await Promise.all([
       countInstagramPublicationsToday(),
       hasBotCredential(user.id, "instagram_publish"),
+      countYoutubePublicationsToday(),
+      hasBotCredential(user.id, "youtube_publish"),
     ]);
     return safeJsonResponse(
-      { ok: true, reference, ...listing, publishedToday, hasInstagramCredential },
+      {
+        ok: true,
+        reference,
+        ...listing,
+        publishedToday,
+        hasInstagramCredential,
+        youtubeMandate: youtubeListing.mandate,
+        youtubePublishedToday,
+        hasYoutubeCredential,
+      },
       200
     );
   } catch (error) {
@@ -47,17 +76,22 @@ export async function GET() {
 
 /**
  * PUT /api/bots/store/mandate — conceder/atualizar o mandato de
- * publicação. Corpo: `{ maxPerDay, declaredAccount, accountUsername }`.
- * A declaração é a palavra do Jadiel de que a conta foi declarada no
- * cadastro de afiliado do ML; sem ela marcada, nada publica.
+ * publicação. Corpo: `{ channel?, maxPerDay, declaredAccount,
+ * accountUsername }` (channel padrão "instagram"; "youtube" na F5).
+ * A declaração é a palavra do Jadiel de que a conta/canal foi declarado
+ * no cadastro de afiliado do ML; sem ela marcada, nada publica.
  */
 export async function PUT(req: Request) {
   const reference = newRuntimeErrorReference("r");
   try {
     const user = await requireUser();
-    const body = await req.json().catch(() => null);
+    const body = (await req.json().catch(() => null)) as { channel?: unknown } | null;
+    const channel = parseChannel(body?.channel);
     const constraints = parseInstagramPublishConstraints(body);
-    const result = await upsertInstagramMandate(user.id, constraints);
+    const result =
+      channel === "youtube"
+        ? await upsertYoutubeMandate(user.id, constraints)
+        : await upsertInstagramMandate(user.id, constraints);
     if (!result.ok) {
       return safeJsonResponse(
         { ok: false, code: result.code, message: result.message, retryable: false, reference },
@@ -81,14 +115,19 @@ export async function PUT(req: Request) {
 }
 
 /**
- * DELETE /api/bots/store/mandate — revogar o mandato de publicação.
- * A partir da revogação, nenhuma publicação acontece por mandato.
+ * DELETE /api/bots/store/mandate?channel=youtube — revogar o mandato
+ * de publicação do canal (padrão Instagram). A partir da revogação,
+ * nenhuma publicação daquele canal acontece por mandato.
  */
-export async function DELETE() {
+export async function DELETE(req: Request) {
   const reference = newRuntimeErrorReference("r");
   try {
     const user = await requireUser();
-    const revoked = await revokeInstagramMandate(user.id);
+    const channel = parseChannel(new URL(req.url).searchParams.get("channel"));
+    const revoked =
+      channel === "youtube"
+        ? await revokeYoutubeMandate(user.id)
+        : await revokeInstagramMandate(user.id);
     return safeJsonResponse({ ok: true, reference, revoked }, 200);
   } catch (error) {
     if (error instanceof AuthError) {

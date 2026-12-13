@@ -142,3 +142,37 @@ describe("cifra do cofre (AES-256-GCM via connectors/crypto)", () => {
     expect(encryptToken("mesmo")).not.toBe(encryptToken("mesmo"));
   });
 });
+
+describe("validateBotCredentialInput youtube_publish (F5)", () => {
+  const base = {
+    site: "youtube.com",
+    label: "OAuth YouTube — publicação de Shorts",
+    username: "@meu_canal",
+    purpose: "youtube_publish",
+    clientId: "abc.apps.googleusercontent.com",
+    clientSecret: "client-secret-valor",
+    refreshToken: "1//refresh-valor",
+  };
+
+  it("compõe o segredo JSON e guarda clientId/canal em metadata", () => {
+    const result = validateBotCredentialInput(base);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(JSON.parse(result.input.secret)).toEqual({
+        clientSecret: "client-secret-valor",
+        refreshToken: "1//refresh-valor",
+      });
+      expect(result.input.metadata).toEqual({
+        clientId: "abc.apps.googleusercontent.com",
+        channelHandle: "meu_canal",
+      });
+      expect(result.input.purpose).toBe("youtube_publish");
+    }
+  });
+
+  it("sem clientId, clientSecret ou refreshToken recusa explicando", () => {
+    expect(validateBotCredentialInput({ ...base, clientId: "" }).ok).toBe(false);
+    expect(validateBotCredentialInput({ ...base, clientSecret: "  " }).ok).toBe(false);
+    expect(validateBotCredentialInput({ ...base, refreshToken: "" }).ok).toBe(false);
+  });
+});

@@ -391,6 +391,37 @@ export default function BotLojaPanelPage() {
     [addToast, refresh]
   );
 
+  /**
+   * Publicar Short aprovado no YouTube (F5): mandato + cofre + Write
+   * Gate no servidor. Recusa vem com o motivo (sem credencial, sem
+   * declaração, teto do dia) — o toast mostra como resolver.
+   */
+  const publishYoutube = useCallback(
+    async (video: StoreVideoRecord) => {
+      setBusyAction(`publish-youtube:${video.id}`);
+      try {
+        const res = await fetch(`/api/bots/store/videos/${video.id}/publish-youtube`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          addToast(body?.message ?? "Não consegui publicar agora.", "error");
+          await refresh();
+          return;
+        }
+        addToast(body?.message ?? "Short publicado no YouTube.", "success");
+        await refresh();
+      } catch {
+        addToast("Erro de rede ao publicar — confira o estado antes de tentar de novo.", "error");
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [addToast, refresh]
+  );
+
   const copyText = useCallback(
     async (text: string, successMessage: string) => {
       try {
@@ -1263,6 +1294,107 @@ export default function BotLojaPanelPage() {
                                                       : publication?.state === "publishing"
                                                         ? "Concluir publicação"
                                                         : "Publicar no Instagram"}
+                                                  </button>
+                                                )}
+                                              </>
+                                            );
+                                          })()}
+                                        </div>
+                                      )}
+                                      {video.state === "approved" && (
+                                        <div className="rounded-lg border border-[var(--border)] p-2 space-y-2">
+                                          <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+                                            PUBLICAÇÃO YOUTUBE
+                                          </p>
+                                          {(() => {
+                                            const publication =
+                                              publicationsPayload?.publications.find(
+                                                (entry) =>
+                                                  entry.videoId === video.id &&
+                                                  entry.channel === "youtube"
+                                              ) ?? null;
+                                            if (publication?.state === "published") {
+                                              return (
+                                                <p className="text-xs text-emerald-300">
+                                                  ✓ Publicado
+                                                  {publication.publishedAt
+                                                    ? ` em ${formatWhen(publication.publishedAt)}`
+                                                    : ""}
+                                                  {publication.permalink ? (
+                                                    <>
+                                                      {" · "}
+                                                      <a
+                                                        href={publication.permalink}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="underline"
+                                                      >
+                                                        Ver Short
+                                                      </a>
+                                                    </>
+                                                  ) : (
+                                                    ""
+                                                  )}
+                                                </p>
+                                              );
+                                            }
+                                            const missing: string[] = [];
+                                            if (publicationsPayload && !publicationsPayload.tableExists) {
+                                              missing.push("publicação ainda não ativada (migration 0051)");
+                                            } else {
+                                              if (!mandatePayload?.hasYoutubeCredential)
+                                                missing.push("credencial do YouTube no cofre");
+                                              if (!mandatePayload?.youtubeMandate)
+                                                missing.push("mandato de publicação");
+                                              else if (
+                                                !mandatePayload.youtubeMandate.constraints.declaredAccount
+                                              )
+                                                missing.push("canal declarado no ML");
+                                              else if (
+                                                mandatePayload.youtubePublishedToday >=
+                                                mandatePayload.youtubeMandate.constraints.maxPerDay
+                                              )
+                                                missing.push("teto do dia atingido");
+                                            }
+                                            return (
+                                              <>
+                                                {publication?.state === "publishing" && (
+                                                  <p className="text-xs text-amber-300">
+                                                    Upload incompleto — clique Publicar de novo
+                                                    para continuar de onde parou (não duplica).
+                                                  </p>
+                                                )}
+                                                {publication?.state === "failed" &&
+                                                  publication.error && (
+                                                    <p className="text-xs text-red-300">
+                                                      Última tentativa falhou: {publication.error}
+                                                    </p>
+                                                  )}
+                                                {missing.length > 0 ? (
+                                                  <p className="text-xs text-[var(--text-muted)]">
+                                                    Falta: {missing.join(", ")}.{" "}
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setActiveTab("cofre")}
+                                                      className="underline font-semibold cursor-pointer"
+                                                    >
+                                                      Abrir aba Cofre
+                                                    </button>
+                                                  </p>
+                                                ) : (
+                                                  <button
+                                                    type="button"
+                                                    disabled={
+                                                      busyAction === `publish-youtube:${video.id}`
+                                                    }
+                                                    onClick={() => void publishYoutube(video)}
+                                                    className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                                  >
+                                                    {busyAction === `publish-youtube:${video.id}`
+                                                      ? "Publicando…"
+                                                      : publication?.state === "publishing"
+                                                        ? "Concluir publicação"
+                                                        : "Publicar no YouTube"}
                                                   </button>
                                                 )}
                                               </>

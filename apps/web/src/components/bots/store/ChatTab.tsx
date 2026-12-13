@@ -14,6 +14,7 @@
  * rascunho nem mensagens locais ainda não confirmadas.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PendingApprovalBar } from "@/components/PendingApprovalBar";
 
 export type StoreChatMessage = {
   id: string;
@@ -82,6 +83,8 @@ export function ChatTab({
   const [sendError, setSendError] = useState<string | null>(null);
   // Mensagem local aguardando confirmação/retry (id temporário).
   const [pendingLocalId, setPendingLocalId] = useState<string | null>(null);
+  // Aprovações pendentes (barra acima do campo de mensagem).
+  const [pendingApprovals, setPendingApprovals] = useState(0);
   const endRef = useRef<HTMLDivElement | null>(null);
   const shouldScrollRef = useRef(true);
   const mountedRef = useRef(true);
@@ -128,15 +131,30 @@ export function ChatTab({
     }
   }, [scrollToEnd]);
 
+  const refreshApprovals = useCallback(async () => {
+    try {
+      const res = await fetch("/api/gates", { cache: "no-store" });
+      const body = (await res.json().catch(() => null)) as { gates?: unknown[] } | null;
+      if (!mountedRef.current) return;
+      setPendingApprovals(res.ok && Array.isArray(body?.gates) ? body.gates.length : 0);
+    } catch {
+      /* barra some sem resposta; a caixa de aprovações avisa o erro */
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     void refresh();
-    const id = setInterval(() => void refresh(), 15_000);
+    void refreshApprovals();
+    const id = setInterval(() => {
+      void refresh();
+      void refreshApprovals();
+    }, 15_000);
     return () => {
       mountedRef.current = false;
       clearInterval(id);
     };
-  }, [refresh]);
+  }, [refresh, refreshApprovals]);
 
   const timeline = useMemo<TimelineItem[]>(() => {
     const items: TimelineItem[] = [
@@ -415,6 +433,15 @@ export function ChatTab({
           </button>
         </div>
       )}
+
+      <PendingApprovalBar
+        count={pendingApprovals}
+        onAnalyze={() =>
+          document
+            .getElementById("approvals-inbox")
+            ?.scrollIntoView({ behavior: "smooth", block: "start" })
+        }
+      />
 
       <div className="flex items-end gap-2">
         <label className="sr-only" htmlFor="store-chat-input">

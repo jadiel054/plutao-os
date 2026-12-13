@@ -9,11 +9,16 @@
  * mostra site, rótulo, usuário mascarado e último uso, só.
  */
 
-export const BOT_CREDENTIAL_PURPOSES = ["instagram_publish", "generic"] as const;
+export const BOT_CREDENTIAL_PURPOSES = [
+  "instagram_publish",
+  "youtube_publish",
+  "generic",
+] as const;
 export type BotCredentialPurpose = (typeof BOT_CREDENTIAL_PURPOSES)[number];
 
 export const BOT_CREDENTIAL_PURPOSE_LABELS: Record<BotCredentialPurpose, string> = {
   instagram_publish: "Publicação no Instagram (token do Meta)",
+  youtube_publish: "Publicação no YouTube (OAuth do canal)",
   generic: "Outro uso",
 };
 
@@ -69,6 +74,10 @@ const MAX_SECRET_CHARS = 4000;
  * mesma regra). Para `instagram_publish`, exige o ID da conta
  * profissional (`igUserId` numérico) — sem ele a publicação não sabe
  * onde postar, e descobrir isso só na hora de publicar seria tarde.
+ * Para `youtube_publish` (F5), o segredo guardado é um JSON cifrado
+ * `{ clientSecret, refreshToken }` composto aqui a partir dos campos
+ * do formulário; o `clientId` (não-secreto) e o @ do canal vão em
+ * metadata. Nenhum dos três volta ao cliente depois de salvo.
  * Pura.
  */
 export function validateBotCredentialInput(body: unknown): BotCredentialInputResult {
@@ -92,11 +101,52 @@ export function validateBotCredentialInput(body: unknown): BotCredentialInputRes
   if (!purpose) {
     return { ok: false, message: "Finalidade inválida." };
   }
+
+  const metadata: Record<string, unknown> = {};
+  if (purpose === "youtube_publish") {
+    const clientId = typeof raw.clientId === "string" ? raw.clientId.trim() : "";
+    const clientSecret =
+      typeof raw.clientSecret === "string" ? raw.clientSecret.trim() : "";
+    const refreshToken =
+      typeof raw.refreshToken === "string" ? raw.refreshToken.trim() : "";
+    if (!clientId || clientId.length > 200) {
+      return {
+        ok: false,
+        message: "Informe o Client ID do OAuth do Google (o roteiro da F5 mostra onde achar).",
+      };
+    }
+    if (!clientSecret || clientSecret.length > MAX_SECRET_CHARS) {
+      return {
+        ok: false,
+        message: "Cole o Client Secret do OAuth — ele não volta a aparecer depois de salvo.",
+      };
+    }
+    if (!refreshToken || refreshToken.length > MAX_SECRET_CHARS) {
+      return {
+        ok: false,
+        message:
+          "Cole o refresh token do canal (gerado na autorização única do roteiro da F5) — ele não volta a aparecer depois de salvo.",
+      };
+    }
+    metadata.clientId = clientId;
+    if (username) metadata.channelHandle = username.replace(/^@/, "");
+    return {
+      ok: true,
+      input: {
+        site,
+        label,
+        username,
+        purpose,
+        secret: JSON.stringify({ clientSecret, refreshToken }),
+        metadata,
+      },
+    };
+  }
+
   if (!secret || secret.length > MAX_SECRET_CHARS) {
     return { ok: false, message: "Cole o segredo (token/senha) — ele não volta a aparecer depois de salvo." };
   }
 
-  const metadata: Record<string, unknown> = {};
   if (purpose === "instagram_publish") {
     const igUserId = typeof raw.igUserId === "string" ? raw.igUserId.trim() : "";
     if (!/^\d{5,30}$/.test(igUserId)) {
