@@ -10,6 +10,7 @@ import { ViewModeToggle } from "@/components/ViewModeToggle";
 import { BrandMark } from "@/components/BrandMark";
 import { GuestChatMigrate } from "@/components/GuestChatMigrate";
 import { DesktopNav } from "@/components/DesktopNav";
+import { GLOBAL_SEARCH_EVENT } from "@/components/GlobalSearch";
 
 export interface HeaderProps {
   userEmail?: string;
@@ -68,6 +69,20 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event(GLOBAL_SEARCH_EVENT))}
+              className="hidden min-h-11 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--base)]/50 px-3 text-xs text-[var(--text-muted)] transition-colors hover:border-[var(--selo)]/40 hover:text-[var(--text-primary)] md:flex"
+              aria-label="Buscar missão, bot, conversa ou página"
+              title="Buscar (Ctrl+K)"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" strokeLinecap="round" />
+              </svg>
+              Buscar
+              <kbd className="rounded border border-[var(--border)] px-1 font-mono text-[10px]">Ctrl K</kbd>
+            </button>
             {isChat && onNewChat ? (
               <button
                 type="button"
