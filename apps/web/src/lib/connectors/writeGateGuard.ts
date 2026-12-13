@@ -18,8 +18,14 @@ import { createWriteGate, consumeGateForWrite, finalizeGateExecution, approveGat
 import { computeGatePayloadHash } from "./gatePayload";
 import { evaluateCapability } from "@/lib/capabilities/registry";
 import { sanitizeError } from "@/lib/security/sanitize";
-import { isAutoApproveCapable, loadAutonomyMode, isDestructiveCapability } from "@/lib/agente/autonomy";
+import {
+  canonicalCapabilityName,
+  isAutoApproveCapable,
+  loadAutonomyMode,
+  isDestructiveCapability,
+} from "@/lib/agente/autonomy";
 import { hasMissionBatchGrant } from "@/lib/missions/missionApproval";
+import { findValidMandateForGuard } from "@/lib/bots/botMandate";
 
 const WRITE_RATE_LIMIT = 20;
 const WRITE_WINDOW_MS = 60_000;
@@ -94,6 +100,15 @@ export async function guardWrite(opts: {
   missionId?: string | null;
   executionId?: string | null;
   gateId?: string | null;
+  /**
+   * Mandato por bot (F4): quando o serviço da capability já validou as
+   * constraints de domínio (teto, alvo, elegibilidade), passa bot +
+   * mandato aqui. O guard REVALIDA a linha (usuário/bot/capability,
+   * não revogada/expirada) antes de auto-aprovar; denylist dura nunca
+   * passa por mandato. Sem mandato válido → fluxo normal (card).
+   */
+  botId?: string | null;
+  mandateId?: string | null;
 }): Promise<GateGuardResult> {
   const decision = evaluateCapability(opts.provider, opts.capability);
   if (!decision.allowed) {
@@ -137,7 +152,23 @@ export async function guardWrite(opts: {
         !!opts.missionId &&
         !isDestructiveCapability(opts.capability, opts.provider) &&
         (await hasMissionBatchGrant(opts.missionId, opts.userId));
-      if (isAutoApproveCapable(opts.capability, autonomyMode, opts.provider) || missionGranted) {
+      // Mandato por bot: revalida a linha aqui (não confia no chamador).
+      // Destrutivo/denylist nunca auto-aprova, nem com mandato.
+      const mandateGranted =
+        !!opts.botId &&
+        !!opts.mandateId &&
+        !isDestructiveCapability(opts.capability, opts.provider) &&
+        (await findValidMandateForGuard({
+          userId: opts.userId,
+          botId: opts.botId,
+          capability: canonicalCapabilityName(opts.provider, opts.capability),
+          mandateId: opts.mandateId,
+        })) !== null;
+      if (
+        isAutoApproveCapable(opts.capability, autonomyMode, opts.provider) ||
+        missionGranted ||
+        mandateGranted
+      ) {
         const approved = await approveGate(gate.id, opts.userId);
         if (approved) {
           const payloadHash = computeGatePayloadHash(opts.provider, opts.capability, opts.payload);

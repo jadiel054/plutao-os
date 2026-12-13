@@ -11,8 +11,13 @@ import type { ConnectorManifest } from "./types";
  *   (`fb_exchange_token`) ainda não é feita — o usuário precisa reconectar.
  * - Ferramentas de Página/Instagram só funcionam com app aprovado pela Meta,
  *   Página do Facebook e conta Instagram Business vinculada.
- * - As ferramentas estão declaradas mas NÃO executam: o registro de capacidades
- *   as marca como desabilitadas ("requer configuração") e a chamada é recusada.
+ * - As ferramentas de leitura estão declaradas mas NÃO executam: o registro
+ *   de capacidades as marca como desabilitadas ("requer configuração").
+ * - Exceção (F4 do executor): `instagram_publish_reel` executa por serviço
+ *   dedicado (`lib/bots/storeInstagramPublish.ts`) com token guardado no
+ *   cofre do bot e mandato escopado do Jadiel — conta profissional
+ *   própria, Standard Access, sem app review. O runner REST genérico
+ *   continua recusando escrita; o manifesto só declara a capability.
  */
 export const metaManifest: ConnectorManifest = {
   provider: "meta",
@@ -30,6 +35,7 @@ export const metaManifest: ConnectorManifest = {
     "pages_read_engagement",
     "instagram_basic",
     "instagram_manage_insights",
+    "instagram_content_publish",
   ],
   headers: (token: string) => ({
     Authorization: `Bearer ${token}`,
@@ -60,7 +66,7 @@ export const metaManifest: ConnectorManifest = {
     label: "Access Token do Meta (usuário ou Página)",
     placeholder: "EAAG...",
     helperText:
-      "Gere em developers.facebook.com → Graph API Explorer (app próprio, permissões pages_show_list + instagram_basic). Tokens do Meta expiram; reconecte quando o status ficar expirado.",
+      "Gere em developers.facebook.com → Graph API Explorer (app próprio, permissões pages_show_list + instagram_basic + instagram_content_publish para publicar). Para o Bot Loja publicar, o token vai no cofre do bot (aba Cofre), não aqui. Tokens do Meta expiram; reconecte quando o status ficar expirado.",
     verifyUrl: "https://graph.facebook.com/v21.0/me?fields=id,name",
     extractUserLogin: (data: unknown) => {
       const obj = data as Record<string, unknown>;
@@ -118,6 +124,29 @@ export const metaManifest: ConnectorManifest = {
       },
       requiredArgs: ["ig_user_id"],
       intentKeywords: ["posts instagram", "publicações instagram", "publicacoes instagram", "instagram media"],
+    },
+    {
+      // F4 do executor: publicação de Reel na conta profissional
+      // própria. O request aqui é só a declaração do primeiro passo
+      // (container); quem executa o ciclo completo (container → poll →
+      // media_publish → evidência) é o serviço dedicado com token do
+      // cofre do bot + mandato — o runner REST genérico recusa escrita.
+      name: "instagram_publish_reel",
+      description:
+        "Publicar Reel no Instagram (conta profissional própria) a partir de MP4 público, com legenda #publi",
+      mode: "write",
+      request: {
+        method: "POST",
+        path: "/{ig_user_id}/media",
+        body: {
+          media_type: "REELS",
+          video_url: "{video_url}",
+          caption: "{caption}",
+          share_to_feed: "true",
+        },
+      },
+      requiredArgs: ["ig_user_id", "video_url", "caption"],
+      intentKeywords: ["publicar reel", "postar no instagram", "publicar no instagram"],
     },
   ],
 };
