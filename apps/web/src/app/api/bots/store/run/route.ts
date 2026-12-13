@@ -35,6 +35,14 @@
  * token de disparo (`store_run_requests` pendentes) são consumidos aqui:
  * o slot pedido roda logo após a rodada principal, com o worker de pé.
  *
+ * Feed de atividade (F2, migration 0049): cada rodada emite eventos em
+ * `store_activity_events` agrupados por `run_key` (início, coleta por
+ * nicho, ranking, roteiros, fim/falha/skip) para o espaço do bot mostrar
+ * o trabalho ao vivo/replay. No fallback por navegador, um screenshot
+ * JPEG da página pública de busca acompanha a coleta de cada nicho
+ * (coleta pelo sidecar não tem página para fotografar). Emitir é
+ * best-effort: sem a tabela ou com o banco fora, a rodada segue normal.
+ *
  * Agendamento (2026-12-11): o `schedule` do GitHub atrasa/descarta
  * disparos (em 2026-12-11 nenhuma das 3 rodadas disparou), então o
  * workflow tenta várias vezes por slot em minutos deslocados e manda
@@ -44,6 +52,7 @@
  * (`resolveStoreSlotWithTolerance`).
  */
 
+import { randomUUID } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { chatCompletion } from "@/lib/runtime/model/client";
 import { resolveCloudModelConfig } from "@/lib/runtime/model/resolveConfig";
@@ -57,6 +66,10 @@ import {
   type StoreSlotId,
 } from "@/lib/bots/storeSchedule";
 import { runStoreRound, type StoreListing } from "@/lib/bots/storeRun";
+import {
+  emitStoreActivityEvent,
+  type StoreActivityEventKind,
+} from "@/lib/bots/storeActivity";
 import {
   buildCollectDiagnostic,
   buildScraperCollectDiagnostic,
@@ -84,6 +97,35 @@ export const maxDuration = 300;
 function authorized(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
   return Boolean(secret && req.headers.get("authorization") === `Bearer ${secret}`);
+}
+
+/**
+ * Erro resumido para o feed de atividade: primeira linha, teto de 300
+ * caracteres e qualquer cara de segredo redigida — o feed é visível no
+ * painel e nunca carrega token/chave.
+ */
+function summarizeActivityError(message: string): string {
+  return message
+    .split("\n")[0]
+    .replace(/Bearer\s+\S+/gi, "Bearer [redigido]")
+    .replace(/(api[_-]?key|token|secret|password)\s*[:=]\s*\S+/gi, "$1=[redigido]")
+    .slice(0, 300);
+}
+
+/** Emissor do feed de uma rodada (best-effort; `emitStoreActivityEvent` já não lança). */
+function activityEmitter(runKey: string, slot: StoreSlotId) {
+  return async (
+    kind: StoreActivityEventKind,
+    title: string,
+    detail?: Record<string, unknown>,
+    screenshotBase64?: string | null
+  ): Promise<void> => {
+    try {
+      await emitStoreActivityEvent({ runKey, slot, kind, title, detail, screenshotBase64 });
+    } catch {
+      // Best-effort: o feed nunca derruba a rodada.
+    }
+  };
 }
 
 function groqConfig(model: "openai/gpt-oss-20b" | "openai/gpt-oss-120b") {
@@ -152,21 +194,23 @@ async function collectFromScraper(
 async function collectForNiche(
   niche: { id: string; label: string },
   onSessionState?: (sessionState: BrowserSessionStateResult | undefined) => void,
-  onDiagnostic?: (diagnostic: StoreCollectDiagnostic) => void
+  onDiagnostic?: (diagnostic: StoreCollectDiagnostic) => void,
+  onScreenshot?: (screenshotBase64: string) => void | Promise<void>
 ): Promise<StoreListing[]> {
   const scraperBaseUrl = getMlScraperBaseUrl();
   if (scraperBaseUrl) {
     const fromScraper = await collectFromScraper(niche, scraperBaseUrl, onDiagnostic);
     if (fromScraper) return fromScraper;
   }
-  return collectFromBrowser(niche, onSessionState, onDiagnostic);
+  return collectFromBrowser(niche, onSessionState, onDiagnostic, onScreenshot);
 }
 
 /** Coleta best-effort v1: navega na busca e extrai o texto da página. */
 async function collectFromBrowser(
   niche: { id: string; label: string },
   onSessionState?: (sessionState: BrowserSessionStateResult | undefined) => void,
-  onDiagnostic?: (diagnostic: StoreCollectDiagnostic) => void
+  onDiagnostic?: (diagnostic: StoreCollectDiagnostic) => void,
+  onScreenshot?: (screenshotBase64: string) => void | Promise<void>
 ): Promise<StoreListing[]> {
   const browser = getLocalBrowserConfig();
   const query = encodeURIComponent(`${niche.label} barato`);
@@ -211,12 +255,24 @@ async function collectFromBrowser(
       [
         { type: "navigate", url },
         { type: "extract", selector: "body" },
+        // F2: foto da página pública de busca para o feed de atividade
+        // (JPEG pequeno; o teto de tamanho é aplicado na emissão).
+        { type: "screenshot", format: "jpeg" },
       ],
       { session: { scope: BROWSER_SESSION_SCOPE_STORE } }
     );
     onSessionState?.(sessionState);
+    const screenshotBase64 = results[2]?.screenshotBase64;
+    if (screenshotBase64) {
+      try {
+        await onScreenshot?.(screenshotBase64);
+      } catch {
+        // Best-effort: o feed nunca invalida a coleta.
+      }
+    }
     const text = results[1]?.text ?? "";
-    const stepError = results.find((r) => !r.ok)?.error;
+    // Erro do screenshot não polui o diagnóstico da coleta.
+    const stepError = results.slice(0, 2).find((r) => !r.ok)?.error;
     emitDiagnostic(
       buildCollectDiagnostic({
         niche: niche.id,
@@ -272,16 +328,26 @@ async function collectFromBrowser(
  */
 async function executeAndPersistRound(
   slot: StoreSlot,
-  confirmPreconditions?: boolean
+  confirmPreconditions?: boolean,
+  source?: string
 ): Promise<{
   ok: boolean;
   status: number;
   persisted: boolean;
+  runKey: string;
   report?: Awaited<ReturnType<typeof runStoreRound>>;
   browserSession?: BrowserSessionStateResult;
   collectDiagnostics?: StoreCollectDiagnostic[];
   error?: string;
 }> {
+  // F2: identidade da rodada no feed de atividade (migration 0049).
+  const runKey = randomUUID();
+  const emitActivity = activityEmitter(runKey, slot.id);
+  await emitActivity("round_started", `Rodada ${slot.label} começou`, {
+    slot: slot.id,
+    label: slot.label,
+    ...(source ? { source } : {}),
+  });
   // A coleta roda 1x por nicho; o resumo da sessão agrega as chamadas
   // (restaurou em alguma? persistiu em alguma? primeiro erro visto).
   // O diagnóstico agrega 1 entrada por nicho (título, tamanho do texto,
@@ -294,6 +360,7 @@ async function executeAndPersistRound(
       slot,
       niches: [...STORE_NICHES],
       confirmPreconditions,
+      onEvent: (event) => emitActivity(event.kind, event.title, event.detail),
       complete: async ({ model, prompt }) => {
         const res = await chatCompletion(groqConfig(model), [
           { role: "user", content: prompt },
@@ -316,18 +383,42 @@ async function executeAndPersistRound(
           },
           (diagnostic) => {
             collectDiagnostics.push(diagnostic);
-          }
+          },
+          (screenshotBase64) =>
+            emitActivity(
+              "screenshot",
+              `Página de busca: ${niche.label}`,
+              { niche: niche.id, nicheLabel: niche.label },
+              screenshotBase64
+            )
         ),
     });
     const { persisted } = await persistStoreRun(
       buildStoreRunRow(report, collectDiagnostics, browserSession)
     );
-    return { ok: true, status: 200, persisted, report, browserSession, collectDiagnostics };
+    await emitActivity(
+      "round_finished",
+      `Rodada ${slot.label} terminou: ${report.collected} coletado(s), top ${report.ranked.length}, ${report.scripts.length} roteiro(s)`,
+      {
+        collected: report.collected,
+        ranked: report.ranked.length,
+        scripts: report.scripts.length,
+        scriptFailures: report.scriptFailures,
+        captionFailures: report.captionFailures,
+        persisted,
+      }
+    );
+    return { ok: true, status: 200, persisted, runKey, report, browserSession, collectDiagnostics };
   } catch (error) {
     const message = error instanceof Error ? error.message : "STORE_RUN_FAILED";
     const status = message.startsWith("STORE_PRECONDITIONS_NOT_CONFIRMED") ? 412 : 500;
     const { persisted } = await persistStoreRun(buildStoreRunFailureRow(slot.id, message));
-    return { ok: false, status, persisted, error: message };
+    await emitActivity("round_failed", `Rodada ${slot.label} falhou`, {
+      error: summarizeActivityError(message),
+      status,
+      persisted,
+    });
+    return { ok: false, status, persisted, runKey, error: message };
   }
 }
 
@@ -353,7 +444,7 @@ async function consumePendingStoreRunRequests(
       if (slot) slotsToRun.set(slot.id, slot);
     }
     for (const slot of slotsToRun.values()) {
-      const result = await executeAndPersistRound(slot);
+      const result = await executeAndPersistRound(slot, undefined, "pending-request");
       consumed.push({ slot: slot.id, ok: result.ok });
     }
     await markStoreRunRequestsConsumed(pending.map((request) => request.id));
@@ -392,28 +483,40 @@ export async function POST(req: NextRequest) {
   if (body.source === "schedule") {
     const alreadyRanAt = await recentOkStoreRun(slot.id);
     if (alreadyRanAt) {
+      const runKey = randomUUID();
+      await activityEmitter(runKey, slot.id)(
+        "round_skipped",
+        `Rodada ${slot.label} pulada: já rodou há pouco`,
+        { reason: "ALREADY_RAN_RECENTLY", alreadyRanAt: alreadyRanAt.toISOString() }
+      );
       const consumedRequests = await consumePendingStoreRunRequests(slot.id);
       return NextResponse.json({
         ok: true,
         skipped: true,
         reason: "ALREADY_RAN_RECENTLY",
         slot: slot.id,
+        runKey,
         alreadyRanAt: alreadyRanAt.toISOString(),
         consumedRequests,
       });
     }
   }
 
-  const result = await executeAndPersistRound(slot, body.confirmPreconditions);
+  const result = await executeAndPersistRound(
+    slot,
+    body.confirmPreconditions,
+    body.source ?? "manual"
+  );
   const consumedRequests = await consumePendingStoreRunRequests(slot.id);
   if (!result.ok) {
     return NextResponse.json(
-      { error: result.error, persisted: result.persisted, consumedRequests },
+      { error: result.error, persisted: result.persisted, runKey: result.runKey, consumedRequests },
       { status: result.status }
     );
   }
   return NextResponse.json({
     ok: true,
+    runKey: result.runKey,
     report: result.report,
     browserSession: result.browserSession,
     collectDiagnostics: result.collectDiagnostics,

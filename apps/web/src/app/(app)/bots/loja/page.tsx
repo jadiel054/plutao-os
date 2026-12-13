@@ -21,6 +21,9 @@ import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
 import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, type ToastMessage, type ToastType } from "@/components/Toast";
+import { ApprovalsInbox } from "@/components/bots/store/ApprovalsInbox";
+import { ChatTab } from "@/components/bots/store/ChatTab";
+import { ComputerTab } from "@/components/bots/store/ComputerTab";
 import {
   EMPTY_STORE_RUN_ITEM_STATUS,
   approvedBatchEntries,
@@ -44,6 +47,14 @@ const SLOT_BUTTONS: Array<{ id: StoreRunSlotId; label: string }> = [
   { id: "triage", label: "Triagem" },
   { id: "ranking", label: "Ranking + roteiros" },
   { id: "closing", label: "Fechamento" },
+];
+
+type StoreTab = "fila" | "computador" | "chat";
+
+const TAB_BUTTONS: Array<{ id: StoreTab; label: string }> = [
+  { id: "fila", label: "Fila" },
+  { id: "computador", label: "Computador" },
+  { id: "chat", label: "Chat" },
 ];
 
 function formatPrice(price: number): string {
@@ -90,6 +101,7 @@ export default function BotLojaPanelPage() {
   const [linkDrafts, setLinkDrafts] = useState<Record<string, string>>({});
   const [batchDrafts, setBatchDrafts] = useState<Record<string, string>>({});
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [activeTab, setActiveTab] = useState<StoreTab>("fila");
 
   const addToast = useCallback((message: string, type: ToastType = "info", title?: string) => {
     setToasts((prev) => [...prev, { id: crypto.randomUUID(), message, type, title }]);
@@ -346,6 +358,31 @@ export default function BotLojaPanelPage() {
           </button>
         </div>
 
+        <ApprovalsInbox />
+
+        <nav aria-label="Abas do espaço do Bot Loja" className="flex gap-2">
+          {TAB_BUTTONS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              aria-pressed={activeTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`min-h-12 flex-1 rounded-2xl border px-4 py-3 text-sm font-semibold cursor-pointer transition-colors ${
+                activeTab === tab.id
+                  ? "border-[var(--selo)] bg-[var(--selo)] text-[var(--base)]"
+                  : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:border-[var(--selo)]/50 hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+
+        {activeTab === "computador" && <ComputerTab />}
+        {activeTab === "chat" && <ChatTab onOpenTab={setActiveTab} />}
+
+        {activeTab === "fila" && (
+          <>
         {loadError && (
           <div className="rounded-2xl border border-red-500/40 bg-red-500/5 p-4 space-y-2">
             <p className="text-sm font-semibold text-red-200">{loadError.message}</p>
@@ -1028,6 +1065,8 @@ export default function BotLojaPanelPage() {
                 )}
               </>
             )}
+          </>
+        )}
           </>
         )}
       </main>

@@ -51,7 +51,7 @@ export type BrowserStepResult = {
   text?: string;
   /** URL final da página após o navigate (após redirects e a espera best-effort). */
   url?: string;
-  /** Screenshot PNG em base64 (screenshot). */
+  /** Screenshot em base64 (screenshot): PNG por padrão, JPEG se pedido. */
   screenshotBase64?: string;
   error?: string;
 };
@@ -181,7 +181,12 @@ async function runBrowserSteps(
           : await el.textContent();
         results.push({ action, ok: true, text: text ?? "" });
       } else if (decision.action.type === "screenshot") {
-        const shot = await page.screenshot({ type: "png" });
+        // JPEG (qualidade 60) quando pedido — feed de atividade do Bot
+        // Loja (F2), onde o PNG estouraria o teto de tamanho; padrão PNG.
+        const shot =
+          decision.action.format === "jpeg"
+            ? await page.screenshot({ type: "jpeg", quality: 60 })
+            : await page.screenshot({ type: "png" });
         results.push({ action, ok: true, screenshotBase64: shot.toString("base64") });
       } else {
         // wait

@@ -8,7 +8,7 @@ const BLOCKED_HOSTS = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1"]);
 export type BrowserAction =
   | { type: "navigate"; url: string }
   | { type: "extract"; selector: string; attribute?: string }
-  | { type: "screenshot" }
+  | { type: "screenshot"; format?: "png" | "jpeg" }
   | { type: "wait"; milliseconds: number };
 
 export type BrowserDecision =
@@ -49,6 +49,14 @@ export function planBrowserAction(action: BrowserAction, stepCount: number): Bro
       return { allowed: false, code: "BROWSER_ATTRIBUTE_BLOCKED", message: "Atributo inválido" };
     }
     return { allowed: true, action: { type: "extract", selector, attribute } };
+  }
+  if (action.type === "screenshot") {
+    // Formato opcional (F2: JPEG p/ o feed de atividade, bem menor que
+    // PNG); ausente = png, comportamento anterior intacto.
+    if (action.format !== undefined && action.format !== "png" && action.format !== "jpeg") {
+      return { allowed: false, code: "BROWSER_SCREENSHOT_FORMAT_BLOCKED", message: "Formato de screenshot inválido" };
+    }
+    return { allowed: true, action };
   }
   if (action.type === "wait") {
     if (!Number.isInteger(action.milliseconds) || action.milliseconds < 0 || action.milliseconds > 10_000) {
