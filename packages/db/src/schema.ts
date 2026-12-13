@@ -1356,3 +1356,55 @@ export const storePublications = pgTable(
     index("store_publications_published_at_idx").on(table.publishedAt.desc()),
   ]
 );
+
+/**
+ * Livro de conversão do Bot Loja (F6 do executor).
+ * Migration: 0052_store_conversion_entries.
+ *
+ * O ML não tem API/webhook de afiliado: cliques/pedidos/comissão por
+ * etiqueta só existem no painel Afiliados e Criadores → Métricas. Uma
+ * linha = um lançamento manual do Jadiel (1x/semana, minutos): etiqueta
+ * da rodada, canal onde o link foi divulgado, período lido no painel e
+ * os 4 números. Lançar de novo a mesma (etiqueta, canal, período)
+ * corrige a linha (upsert) — erro de digitação não vira dado duplicado.
+ *
+ * É deste livro que o ranking aprende (bônus para produto/faixa que
+ * vendeu, `daysWithoutSale` real) e que a revisão de mandato tira
+ * evidência. Sem lançamento, nada muda: ausência de registro NUNCA é
+ * tratada como venda zero.
+ *
+ * Sem `user_id`, mesmo isolamento de `store_runs` (0048): operador
+ * único, leitura/escrita do painel exigem login. Sem a tabela, a aba
+ * Conversão mostra "ainda não ativado" e as rodadas seguem normais.
+ */
+export const storeConversionEntries = pgTable(
+  "store_conversion_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Etiqueta do gerador de links do ML (ex.: "plutao-20261213-ranking"). */
+    tag: text("tag").notNull(),
+    /** Onde o link foi divulgado: "instagram" | "youtube" | "geral". */
+    channel: text("channel").notNull().default("geral"),
+    /** Início do período lido no painel do ML (YYYY-MM-DD, America/Sao_Paulo). */
+    periodStart: text("period_start").notNull(),
+    /** Fim do período lido no painel do ML (YYYY-MM-DD, inclusive). */
+    periodEnd: text("period_end").notNull(),
+    clicks: integer("clicks").notNull().default(0),
+    orders: integer("orders").notNull().default(0),
+    /** Comissão do período em centavos (nunca float para dinheiro). */
+    commissionCents: integer("commission_cents").notNull().default(0),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("store_conversion_entries_tag_channel_period_uidx").on(
+      table.tag,
+      table.channel,
+      table.periodStart,
+      table.periodEnd
+    ),
+    index("store_conversion_entries_tag_idx").on(table.tag),
+    index("store_conversion_entries_period_end_idx").on(table.periodEnd.desc()),
+  ]
+);

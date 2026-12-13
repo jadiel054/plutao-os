@@ -113,7 +113,7 @@ describe("buildStoreChatSystemPrompt", () => {
     expect(prompt).toContain("1 aprovado(s), 1 pronto(s)");
     expect(prompt).toContain("amanhã às 9h");
     expect(prompt).toContain("NUNCA invente venda");
-    expect(prompt).toContain("Não prometa postagem automática");
+    expect(prompt).toContain("Não prometa geração automática de link de afiliado");
   });
 
   it("sem rodadas: diz que não há histórico, sem inventar", () => {

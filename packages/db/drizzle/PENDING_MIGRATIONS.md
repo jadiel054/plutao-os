@@ -33,7 +33,8 @@
 | 0048 | `0048_store_runs.sql` | Tabelas `store_runs` + `store_run_requests` (histórico das rodadas do Bot Loja para o painel `/bots/loja`). **APLICADA em produção** (painel ativado e provado por rodada real em 2026-12-11/12; a linha anterior deste arquivo, que dizia "não aplicada", estava desatualizada). |
 | 0049 | `0049_store_activity_events.sql` | **APLICADA em produção em 2026-12-12** (autorização do Jadiel; tabela `store_activity_events` verificada vazia no Neon, feed da aba Computador ativado). |
 | 0050 | `0050_store_videos.sql` | **APLICADA em produção em 2026-12-13** (autorização do Jadiel; tabela `store_videos` verificada vazia no Neon, fila de vídeos da F3 ativada). |
-| 0051 | `0051_bot_vault_mandates_publications.sql` | **NOVA, NÃO aplicada** — tabelas `bot_credentials` (cofre do bot, segredo cifrado), `bot_mandates` (mandato por bot+capability) e `store_publications` (evidência de publicação Instagram/YouTube), F4 do executor. Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem ela a aba Cofre e a publicação mostram "ainda não ativado" e nada quebra. |
+| 0051 | `0051_bot_vault_mandates_publications.sql` | **APLICADA em produção em 2026-12-13** (autorização do Jadiel; tabelas `bot_credentials`, `bot_mandates` e `store_publications` verificadas no Neon — cofre, mandatos e evidência de publicação Instagram/YouTube, F4/F5 do executor). |
+| 0052 | `0052_store_conversion_entries.sql` | **NOVA, NÃO aplicada** — tabela `store_conversion_entries` (livro de conversão: lançamento manual semanal de cliques/pedidos/comissão por etiqueta, F6 do executor). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem ela a aba Conversão mostra "ainda não ativado", o ranking segue sem aprendizado e nada quebra. |
 
 ## Como conferir (somente leitura, sem aplicar nada)
 
