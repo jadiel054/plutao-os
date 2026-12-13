@@ -226,8 +226,8 @@ describe("emitStoreActivityEvent (best-effort)", () => {
         screenshot: "jpegbase64",
       },
     ]);
-    // Sem rodada além da retenção, só roda a poda de skips antigos.
-    expect(state.deleteCalls).toBe(1);
+    // Sem rodada além da retenção: poda de skips antigos + poda de vídeos (F3).
+    expect(state.deleteCalls).toBe(2);
   });
 
   it("screenshot acima do teto grava sem imagem e com screenshotDropped", async () => {
@@ -251,8 +251,8 @@ describe("emitStoreActivityEvent (best-effort)", () => {
       title: "Rodada começou",
     });
     expect(state.inserted).toHaveLength(1);
-    // 1 delete das rodadas além da retenção + 1 delete dos skips antigos.
-    expect(state.deleteCalls).toBe(2);
+    // Rodadas além da retenção + skips antigos + vídeos antigos (F3).
+    expect(state.deleteCalls).toBe(3);
   });
 
   it("nunca lança: insert falhando, tabela ausente ou poda falhando", async () => {

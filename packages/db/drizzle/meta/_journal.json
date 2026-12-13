@@ -316,6 +316,13 @@
       "when": 1797128096007,
       "tag": "0049_store_activity_events",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797129539124,
+      "tag": "0050_store_videos",
+      "breakpoints": true
     }
   ]
 }

@@ -1142,3 +1142,68 @@ export const storeActivityEvents = pgTable(
     index("store_activity_events_run_key_created_at_idx").on(table.runKey, table.createdAt),
   ]
 );
+
+/**
+ * Bot Loja — vídeos gerados da fila de execução (F3 do executor).
+ * Migration: 0050_store_videos.
+ *
+ * Um registro por produto aprovado com link de afiliado (fila da F1)
+ * para o qual o Jadiel pediu vídeo no painel. O render roda no runner
+ * do GitHub Actions (ffmpeg + TTS offline, motor template no formato
+ * visual "provador" — modelo gerada animada é encaixe futuro atrás da
+ * mesma interface, sem API generativa gratuita contínua viável hoje) e
+ * o MP4 mora em URL pública (GitHub Releases do repo público); aqui
+ * fica só o registro: produto, preço/data, voz, estado e evidência
+ * (tempo de render, duração, tamanho). Nunca guardar MP4 no Neon.
+ *
+ * Estados: pending → rendering → generated → approved | rejected;
+ * failed guarda o erro e pode ser pedido de novo (volta a pending).
+ * Snapshot dos campos do produto na criação: o vídeo corresponde ao
+ * anúncio/preço daquele momento, mesmo se a rodada seguinte mudar.
+ * Sem a tabela, o painel mostra "ainda não ativado" e nada quebra.
+ */
+export const storeVideos = pgTable(
+  "store_videos",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => storeRuns.id, { onDelete: "cascade" }),
+    /** Chave do item na rodada (URL do produto ou título; ver F1). */
+    itemKey: text("item_key").notNull(),
+    slot: text("slot").notNull(),
+    productTitle: text("product_title").notNull(),
+    productUrl: text("product_url"),
+    imageUrl: text("image_url"),
+    affiliateLink: text("affiliate_link").notNull(),
+    /** Etiqueta da rodada usada no gerador de links do ML. */
+    tag: text("tag").notNull().default(""),
+    sellerName: text("seller_name"),
+    /** Preço em centavos no momento do pedido (preço datado no vídeo). */
+    priceCents: integer("price_cents").notNull(),
+    previousPriceCents: integer("previous_price_cents"),
+    discountPercent: integer("discount_percent"),
+    installments: jsonb("installments"),
+    script: text("script").notNull().default(""),
+    caption: text("caption"),
+    /** pending | rendering | generated | approved | rejected | failed */
+    state: text("state").notNull().default("pending"),
+    /** Motor de geração (ex.: "template-ffmpeg"; futuro: provador generativo). */
+    engine: text("engine"),
+    /** Voz usada no TTS (ex.: "kokoro:pf_dora", "none"). */
+    voice: text("voice"),
+    /** URL pública do MP4 (GitHub Releases); null até gerar. */
+    videoUrl: text("video_url"),
+    renderMs: integer("render_ms"),
+    durationSec: integer("duration_sec"),
+    sizeBytes: bigint("size_bytes", { mode: "number" }),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("store_videos_run_item_uidx").on(table.runId, table.itemKey),
+    index("store_videos_state_created_at_idx").on(table.state, table.createdAt),
+    index("store_videos_created_at_idx").on(table.createdAt.desc()),
+  ]
+);

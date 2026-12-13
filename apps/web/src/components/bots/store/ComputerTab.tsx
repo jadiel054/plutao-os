@@ -22,7 +22,10 @@ type ActivityEventKind =
   | "screenshot"
   | "round_finished"
   | "round_failed"
-  | "round_skipped";
+  | "round_skipped"
+  | "video_render_started"
+  | "video_render_finished"
+  | "video_render_failed";
 
 type ActivityEvent = {
   id: string;

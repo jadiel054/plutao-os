@@ -42,6 +42,14 @@ import {
   type StoreRunsClientError,
   type StoreRunsPayload,
 } from "@/lib/bots/storeRunHistoryView";
+import {
+  STORE_VIDEO_STATE_LABELS,
+  parseStoreVideosBody,
+  storeVideoCandidates,
+  type StoreVideoRecord,
+  type StoreVideoState,
+  type StoreVideosPayload,
+} from "@/lib/bots/storeVideoView";
 
 const SLOT_BUTTONS: Array<{ id: StoreRunSlotId; label: string }> = [
   { id: "triage", label: "Triagem" },
@@ -102,6 +110,7 @@ export default function BotLojaPanelPage() {
   const [batchDrafts, setBatchDrafts] = useState<Record<string, string>>({});
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [activeTab, setActiveTab] = useState<StoreTab>("fila");
+  const [videosPayload, setVideosPayload] = useState<StoreVideosPayload | null>(null);
 
   const addToast = useCallback((message: string, type: ToastType = "info", title?: string) => {
     setToasts((prev) => [...prev, { id: crypto.randomUUID(), message, type, title }]);
@@ -134,6 +143,16 @@ export default function BotLojaPanelPage() {
       }
       setLoadError(null);
       setPayload(parsed);
+      // Vídeos (F3): leitura best-effort junto das rodadas.
+      try {
+        const videosRes = await fetch("/api/bots/store/videos", { cache: "no-store" });
+        if (videosRes.ok) {
+          const videosBody = await videosRes.json().catch(() => null);
+          setVideosPayload(parseStoreVideosBody(videosBody));
+        }
+      } catch {
+        /* painel de rodadas não depende dos vídeos */
+      }
       setSelectedId((current) =>
         current && parsed.runs.some((run) => run.id === current)
           ? current
@@ -256,6 +275,58 @@ export default function BotLojaPanelPage() {
         addToast("Erro de rede ao salvar o status.", "error");
         await refresh();
         return false;
+      }
+    },
+    [addToast, refresh]
+  );
+
+  const requestVideo = useCallback(
+    async (run: StoreRunRecord, key: string) => {
+      setBusyAction(`video:${run.id}:${key}`);
+      try {
+        const res = await fetch("/api/bots/store/videos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ runId: run.id, itemKey: key }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          addToast(body?.message ?? "Não consegui pedir o vídeo.", "error");
+          return;
+        }
+        addToast(
+          "Vídeo na fila — o bot gera na próxima execução do worker (rodadas 9h/14h/19h ou rodada manual).",
+          "success"
+        );
+        await refresh();
+      } catch {
+        addToast("Erro de rede ao pedir o vídeo.", "error");
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [addToast, refresh]
+  );
+
+  const transitionVideo = useCallback(
+    async (video: StoreVideoRecord, state: StoreVideoState) => {
+      setBusyAction(`video-state:${video.id}`);
+      try {
+        const res = await fetch(`/api/bots/store/videos/${video.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ state }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          addToast(body?.message ?? "Não consegui atualizar o vídeo.", "error");
+          return;
+        }
+        await refresh();
+      } catch {
+        addToast("Erro de rede ao atualizar o vídeo.", "error");
+      } finally {
+        setBusyAction(null);
       }
     },
     [addToast, refresh]
@@ -745,6 +816,14 @@ export default function BotLojaPanelPage() {
                             const script = selectedRun.scripts.find(
                               (candidate) => candidate.product === item.title
                             );
+                            const video = videosPayload?.videos.find(
+                              (candidate) =>
+                                candidate.runId === selectedRun.id &&
+                                candidate.itemKey === key
+                            );
+                            const videoCandidate = storeVideoCandidates(selectedRun).find(
+                              (candidate) => candidate.itemKey === key
+                            );
                             return (
                               <li
                                 key={`${key}-${index}`}
@@ -951,6 +1030,100 @@ export default function BotLojaPanelPage() {
                                     >
                                       Abrir link
                                     </a>
+                                  )}
+                                </div>
+
+                                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2">
+                                  <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+                                    VÍDEO (FORMATO PROVADOR · MOTOR TEMPLATE)
+                                  </p>
+                                  {videosPayload && !videosPayload.tableExists ? (
+                                    <p className="text-[11px] text-amber-300">
+                                      Vídeos ainda não ativados (migration 0050 aguardando
+                                      aplicação).
+                                    </p>
+                                  ) : video ? (
+                                    <>
+                                      <p className="text-xs">
+                                        {STORE_VIDEO_STATE_LABELS[video.state]}
+                                        {video.durationSec
+                                          ? ` · ${video.durationSec}s`
+                                          : ""}
+                                        {video.voice ? ` · voz ${video.voice}` : ""}
+                                      </p>
+                                      {video.state === "failed" && video.error && (
+                                        <p className="text-[11px] text-red-300">{video.error}</p>
+                                      )}
+                                      {video.videoUrl && (
+                                        <video
+                                          src={video.videoUrl}
+                                          controls
+                                          playsInline
+                                          preload="metadata"
+                                          className="w-full max-w-[280px] rounded-lg border border-[var(--border)]"
+                                        />
+                                      )}
+                                      <div className="flex flex-wrap gap-2">
+                                        {video.videoUrl && (
+                                          <a
+                                            href={video.videoUrl}
+                                            download
+                                            className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-medium"
+                                          >
+                                            Baixar MP4
+                                          </a>
+                                        )}
+                                        {video.state === "generated" && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              disabled={busyAction === `video-state:${video.id}`}
+                                              onClick={() =>
+                                                void transitionVideo(video, "approved")
+                                              }
+                                              className="px-3 py-1.5 rounded-lg border border-emerald-500/60 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-40"
+                                            >
+                                              Aprovar vídeo
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={busyAction === `video-state:${video.id}`}
+                                              onClick={() =>
+                                                void transitionVideo(video, "rejected")
+                                              }
+                                              className="px-3 py-1.5 rounded-lg border border-red-500/50 text-xs font-medium text-red-300 cursor-pointer disabled:opacity-40"
+                                            >
+                                              Descartar vídeo
+                                            </button>
+                                          </>
+                                        )}
+                                        {(video.state === "failed" ||
+                                          video.state === "rejected") && (
+                                          <button
+                                            type="button"
+                                            disabled={busyAction === `video:${selectedRun.id}:${key}`}
+                                            onClick={() => void requestVideo(selectedRun, key)}
+                                            className="px-3 py-1.5 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                          >
+                                            Gerar de novo
+                                          </button>
+                                        )}
+                                      </div>
+                                    </>
+                                  ) : videoCandidate?.eligible ? (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction === `video:${selectedRun.id}:${key}`}
+                                      onClick={() => void requestVideo(selectedRun, key)}
+                                      className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                    >
+                                      Gerar vídeo
+                                    </button>
+                                  ) : (
+                                    <p className="text-[11px] text-[var(--text-muted)]">
+                                      {videoCandidate?.reason ??
+                                        "Aprove o produto e cole o link para gerar o vídeo."}
+                                    </p>
                                   )}
                                 </div>
 
