@@ -14,6 +14,14 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import {
+  ConfirmDialog,
+  EmptyState,
+  SkeletonList,
+  type ConfirmDetail,
+} from "@/components/ui/foundation";
+import { RollingNumber } from "@/components/bots/store/StoreSpaceUi";
+import type { ToastType } from "@/components/Toast";
+import {
   BOT_CREDENTIAL_PURPOSE_LABELS,
   parseBotVaultBody,
   type BotCredentialPurpose,
@@ -48,15 +56,37 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
 }
 
 const inputClass =
-  "w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm";
-const labelClass = "block text-[11px] font-mono font-semibold text-[var(--text-muted)] mb-1";
+  "min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base sm:text-sm";
+const labelClass = "block text-xs font-mono font-semibold text-[var(--text-muted)] mb-1";
 
-export function VaultTab() {
+export function VaultTab({
+  onNotify,
+}: {
+  onNotify?: (message: string, type?: ToastType) => void;
+}) {
   const [vault, setVault] = useState<BotVaultPayload | null>(null);
   const [mandate, setMandate] = useState<BotMandatePayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [notice, setNoticeState] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [confirm, setConfirm] = useState<{
+    title: string;
+    detail: ConfirmDetail;
+    confirmLabel: string;
+    action: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const setNotice = useCallback(
+    (next: { kind: "ok" | "error"; text: string } | null) => {
+      if (next && onNotify) {
+        onNotify(next.text, next.kind === "ok" ? "success" : "error");
+        setNoticeState(null);
+      } else {
+        setNoticeState(next);
+      }
+    },
+    [onNotify]
+  );
 
   // Formulário de credencial (segredo só vive aqui até salvar).
   const [purpose, setPurpose] = useState<BotCredentialPurpose>("instagram_publish");
@@ -86,7 +116,15 @@ export function VaultTab() {
         fetch("/api/bots/store/vault", { cache: "no-store" }),
         fetch("/api/bots/store/mandate", { cache: "no-store" }),
       ]);
-      if (vaultRes.ok) setVault(parseBotVaultBody(await vaultRes.json().catch(() => null)));
+      if (!vaultRes.ok || !mandateRes.ok) {
+        // Falha de leitura não é "falta token": sem resposta do servidor
+        // a tela diz que não conseguiu confirmar, sem inventar estado.
+        setLoadError(
+          "Não consegui ler o cofre e o mandato agora — isso não quer dizer que falta token ou mandato. Tente atualizar em instantes."
+        );
+        return;
+      }
+      setVault(parseBotVaultBody(await vaultRes.json().catch(() => null)));
       if (mandateRes.ok) {
         const parsed = parseBotMandateBody(await mandateRes.json().catch(() => null));
         setMandate(parsed);
@@ -151,7 +189,7 @@ export function VaultTab() {
     } finally {
       setBusy(null);
     }
-  }, [site, label, username, purpose, secret, igUserId, ytClientId, ytClientSecret, ytRefreshToken, refresh]);
+  }, [site, label, username, purpose, secret, igUserId, ytClientId, ytClientSecret, ytRefreshToken, refresh, setNotice]);
 
   const deleteCredential = useCallback(
     async (id: string) => {
@@ -171,7 +209,7 @@ export function VaultTab() {
         setBusy(null);
       }
     },
-    [refresh]
+    [refresh, setNotice]
   );
 
   const saveMandate = useCallback(
@@ -210,7 +248,7 @@ export function VaultTab() {
         setBusy(null);
       }
     },
-    [maxPerDay, declared, accountUsername, ytMaxPerDay, ytDeclared, ytAccountUsername, refresh]
+    [maxPerDay, declared, accountUsername, ytMaxPerDay, ytDeclared, ytAccountUsername, refresh, setNotice]
   );
 
   const revokeMandate = useCallback(
@@ -236,7 +274,7 @@ export function VaultTab() {
         setBusy(null);
       }
     },
-    [refresh]
+    [refresh, setNotice]
   );
 
   const tableMissing = vault !== null && !vault.tableExists;
@@ -253,13 +291,24 @@ export function VaultTab() {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2">
-        <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
+        <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           PRONTIDÃO PARA PUBLICAR NO INSTAGRAM
         </p>
-        {loadError && <p className="text-xs text-red-300">{loadError}</p>}
-        {tableMissing ? (
-          <p className="text-xs text-amber-300">
+        {loadError && (
+          <div className="space-y-2">
+            <p className="text-xs text-[var(--danger)]">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="min-h-11 rounded-lg border border-[var(--danger)] px-4 py-2 text-xs font-semibold text-[var(--danger)] cursor-pointer"
+            >
+              Nova tentativa
+            </button>
+          </div>
+        )}
+        {loadError && !vault && !mandate ? null : tableMissing ? (
+          <p className="text-xs text-[var(--warning)]">
             Cofre ainda não ativado (migration 0051 aguardando aplicação). Coleta, vídeos e fila
             seguem normais; a publicação liga quando a migration for aplicada.
           </p>
@@ -269,14 +318,14 @@ export function VaultTab() {
             <li>{mandateActive ? "✓" : "○"} Mandato de publicação{mandateActive ? ` (até ${cap}/dia)` : " — conceda abaixo"}</li>
             <li>{declaredOk ? "✓" : "○"} Conta declarada no cadastro de afiliado do ML{declaredOk ? "" : " — sem declarar, venda não paga comissão"}</li>
             <li>
-              Publicados hoje: {publishedToday}
+              Publicados hoje: <RollingNumber value={publishedToday} />
               {mandateActive ? ` de ${cap}` : ""}
             </li>
           </ul>
         )}
-        {!tableMissing && (
+        {!tableMissing && !(loadError && !vault && !mandate) && (
           <>
-            <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)] pt-2">
+            <p className="text-xs font-mono font-semibold text-[var(--text-muted)] pt-2">
               PRONTIDÃO PARA PUBLICAR NO YOUTUBE
             </p>
             <ul className="text-xs space-y-1">
@@ -284,27 +333,29 @@ export function VaultTab() {
               <li>{youtubeMandateActive ? "✓" : "○"} Mandato de publicação{youtubeMandateActive ? ` (até ${youtubeCap}/dia)` : " — conceda abaixo"}</li>
               <li>{youtubeDeclaredOk ? "✓" : "○"} Canal declarado no cadastro de afiliado do ML{youtubeDeclaredOk ? "" : " — sem declarar, venda não paga comissão"}</li>
               <li>
-                Publicados hoje: {youtubePublishedToday}
+                Publicados hoje: <RollingNumber value={youtubePublishedToday} />
                 {youtubeMandateActive ? ` de ${youtubeCap}` : ""}
               </li>
             </ul>
           </>
         )}
         {notice && (
-          <p className={`text-xs ${notice.kind === "ok" ? "text-emerald-300" : "text-red-300"}`}>
+          <p className={`text-xs ${notice.kind === "ok" ? "text-[var(--success)]" : "text-[var(--danger)]"}`}>
             {notice.text}
           </p>
         )}
       </div>
 
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-3">
-        <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+        <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           CREDENCIAIS DO BOT
         </p>
+        {!vault && !loadError && <SkeletonList rows={2} />}
         {vault && vault.credentials.length === 0 && !tableMissing && (
-          <p className="text-xs text-[var(--text-muted)]">
-            Nenhuma credencial guardada ainda. A primeira é o token do Meta para publicar.
-          </p>
+          <EmptyState
+            title="Nenhuma credencial guardada ainda"
+            description="A primeira é o token do Meta para publicar no Instagram — o roteiro rápido está no fim desta aba. O valor é cifrado e nunca volta a aparecer."
+          />
         )}
         {vault?.credentials.map((credential) => (
           <div
@@ -313,7 +364,7 @@ export function VaultTab() {
           >
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold truncate">{credential.label}</p>
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-xs text-[var(--text-muted)]">
                 {credential.site}
                 {credential.usernameMasked ? ` · usuário ${credential.usernameMasked}` : ""} ·{" "}
                 {BOT_CREDENTIAL_PURPOSE_LABELS[credential.purpose]} · último uso:{" "}
@@ -323,8 +374,23 @@ export function VaultTab() {
             <button
               type="button"
               disabled={busy === `delete:${credential.id}`}
-              onClick={() => void deleteCredential(credential.id)}
-              className="px-3 py-1.5 rounded-lg border border-red-500/50 text-xs font-medium text-red-300 cursor-pointer disabled:opacity-40"
+              onClick={() =>
+                setConfirm({
+                  title: "Excluir esta credencial?",
+                  confirmLabel: "Excluir credencial",
+                  detail: {
+                    does: `Apaga “${credential.label}” (${credential.site}) do cofre. O bot para de usar esse segredo na hora.`,
+                    doesNot:
+                      "Não revoga o token no serviço de origem nem mexe no mandato — só remove a cópia guardada aqui.",
+                    target: `${credential.site} · ${BOT_CREDENTIAL_PURPOSE_LABELS[credential.purpose]}`,
+                    reversible: false,
+                    reversibleNote: "para voltar, é preciso colar a credencial de novo",
+                    requestedBy: "Você, pelo botão Excluir",
+                  },
+                  action: () => deleteCredential(credential.id),
+                })
+              }
+              className="min-h-11 px-3 py-2 rounded-lg border border-[var(--danger)] text-xs font-medium text-[var(--danger)] cursor-pointer disabled:opacity-40"
             >
               Excluir
             </button>
@@ -474,19 +540,19 @@ export function VaultTab() {
             type="button"
             disabled={busy === "save-credential" || tableMissing}
             onClick={() => void saveCredential()}
-            className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+            className="min-h-11 px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
           >
             Guardar no cofre
           </button>
-          <p className="text-[11px] text-[var(--text-muted)]">
+          <p className="text-xs text-[var(--text-muted)]">
             Salvar de novo a mesma finalidade substitui a credencial (rotação de token). O valor é
             cifrado no servidor e só o bot usa, no momento da publicação.
           </p>
         </div>
       </div>
 
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-3">
-        <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+        <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           MANDATO DE PUBLICAÇÃO (INSTAGRAM)
         </p>
         <p className="text-xs text-[var(--text-muted)]">
@@ -535,7 +601,7 @@ export function VaultTab() {
             type="button"
             disabled={busy === "save-mandate-instagram" || tableMissing}
             onClick={() => void saveMandate("instagram")}
-            className="px-3 py-2 rounded-lg border border-emerald-500/60 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-40"
+            className="min-h-11 px-3 py-2 rounded-lg border border-[var(--success)] bg-[var(--surface)] text-xs font-semibold text-[var(--success)] cursor-pointer disabled:opacity-40"
           >
             {mandateActive ? "Atualizar mandato" : "Conceder mandato"}
           </button>
@@ -543,8 +609,23 @@ export function VaultTab() {
             <button
               type="button"
               disabled={busy === "revoke-mandate-instagram"}
-              onClick={() => void revokeMandate("instagram")}
-              className="px-3 py-2 rounded-lg border border-red-500/50 text-xs font-medium text-red-300 cursor-pointer disabled:opacity-40"
+              onClick={() =>
+                setConfirm({
+                  title: "Revogar o mandato do Instagram?",
+                  confirmLabel: "Revogar mandato",
+                  detail: {
+                    does: "Para toda publicação automática nesse canal na hora, até você conceder outro mandato.",
+                    doesNot:
+                      "Não apaga credencial do cofre, não apaga o que já foi publicado e não mexe no outro canal.",
+                    target: "Mandato de publicação do Instagram",
+                    reversible: true,
+                    reversibleNote: "dá para conceder de novo nesta aba quando quiser",
+                    requestedBy: "Você, pelo botão Revogar mandato",
+                  },
+                  action: () => revokeMandate("instagram"),
+                })
+              }
+              className="min-h-11 px-3 py-2 rounded-lg border border-[var(--danger)] text-xs font-medium text-[var(--danger)] cursor-pointer disabled:opacity-40"
             >
               Revogar mandato
             </button>
@@ -552,8 +633,8 @@ export function VaultTab() {
         </div>
       </div>
 
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-3">
-        <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+        <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           MANDATO DE PUBLICAÇÃO (YOUTUBE)
         </p>
         <p className="text-xs text-[var(--text-muted)]">
@@ -603,7 +684,7 @@ export function VaultTab() {
             type="button"
             disabled={busy === "save-mandate-youtube" || tableMissing}
             onClick={() => void saveMandate("youtube")}
-            className="px-3 py-2 rounded-lg border border-emerald-500/60 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-40"
+            className="min-h-11 px-3 py-2 rounded-lg border border-[var(--success)] bg-[var(--surface)] text-xs font-semibold text-[var(--success)] cursor-pointer disabled:opacity-40"
           >
             {youtubeMandateActive ? "Atualizar mandato" : "Conceder mandato"}
           </button>
@@ -611,8 +692,23 @@ export function VaultTab() {
             <button
               type="button"
               disabled={busy === "revoke-mandate-youtube"}
-              onClick={() => void revokeMandate("youtube")}
-              className="px-3 py-2 rounded-lg border border-red-500/50 text-xs font-medium text-red-300 cursor-pointer disabled:opacity-40"
+              onClick={() =>
+                setConfirm({
+                  title: "Revogar o mandato do YouTube?",
+                  confirmLabel: "Revogar mandato",
+                  detail: {
+                    does: "Para toda publicação automática nesse canal na hora, até você conceder outro mandato.",
+                    doesNot:
+                      "Não apaga credencial do cofre, não apaga o que já foi publicado e não mexe no outro canal.",
+                    target: "Mandato de publicação do YouTube",
+                    reversible: true,
+                    reversibleNote: "dá para conceder de novo nesta aba quando quiser",
+                    requestedBy: "Você, pelo botão Revogar mandato",
+                  },
+                  action: () => revokeMandate("youtube"),
+                })
+              }
+              className="min-h-11 px-3 py-2 rounded-lg border border-[var(--danger)] text-xs font-medium text-[var(--danger)] cursor-pointer disabled:opacity-40"
             >
               Revogar mandato
             </button>
@@ -620,8 +716,8 @@ export function VaultTab() {
         </div>
       </div>
 
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2">
-        <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2">
+        <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           ROTEIRO RÁPIDO (≈15 MIN, UMA VEZ)
         </p>
         <ol className="text-xs space-y-1 list-decimal pl-4">
@@ -631,11 +727,11 @@ export function VaultTab() {
           <li>Pegue o ID numérico da conta profissional (o roteiro completo mostra a consulta).</li>
           <li>Cole token + ID aqui no cofre, declare a mídia no cadastro de afiliado do ML e conceda o mandato acima.</li>
         </ol>
-        <p className="text-[11px] text-[var(--text-muted)]">
+        <p className="text-xs text-[var(--text-muted)]">
           Passo a passo completo: <span className="font-mono">docs/INSTAGRAM_PUBLICACAO_ROTEIRO.md</span>.
           Você faz login e cola o token você mesmo — nunca mande token ou senha no chat.
         </p>
-        <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)] pt-2">
+        <p className="text-xs font-mono font-semibold text-[var(--text-muted)] pt-2">
           ROTEIRO RÁPIDO YOUTUBE (≈20 MIN, UMA VEZ)
         </p>
         <ol className="text-xs space-y-1 list-decimal pl-4">
@@ -645,11 +741,28 @@ export function VaultTab() {
           <li>Cole Client ID, Client Secret e refresh token aqui no cofre (finalidade YouTube).</li>
           <li>Declare o canal no cadastro de afiliado do ML e conceda o mandato do YouTube acima.</li>
         </ol>
-        <p className="text-[11px] text-[var(--text-muted)]">
+        <p className="text-xs text-[var(--text-muted)]">
           Passo a passo completo: <span className="font-mono">docs/YOUTUBE_PUBLICACAO_ROTEIRO.md</span>.
           Você autoriza e cola as credenciais você mesmo — nunca mande segredo no chat.
         </p>
       </div>
+
+      <ConfirmDialog
+        open={confirm !== null}
+        title={confirm?.title ?? ""}
+        detail={confirm?.detail ?? { does: "", reversible: true }}
+        confirmLabel={confirm?.confirmLabel}
+        busy={confirmBusy}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => {
+          if (!confirm) return;
+          setConfirmBusy(true);
+          void confirm.action().finally(() => {
+            setConfirmBusy(false);
+            setConfirm(null);
+          });
+        }}
+      />
     </div>
   );
 }

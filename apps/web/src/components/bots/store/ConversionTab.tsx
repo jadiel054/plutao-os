@@ -13,6 +13,14 @@
  * como "vendeu zero". Roteiro completo em docs/CONVERSAO_ROTEIRO.md.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ConfirmDialog,
+  EmptyState,
+  SkeletonList,
+  type ConfirmDetail,
+} from "@/components/ui/foundation";
+import { RollingNumber } from "@/components/bots/store/StoreSpaceUi";
+import type { ToastType } from "@/components/Toast";
 import { parseBotMandateBody } from "@/lib/bots/botMandateView";
 import {
   CONVERSION_CHANNELS,
@@ -71,16 +79,39 @@ function defaultPeriod(): { start: string; end: string } {
 }
 
 const inputClass =
-  "w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm";
-const labelClass = "block text-[11px] font-mono font-semibold text-[var(--text-muted)] mb-1";
+  "min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base sm:text-sm";
+const labelClass = "block text-xs font-mono font-semibold text-[var(--text-muted)] mb-1";
 const cardClass = "rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3";
 
-export function ConversionTab() {
+export function ConversionTab({
+  onNotify,
+}: {
+  onNotify?: (message: string, type?: ToastType) => void;
+}) {
   const [payload, setPayload] = useState<StoreConversionPayload | null>(null);
   const [review, setReview] = useState<MandateReviewItem[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [notice, setNoticeState] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [confirm, setConfirm] = useState<{
+    title: string;
+    detail: ConfirmDetail;
+    confirmLabel: string;
+    danger: boolean;
+    action: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const setNotice = useCallback(
+    (next: { kind: "ok" | "error"; text: string } | null) => {
+      if (next && onNotify) {
+        onNotify(next.text, next.kind === "ok" ? "success" : "error");
+        setNoticeState(null);
+      } else {
+        setNoticeState(next);
+      }
+    },
+    [onNotify]
+  );
 
   const initialPeriod = useMemo(defaultPeriod, []);
   const [tag, setTag] = useState("");
@@ -231,7 +262,11 @@ export function ConversionTab() {
   }
 
   if (!payload) {
-    return <p className="text-sm text-[var(--text-muted)]">Lendo o livro de conversão…</p>;
+    return (
+      <div aria-label="Lendo o livro de conversão">
+        <SkeletonList rows={3} />
+      </div>
+    );
   }
 
   return (
@@ -240,8 +275,8 @@ export function ConversionTab() {
         <p
           className={`rounded-xl border px-3 py-2 text-sm ${
             notice.kind === "ok"
-              ? "border-emerald-500/40 text-emerald-600"
-              : "border-red-500/40 text-red-600"
+              ? "border-[var(--success)] text-[var(--success)]"
+              : "border-[var(--danger)] text-[var(--danger)]"
           }`}
         >
           {notice.text}
@@ -262,23 +297,31 @@ export function ConversionTab() {
           <div className={cardClass}>
             <h3 className="text-sm font-semibold">Resumo do livro</h3>
             {totals.entries === 0 ? (
-              <p className="text-sm text-[var(--text-muted)]">
-                Nenhum lançamento ainda — isso não quer dizer venda zero, quer dizer
-                que ainda não sabemos. Lance os números do painel de afiliados do ML
-                abaixo (roteiro curto no fim desta aba).
-              </p>
+              <EmptyState
+                title="Nenhum lançamento ainda"
+                description="Isso não quer dizer venda zero — quer dizer que ainda não sabemos. Lance os números do painel de afiliados do ML no formulário abaixo (roteiro curto no fim desta aba)."
+              />
             ) : (
               <div className="space-y-1 text-sm">
                 <p>
-                  Total registrado: <strong>{totals.clicks} clique(s)</strong>,{" "}
-                  <strong>{totals.orders} pedido(s)</strong>,{" "}
+                  Total registrado:{" "}
+                  <strong>
+                    <RollingNumber value={totals.clicks} /> clique(s)
+                  </strong>
+                  ,{" "}
+                  <strong>
+                    <RollingNumber value={totals.orders} /> pedido(s)
+                  </strong>
+                  ,{" "}
                   <strong>{formatBRL(totals.commissionCents)}</strong> de comissão em{" "}
                   {totals.entries} lançamento(s).
                 </p>
                 {recent.entries > 0 ? (
                   <p className="text-[var(--text-muted)]">
-                    Períodos terminando nos últimos 7 dias: {recent.clicks} clique(s),{" "}
-                    {recent.orders} pedido(s), {formatBRL(recent.commissionCents)}.
+                    Períodos terminando nos últimos 7 dias:{" "}
+                    <RollingNumber value={recent.clicks} /> clique(s),{" "}
+                    <RollingNumber value={recent.orders} /> pedido(s),{" "}
+                    {formatBRL(recent.commissionCents)}.
                   </p>
                 ) : (
                   <p className="text-[var(--text-muted)]">
@@ -320,7 +363,7 @@ export function ConversionTab() {
                       key={context.tag}
                       type="button"
                       onClick={() => setTag(context.tag)}
-                      className="rounded-full border border-[var(--border)] px-2 py-1 text-[11px]"
+                      className="rounded-full border border-[var(--border)] min-h-11 px-3 py-2 text-xs"
                     >
                       {context.tag}
                     </button>
@@ -400,7 +443,7 @@ export function ConversionTab() {
               type="button"
               disabled={busy === "save"}
               onClick={() => void submitEntry()}
-              className="w-full rounded-lg bg-[var(--accent,#2563eb)] px-3 py-2 text-sm font-semibold text-white disabled:opacity-60"
+              className="min-h-11 w-full rounded-lg bg-[var(--selo)] px-3 py-2 text-sm font-semibold text-[var(--base)] disabled:opacity-60"
             >
               {busy === "save" ? "Gravando…" : "Gravar lançamento"}
             </button>
@@ -416,7 +459,8 @@ export function ConversionTab() {
                     <div key={summary.tag} className="border-b border-[var(--border)] pb-3 last:border-0 last:pb-0">
                       <p className="text-sm font-mono">{summary.tag}</p>
                       <p className="text-sm">
-                        {summary.clicks} clique(s) · {summary.orders} pedido(s) ·{" "}
+                        <RollingNumber value={summary.clicks} /> clique(s) ·{" "}
+                        <RollingNumber value={summary.orders} /> pedido(s) ·{" "}
                         {formatBRL(summary.commissionCents)} · até{" "}
                         {formatDateBR(summary.lastPeriodEnd)} ·{" "}
                         {summary.channels.map(conversionChannelLabel).join(", ")}
@@ -451,8 +495,24 @@ export function ConversionTab() {
                     <button
                       type="button"
                       disabled={busy === `delete-${entry.id}`}
-                      onClick={() => void deleteEntry(entry.id)}
-                      className="shrink-0 rounded border border-[var(--border)] px-2 py-1"
+                      onClick={() =>
+                        setConfirm({
+                          title: "Apagar este lançamento?",
+                          confirmLabel: "Apagar lançamento",
+                          danger: true,
+                          detail: {
+                            does: `Remove do livro a linha ${entry.tag} · ${conversionChannelLabel(entry.channel)} · ${formatDateBR(entry.periodStart)}–${formatDateBR(entry.periodEnd)} (${entry.clicks} cliques, ${entry.orders} pedidos). O ranking deixa de aprender com ela.`,
+                            doesNot:
+                              "Não mexe nos números do painel do ML nem em publicações já feitas.",
+                            target: `Etiqueta ${entry.tag}`,
+                            reversible: false,
+                            reversibleNote: "para voltar, lance os números de novo",
+                            requestedBy: "Você, pelo botão Apagar",
+                          },
+                          action: () => deleteEntry(entry.id),
+                        })
+                      }
+                      className="shrink-0 min-h-11 rounded-lg border border-[var(--border)] px-3 py-2"
                     >
                       Apagar
                     </button>
@@ -483,7 +543,23 @@ export function ConversionTab() {
                       <button
                         type="button"
                         disabled={busy === `cap-${item.channel}`}
-                        onClick={() => void applySuggestedCap(item)}
+                        onClick={() =>
+                          setConfirm({
+                            title: `Ajustar o teto do ${item.label} para ${item.suggestion.suggestedCap}/dia?`,
+                            confirmLabel: "Ajustar teto",
+                            danger: false,
+                            detail: {
+                              does: `Muda o teto de publicação do ${item.label} de ${item.currentCap}/dia para ${item.suggestion.suggestedCap}/dia, mantendo conta declarada e credencial como estão.`,
+                              doesNot:
+                                "Não publica nada agora e não mexe no outro canal.",
+                              target: `Mandato de publicação do ${item.label}`,
+                              reversible: true,
+                              reversibleNote: "dá para mudar de novo na aba Cofre",
+                              requestedBy: "Você, aceitando a sugestão com evidência",
+                            },
+                            action: () => applySuggestedCap(item),
+                          })
+                        }
                         className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-60"
                       >
                         {busy === `cap-${item.channel}`
@@ -516,6 +592,24 @@ export function ConversionTab() {
           e zero pedidos sai da lista. Sem lançamento, nada é punido.
         </p>
       </div>
+
+      <ConfirmDialog
+        open={confirm !== null}
+        title={confirm?.title ?? ""}
+        detail={confirm?.detail ?? { does: "", reversible: true }}
+        confirmLabel={confirm?.confirmLabel}
+        danger={confirm?.danger}
+        busy={confirmBusy}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => {
+          if (!confirm) return;
+          setConfirmBusy(true);
+          void confirm.action().finally(() => {
+            setConfirmBusy(false);
+            setConfirm(null);
+          });
+        }}
+      />
     </div>
   );
 }

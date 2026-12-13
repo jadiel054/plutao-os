@@ -13,6 +13,8 @@
  * são, sem dado inventado.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EmptyState, SkeletonList } from "@/components/ui/foundation";
+import { RollingNumber } from "@/components/bots/store/StoreSpaceUi";
 
 type ActivityEventKind =
   | "round_started"
@@ -119,13 +121,13 @@ function summarizeDetail(detail: Record<string, unknown>): string {
 function kindDotClass(kind: ActivityEventKind): string {
   switch (kind) {
     case "round_failed":
-      return "bg-red-400";
+      return "bg-[var(--danger)]";
     case "round_finished":
-      return "bg-emerald-400";
+      return "bg-[var(--success)]";
     case "round_skipped":
-      return "bg-amber-400";
+      return "bg-[var(--warning)]";
     case "screenshot":
-      return "bg-sky-400";
+      return "bg-[var(--cyan)]";
     default:
       return "bg-[var(--selo)]";
   }
@@ -234,20 +236,17 @@ export function ComputerTab() {
 
   if (loading && !payload) {
     return (
-      <section
-        aria-label="Computador do Bot Loja"
-        className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5"
-      >
-        <p className="text-sm text-[var(--text-muted)]">Carregando o computador…</p>
+      <section aria-label="Carregando o computador do Bot Loja">
+        <SkeletonList rows={3} />
       </section>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <section
         aria-label="Estado do computador do Bot Loja"
-        className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
+        className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 sm:p-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -268,7 +267,7 @@ export function ComputerTab() {
           <button
             type="button"
             onClick={() => void refresh()}
-            className="px-3 py-2 rounded-xl border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50"
+            className="min-h-11 px-3 py-2 rounded-xl border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50"
           >
             Atualizar
           </button>
@@ -297,12 +296,12 @@ export function ComputerTab() {
         )}
 
         {loadError && (
-          <div className="rounded-xl border border-red-500/40 bg-red-500/5 p-3 space-y-2">
-            <p className="text-xs text-red-200">{loadError}</p>
+          <div className="rounded-xl border border-[var(--danger)] bg-[var(--surface)] p-3 space-y-2">
+            <p className="text-xs text-[var(--danger)]">{loadError}</p>
             <button
               type="button"
               onClick={() => void refresh()}
-              className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs text-red-200 cursor-pointer"
+              className="rounded-lg border border-[var(--danger)] min-h-11 px-3 py-2 text-xs text-[var(--danger)] cursor-pointer"
             >
               Nova tentativa
             </button>
@@ -310,8 +309,8 @@ export function ComputerTab() {
         )}
 
         {payload && !payload.tableExists && (
-          <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-1">
-            <p className="text-sm font-semibold text-amber-200">
+          <div className="rounded-xl border border-[var(--warning)] bg-[var(--surface)] p-4 space-y-1">
+            <p className="text-sm font-semibold text-[var(--warning)]">
               Computador ainda não ativado (migration pendente)
             </p>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
@@ -327,7 +326,7 @@ export function ComputerTab() {
         <>
           <section
             aria-label="Tela do computador"
-            className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
+            className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 sm:p-5"
           >
             <div className="text-xs font-mono font-semibold text-[var(--text-muted)]">
               TELA
@@ -342,52 +341,57 @@ export function ComputerTab() {
                   loading="lazy"
                   className="w-full max-w-full rounded-xl border border-[var(--border)]"
                 />
-                <figcaption className="text-[11px] font-mono text-[var(--text-muted)]">
+                <figcaption className="text-xs font-mono text-[var(--text-muted)]">
                   {latestScreenshot.title} · {formatWhen(latestScreenshot.createdAt)}{" "}
                   {formatTime(latestScreenshot.createdAt)}
                 </figcaption>
               </figure>
             ) : (
-              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                Nenhum screenshot ainda. A coleta de produtos roda via scraper e não abre
-                navegador — o screenshot aparece aqui quando o navegador do bot
-                trabalhar de verdade.
-              </p>
+              <EmptyState
+                title="Nenhum screenshot ainda"
+                description="A coleta de produtos roda via scraper e não abre navegador — o screenshot aparece aqui quando o navegador do bot trabalhar de verdade."
+              />
             )}
           </section>
 
           {latestGroup ? (
             <section
               aria-label="Linha do tempo da rodada mais recente"
-              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
+              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 sm:p-5"
             >
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <h3 className="text-sm font-semibold">
                   {isActive ? "Rodada em andamento" : "Rodada mais recente"} —{" "}
                   {slotLabel(latestGroup.slot)}
                 </h3>
-                <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                <span className="text-xs font-mono text-[var(--text-muted)]">
                   {runOutcome(latestGroup)}
                 </span>
               </div>
               <ol className="space-y-3">
-                {latestGroup.events.map((event) => {
+                {latestGroup.events.map((event, eventIndex) => {
                   const detail = summarizeDetail(event.detail ?? {});
                   return (
-                    <li key={event.id} className="flex gap-3">
+                    <li
+                      key={event.id}
+                      className="plutao-stagger-in flex gap-3"
+                      style={{
+                        animationDelay: `${Math.min(eventIndex, 10) * 50}ms`,
+                      }}
+                    >
                       <span
                         aria-hidden="true"
                         className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${kindDotClass(event.kind)}`}
                       />
                       <div className="min-w-0">
                         <p className="text-sm leading-snug">
-                          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          <span className="font-mono text-xs text-[var(--text-muted)]">
                             {formatTime(event.createdAt)}{" "}
                           </span>
                           {event.title}
                         </p>
                         {detail && (
-                          <p className="text-[11px] text-[var(--text-muted)] break-words">
+                          <p className="text-xs text-[var(--text-muted)] break-words">
                             {detail}
                           </p>
                         )}
@@ -398,18 +402,16 @@ export function ComputerTab() {
               </ol>
             </section>
           ) : (
-            <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-              <p className="text-sm text-[var(--text-muted)]">
-                Nenhuma sessão registrada ainda. Quando a próxima rodada começar, cada
-                passo dela aparece aqui em tempo quase real.
-              </p>
-            </section>
+            <EmptyState
+              title="Nenhuma sessão registrada ainda"
+              description="Quando a próxima rodada começar (9h, 14h ou 19h), cada passo dela aparece aqui em tempo quase real."
+            />
           )}
 
           {previousGroups.length > 0 && (
             <section
               aria-label="Rodadas anteriores"
-              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
+              className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 sm:p-5"
             >
               <div className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                 RODADAS ANTERIORES
@@ -427,16 +429,16 @@ export function ComputerTab() {
                     <span
                       className={
                         runOutcome(group) === "falhou"
-                          ? "text-red-400 font-semibold"
+                          ? "text-[var(--danger)] font-semibold"
                           : runOutcome(group) === "concluída"
-                            ? "text-emerald-400 font-semibold"
-                            : "text-amber-300 font-semibold"
+                            ? "text-[var(--success)] font-semibold"
+                            : "text-[var(--warning)] font-semibold"
                       }
                     >
                       {runOutcome(group)}
                     </span>
                     <span className="font-mono text-[var(--text-muted)]">
-                      {group.events.length} evento(s)
+                      <RollingNumber value={group.events.length} /> evento(s)
                     </span>
                   </li>
                 ))}
