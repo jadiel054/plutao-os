@@ -561,3 +561,102 @@ export function filterStoreRuns(
     return true;
   });
 }
+
+// ---------------------------------------------------------------------------
+// Próxima rodada agendada (F2: o espaço do bot mostra "próxima rodada às…")
+// ---------------------------------------------------------------------------
+
+export type StoreNextSlot = {
+  slotId: StoreRunSlotId;
+  label: string;
+  /** Instante UTC (ISO) do próximo horário do slot. */
+  atIso: string;
+};
+
+const STORE_SLOT_WALL_TIMES: Array<{ slotId: StoreRunSlotId; label: string; hour: number }> = [
+  { slotId: "triage", label: "Triagem", hour: 9 },
+  { slotId: "ranking", label: "Ranking", hour: 14 },
+  { slotId: "closing", label: "Fechamento", hour: 19 },
+];
+
+const STORE_ACTIVITY_TIMEZONE = "America/Sao_Paulo";
+
+/** Partes de parede (ano/mês/dia/hora/min/seg) de um instante no fuso. */
+function wallPartsInTimeZone(date: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? "0");
+  return {
+    year: get("year"),
+    month: get("month"),
+    day: get("day"),
+    hour: get("hour") % 24,
+    minute: get("minute"),
+    second: get("second"),
+  };
+}
+
+/**
+ * Converte um horário de parede (data + hora cheia) no fuso para o
+ * instante UTC, calculando o deslocamento via Intl — sem hardcodar
+ * offset (o Brasil não tem horário de verão desde 2019, mas a conversão
+ * continua correta se isso mudar). Duas passadas bastam: a primeira
+ * estima o deslocamento, a segunda corrige perto de transições.
+ */
+function wallTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  timeZone: string
+): Date {
+  const targetWallAsUtc = Date.UTC(year, month - 1, day, hour, 0, 0);
+  let utc = targetWallAsUtc;
+  for (let i = 0; i < 2; i += 1) {
+    const wall = wallPartsInTimeZone(new Date(utc), timeZone);
+    const wallAsUtc = Date.UTC(
+      wall.year,
+      wall.month - 1,
+      wall.day,
+      wall.hour,
+      wall.minute,
+      wall.second
+    );
+    const diff = targetWallAsUtc - wallAsUtc;
+    if (diff === 0) break;
+    utc += diff;
+  }
+  return new Date(utc);
+}
+
+/**
+ * Próximo horário de rodada (9h/14h/19h America/Sao_Paulo) ESTRITAMENTE
+ * depois de `now`: exatamente às 9:00, a próxima é o ranking das 14h;
+ * depois das 19h, a triagem de amanhã às 9h. Função pura.
+ */
+export function nextStoreSlot(now: Date = new Date()): StoreNextSlot {
+  const today = wallPartsInTimeZone(now, STORE_ACTIVITY_TIMEZONE);
+  for (let dayOffset = 0; dayOffset <= 1; dayOffset += 1) {
+    // Normaliza o dia (virada de mês/ano) via aritmética UTC.
+    const normalized = new Date(Date.UTC(today.year, today.month - 1, today.day + dayOffset));
+    const year = normalized.getUTCFullYear();
+    const month = normalized.getUTCMonth() + 1;
+    const day = normalized.getUTCDate();
+    for (const slot of STORE_SLOT_WALL_TIMES) {
+      const at = wallTimeToUtc(year, month, day, slot.hour, STORE_ACTIVITY_TIMEZONE);
+      if (at.getTime() > now.getTime()) {
+        return { slotId: slot.slotId, label: slot.label, atIso: at.toISOString() };
+      }
+    }
+  }
+  // Inatingível: amanhã às 9h é sempre depois de `now`.
+  throw new Error("nextStoreSlot: nenhum slot futuro encontrado");
+}

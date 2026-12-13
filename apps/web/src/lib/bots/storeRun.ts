@@ -101,6 +101,18 @@ type ModelFn = (args: {
 type CollectFn = (niche: { id: string; label: string }) => Promise<StoreListing[]>;
 
 /**
+ * Evento de progresso da rodada para o feed de atividade (F2). O runner
+ * só emite os passos que ele conhece (coleta/ranking/roteiro); início,
+ * fim, falha, skip e screenshot são da rota. Emitir é best-effort: erro
+ * do `onEvent` nunca derruba a rodada.
+ */
+export type StoreRoundEvent = {
+  kind: "niche_collected" | "ranking_ready" | "script_generated";
+  title: string;
+  detail?: Record<string, unknown>;
+};
+
+/**
  * Roteiros por rodada de ranking: 1 por produto do top 5 (antes: só os 2
  * primeiros — run #16 gerou 2 roteiros para 5 produtos ranqueados).
  */
@@ -201,7 +213,16 @@ export async function runStoreRound(opts: {
   niches: Array<{ id: string; label: string }>;
   dailyUsed?: { "openai/gpt-oss-20b": number; "openai/gpt-oss-120b": number };
   confirmPreconditions?: boolean;
+  /** Feed de atividade (F2): progresso da rodada, best-effort. */
+  onEvent?: (event: StoreRoundEvent) => void | Promise<void>;
 }): Promise<StoreRoundReport> {
+  const emitEvent = async (event: StoreRoundEvent): Promise<void> => {
+    try {
+      await opts.onEvent?.(event);
+    } catch {
+      // Best-effort: o feed nunca derruba a rodada.
+    }
+  };
   const pre = checkStoreRunPreconditions({ confirmPreconditions: opts.confirmPreconditions });
   if (!pre.ok) {
     throw new Error(
@@ -229,6 +250,11 @@ export async function runStoreRound(opts: {
   for (const niche of opts.niches) {
     const listings = await opts.collect(niche);
     all.push(...listings);
+    await emitEvent({
+      kind: "niche_collected",
+      title: `Coletou ${listings.length} produto(s) em ${niche.label}`,
+      detail: { niche: niche.id, nicheLabel: niche.label, collected: listings.length },
+    });
   }
   report.collected = all.length;
 
@@ -239,6 +265,15 @@ export async function runStoreRound(opts: {
     .map((s) => s.title);
   const active = scored.filter((s) => !report.dropped.includes(s.title));
   report.ranked = active.slice(0, opts.slot.id === "triage" ? 20 : 5);
+  await emitEvent({
+    kind: "ranking_ready",
+    title: `Ranking pronto: top ${report.ranked.length} de ${report.collected} coletado(s)`,
+    detail: {
+      collected: report.collected,
+      ranked: report.ranked.length,
+      top: report.ranked.map((s) => ({ title: s.title, score: s.score, price: s.price })),
+    },
+  });
 
   // 3. Modelo só onde o slot pede: ranking/closing reavalia o top 5 com o
   // 120B; triagem (20B) não chama o modelo para pontuar — a pontuação já é
@@ -323,6 +358,11 @@ export async function runStoreRound(opts: {
           report.captionFailures.push(product.title);
         }
         report.scripts.push(entry);
+        await emitEvent({
+          kind: "script_generated",
+          title: `Roteiro gerado: ${product.title}`,
+          detail: { product: product.title, hasCaption: Boolean(entry.caption) },
+        });
       } catch {
         report.scriptFailures.push(product.title);
       }

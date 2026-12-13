@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { dispatchAppNotification } from "@/lib/notifications/notifyService";
 
 export type WriteGateCardProps = {
@@ -10,8 +10,18 @@ export type WriteGateCardProps = {
   target: string;
   summary: string;
   contentPreview?: string | null;
+  /** Prazo do gate (ISO). Com a prop, mostra contagem regressiva e
+   * desabilita os botões ao expirar. Sem ela, comportamento atual. */
+  expiresAt?: string | null;
   onResolved?: (result: { status: string; output?: string; error?: string }) => void;
 };
+
+function formatCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
 
 export function WriteGateCard({
   gateId,
@@ -20,11 +30,24 @@ export function WriteGateCard({
   target,
   summary,
   contentPreview,
+  expiresAt,
   onResolved,
 }: WriteGateCardProps) {
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  const expiresMs = expiresAt ? new Date(expiresAt).getTime() : NaN;
+  const hasExpiry = Number.isFinite(expiresMs);
+  const remainingMs = hasExpiry ? expiresMs - now : null;
+  const expired = remainingMs !== null && remainingMs <= 0 && !done;
+
+  useEffect(() => {
+    if (!hasExpiry || done || expired) return;
+    const id = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(id);
+  }, [hasExpiry, done, expired]);
 
   const act = async (decision: "approve" | "reject") => {
     setBusy(decision);
@@ -101,6 +124,14 @@ export function WriteGateCard({
         <p className="mt-1 text-xs text-[var(--text-muted)] font-mono break-all">
           {capability} → {target}
         </p>
+        {remainingMs !== null ? (
+          <p
+            className={`mt-1 text-xs font-mono ${expired ? "text-red-400" : "text-amber-300"}`}
+            aria-live="off"
+          >
+            {expired ? "expirado" : `expira em ${formatCountdown(remainingMs)}`}
+          </p>
+        ) : null}
       </div>
       {contentPreview ? (
         <pre className="max-h-40 overflow-auto rounded-xl border border-[var(--border)] bg-[var(--base)] p-3 text-[11px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap">
@@ -111,7 +142,7 @@ export function WriteGateCard({
       <div className="flex gap-2">
         <button
           type="button"
-          disabled={busy !== null}
+          disabled={busy !== null || expired}
           onClick={() => void act("approve")}
           className="rounded-xl bg-[var(--selo,theme(colors.emerald.600))] px-4 py-2 text-xs font-semibold text-[var(--base,#0a0a0a)] disabled:opacity-50 cursor-pointer"
         >
@@ -119,7 +150,7 @@ export function WriteGateCard({
         </button>
         <button
           type="button"
-          disabled={busy !== null}
+          disabled={busy !== null || expired}
           onClick={() => void act("reject")}
           className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
         >

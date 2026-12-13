@@ -1103,3 +1103,42 @@ export const storeRunRequests = pgTable(
   },
   (table) => [index("store_run_requests_status_idx").on(table.status, table.createdAt)]
 );
+
+/**
+ * Bot Loja — feed de atividade "ao vivo" da rodada (F2 do executor).
+ * Migration: 0049_store_activity_events.
+ *
+ * Um evento por passo visível da rodada (início, coleta por nicho,
+ * ranking, roteiro, screenshot da página pública de busca, fim/falha/
+ * skip), agrupado por `run_key` (UUID gerado no início da rodada na rota
+ * `POST /api/bots/store/run`). É o que o espaço do bot mostra enquanto a
+ * rodada roda — sem navegador interativo: feed + screenshots periódicos.
+ *
+ * `screenshot` guarda JPEG em base64 (nullable; teto de 400 mil caracteres
+ * aplicado na escrita em `storeActivity.ts` — acima disso a imagem é
+ * descartada e `detail.screenshotDropped = true`). Só página pública de
+ * busca, nenhum segredo/cookie/credencial. Retenção: últimas 12
+ * `run_key`s (poda best-effort na escrita).
+ *
+ * Sem `user_id`, mesmo isolamento de `store_runs` (0048): a escrita vem
+ * da rota autenticada por CRON_SECRET e a leitura do painel exige login.
+ * Sem a tabela, a rodada roda normal (emissão best-effort) e o feed
+ * mostra "ainda não ativado".
+ */
+export const storeActivityEvents = pgTable(
+  "store_activity_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    runKey: text("run_key").notNull(),
+    slot: text("slot").notNull(),
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    detail: jsonb("detail").notNull().default({}),
+    screenshot: text("screenshot"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("store_activity_events_created_at_idx").on(table.createdAt.desc()),
+    index("store_activity_events_run_key_created_at_idx").on(table.runKey, table.createdAt),
+  ]
+);
