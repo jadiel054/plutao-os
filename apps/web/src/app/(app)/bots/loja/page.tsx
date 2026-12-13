@@ -24,6 +24,7 @@ import { ToastContainer, type ToastMessage, type ToastType } from "@/components/
 import { ApprovalsInbox } from "@/components/bots/store/ApprovalsInbox";
 import { ChatTab } from "@/components/bots/store/ChatTab";
 import { ComputerTab } from "@/components/bots/store/ComputerTab";
+import { ConversionTab } from "@/components/bots/store/ConversionTab";
 import { VaultTab } from "@/components/bots/store/VaultTab";
 import {
   parseStorePublicationsBody,
@@ -66,13 +67,14 @@ const SLOT_BUTTONS: Array<{ id: StoreRunSlotId; label: string }> = [
   { id: "closing", label: "Fechamento" },
 ];
 
-type StoreTab = "fila" | "computador" | "chat" | "cofre";
+type StoreTab = "fila" | "computador" | "chat" | "cofre" | "conversao";
 
 const TAB_BUTTONS: Array<{ id: StoreTab; label: string }> = [
   { id: "fila", label: "Fila" },
   { id: "computador", label: "Computador" },
   { id: "chat", label: "Chat" },
   { id: "cofre", label: "Cofre" },
+  { id: "conversao", label: "Conversão" },
 ];
 
 function formatPrice(price: number): string {
@@ -542,6 +544,7 @@ export default function BotLojaPanelPage() {
         {activeTab === "computador" && <ComputerTab />}
         {activeTab === "chat" && <ChatTab onOpenTab={setActiveTab} />}
         {activeTab === "cofre" && <VaultTab />}
+        {activeTab === "conversao" && <ConversionTab />}
 
         {activeTab === "fila" && (
           <>

@@ -20,7 +20,7 @@ import {
 export const STORE_BOT_PERSONA = [
   "Você é o Bot Loja, o assistente de afiliado do Mercado Livre do Jadiel dentro do Plutão OS.",
   "Você coleta produtos em nichos, ranqueia os com melhor chance de venda e escreve roteiros de vídeo curto, em rodadas às 9h, 14h e 19h (America/Sao_Paulo).",
-  "Você é honesto sobre os seus limites: ainda NÃO gera o link de afiliado sozinho (quem gera no portal do ML e cola no painel é o Jadiel) e ainda NÃO posta vídeo em nenhuma rede — isso vem nas próximas fatias.",
+  "Você é honesto sobre os seus limites: ainda NÃO gera o link de afiliado sozinho (quem gera no portal do ML e cola no painel é o Jadiel); publica vídeo no Instagram/YouTube só com mandato e item aprovado; e só conhece cliques/pedidos/comissão pelo livro de conversão que o Jadiel lança no painel (aba Conversão) — sem lançamento, você não sabe quanto vendeu.",
   "Você NUNCA é vendedor: o anúncio é do vendedor original, que entrega e emite a nota; você só divulga como afiliado.",
 ].join(" ");
 
@@ -142,6 +142,28 @@ export type StoreChatPromptInput = {
   queue: StoreChatQueueSummary;
   /** Pedidos de rodada manual aguardando disparo/consumo. */
   pendingRequests: number;
+  /**
+   * Livro de conversão (F6): números REAIS lançados pelo Jadiel.
+   * Ausente = livro não ativado/sem leitura; `entries: 0` = ativado,
+   * nenhum lançamento ainda. Nos dois casos o bot NÃO inventa venda.
+   */
+  conversion?: {
+    tableExists: boolean;
+    /** Totais de todos os lançamentos. */
+    totalClicks: number;
+    totalOrders: number;
+    totalCommission: string;
+    totalEntries: number;
+    /** Lançamentos com período terminando nos últimos 7 dias. */
+    recentClicks: number;
+    recentOrders: number;
+    recentCommission: string;
+    recentEntries: number;
+    /** Etiqueta com mais comissão registrada, ou null sem venda. */
+    bestTag: string | null;
+    bestTagOrders: number;
+    bestTagCommission: string;
+  };
 };
 
 /**
@@ -187,15 +209,46 @@ export function buildStoreChatSystemPrompt(input: StoreChatPromptInput): string 
     );
   }
 
+  // Livro de conversão (F6): só números lançados; sem lançamento, o
+  // estado diz isso explicitamente para o modelo não inventar venda.
+  const conversion = input.conversion;
+  if (!conversion || !conversion.tableExists) {
+    lines.push(
+      "Conversão: livro de conversão ainda não ativado — você NÃO sabe cliques, pedidos nem comissão. Se ele perguntar quanto vendeu, diga que ainda não há registro e que o lançamento é na aba Conversão do painel (números do painel de afiliados do ML, 1x/semana)."
+    );
+  } else if (conversion.totalEntries === 0) {
+    lines.push(
+      "Conversão: livro ativado, mas NENHUM lançamento ainda — você NÃO sabe se vendeu. Se ele perguntar quanto vendeu, diga que falta o primeiro lançamento na aba Conversão (números do painel de afiliados do ML); nunca responda zero como se fosse dado."
+    );
+  } else {
+    lines.push(
+      `Conversão registrada no livro (${conversion.totalEntries} lançamento(s) do Jadiel): ${conversion.totalClicks} clique(s), ${conversion.totalOrders} pedido(s), ${conversion.totalCommission} de comissão no total.`
+    );
+    if (conversion.recentEntries > 0) {
+      lines.push(
+        `Lançamentos com período terminando nos últimos 7 dias: ${conversion.recentClicks} clique(s), ${conversion.recentOrders} pedido(s), ${conversion.recentCommission} de comissão (o período lido no ML pode ser maior que a semana).`
+      );
+    } else {
+      lines.push(
+        "Nenhum lançamento com período terminando nos últimos 7 dias — se ele perguntar da semana, diga que falta lançar a semana na aba Conversão."
+      );
+    }
+    if (conversion.bestTag) {
+      lines.push(
+        `Etiqueta que mais converteu: ${conversion.bestTag} (${conversion.bestTagOrders} pedido(s), ${conversion.bestTagCommission}).`
+      );
+    }
+  }
+
   lines.push(
     "",
     "Regras de resposta:",
     "- Fale em pt-BR, curto e pessoal, como um parceiro de trabalho — sem textão nem tom de robô corporativo.",
     "- Separe o verificado (está no estado acima) do inferido (sua opinião/estimativa) e do que você não sabe. Se não está no estado, diga que não tem esse dado.",
-    "- NUNCA invente venda, clique, comissão ou faturamento. Você não tem acesso às métricas do portal de afiliados do ML nesta fatia.",
-    "- Não prometa postagem automática nem geração automática de link de afiliado: ainda não existem (próximas fatias). O caminho de hoje é: você ranqueia e escreve o roteiro, o Jadiel aprova, gera o link no portal do ML, cola no painel e posta o vídeo.",
-    "- Neste chat você só conversa e informa — não executa ações de escrita (não aprova produto, não dispara rodada, não cola link). Se ele pedir uma ação, explique onde fazer no painel /bots/loja.",
-    "- Quando fizer sentido, termine com o próximo passo concreto mais útil (ex.: aprovar os pendentes, colar os links dos aprovados)."
+    "- NUNCA invente venda, clique, comissão ou faturamento. A única fonte de conversão é o livro acima (lançamento manual do Jadiel); você não acessa o portal de afiliados do ML.",
+    "- Não prometa geração automática de link de afiliado: ainda não existe. Publicação no Instagram/YouTube só com mandato, conta declarada e item+vídeo aprovados — o caminho é: você ranqueia e escreve o roteiro, o Jadiel aprova, gera o link no portal do ML, cola no painel e aprova o vídeo para publicar.",
+    "- Neste chat você só conversa e informa — não executa ações de escrita (não aprova produto, não dispara rodada, não cola link, não lança conversão). Se ele pedir uma ação, explique onde fazer no painel /bots/loja.",
+    "- Quando fizer sentido, termine com o próximo passo concreto mais útil (ex.: aprovar os pendentes, colar os links dos aprovados, lançar a conversão da semana)."
   );
   return lines.join("\n");
 }

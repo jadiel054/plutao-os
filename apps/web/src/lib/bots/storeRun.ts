@@ -16,6 +16,11 @@
  *     e gera roteiros/links de afiliado para divulgação FORA do ML/Shopee.
  *   - 7 dias sem venda = fora da lista (o `daysWithoutSale` vem do
  *     histórico; sem histórico, o item entra como novo e é observado).
+ *     Desde a F6 o histórico é o livro de conversão
+ *     (`storeConversionView.ts`): produto/faixa que vendeu pelo link
+ *     ganha bônus com motivo, produto anunciado há 7+ dias com
+ *     lançamento e zero pedidos ganha `daysWithoutSale` real. Sem
+ *     lançamento, nenhum sinal — score idêntico ao de antes da F6.
  */
 
 import {
@@ -23,6 +28,12 @@ import {
   checkStoreRunPreconditions,
   type StoreSlot,
 } from "./storeSchedule";
+import {
+  PRICE_BAND_LABELS,
+  priceBand,
+  storeProductLearningKey,
+  type StoreLearningSignals,
+} from "./storeConversionView";
 
 export type StoreListing = {
   title: string;
@@ -91,6 +102,11 @@ export type StoreRoundReport = {
   fellBackTo8B: boolean;
   budgetExhausted: boolean;
   note?: string;
+  /**
+   * Lançamentos do livro de conversão que alimentaram o ranking (F6).
+   * Ausente/0 = rodada sem aprendizado (comportamento anterior).
+   */
+  learningEntries?: number;
 };
 
 type ModelFn = (args: {
@@ -171,7 +187,10 @@ export function normalizeCaption(
   return `${text}\nPreço em ${date}: ${price} — confira o valor atual no link.`;
 }
 
-export function scoreListing(l: StoreListing): StoreListingScore {
+export function scoreListing(
+  l: StoreListing,
+  learning?: StoreLearningSignals
+): StoreListingScore {
   const reasons: string[] = [];
   let score = 0;
   const sold = l.sold ?? 0;
@@ -186,7 +205,38 @@ export function scoreListing(l: StoreListing): StoreListingScore {
   const commission = l.commissionRate ?? 0;
   if (commission >= 0.1) { score += 15; reasons.push("comissão alta"); }
   else if (commission > 0) { score += 5; reasons.push("com comissão"); }
-  return { ...l, score, reasons };
+
+  // Aprendizado do livro de conversão (F6): só com lançamento real.
+  // Motivos em pt-BR simples — o painel mostra o porquê, sem caixa-preta.
+  let daysWithoutSale = l.daysWithoutSale;
+  if (learning && learning.entriesCount > 0) {
+    const key = storeProductLearningKey(l);
+    const soldEvidence = learning.soldProducts[key];
+    if (soldEvidence) {
+      score += 30;
+      reasons.push(
+        `já vendeu pelo seu link (${soldEvidence.orders} pedido(s) no lote ${soldEvidence.tag})`
+      );
+    } else {
+      const band = priceBand(l.price);
+      const bandOrders = learning.priceBandOrders[band] ?? 0;
+      if (bandOrders >= 2) {
+        score += 10;
+        reasons.push(
+          `faixa de preço que já converteu (${PRICE_BAND_LABELS[band]}, ${bandOrders} pedido(s) registrados)`
+        );
+      }
+      const stale = learning.staleProducts[key];
+      if (stale) {
+        score -= 15;
+        daysWithoutSale = Math.max(daysWithoutSale ?? 0, stale.daysWithoutSale);
+        reasons.push(
+          `anunciado há ${stale.daysWithoutSale} dias sem venda registrada (${stale.clicks} clique(s), etiqueta ${stale.tag})`
+        );
+      }
+    }
+  }
+  return { ...l, daysWithoutSale, score, reasons };
 }
 
 export class StoreTokenBudget {
@@ -215,6 +265,11 @@ export async function runStoreRound(opts: {
   confirmPreconditions?: boolean;
   /** Feed de atividade (F2): progresso da rodada, best-effort. */
   onEvent?: (event: StoreRoundEvent) => void | Promise<void>;
+  /**
+   * Sinais do livro de conversão (F6), carregados pela rota
+   * best-effort. Ausente/vazio → ranking idêntico ao anterior.
+   */
+  learning?: StoreLearningSignals;
 }): Promise<StoreRoundReport> {
   const emitEvent = async (event: StoreRoundEvent): Promise<void> => {
     try {
@@ -258,8 +313,15 @@ export async function runStoreRound(opts: {
   }
   report.collected = all.length;
 
-  // 2. Pontuação determinística (sem modelo, sem achismo).
-  const scored = all.map(scoreListing).sort((a, b) => b.score - a.score);
+  // 2. Pontuação determinística (sem modelo, sem achismo). Com livro de
+  // conversão lançado (F6), os sinais entram aqui com motivo legível.
+  const learning = opts.learning;
+  if (learning && learning.entriesCount > 0) {
+    report.learningEntries = learning.entriesCount;
+  }
+  const scored = all
+    .map((listing) => scoreListing(listing, learning))
+    .sort((a, b) => b.score - a.score);
   report.dropped = scored
     .filter((s) => (s.daysWithoutSale ?? 0) >= 7 && (s.sold ?? 0) === 0)
     .map((s) => s.title);

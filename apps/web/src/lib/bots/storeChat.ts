@@ -37,6 +37,14 @@ import {
 } from "./storeChatContext";
 import { pickStoreChatReaction } from "./storeChatReaction";
 import { listPendingStoreRunRequests, listStoreRuns } from "./storeRunHistory";
+import { listStoreConversionEntries } from "./storeConversion";
+import {
+  formatBRL,
+  recentConversionSummary,
+  summarizeConversionByTag,
+  sumConversion,
+} from "./storeConversionView";
+import type { StoreChatPromptInput } from "./storeChatContext";
 
 export const STORE_BOT_NAME = "Bot Loja";
 export const STORE_BOT_AVATAR = "🛒";
@@ -310,12 +318,43 @@ export async function sendStoreChatMessage(
       ? await listPendingStoreRunRequests()
       : [];
     const latestOkRun = listing.runs.find((run) => run.ok) ?? null;
+    // Livro de conversão (F6), best-effort: sem leitura, o prompt diz
+    // "não ativado" e o bot não inventa venda.
+    let conversion: StoreChatPromptInput["conversion"];
+    try {
+      const book = await listStoreConversionEntries();
+      const totals = sumConversion(book.entries);
+      const recent = recentConversionSummary(book.entries, now);
+      const best = summarizeConversionByTag(book.entries).find(
+        (summary) => summary.orders > 0
+      );
+      conversion = {
+        tableExists: book.tableExists,
+        totalClicks: totals.clicks,
+        totalOrders: totals.orders,
+        totalCommission: formatBRL(totals.commissionCents),
+        totalEntries: totals.entries,
+        recentClicks: recent.clicks,
+        recentOrders: recent.orders,
+        recentCommission: formatBRL(recent.commissionCents),
+        recentEntries: recent.entries,
+        bestTag: best?.tag ?? null,
+        bestTagOrders: best?.orders ?? 0,
+        bestTagCommission: formatBRL(best?.commissionCents ?? 0),
+      };
+    } catch (error) {
+      console.warn(
+        "[storeChat] leitura do livro de conversão falhou (chat segue sem):",
+        error instanceof Error ? error.message : "unknown"
+      );
+    }
     const systemPrompt = buildStoreChatSystemPrompt({
       nowIso: now.toISOString(),
       nextSlotLabel: nextStoreSlotLabel(now),
       recentRuns: summarizeStoreRuns(listing.runs),
       queue: summarizeStoreQueue(latestOkRun),
       pendingRequests: pendingRequests.length,
+      conversion,
     });
 
     const result = await chatCompletion(groqChatConfig(), [

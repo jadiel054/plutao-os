@@ -50,6 +50,12 @@
  * tentativa pula com 200 `{ skipped: true }` (deduplicação). Sem `slot`
  * no corpo, a resolução tolera disparo até 2h59 atrasado
  * (`resolveStoreSlotWithTolerance`).
+ *
+ * Aprendizado (F6, migration 0052): antes da rodada, os sinais do
+ * livro de conversão são carregados best-effort e injetados no
+ * ranking (bônus para produto/faixa que vendeu pelo link,
+ * `daysWithoutSale` real). Sem lançamento ou com o livro fora do ar,
+ * a rodada roda exatamente como antes — nunca quebra por aprendizado.
  */
 
 import { randomUUID } from "node:crypto";
@@ -90,6 +96,8 @@ import {
   persistStoreRun,
   recentOkStoreRun,
 } from "@/lib/bots/storeRunHistory";
+import { loadStoreLearningSignals } from "@/lib/bots/storeConversion";
+import type { StoreLearningSignals } from "@/lib/bots/storeConversionView";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -355,11 +363,23 @@ async function executeAndPersistRound(
   // storeCollectDiagnostics.ts.
   let browserSession: BrowserSessionStateResult | undefined;
   const collectDiagnostics: StoreCollectDiagnostic[] = [];
+  // F6: sinais do livro de conversão, best-effort — falha aqui nunca
+  // derruba a rodada (ranking segue sem aprendizado).
+  let learning: StoreLearningSignals | undefined;
+  try {
+    learning = await loadStoreLearningSignals();
+  } catch (error) {
+    console.warn(
+      "[store/run] carregar aprendizado falhou (rodada segue sem):",
+      error instanceof Error ? error.message : "unknown"
+    );
+  }
   try {
     const report = await runStoreRound({
       slot,
       niches: [...STORE_NICHES],
       confirmPreconditions,
+      learning,
       onEvent: (event) => emitActivity(event.kind, event.title, event.detail),
       complete: async ({ model, prompt }) => {
         const res = await chatCompletion(groqConfig(model), [
