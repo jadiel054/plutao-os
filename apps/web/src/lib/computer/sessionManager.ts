@@ -30,7 +30,6 @@
  *    tokens nem endpoints do provedor.
  */
 import { randomUUID } from "node:crypto";
-import { COMPUTE_PROVIDER_ENV } from "./env";
 import {
   ComputerProviderError,
   type ComputerConnectionInfo,
@@ -58,6 +57,8 @@ import {
 } from "./store";
 import { createBrowserlessProvider, readBrowserlessConfig } from "./providers/browserless";
 import { createSelfHostedProvider, readSelfHostedConfig } from "./providers/self-hosted";
+import { createKernelProvider, readKernelConfig, KERNEL_DEFAULT_MAX_SESSION_MS } from "./providers/kernel";
+import { providerKindFromEnv } from "./workspace";
 import { getDb } from "@/lib/db";
 
 export type ReserveReason =
@@ -178,7 +179,11 @@ export class ComputerSessionManager {
   }
 
   private createEnvProvider(): ComputerProvider {
-    switch ((process.env[COMPUTE_PROVIDER_ENV.name] ?? "").trim() || COMPUTE_PROVIDER_ENV.fallback) {
+    switch (providerKindFromEnv()) {
+      case "kernel":
+        return createKernelProvider(
+          readKernelConfig() ?? { apiKey: "", maxSessionMs: KERNEL_DEFAULT_MAX_SESSION_MS }
+        );
       case "self-hosted":
         return createSelfHostedProvider(
           readSelfHostedConfig() ?? {
@@ -1180,18 +1185,26 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "falha desconhecida";
 }
 
-export type UnconfiguredCode = "SELF_HOSTED_ENDPOINT_MISSING" | "BROWSERLESS_TOKEN_MISSING";
+export type UnconfiguredCode =
+  | "SELF_HOSTED_ENDPOINT_MISSING"
+  | "KERNEL_API_KEY_MISSING"
+  | "BROWSERLESS_TOKEN_MISSING";
 
 export function computeUnconfiguredCode(): UnconfiguredCode {
-  return (process.env[COMPUTE_PROVIDER_ENV.name] ?? "").trim() === "self-hosted"
+  const kind = providerKindFromEnv();
+  return kind === "self-hosted"
     ? "SELF_HOSTED_ENDPOINT_MISSING"
-    : "BROWSERLESS_TOKEN_MISSING";
+    : kind === "kernel"
+      ? "KERNEL_API_KEY_MISSING"
+      : "BROWSERLESS_TOKEN_MISSING";
 }
 
 export function computeUnconfiguredMessage(code: UnconfiguredCode = computeUnconfiguredCode()): string {
   return code === "SELF_HOSTED_ENDPOINT_MISSING"
     ? "provedor self-hosted selecionado, mas o endpoint do navegador próprio não está configurado"
-    : "computador remoto exige o token do provedor configurado no servidor";
+    : code === "KERNEL_API_KEY_MISSING"
+      ? "navegador hospedado (Kernel) exige a chave KERNEL_API_KEY configurada no servidor"
+      : "computador remoto exige o token do provedor configurado no servidor";
 }
 
 function toReserveReason(error: unknown): "PROVIDER_UNCONFIGURED" | "QUOTA_EXHAUSTED" | "PROVIDER_UNAVAILABLE" {

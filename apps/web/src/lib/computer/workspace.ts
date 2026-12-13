@@ -5,7 +5,7 @@
  * EXATAMENTE qual variável de ambiente falta e não abre nada. Nenhuma tela
  * é simulada. Nomes de variáveis são públicos; VALORES nunca saem daqui.
  */
-import { COMPUTE_PROVIDER_ENV, BROWSERLESS_ENV_NAMES, SELF_HOSTED_ENV_NAMES } from "./env";
+import { COMPUTE_PROVIDER_ENV, BROWSERLESS_ENV_NAMES, KERNEL_ENV_NAMES, SELF_HOSTED_ENV_NAMES } from "./env";
 import type { ComputerProviderKind } from "./provider";
 import { isLiveStatus, type UserSessionSummary } from "./store";
 
@@ -21,9 +21,13 @@ export type ComputerProviderStatus = {
 };
 
 export function providerKindFromEnv(env: ProviderEnv = process.env): ComputerProviderKind {
-  return (env[COMPUTE_PROVIDER_ENV.name] ?? "").trim() === "self-hosted"
-    ? "self-hosted"
-    : COMPUTE_PROVIDER_ENV.fallback;
+  const selected = (env[COMPUTE_PROVIDER_ENV.name] ?? "").trim().toLowerCase();
+  if (selected === "self-hosted") return "self-hosted";
+  if (selected === "kernel") return "kernel";
+  if (selected === "browserless") return "browserless";
+  // Sem seleção explícita: Kernel (recomendado) quando a chave existe;
+  // senão o legado Browserless, para não quebrar quem já configurou.
+  return (env[KERNEL_ENV_NAMES.apiKey] ?? "").trim() ? "kernel" : COMPUTE_PROVIDER_ENV.fallback;
 }
 
 /** Nomes das variáveis obrigatórias ainda ausentes para o provedor ativo. */
@@ -34,6 +38,10 @@ export function missingProviderEnvNames(
   if (kind === "self-hosted") {
     const endpoint = (env[SELF_HOSTED_ENV_NAMES.endpoint] ?? "").trim();
     return endpoint ? [] : [SELF_HOSTED_ENV_NAMES.endpoint];
+  }
+  if (kind === "kernel") {
+    const apiKey = (env[KERNEL_ENV_NAMES.apiKey] ?? "").trim();
+    return apiKey ? [] : [KERNEL_ENV_NAMES.apiKey];
   }
   const token = (env[BROWSERLESS_ENV_NAMES.token] ?? "").trim();
   return token ? [] : [BROWSERLESS_ENV_NAMES.token];
@@ -53,7 +61,9 @@ export function describeComputerProviderStatus(
       ? null
       : kind === "self-hosted"
         ? "Provedor self-hosted selecionado, mas o endpoint do navegador próprio não está configurado no servidor."
-        : "O navegador remoto exige o token do provedor configurado no servidor.",
+        : kind === "kernel"
+          ? "O navegador hospedado recomendado (Kernel) exige a chave configurada no servidor — ela não é digitada nesta tela."
+          : "O navegador remoto exige o token do provedor configurado no servidor.",
   };
 }
 

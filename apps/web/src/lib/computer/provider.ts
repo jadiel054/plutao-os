@@ -3,7 +3,8 @@
  *
  * Unico ponto de acoplamento com executores de navegador remoto. Quem
  * implementa este contrato hoje:
- *  - "browserless": Browserless Cloud Free (Fase 2) — Chromium real via CDP.
+ *  - "kernel": Kernel Free (recomendado) — browser hospedado via API + CDP.
+ *  - "browserless": Browserless Cloud Free (legado) — Chromium real via CDP.
  *  - "self-hosted": o mesmo protocolo CDP apontado para um navegador próprio
  *    (mini PC com browserless docker) — Fase 5, desabilitado sem endpoint.
  *
@@ -19,7 +20,7 @@
  *    configuravel por ambiente (PLUTAO_COMPUTER_PROVIDER).
  */
 
-export type ComputerProviderKind = "browserless" | "self-hosted";
+export type ComputerProviderKind = "kernel" | "browserless" | "self-hosted";
 
 export type ComputerSessionStatus =
   | "creating"
