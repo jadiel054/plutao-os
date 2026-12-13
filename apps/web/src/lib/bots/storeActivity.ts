@@ -36,7 +36,10 @@ export type StoreActivityEventKind =
   | "screenshot"
   | "round_finished"
   | "round_failed"
-  | "round_skipped";
+  | "round_skipped"
+  | "video_render_started"
+  | "video_render_finished"
+  | "video_render_failed";
 
 export type StoreActivityEventRecord = {
   id: string;
@@ -205,6 +208,13 @@ async function pruneStoreActivityEvents(): Promise<void> {
     .where(
       sql`${storeActivityEvents.kind} = 'round_skipped' and ${storeActivityEvents.createdAt} < now() - interval '7 days'`
     );
+  // Eventos de vídeo (F3, run_key = id do vídeo) não consomem retenção
+  // de rodadas; poda própria de 30 dias.
+  await db
+    .delete(storeActivityEvents)
+    .where(
+      sql`${storeActivityEvents.kind} like 'video_%' and ${storeActivityEvents.createdAt} < now() - interval '30 days'`
+    );
 }
 
 /**
@@ -283,8 +293,11 @@ export async function listStoreActivityEvents(
       .select({ runKey: storeActivityEvents.runKey })
       .from(storeActivityEvents)
       .groupBy(storeActivityEvents.runKey)
-      // Só rodadas reais ocupam o feed; skip de dedupe é ruído de auditoria.
-      .having(sql`bool_or(${storeActivityEvents.kind} = 'round_started')`)
+      // Só rodadas reais e renders de vídeo ocupam o feed; skip de
+      // dedupe é ruído de auditoria.
+      .having(
+        sql`bool_or(${storeActivityEvents.kind} in ('round_started', 'video_render_started'))`
+      )
       .orderBy(desc(sql`max(${storeActivityEvents.createdAt})`))
       .limit(clamped);
     const runKeys = recentRuns.map((row) => row.runKey).filter(Boolean);

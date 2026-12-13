@@ -32,6 +32,7 @@
 | 0047 | `0047_terminal_sessions.sql` | Tabela `terminal_sessions` (M2, caminho gratuito: estado durável da sessão de terminal — cwd + env + histórico de comandos, cifrado). **APLICADA em produção em 2026-12-09** (junto com a 0046). |
 | 0048 | `0048_store_runs.sql` | Tabelas `store_runs` + `store_run_requests` (histórico das rodadas do Bot Loja para o painel `/bots/loja`). **APLICADA em produção** (painel ativado e provado por rodada real em 2026-12-11/12; a linha anterior deste arquivo, que dizia "não aplicada", estava desatualizada). |
 | 0049 | `0049_store_activity_events.sql` | **NOVA, NÃO aplicada** — tabela `store_activity_events` (feed de atividade "ao vivo" do Bot Loja, F2 do executor: eventos por `run_key` + screenshot JPEG da página pública). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem ela as rodadas rodam normal (emissão best-effort) e o feed mostra "ainda não ativado" (`tableExists: false`). |
+| 0050 | `0050_store_videos.sql` | **NOVA, NÃO aplicada** — tabela `store_videos` (vídeos gerados da fila do Bot Loja, F3 do executor: snapshot do produto aprovado + estado pending/rendering/generated/approved/rejected/failed + URL pública do MP4). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem ela o painel mostra "ainda não ativado" nos vídeos e nada quebra. |
 
 ## Como conferir (somente leitura, sem aplicar nada)
 
