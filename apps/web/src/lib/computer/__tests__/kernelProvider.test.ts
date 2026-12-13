@@ -37,11 +37,15 @@ describe("kernel — config", () => {
 });
 
 describe("kernel — seleção de provedor", () => {
-  it("seleção explícita vence", () => {
-    expect(providerKindFromEnv({ PLUTAO_COMPUTER_PROVIDER: "kernel" })).toBe("kernel");
+  it("preferência executável vence; preferência sem configuração cai para o executável", () => {
+    expect(
+      providerKindFromEnv({ PLUTAO_COMPUTER_PROVIDER: "kernel", KERNEL_API_KEY: "k" })
+    ).toBe("kernel");
+    // Preferência browserless sem token não bloqueia: Kernel executável assume.
     expect(
       providerKindFromEnv({ PLUTAO_COMPUTER_PROVIDER: "browserless", KERNEL_API_KEY: "k" })
-    ).toBe("browserless");
+    ).toBe("kernel");
+    // Sem nenhum executável, a preferência só nomeia o bloqueio.
     expect(providerKindFromEnv({ PLUTAO_COMPUTER_PROVIDER: "self-hosted" })).toBe("self-hosted");
   });
 
@@ -55,7 +59,9 @@ describe("kernel — seleção de provedor", () => {
     expect(status.kind).toBe("kernel");
     expect(status.configured).toBe(false);
     expect(status.missingEnvNames).toEqual(["KERNEL_API_KEY"]);
-    expect(status.message).toMatch(/não é digitada nesta tela/);
+    expect(status.message).toMatch(/nunca é digitada nesta tela/);
+    expect(status.activeKind).toBeNull();
+    expect(status.preferredKind).toBe("kernel");
   });
 
   it("kernel com chave: configurado", () => {

@@ -27,8 +27,17 @@ type SessionSummary = {
 type Workspace = {
   provider: {
     kind: string;
+    activeKind: string | null;
+    preferredKind: string | null;
     configured: boolean;
     missingEnvNames: string[];
+    detected: {
+      kind: string;
+      configured: boolean;
+      missingEnvNames: string[];
+      invalidEnvNames: string[];
+    }[];
+    reason: string;
     message: string | null;
     limits: {
       maxSessionMs: number;
@@ -76,6 +85,8 @@ export default function NavigatorPage() {
   const [initialUrl, setInitialUrl] = useState("https://");
   const [opening, setOpening] = useState(false);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const addToast = useCallback((message: string, type: ToastType = "info", title?: string) => {
@@ -86,17 +97,17 @@ export default function NavigatorPage() {
   }, []);
   const dismissToast = useCallback((id: string) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
 
-  const loadWorkspace = useCallback(async () => {
+  const loadWorkspace = useCallback(async (): Promise<boolean> => {
     try {
       const res = await fetch("/api/computer/workspace", { cache: "no-store" });
       if (res.status === 401) {
         router.replace("/login");
-        return;
+        return false;
       }
       const data = (await res.json().catch(() => null)) as Workspace | null;
       if (!data) {
         setWorkspaceError("Não foi possível ler o estado do navegador");
-        return;
+        return false;
       }
       setWorkspace(data);
       setWorkspaceError(null);
@@ -104,10 +115,31 @@ export default function NavigatorPage() {
         if (current && data.live.some((s) => s.conversationId === current)) return current;
         return data.live[0]?.conversationId ?? null;
       });
+      return true;
     } catch {
       setWorkspaceError("Erro de rede ao consultar o estado do navegador");
+      return false;
     }
   }, [router]);
+
+  // Botão "Atualizar estado": refresh real com feedback visível — sem isto,
+  // estado igual ao anterior parecia botão morto no celular.
+  const refreshWorkspace = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const ok = await loadWorkspace();
+      const time = new Date().toLocaleTimeString("pt-BR");
+      if (ok) {
+        setRefreshedAt(time);
+        addToast(`Estado atualizado às ${time}`, "success", "Navegador");
+      } else {
+        addToast("Não foi possível atualizar o estado do navegador", "error", "Navegador");
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }, [addToast, loadWorkspace, refreshing]);
 
   useEffect(() => {
     let cancelled = false;
@@ -236,13 +268,22 @@ export default function NavigatorPage() {
               Chromium remoto real, tela ao vivo e evidências por frame. A sessão pertence a uma conversa.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadWorkspace()}
-            className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)]"
-          >
-            Atualizar estado
-          </button>
+          <div className="flex flex-col items-end gap-1">
+            <button
+              type="button"
+              onClick={() => void refreshWorkspace()}
+              disabled={refreshing}
+              aria-busy={refreshing}
+              className="min-h-11 rounded-xl border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] disabled:opacity-60"
+            >
+              {refreshing ? "Atualizando…" : "Atualizar estado"}
+            </button>
+            {refreshedAt ? (
+              <span className="text-[11px] text-[var(--text-muted)]">
+                atualizado às {refreshedAt}
+              </span>
+            ) : null}
+          </div>
         </div>
 
         {workspaceError ? (
@@ -264,63 +305,46 @@ export default function NavigatorPage() {
                       : "Não foi possível consultar o estado do navegador — nada foi aberto.")}
               </p>
             </div>
-            {provider && provider.missingEnvNames.length > 0 ? (
+            {provider ? (
               <div className="space-y-3">
                 <p className="text-xs text-[var(--text-secondary)]">
                   <strong>Isto não é um campo para digitar.</strong> A chave do navegador
-                  hospedado nunca é colada nesta tela — ela mora só no servidor. O nome
-                  abaixo é o da variável que falta criar na Vercel:
+                  hospedado nunca é colada nesta tela — ela mora só no servidor. O Plutão
+                  detecta automaticamente qual provedor está executável; abaixo, o que o
+                  servidor enxerga de cada um:
                 </p>
-                <ul className="flex flex-wrap gap-2">
-                  {provider.missingEnvNames.map((name) => (
+                <ul className="space-y-2">
+                  {provider.detected.map((detected) => (
                     <li
-                      key={name}
-                      className="rounded-lg border border-[var(--border)] bg-[var(--base)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-primary)]"
+                      key={detected.kind}
+                      className="rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs text-[var(--text-secondary)]"
                     >
-                      {name}
+                      <span className="font-mono text-[var(--text-primary)]">{detected.kind}</span>
+                      {" — "}
+                      {detected.configured
+                        ? "detectado como executável no servidor"
+                        : detected.invalidEnvNames.length > 0
+                          ? `variável presente mas inválida na forma: ${detected.invalidEnvNames.join(", ")}`
+                          : `falta criar na Vercel (Production): ${detected.missingEnvNames.join(", ")}`}
                     </li>
                   ))}
                 </ul>
                 <ol className="list-decimal space-y-1 pl-5 text-xs text-[var(--text-secondary)]">
-                  {provider.kind === "kernel" ? (
-                    <>
-                      <li>
-                        Crie a conta gratuita no Kernel (kernel.sh) e gere uma API key no
-                        painel deles. Roteiro completo: docs/NAVEGADOR_KERNEL_ROTEIRO.md
-                      </li>
-                      <li>
-                        Na Vercel, em Environment Variables do projeto, crie{" "}
-                        <span className="font-mono">KERNEL_API_KEY</span> com a chave e{" "}
-                        <span className="font-mono">PLUTAO_COMPUTER_PROVIDER=kernel</span>.
-                      </li>
-                      <li>Faça um novo deploy (redeploy) para o servidor ler as variáveis.</li>
-                    </>
-                  ) : provider.kind === "self-hosted" ? (
-                    <>
-                      <li>Suba o navegador próprio (mini PC) e anote o endpoint wss dele.</li>
-                      <li>
-                        Na Vercel, em Environment Variables, crie{" "}
-                        <span className="font-mono">SELF_HOSTED_COMPUTER_ENDPOINT</span> com
-                        esse endpoint.
-                      </li>
-                      <li>Faça um novo deploy (redeploy) para o servidor ler a variável.</li>
-                    </>
-                  ) : (
-                    <>
-                      <li>
-                        O provedor recomendado hoje é o <strong>Kernel</strong> (sessão
-                        longa, crédito mensal gratuito); o Browserless Free limita a sessão
-                        a 2 minutos e virou legado. Roteiro: docs/NAVEGADOR_KERNEL_ROTEIRO.md
-                      </li>
-                      <li>
-                        Para usar o Kernel: crie a conta gratuita, gere a API key e, na
-                        Vercel (Environment Variables), crie{" "}
-                        <span className="font-mono">KERNEL_API_KEY</span> e{" "}
-                        <span className="font-mono">PLUTAO_COMPUTER_PROVIDER=kernel</span>.
-                      </li>
-                      <li>Faça um novo deploy (redeploy) para o servidor ler as variáveis.</li>
-                    </>
-                  )}
+                  <li>
+                    Caminho recomendado: conta gratuita no Kernel (kernel.sh), gere a API
+                    key e crie <span className="font-mono">KERNEL_API_KEY</span> nas
+                    Environment Variables da Vercel, escopo <strong>Production</strong>.
+                    Roteiro: docs/NAVEGADOR_KERNEL_ROTEIRO.md
+                  </li>
+                  <li>
+                    Não precisa declarar provedor: a detecção é automática pelo que estiver
+                    executável. <span className="font-mono">PLUTAO_COMPUTER_PROVIDER</span>{" "}
+                    é só preferência opcional quando mais de um estiver configurado.
+                  </li>
+                  <li>
+                    Faça um novo deploy (redeploy) depois de criar a variável — variável
+                    criada sem redeploy, ou só em Preview, o servidor de produção não lê.
+                  </li>
                 </ol>
                 <p className="text-xs text-[var(--text-muted)]">
                   As rodadas do Bot Loja (coleta 9h/14h/19h) rodam no GitHub Actions e{" "}
@@ -331,7 +355,9 @@ export default function NavigatorPage() {
             ) : null}
             <div className="space-y-1 text-[11px] text-[var(--text-muted)]">
               <p>
-                Provedor selecionado: <span className="font-mono">{provider?.kind ?? "—"}</span>
+                Provedor ativo detectado:{" "}
+                <span className="font-mono">{provider?.activeKind ?? "nenhum"}</span>
+                {provider?.reason ? <> — {provider.reason}</> : null}
               </p>
               {provider?.limits.notes.map((note) => (
                 <p key={note}>· {note}</p>
@@ -347,7 +373,8 @@ export default function NavigatorPage() {
             <div className="border-b border-[var(--border)] pb-3">
               <h2 className="text-base font-semibold">Abrir sessão</h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Provedor <span className="font-mono">{provider?.kind}</span> · limite de{" "}
+                Provedor ativo <span className="font-mono">{provider?.activeKind ?? provider?.kind}</span>
+                {provider?.reason ? <> ({provider.reason})</> : null} · limite de{" "}
                 {provider ? Math.round(provider.limits.maxSessionMs / 60000) : "—"} min por conexão ·{" "}
                 {provider?.limits.maxConcurrentSessions ?? "—"} sessão simultânea por instalação.
               </p>

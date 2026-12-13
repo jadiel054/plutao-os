@@ -44,8 +44,12 @@ export async function GET() {
       {
         provider: {
           kind: status.kind,
+          activeKind: status.activeKind,
+          preferredKind: status.preferredKind,
           configured: status.configured,
           missingEnvNames: status.missingEnvNames,
+          detected: status.detected,
+          reason: status.reason,
           message: status.message,
           limits,
         },
@@ -62,8 +66,12 @@ export async function GET() {
         {
           provider: {
             kind: status.kind,
+            activeKind: status.activeKind,
+            preferredKind: status.preferredKind,
             configured: status.configured,
             missingEnvNames: status.missingEnvNames,
+            detected: status.detected,
+            reason: status.reason,
             message: status.message,
             limits,
           },

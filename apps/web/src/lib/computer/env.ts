@@ -32,3 +32,20 @@ export const COMPUTER_ENV_NAMES = {
   browserless: BROWSERLESS_ENV_NAMES,
   selfHosted: SELF_HOSTED_ENV_NAMES,
 } as const;
+
+/**
+ * Normaliza valor colado no painel da Vercel pelo celular: espaços nas
+ * pontas e um par de aspas envolventes ("kernel" / 'kernel') não podem
+ * fazer a detecção enxergar outra coisa. Não altera o miolo do valor.
+ */
+export function normalizeEnvValue(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
