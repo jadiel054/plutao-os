@@ -32,6 +32,7 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | `cloudflare` | 6 | 4 | 2 | 6 |
 | `github` | 16 | 11 | 5 | 16 |
 | `maestro` | 1 | 0 | 1 | 1 |
+| `mcp` | 3 | 2 | 1 | 3 |
 | `meta` | 5 | 4 | 1 | 1 |
 | `neon` | 3 | 3 | 0 | 3 |
 | `playwright` | 1 | 0 | 1 | 1 |
@@ -98,6 +99,14 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | Capacidade | Modo | Habilitada | Controles exigidos | Evidência |
 | --- | --- | --- | --- | --- |
 | `device_execute` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/runtime/tools/automation.ts |
+
+## Provedor: `mcp`
+
+| Capacidade | Modo | Habilitada | Controles exigidos | Evidência |
+| --- | --- | --- | --- | --- |
+| `tools_list` | read | sim | `capability_allowlist`, `output_sanitization`, `audit_trail`, `input_sanitization` | lib/mcp/customClient.ts, lib/mcp/customServers.ts |
+| `tool_call_read` | read | sim | `capability_allowlist`, `output_sanitization`, `audit_trail`, `input_sanitization`, `rate_limit` | lib/mcp/customServers.ts#callCustomMcpTool |
+| `tool_call_write` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/mcp/customServers.ts#callCustomMcpTool, app/api/gates/[id]/route.ts |
 
 ## Provedor: `meta`
 

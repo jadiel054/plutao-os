@@ -12,6 +12,7 @@ import { slackManifest } from "./slack";
 import { metaManifest } from "./meta";
 import { youtubeManifest } from "./youtube";
 import { artemisManifest } from "./artemis";
+import { mcpManifest } from "./mcp";
 import { maestroManifest, appiumManifest, playwrightManifest, androidworldManifest } from "./automation";
 
 export * from "./types";
@@ -27,6 +28,7 @@ export { slackManifest } from "./slack";
 export { metaManifest } from "./meta";
 export { youtubeManifest } from "./youtube";
 export { artemisManifest } from "./artemis";
+export { mcpManifest } from "./mcp";
 export { maestroManifest, appiumManifest, playwrightManifest, androidworldManifest } from "./automation";
 
 export const CONNECTOR_MANIFESTS: Record<ConnectorProviderId, ConnectorManifest> = {
@@ -46,6 +48,7 @@ export const CONNECTOR_MANIFESTS: Record<ConnectorProviderId, ConnectorManifest>
   appium: appiumManifest,
   playwright: playwrightManifest,
   androidworld: androidworldManifest,
+  mcp: mcpManifest,
 };
 
 export function getConnectorManifest(provider: string): ConnectorManifest | undefined {

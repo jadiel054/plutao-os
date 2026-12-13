@@ -210,6 +210,25 @@ const BUILDERS: Record<string, DetailBuilder> = {
     account: input.target || "Seu serviço no Render",
     reversible: "Reversível salvando o valor anterior de volta; pode exigir redeploy.",
   }),
+  "mcp.tool_call_write": (input) => {
+    const payload = input.payload ?? {};
+    const serverName = str(payload.serverName) ?? "servidor MCP registrado";
+    const toolName = str(payload.toolName) ?? "ferramenta";
+    return {
+      does: [
+        `Chama a ferramenta "${toolName}" do servidor MCP "${serverName}", que você registrou.`,
+        "É código de terceiro: o Plutão envia os argumentos mostrados e registra o resultado.",
+      ],
+      doesNot: [
+        "Não executa nenhuma outra ferramenta do servidor.",
+        "Não envia sua credencial para outro lugar: ela vai só para esse servidor, cifrada em repouso.",
+        "Não roda de novo sozinho: cada escrita pede um card novo.",
+      ],
+      account: input.target || serverName,
+      reversible:
+        "Depende da ferramenta do terceiro — trate como irreversível até provar o contrário.",
+    };
+  },
 };
 
 /**
