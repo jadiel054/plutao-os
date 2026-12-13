@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, useRef } from "react";
 import { BrandMark } from "@/components/BrandMark";
 import { filterHistory } from "@/lib/chat/historySearch";
+import { ConfirmDialog, EmptyState } from "@/components/ui/foundation";
 
 export type ChatHistoryItem = {
   id: string;
@@ -232,6 +233,7 @@ export function ChatHistoryDrawer({
     if (!deleteTarget) return;
     try {
       await onDelete?.(deleteTarget.id);
+      onNotify?.("Conversa excluída.", "success");
       onNotify?.("Conversa excluída", "info");
     } catch {
       onNotify?.("Erro ao excluir conversa", "error");
@@ -285,7 +287,7 @@ export function ChatHistoryDrawer({
               e.stopPropagation();
               setActiveMenuId(activeMenuId === h.id ? null : h.id);
             }}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface)] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+            className="h-11 w-11 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface)] opacity-70 focus:opacity-100 sm:h-8 sm:w-8 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
             aria-label="Opções da conversa"
           >
             •••
@@ -294,33 +296,33 @@ export function ChatHistoryDrawer({
           {activeMenuId === h.id && (
             <div
               ref={menuRef}
-              className="absolute right-0 top-8 z-[80] w-48 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1 shadow-2xl space-y-0.5 text-xs text-[var(--text-primary)]"
+              className="absolute right-0 top-11 z-[80] w-52 max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] p-1 shadow-2xl space-y-0.5 text-xs text-[var(--text-primary)]"
             >
               <button
                 type="button"
                 onClick={() => handleOpenRename(h)}
-                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-[var(--base)] text-left cursor-pointer"
+                className="flex min-h-11 w-full items-center gap-2 px-3 rounded-lg hover:bg-[var(--base)] text-left cursor-pointer"
               >
                 ✏️ Renomear
               </button>
               <button
                 type="button"
                 onClick={() => void handleTogglePin(h)}
-                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-[var(--base)] text-left cursor-pointer"
+                className="flex min-h-11 w-full items-center gap-2 px-3 rounded-lg hover:bg-[var(--base)] text-left cursor-pointer"
               >
                 📌 {h.isPinned ? "Desafixar" : "Fixar no topo"}
               </button>
               <button
                 type="button"
                 onClick={() => handleOpenMoveProject(h)}
-                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-[var(--base)] text-left cursor-pointer"
+                className="flex min-h-11 w-full items-center gap-2 px-3 rounded-lg hover:bg-[var(--base)] text-left cursor-pointer"
               >
                 📂 Mover para projeto
               </button>
               <button
                 type="button"
                 onClick={() => void handleOpenShare(h)}
-                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-[var(--base)] text-left cursor-pointer"
+                className="flex min-h-11 w-full items-center gap-2 px-3 rounded-lg hover:bg-[var(--base)] text-left cursor-pointer"
               >
                 🔗 Compartilhar
               </button>
@@ -328,7 +330,7 @@ export function ChatHistoryDrawer({
               <button
                 type="button"
                 onClick={() => handleOpenDelete(h)}
-                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-rose-500/10 text-rose-400 text-left cursor-pointer"
+                className="flex min-h-11 w-full items-center gap-2 px-3 rounded-lg hover:bg-[var(--danger)]/10 text-[var(--danger)] text-left cursor-pointer"
               >
                 🗑 Excluir
               </button>
@@ -350,7 +352,7 @@ export function ChatHistoryDrawer({
       />
 
       <aside
-        className={`fixed top-0 left-0 z-[70] h-full w-[min(20rem,88vw)] flex flex-col
+        className={`fixed top-0 left-0 z-[70] h-dvh w-[min(20rem,88vw)] flex flex-col pt-[env(safe-area-inset-top)]
           bg-[var(--surface)] border-r border-[var(--border)] shadow-2xl
           transition-transform duration-300 ease-out
           ${open ? "translate-x-0" : "-translate-x-full"}`}
@@ -368,7 +370,7 @@ export function ChatHistoryDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--base)] hover:text-[var(--text-primary)] transition-colors"
+            className="h-11 w-11 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--base)] hover:text-[var(--text-primary)] transition-colors"
             aria-label="Fechar menu"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -384,7 +386,7 @@ export function ChatHistoryDrawer({
               onNewChat();
               onClose();
             }}
-            className="w-full flex items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--base)]/60 px-3 py-2.5 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--selo)]/50 hover:bg-[var(--base)] transition-colors cursor-pointer"
+            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--base)]/60 px-3 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--selo)]/50 hover:bg-[var(--base)] transition-colors cursor-pointer"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
               <path d="M12 5v14M5 12h14" strokeLinecap="round" />
@@ -414,13 +416,13 @@ export function ChatHistoryDrawer({
               }}
               placeholder="Pesquisar conversas…"
               aria-label="Pesquisar conversas"
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)]/60 pl-8 pr-8 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--selo)]/60 transition-colors"
+              className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)]/60 pl-8 pr-11 text-base sm:text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--selo)]/60 transition-colors"
             />
             {query ? (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="absolute right-0 top-1/2 -translate-y-1/2 h-11 w-11 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                 aria-label="Limpar pesquisa"
               >
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden>
@@ -447,7 +449,7 @@ export function ChatHistoryDrawer({
                   type="button"
                   onClick={() => setBotFilter(option.id)}
                   aria-pressed={botFilter === option.id}
-                  className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer ${
+                  className={`min-h-9 rounded-full border px-3 text-xs transition-colors cursor-pointer ${
                     botFilter === option.id
                       ? "border-[var(--selo)]/60 bg-[var(--selo)]/15 text-[var(--selo)]"
                       : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -482,16 +484,25 @@ export function ChatHistoryDrawer({
         <div className="flex-1 overflow-y-auto px-2 pb-4 space-y-3 mt-2">
           {filtered.length === 0 ? (
             history.length === 0 ? (
-              <p className="px-3 py-6 text-xs text-[var(--text-muted)] text-center leading-relaxed">
-                Ainda não há histórico nesta sessão.
-                <br />
-                Suas conversas ficam salvas nesta conta.
-              </p>
+              <EmptyState
+                title="Nenhuma conversa ainda"
+                description="Suas conversas com a Nix ficam salvas nesta conta e aparecem aqui. Comece uma nova para ver o histórico nascer."
+                action={
+                  <button type="button" onClick={() => { onNewChat(); onClose(); }} className="min-h-11 rounded-xl bg-[var(--selo)] px-4 text-xs font-semibold text-[var(--base)] cursor-pointer">
+                    Nova conversa
+                  </button>
+                }
+              />
             ) : (
-              <p className="px-3 py-6 text-xs text-[var(--text-muted)] text-center leading-relaxed" role="status">
-                Nenhuma conversa encontrada para
-                <span className="block mt-1 font-mono text-[var(--text-secondary)] truncate">“{query}”</span>
-              </p>
+              <EmptyState
+                title="Nada encontrado"
+                description={`Nenhuma conversa bate com “${query}”. Tente outra palavra do título ou limpe a pesquisa.`}
+                action={
+                  <button type="button" onClick={() => setQuery("")} className="min-h-11 rounded-xl border border-[var(--border)] px-4 text-xs font-semibold text-[var(--text-primary)] cursor-pointer">
+                    Limpar pesquisa
+                  </button>
+                }
+              />
             )
           ) : (
             <>
@@ -543,14 +554,14 @@ export function ChatHistoryDrawer({
 
       {/* Rename Modal */}
       {renameTarget && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-end justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center">
+          <div className="plutao-sheet-up max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-5 space-y-4 shadow-2xl">
             <h3 className="text-sm font-bold text-[var(--text-primary)]">Renomear conversa</h3>
             <input
               type="text"
               value={renameTitle}
               onChange={(e) => setRenameTitle(e.target.value)}
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
+              className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 text-base sm:text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
               placeholder="Nome da conversa"
               autoFocus
             />
@@ -558,7 +569,7 @@ export function ChatHistoryDrawer({
               <button
                 type="button"
                 onClick={() => setRenameTarget(null)}
-                className="px-3 py-1.5 rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="min-h-11 px-4 rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 Cancelar
               </button>
@@ -566,7 +577,7 @@ export function ChatHistoryDrawer({
                 type="button"
                 onClick={() => void handleSaveRename()}
                 disabled={!renameTitle.trim()}
-                className="px-4 py-1.5 rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold disabled:opacity-40 cursor-pointer"
+                className="min-h-11 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold disabled:opacity-40 cursor-pointer"
               >
                 Salvar
               </button>
@@ -577,8 +588,8 @@ export function ChatHistoryDrawer({
 
       {/* Move Project Modal */}
       {projectTarget && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-end justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center">
+          <div className="plutao-sheet-up max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-5 space-y-4 shadow-2xl">
             <h3 className="text-sm font-bold text-[var(--text-primary)]">Mover para projeto</h3>
             <div className="space-y-1.5 max-h-60 overflow-y-auto">
               <button
@@ -613,14 +624,14 @@ export function ChatHistoryDrawer({
               <button
                 type="button"
                 onClick={() => setProjectTarget(null)}
-                className="px-3 py-1.5 rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="min-h-11 px-4 rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={() => void handleSaveMoveProject()}
-                className="px-4 py-1.5 rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold cursor-pointer"
+                className="min-h-11 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold cursor-pointer"
               >
                 Salvar
               </button>
@@ -631,8 +642,8 @@ export function ChatHistoryDrawer({
 
       {/* Share Modal */}
       {shareTarget && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-end justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center">
+          <div className="plutao-sheet-up max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-[var(--text-primary)]">Compartilhar conversa</h3>
               <button
@@ -671,7 +682,7 @@ export function ChatHistoryDrawer({
                   <button
                     type="button"
                     onClick={() => void handleToggleShare(false)}
-                    className="text-rose-400 hover:underline font-mono text-[11px] cursor-pointer"
+                    className="min-h-11 text-[var(--danger)] hover:underline font-mono text-xs cursor-pointer"
                   >
                     Desativar link
                   </button>
@@ -693,33 +704,20 @@ export function ChatHistoryDrawer({
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4 shadow-2xl">
-            <h3 className="text-sm font-bold text-rose-400">Excluir conversa?</h3>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Tem certeza que deseja excluir &ldquo;<strong className="text-[var(--text-primary)]">{deleteTarget.title}</strong>&rdquo;? Esta ação não poderá ser desfeita.
-            </p>
-            <div className="flex justify-end gap-2 text-xs font-mono">
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                className="px-3 py-1.5 rounded-xl border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmDelete()}
-                className="px-4 py-1.5 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 font-semibold cursor-pointer"
-              >
-                Excluir
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Excluir conversa?"
+        detail={{
+          does: `Apaga a conversa “${deleteTarget?.title ?? ""}” e o histórico dela nesta conta.`,
+          doesNot: "Não apaga missões, arquivos nem outras conversas.",
+          target: deleteTarget?.title,
+          reversible: false,
+          requestedBy: "Você, no histórico do chat",
+        }}
+        confirmLabel="Excluir conversa"
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </>
   );
 }

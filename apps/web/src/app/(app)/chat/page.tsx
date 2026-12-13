@@ -5,7 +5,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Header } from "@/components/Header";
 import { ChatHistoryDrawer } from "@/components/ChatHistoryDrawer";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
-import { ConfirmModal } from "@/components/ConfirmModal";
+import { ConfirmDialog, SkeletonList } from "@/components/ui/foundation";
+import { AnimatedCount } from "@/components/chat/AnimatedCount";
+import { messageEntranceDelayMs } from "@/lib/chat/animatedCount";
 import { LongInputModal, type ArtifactRef } from "@/components/LongInputModal";
 import { MissionWorkspaceBar } from "@/components/MissionWorkspaceBar";
 import { AgentComputerPanel } from "@/components/AgentComputerPanel";
@@ -1708,8 +1710,8 @@ function ChatPageInner() {
 
   if (loading) {
     return (
-      <div className="min-h-dvh flex items-center justify-center text-[var(--text-muted)] text-sm font-mono">
-        Carregando Chat Plutão…
+      <div className="mx-auto min-h-dvh w-full max-w-4xl p-4 pt-[calc(1rem+env(safe-area-inset-top))]" role="status" aria-label="Carregando chat">
+        <SkeletonList rows={4} />
       </div>
     );
   }
@@ -1849,19 +1851,19 @@ function ChatPageInner() {
                     {activeBot.name} ·
                   </>
                 ) : null}
-                Conversa · {messages.length} mensagens
+                Conversa · <AnimatedCount value={messages.length} /> mensagens
               </span>
               <div className="flex items-center gap-1">
-                <button type="button" onClick={() => messagesScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })} className="rounded-lg px-2 py-1 transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Início</button>
-                <button type="button" onClick={() => setIsClearModalOpen(true)} className="rounded-lg px-2 py-1 transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Limpar</button>
+                <button type="button" onClick={() => messagesScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })} className="min-h-11 rounded-lg px-3 text-xs transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Início</button>
+                <button type="button" onClick={() => setIsClearModalOpen(true)} className="min-h-11 rounded-lg px-3 text-xs transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Limpar</button>
               </div>
             </div>
-            {messages.map((m) => {
+            {messages.map((m, messageIndex) => {
               const isStreamingMsg = sending && m.id === messages[messages.length - 1]?.id;
               // Chat v2 — balão invisível no assistente, balão colorido no usuário.
               if (m.role === "user") {
                 return (
-                  <div key={m.id} className="group chat-bubble flex gap-2.5 justify-end">
+                  <div key={m.id} className="group chat-bubble chat-bubble-user flex gap-2.5 justify-end" style={{ "--chat-enter-delay": `${messageEntranceDelayMs(messageIndex)}ms` } as React.CSSProperties}>
                     <div className="relative min-w-0 max-w-[min(88%,42rem)] rounded-[1.35rem] rounded-br-md bg-gradient-to-br from-[var(--user-gradient-start)] to-[var(--user-gradient-end)] px-4 py-3 text-[15px] leading-relaxed text-[var(--base)] sm:max-w-[78%]">
                       {!sending && (
                         <button
@@ -1869,7 +1871,7 @@ function ChatPageInner() {
                           onClick={() => handleStartEditMessage(m)}
                           title="Editar mensagem"
                           aria-label="Editar mensagem"
-                          className="absolute -left-7 top-2 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                          className="absolute -left-11 top-0 flex h-11 w-11 items-center justify-center rounded-full opacity-60 focus:opacity-100 sm:-left-9 sm:h-9 sm:w-9 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                         >
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                             <path d="M12 20h9" />
@@ -1914,7 +1916,7 @@ function ChatPageInner() {
               const agentDisplayName = activeBot?.name ?? agentName;
 
               return (
-                <div key={m.id} className="group chat-bubble flex gap-2.5 justify-start">
+                <div key={m.id} className="group chat-bubble flex gap-2.5 justify-start" style={{ "--chat-enter-delay": `${messageEntranceDelayMs(messageIndex)}ms` } as React.CSSProperties}>
                   <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)]" aria-hidden>
                     {activeBot ? (
                       <BotAvatar name={activeBot.name} avatar={activeBot.avatar} size={20} />
@@ -1926,7 +1928,7 @@ function ChatPageInner() {
                     <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="text-[12px] font-semibold text-[var(--text-primary)]">{agentDisplayName}</span>
                       {m.localModelBadge && (
-                        <span className="text-[9px] font-mono font-bold text-emerald-400 tracking-wide uppercase">
+                        <span className="text-[9px] font-mono font-bold text-[var(--success)] tracking-wide uppercase">
                           {m.localModelBadge}
                         </span>
                       )}
@@ -1989,7 +1991,7 @@ function ChatPageInner() {
                   <button
                     type="button"
                     onClick={() => void stopAgentExecution()}
-                    className="ml-2 px-2 py-0.5 rounded border border-rose-500/40 text-rose-400 text-[10px] hover:bg-rose-500/10 cursor-pointer font-mono"
+                    className="ml-2 min-h-11 px-3 rounded-xl border border-[var(--danger)]/40 text-[var(--danger)] text-xs hover:bg-[var(--danger)]/10 cursor-pointer font-mono"
                   >
                     Cancelar
                   </button>
@@ -2012,7 +2014,7 @@ function ChatPageInner() {
                     type="button"
                     disabled={applyingPlan}
                     onClick={() => void applySuggestedPlan()}
-                    className="px-3 py-1.5 rounded-xl bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40"
+                    className="min-h-11 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] text-xs font-semibold disabled:opacity-40"
                   >
                     {applyingPlan
                       ? "Gravando…"
@@ -2023,7 +2025,7 @@ function ChatPageInner() {
                   <button
                     type="button"
                     onClick={() => setSuggestedPlan(null)}
-                    className="px-3 py-1.5 rounded-xl border border-[var(--border)] text-[11px] text-[var(--text-muted)]"
+                    className="min-h-11 px-4 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)]"
                   >
                     Dispensar
                   </button>
@@ -2182,10 +2184,12 @@ function ChatPageInner() {
 
             <div ref={messagesEndRef} />
             {showJumpToLatest && (
-              <button type="button" onClick={() => scrollToBottom()} className="sticky bottom-2 left-1/2 z-10 mx-auto block rounded-full border border-[var(--selo)]/40 bg-[var(--surface-elevated)] px-3 py-1.5 text-[11px] font-medium text-[var(--selo)] shadow-lg backdrop-blur-md">
-                {newMessagesBelow > 0
-                  ? `↓ ${newMessagesBelow} ${newMessagesBelow === 1 ? "mensagem nova" : "mensagens novas"}`
-                  : "↓ Ir para a mensagem mais recente"}
+              <button type="button" onClick={() => scrollToBottom()} className="plutao-stagger-in sticky bottom-2 left-1/2 z-10 mx-auto flex min-h-11 items-center rounded-full border border-[var(--selo)]/50 bg-[var(--surface-elevated)] px-4 text-xs font-semibold text-[var(--selo)] shadow-lg backdrop-blur-md">
+                {newMessagesBelow > 0 ? (
+                  <>↓ <AnimatedCount value={newMessagesBelow} /> {newMessagesBelow === 1 ? "mensagem nova" : "mensagens novas"}</>
+                ) : (
+                  "↓ Ir para a mensagem mais recente"
+                )}
               </button>
             )}
           </div>
@@ -2201,14 +2205,14 @@ function ChatPageInner() {
                   handleSelectModelChoice("cloud");
                   void regenerateLast();
                 }}
-                className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-[var(--text-primary)] font-semibold text-[11px] shrink-0 cursor-pointer"
+                className="min-h-11 px-4 rounded-xl border border-[var(--border)] text-[var(--text-primary)] font-semibold text-xs shrink-0 cursor-pointer"
               >
                 Usar Nuvem
               </button>
               <button
                 type="button"
                 onClick={() => void regenerateLast()}
-                className="px-2.5 py-1 rounded-lg bg-[var(--selo)] text-[var(--base)] font-bold text-[11px] shrink-0 cursor-pointer font-sans"
+                className="min-h-11 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] font-bold text-xs shrink-0 cursor-pointer font-sans"
               >
                 Tentar novamente
               </button>
@@ -2263,9 +2267,9 @@ function ChatPageInner() {
         </div>
 
         {isGuest && (
-          <div className="flex items-center justify-between gap-2 p-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs font-mono">
+          <div className="flex items-center justify-between gap-2 p-2 rounded-xl border border-[var(--success)]/30 bg-[var(--success)]/10 text-xs font-mono">
             <div className="flex items-center gap-2">
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-400">
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-[var(--success)]/20 text-[var(--success)]">
                 Modo Convidado
               </span>
               <span className="text-[var(--text-secondary)]">
@@ -2280,7 +2284,7 @@ function ChatPageInner() {
             </div>
             <a
               href="/login"
-              className="px-2.5 py-1 rounded-lg bg-[var(--selo)] text-[var(--base)] font-semibold text-[11px] hover:opacity-90 transition-opacity"
+              className="flex min-h-11 items-center px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] font-semibold text-xs hover:opacity-90 transition-opacity"
             >
               Entrar / Criar Conta
             </a>
@@ -2304,7 +2308,7 @@ function ChatPageInner() {
             {agentName} é uma IA e pode cometer erros.
           </div>
         )}
-        <form onSubmit={handleSend} className="space-y-2">
+        <form onSubmit={handleSend} className="space-y-2 pb-[env(safe-area-inset-bottom)]">
           <PendingApprovalBar
             count={pendingGates.length}
             onAnalyze={() => {
@@ -2340,14 +2344,14 @@ function ChatPageInner() {
                 <button
                   type="button"
                   onClick={() => handleSendNow(0)}
-                  className="px-2.5 py-1 rounded-lg bg-[var(--selo)] text-[var(--base)] font-semibold hover:opacity-90 transition-opacity cursor-pointer flex items-center gap-1"
+                  className="flex min-h-11 items-center gap-1 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
                 >
                   ↑ Enviar agora
                 </button>
                 <button
                   type="button"
                   onClick={() => handleDiscardQueue(0)}
-                  className="px-2 py-1 rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]/50 transition-colors cursor-pointer"
+                  className="min-h-11 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]/50 transition-colors cursor-pointer"
                   title="Descartar mensagem enfileirada"
                 >
                   🗑 Descartar
@@ -2425,7 +2429,7 @@ function ChatPageInner() {
                       : `Mensagem para ${agentName}…`
               }
               disabled={guestLimitReached || queue.length >= 3}
-              className="min-h-[38px] max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
+              className="min-h-[44px] min-w-0 max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
             />
             <SendMessageButton
               isProcessing={sending}
@@ -2445,8 +2449,8 @@ function ChatPageInner() {
       </main>
 
       {guestLimitReached && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center space-y-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center">
+          <div className="plutao-sheet-up max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-6 text-center space-y-5 shadow-2xl">
             <div className="mx-auto flex h-12 w-12 items-center justify-center">
               <NixAvatar size={48} />
             </div>
@@ -2462,19 +2466,19 @@ function ChatPageInner() {
             <div className="flex flex-col gap-2.5 pt-2">
               <a
                 href="/api/auth/google/authorize"
-                className="flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded-xl border border-[var(--border)] bg-white text-black font-semibold text-xs hover:bg-gray-100 transition-colors"
+                className="flex min-h-11 items-center justify-center gap-2 w-full px-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] font-semibold text-xs hover:bg-[var(--base)] transition-colors"
               >
                 <span>Continuar com Google</span>
               </a>
               <a
                 href="/api/auth/github/authorize"
-                className="flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded-xl bg-[#24292e] text-white font-semibold text-xs hover:bg-[#1b1f23] transition-colors"
+                className="flex min-h-11 items-center justify-center gap-2 w-full px-4 rounded-xl bg-[var(--mid)] text-[var(--text-primary)] font-semibold text-xs hover:bg-[var(--surface)] transition-colors"
               >
                 <span>Continuar com GitHub</span>
               </a>
               <a
                 href="/login"
-                className="w-full py-2.5 px-4 rounded-xl border border-[var(--border)] text-[var(--text-secondary)] font-medium text-xs hover:bg-[var(--base)] transition-colors"
+                className="flex min-h-11 w-full items-center justify-center px-4 rounded-xl border border-[var(--border)] text-[var(--text-secondary)] font-medium text-xs hover:bg-[var(--base)] transition-colors"
               >
                 Entrar com e-mail e senha
               </a>
@@ -2484,17 +2488,24 @@ function ChatPageInner() {
       )}
 
       
-      <ConfirmModal
-        isOpen={isClearModalOpen}
-        title="Limpar histórico?"
-        message="As mensagens desta sessão serão excluídas."
-        confirmLabel="Limpar"
-        cancelLabel="Cancelar"
-        isDanger
+      <ConfirmDialog
+        open={isClearModalOpen}
+        title="Limpar esta conversa da tela?"
+        detail={{
+          does: "Fecha a conversa atual e apaga a cópia local desta sessão neste aparelho.",
+          doesNot: "Não exclui a conversa salva na sua conta — ela continua no histórico.",
+          target: "Conversa aberta no chat",
+          reversible: true,
+          reversibleNote: "é só reabrir pelo histórico",
+          requestedBy: "Você, no chat",
+        }}
+        confirmLabel="Limpar da tela"
+        danger={false}
         onConfirm={() => {
           void selectConversation(null);
           if (userEmail) localStorage.removeItem(`plutao_chat_${userEmail}`);
           setIsClearModalOpen(false);
+          addToast("Conversa limpa da tela. O histórico salvo continua lá.", "success");
         }}
         onCancel={() => setIsClearModalOpen(false)}
       />
@@ -2530,8 +2541,8 @@ export default function ChatPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-dvh flex items-center justify-center text-[var(--text-muted)] text-sm font-mono">
-          Carregando Chat Plutão…
+        <div className="mx-auto min-h-dvh w-full max-w-4xl p-4 pt-[calc(1rem+env(safe-area-inset-top))]" role="status" aria-label="Carregando chat">
+          <SkeletonList rows={4} />
         </div>
       }
     >

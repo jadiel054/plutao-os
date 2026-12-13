@@ -20,16 +20,16 @@ export function PendingApprovalBar({
   return (
     <div
       role="status"
-      className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2"
+      className="plutao-stagger-in flex min-w-0 items-center justify-between gap-3 rounded-2xl border border-[var(--selo)]/45 bg-[var(--selo)]/10 px-3 py-2"
     >
-      <p className="text-xs font-semibold text-amber-200">
+      <p className="min-w-0 text-xs font-semibold text-[var(--text-primary)]">
         <span aria-hidden="true">● </span>
         {label}
       </p>
       <button
         type="button"
         onClick={onAnalyze}
-        className="min-h-9 shrink-0 rounded-lg border border-amber-500/60 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-100 cursor-pointer"
+        className="min-h-11 shrink-0 rounded-xl border border-[var(--selo)]/60 bg-[var(--selo)]/15 px-4 text-xs font-semibold text-[var(--selo)] cursor-pointer"
       >
         Analisar
       </button>
