@@ -21,6 +21,8 @@ export async function GET(req: NextRequest) {
       status: g.status,
       missionId: g.missionId,
       createdAt: g.createdAt,
+      // Prazo do card: a interface mostra a contagem regressiva a partir daqui.
+      expiresAt: g.expiresAt ? new Date(g.expiresAt).toISOString() : null,
     })),
   });
 }

@@ -42,14 +42,26 @@ async function findMissionBatchGates(
     .limit(5);
 }
 
-/** Indica se a missão já possui autorização única humana aprovada. */
+/** Grant em lote válido: gate executado E dentro do prazo de 24h. */
+export function isBatchGrantValid(
+  gate: Pick<WriteGateRow, "status" | "expiresAt">,
+  now: Date = new Date()
+): boolean {
+  return (
+    gate.status === "executed" &&
+    gate.expiresAt instanceof Date &&
+    gate.expiresAt.getTime() > now.getTime()
+  );
+}
+
+/** Indica se a missão já possui autorização única humana aprovada e vigente. */
 export async function hasMissionBatchGrant(
   missionId: string,
   userId: string
 ): Promise<boolean> {
   try {
     const gates = await findMissionBatchGates(missionId, userId);
-    return gates.some((gate) => gate.status === "executed");
+    return gates.some((gate) => isBatchGrantValid(gate));
   } catch (error) {
     console.error("[hasMissionBatchGrant]", { missionId, error: errorText(error) });
     return false;
@@ -68,9 +80,14 @@ export async function ensureMissionBatchApprovalGate(
 ): Promise<WriteGateRow | null> {
   try {
     const existing = await findMissionBatchGates(missionId, userId);
-    if (existing.some((gate) => gate.status === "executed")) return null;
-    const active = existing.find((gate) =>
-      ["pending", "approved", "executing"].includes(String(gate.status))
+    // Grant expirado não vale: a missão volta a pedir autorização (novo gate).
+    if (existing.some((gate) => isBatchGrantValid(gate))) return null;
+    const now = Date.now();
+    const active = existing.find(
+      (gate) =>
+        ["pending", "approved", "executing"].includes(String(gate.status)) &&
+        gate.expiresAt instanceof Date &&
+        gate.expiresAt.getTime() > now
     );
     if (active) return active;
 

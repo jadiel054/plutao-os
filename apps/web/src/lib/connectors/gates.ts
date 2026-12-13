@@ -95,7 +95,12 @@ export async function getWriteGate(gateId: string, userId: string) {
 
 export async function listPendingGates(userId: string, missionId?: string | null) {
   const db = createDb();
-  const conditions = [eq(writeGates.userId, userId), eq(writeGates.status, "pending")];
+  // Expirado não é pendente: não lista card que já não pode ser aprovado.
+  const conditions = [
+    eq(writeGates.userId, userId),
+    eq(writeGates.status, "pending"),
+    gt(writeGates.expiresAt, new Date()),
+  ];
   if (missionId) conditions.push(eq(writeGates.missionId, missionId));
   return db
     .select()
@@ -147,6 +152,8 @@ export async function approveGate(gateId: string, userId: string) {
   const existing = await getWriteGate(gateId, userId);
   if (!existing) return null;
   if (existing.status !== "pending") return null;
+  // Card expirado não aprova: falha aqui, não só no consumo.
+  if (existing.expiresAt <= new Date()) return null;
 
   const payloadHash =
     existing.payloadHash ??
