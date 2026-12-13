@@ -17,6 +17,7 @@ import { getDb } from "@/lib/db";
 import { extractSqlState } from "@/lib/runtime/runtimeJobErrors";
 import {
   INSTAGRAM_PUBLISH_CAPABILITY,
+  YOUTUBE_PUBLISH_CAPABILITY,
   parseInstagramPublishConstraints,
   type BotMandateRecord,
   type InstagramPublishConstraints,
@@ -81,9 +82,10 @@ export type UpsertBotMandateResult =
   | { ok: true; mandate: BotMandateRecord }
   | { ok: false; code: "TABLE_MISSING"; message: string };
 
-/** Concede ou atualiza os limites do mandato de publicação. */
-export async function upsertInstagramMandate(
+/** Concede ou atualiza os limites do mandato de uma capability. */
+export async function upsertBotMandate(
   userId: string,
+  capability: string,
   constraints: InstagramPublishConstraints
 ): Promise<UpsertBotMandateResult> {
   const bot = await getOrCreateStoreBotAgent(userId);
@@ -97,7 +99,7 @@ export async function upsertInstagramMandate(
         and(
           eq(botMandates.userId, userId),
           eq(botMandates.botId, bot.id),
-          eq(botMandates.capability, INSTAGRAM_PUBLISH_CAPABILITY),
+          eq(botMandates.capability, capability),
           isNull(botMandates.revokedAt)
         )
       )
@@ -115,7 +117,7 @@ export async function upsertInstagramMandate(
       .values({
         userId,
         botId: bot.id,
-        capability: INSTAGRAM_PUBLISH_CAPABILITY,
+        capability,
         constraints: normalized,
         grantedBy: "jadiel",
       })
@@ -133,8 +135,22 @@ export async function upsertInstagramMandate(
   }
 }
 
-/** Revoga o mandato ativo (histórico fica; nada mais publica por ele). */
-export async function revokeInstagramMandate(userId: string): Promise<boolean> {
+export async function upsertInstagramMandate(
+  userId: string,
+  constraints: InstagramPublishConstraints
+): Promise<UpsertBotMandateResult> {
+  return upsertBotMandate(userId, INSTAGRAM_PUBLISH_CAPABILITY, constraints);
+}
+
+export async function upsertYoutubeMandate(
+  userId: string,
+  constraints: InstagramPublishConstraints
+): Promise<UpsertBotMandateResult> {
+  return upsertBotMandate(userId, YOUTUBE_PUBLISH_CAPABILITY, constraints);
+}
+
+/** Revoga o mandato ativo da capability (histórico fica). */
+export async function revokeBotMandate(userId: string, capability: string): Promise<boolean> {
   const bot = await getOrCreateStoreBotAgent(userId);
   try {
     const db = getDb();
@@ -145,7 +161,7 @@ export async function revokeInstagramMandate(userId: string): Promise<boolean> {
         and(
           eq(botMandates.userId, userId),
           eq(botMandates.botId, bot.id),
-          eq(botMandates.capability, INSTAGRAM_PUBLISH_CAPABILITY),
+          eq(botMandates.capability, capability),
           isNull(botMandates.revokedAt)
         )
       )
@@ -193,4 +209,12 @@ export async function findValidMandateForGuard(input: {
     if (isMissingTableError(error)) return null;
     throw error;
   }
+}
+
+export async function revokeInstagramMandate(userId: string): Promise<boolean> {
+  return revokeBotMandate(userId, INSTAGRAM_PUBLISH_CAPABILITY);
+}
+
+export async function revokeYoutubeMandate(userId: string): Promise<boolean> {
+  return revokeBotMandate(userId, YOUTUBE_PUBLISH_CAPABILITY);
 }

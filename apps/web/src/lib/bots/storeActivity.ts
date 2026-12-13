@@ -42,7 +42,10 @@ export type StoreActivityEventKind =
   | "video_render_failed"
   | "instagram_publish_started"
   | "instagram_publish_finished"
-  | "instagram_publish_failed";
+  | "instagram_publish_failed"
+  | "youtube_publish_started"
+  | "youtube_publish_finished"
+  | "youtube_publish_failed";
 
 export type StoreActivityEventRecord = {
   id: string;

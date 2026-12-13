@@ -11,6 +11,10 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WriteGateCard } from "@/components/WriteGateCard";
+import {
+  parseWriteGateDetail,
+  type WriteGateDetail,
+} from "@/lib/connectors/gateDetailView";
 
 type PendingGate = {
   id: string;
@@ -23,6 +27,7 @@ type PendingGate = {
   missionId: string | null;
   createdAt: string;
   expiresAt: string | null;
+  detail: WriteGateDetail | null;
 };
 
 export function ApprovalsInbox() {
@@ -42,7 +47,14 @@ export function ApprovalsInbox() {
         return;
       }
       setLoadError(false);
-      setGates(body.gates);
+      setGates(
+        body.gates.map((gate) => ({
+          ...gate,
+          detail: parseWriteGateDetail(
+            (gate as { detail?: unknown }).detail
+          ),
+        }))
+      );
     } catch {
       if (mountedRef.current) setLoadError(true);
     }
@@ -82,6 +94,7 @@ export function ApprovalsInbox() {
 
   return (
     <section
+      id="approvals-inbox"
       aria-label="Aprovações pendentes"
       className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-5 space-y-3"
     >
@@ -99,6 +112,7 @@ export function ApprovalsInbox() {
             summary={gate.summary}
             contentPreview={gate.contentPreview}
             expiresAt={gate.expiresAt}
+            detail={gate.detail}
             onResolved={(result) => handleResolved(gate.id, result.status)}
           />
         ))}

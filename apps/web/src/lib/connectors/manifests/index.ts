@@ -10,6 +10,7 @@ import { cloudflareManifest } from "./cloudflare";
 import { renderManifest } from "./render";
 import { slackManifest } from "./slack";
 import { metaManifest } from "./meta";
+import { youtubeManifest } from "./youtube";
 import { artemisManifest } from "./artemis";
 import { maestroManifest, appiumManifest, playwrightManifest, androidworldManifest } from "./automation";
 
@@ -24,6 +25,7 @@ export { cloudflareManifest } from "./cloudflare";
 export { renderManifest } from "./render";
 export { slackManifest } from "./slack";
 export { metaManifest } from "./meta";
+export { youtubeManifest } from "./youtube";
 export { artemisManifest } from "./artemis";
 export { maestroManifest, appiumManifest, playwrightManifest, androidworldManifest } from "./automation";
 
@@ -38,6 +40,7 @@ export const CONNECTOR_MANIFESTS: Record<ConnectorProviderId, ConnectorManifest>
   render: renderManifest,
   slack: slackManifest,
   meta: metaManifest,
+  youtube: youtubeManifest,
   artemis: artemisManifest,
   maestro: maestroManifest,
   appium: appiumManifest,

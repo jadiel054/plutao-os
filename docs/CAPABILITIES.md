@@ -41,6 +41,7 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | `supabase` | 4 | 3 | 1 | 4 |
 | `telegram` | 3 | 2 | 1 | 3 |
 | `vercel` | 5 | 3 | 2 | 5 |
+| `youtube` | 1 | 0 | 1 | 1 |
 
 ## Provedor: `androidworld`
 
@@ -177,6 +178,12 @@ Qualquer resposta negativa faz o executor **recusar** a chamada (fail-closed).
 | `deployment_get` | read | sim | `capability_allowlist`, `output_sanitization`, `audit_trail` | lib/connectors/runRestCapability.ts, lib/mcp/audit.ts |
 | `project_create` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/connectors/gates.ts#consumeGateForWrite, lib/connectors/gatePayload.ts, app/api/gates/[id]/route.ts |
 | `deploy_create` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/connectors/gates.ts#consumeGateForWrite, lib/connectors/gatePayload.ts, app/api/gates/[id]/route.ts |
+
+## Provedor: `youtube`
+
+| Capacidade | Modo | Habilitada | Controles exigidos | Evidência |
+| --- | --- | --- | --- | --- |
+| `publish_short` | write | sim | `capability_allowlist`, `input_sanitization`, `output_sanitization`, `write_gate`, `gate_server_validation`, `rate_limit`, `audit_trail` | lib/bots/storeYoutubePublish.ts, lib/bots/botVault.ts, lib/bots/botMandate.ts, app/api/bots/store/videos/[id]/publish-youtube/route.ts |
 
 ## Tools internas (não-conector)
 

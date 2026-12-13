@@ -28,7 +28,10 @@ type ActivityEventKind =
   | "video_render_failed"
   | "instagram_publish_started"
   | "instagram_publish_finished"
-  | "instagram_publish_failed";
+  | "instagram_publish_failed"
+  | "youtube_publish_started"
+  | "youtube_publish_finished"
+  | "youtube_publish_failed";
 
 type ActivityEvent = {
   id: string;
@@ -53,6 +56,8 @@ const SLOT_LABELS: Record<string, string> = {
   triage: "Triagem (9h)",
   ranking: "Ranking + roteiros (14h)",
   closing: "Fechamento (19h)",
+  instagram: "Publicação Instagram",
+  youtube: "Publicação YouTube",
 };
 
 function slotLabel(slot: string): string {

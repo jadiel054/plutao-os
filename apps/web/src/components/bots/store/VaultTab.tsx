@@ -21,9 +21,12 @@ import {
 } from "@/lib/bots/botVaultView";
 import {
   DEFAULT_INSTAGRAM_DAILY_CAP,
+  DEFAULT_YOUTUBE_DAILY_CAP,
   MAX_INSTAGRAM_DAILY_CAP,
+  MAX_YOUTUBE_DAILY_CAP,
   parseBotMandateBody,
   type BotMandatePayload,
+  type PublishChannel,
 } from "@/lib/bots/botMandateView";
 
 function formatWhen(iso: string | null): string {
@@ -62,11 +65,20 @@ export function VaultTab() {
   const [username, setUsername] = useState("");
   const [igUserId, setIgUserId] = useState("");
   const [secret, setSecret] = useState("");
+  // Campos OAuth do YouTube (F5): clientId não é segredo; secret e
+  // refresh token são compostos e cifrados no servidor.
+  const [ytClientId, setYtClientId] = useState("");
+  const [ytClientSecret, setYtClientSecret] = useState("");
+  const [ytRefreshToken, setYtRefreshToken] = useState("");
 
-  // Formulário do mandato.
+  // Formulário do mandato (Instagram).
   const [maxPerDay, setMaxPerDay] = useState(DEFAULT_INSTAGRAM_DAILY_CAP);
   const [declared, setDeclared] = useState(false);
   const [accountUsername, setAccountUsername] = useState("");
+  // Formulário do mandato (YouTube, F5).
+  const [ytMaxPerDay, setYtMaxPerDay] = useState(DEFAULT_YOUTUBE_DAILY_CAP);
+  const [ytDeclared, setYtDeclared] = useState(false);
+  const [ytAccountUsername, setYtAccountUsername] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -82,6 +94,11 @@ export function VaultTab() {
           setMaxPerDay(parsed.mandate.constraints.maxPerDay);
           setDeclared(parsed.mandate.constraints.declaredAccount);
           setAccountUsername(parsed.mandate.constraints.accountUsername ?? "");
+        }
+        if (parsed.youtubeMandate) {
+          setYtMaxPerDay(parsed.youtubeMandate.constraints.maxPerDay);
+          setYtDeclared(parsed.youtubeMandate.constraints.declaredAccount);
+          setYtAccountUsername(parsed.youtubeMandate.constraints.accountUsername ?? "");
         }
       }
       setLoadError(null);
@@ -101,7 +118,17 @@ export function VaultTab() {
       const res = await fetch("/api/bots/store/vault", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ site, label, username, purpose, secret, igUserId }),
+        body: JSON.stringify({
+          site,
+          label,
+          username,
+          purpose,
+          secret,
+          igUserId,
+          clientId: ytClientId,
+          clientSecret: ytClientSecret,
+          refreshToken: ytRefreshToken,
+        }),
       });
       if (!res.ok) {
         setNotice({ kind: "error", text: await readErrorMessage(res, "Não consegui salvar.") });
@@ -109,6 +136,8 @@ export function VaultTab() {
       }
       const body = (await res.json().catch(() => null)) as { rotated?: unknown } | null;
       setSecret("");
+      setYtClientSecret("");
+      setYtRefreshToken("");
       setNotice({
         kind: "ok",
         text:
@@ -122,7 +151,7 @@ export function VaultTab() {
     } finally {
       setBusy(null);
     }
-  }, [site, label, username, purpose, secret, igUserId, refresh]);
+  }, [site, label, username, purpose, secret, igUserId, ytClientId, ytClientSecret, ytRefreshToken, refresh]);
 
   const deleteCredential = useCallback(
     async (id: string) => {
@@ -145,54 +174,70 @@ export function VaultTab() {
     [refresh]
   );
 
-  const saveMandate = useCallback(async () => {
-    setBusy("save-mandate");
-    setNotice(null);
-    try {
-      const res = await fetch("/api/bots/store/mandate", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          maxPerDay,
-          declaredAccount: declared,
-          accountUsername: accountUsername || null,
-        }),
-      });
-      if (!res.ok) {
-        setNotice({ kind: "error", text: await readErrorMessage(res, "Não consegui salvar o mandato.") });
-        return;
+  const saveMandate = useCallback(
+    async (channel: PublishChannel) => {
+      const isYoutube = channel === "youtube";
+      const capValue = isYoutube ? ytMaxPerDay : maxPerDay;
+      const declaredValue = isYoutube ? ytDeclared : declared;
+      const usernameValue = isYoutube ? ytAccountUsername : accountUsername;
+      setBusy(`save-mandate-${channel}`);
+      setNotice(null);
+      try {
+        const res = await fetch("/api/bots/store/mandate", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            channel,
+            maxPerDay: capValue,
+            declaredAccount: declaredValue,
+            accountUsername: usernameValue || null,
+          }),
+        });
+        if (!res.ok) {
+          setNotice({ kind: "error", text: await readErrorMessage(res, "Não consegui salvar o mandato.") });
+          return;
+        }
+        setNotice({
+          kind: "ok",
+          text: declaredValue
+            ? `Mandato ativo: até ${capValue} ${isYoutube ? "Short(s)" : "Reel(s)"}/dia ${isYoutube ? "no canal declarado" : "na conta declarada"}, só item aprovado com link e vídeo aprovado.`
+            : "Mandato salvo, mas sem a declaração marcada nada publica. Declare a mídia no cadastro de afiliado do ML e marque aqui.",
+        });
+        await refresh();
+      } catch {
+        setNotice({ kind: "error", text: "Sem resposta do servidor ao salvar o mandato." });
+      } finally {
+        setBusy(null);
       }
-      setNotice({
-        kind: "ok",
-        text: declared
-          ? `Mandato ativo: até ${maxPerDay} Reel(s)/dia na conta declarada, só item aprovado com link e vídeo aprovado.`
-          : "Mandato salvo, mas sem a declaração marcada nada publica. Declare a mídia no cadastro de afiliado do ML e marque aqui.",
-      });
-      await refresh();
-    } catch {
-      setNotice({ kind: "error", text: "Sem resposta do servidor ao salvar o mandato." });
-    } finally {
-      setBusy(null);
-    }
-  }, [maxPerDay, declared, accountUsername, refresh]);
+    },
+    [maxPerDay, declared, accountUsername, ytMaxPerDay, ytDeclared, ytAccountUsername, refresh]
+  );
 
-  const revokeMandate = useCallback(async () => {
-    setBusy("revoke-mandate");
-    setNotice(null);
-    try {
-      const res = await fetch("/api/bots/store/mandate", { method: "DELETE" });
-      if (!res.ok) {
-        setNotice({ kind: "error", text: await readErrorMessage(res, "Não consegui revogar.") });
-        return;
+  const revokeMandate = useCallback(
+    async (channel: PublishChannel) => {
+      setBusy(`revoke-mandate-${channel}`);
+      setNotice(null);
+      try {
+        const res = await fetch(`/api/bots/store/mandate?channel=${channel}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          setNotice({ kind: "error", text: await readErrorMessage(res, "Não consegui revogar.") });
+          return;
+        }
+        setNotice({
+          kind: "ok",
+          text: `Mandato do ${channel === "youtube" ? "YouTube" : "Instagram"} revogado. Nada mais publica nesse canal até você conceder outro.`,
+        });
+        await refresh();
+      } catch {
+        setNotice({ kind: "error", text: "Sem resposta do servidor ao revogar." });
+      } finally {
+        setBusy(null);
       }
-      setNotice({ kind: "ok", text: "Mandato revogado. Nada mais publica até você conceder outro." });
-      await refresh();
-    } catch {
-      setNotice({ kind: "error", text: "Sem resposta do servidor ao revogar." });
-    } finally {
-      setBusy(null);
-    }
-  }, [refresh]);
+    },
+    [refresh]
+  );
 
   const tableMissing = vault !== null && !vault.tableExists;
   const hasToken = mandate?.hasInstagramCredential ?? false;
@@ -200,6 +245,11 @@ export function VaultTab() {
   const declaredOk = mandate?.mandate?.constraints.declaredAccount === true;
   const cap = mandate?.mandate?.constraints.maxPerDay ?? DEFAULT_INSTAGRAM_DAILY_CAP;
   const publishedToday = mandate?.publishedToday ?? 0;
+  const hasYoutubeCredential = mandate?.hasYoutubeCredential ?? false;
+  const youtubeMandateActive = !!mandate?.youtubeMandate && !mandate.youtubeMandate.revokedAt;
+  const youtubeDeclaredOk = mandate?.youtubeMandate?.constraints.declaredAccount === true;
+  const youtubeCap = mandate?.youtubeMandate?.constraints.maxPerDay ?? DEFAULT_YOUTUBE_DAILY_CAP;
+  const youtubePublishedToday = mandate?.youtubePublishedToday ?? 0;
 
   return (
     <div className="space-y-4">
@@ -223,6 +273,22 @@ export function VaultTab() {
               {mandateActive ? ` de ${cap}` : ""}
             </li>
           </ul>
+        )}
+        {!tableMissing && (
+          <>
+            <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)] pt-2">
+              PRONTIDÃO PARA PUBLICAR NO YOUTUBE
+            </p>
+            <ul className="text-xs space-y-1">
+              <li>{hasYoutubeCredential ? "✓" : "○"} Credencial OAuth do canal no cofre{hasYoutubeCredential ? "" : " — cole abaixo (roteiro em docs/YOUTUBE_PUBLICACAO_ROTEIRO.md)"}</li>
+              <li>{youtubeMandateActive ? "✓" : "○"} Mandato de publicação{youtubeMandateActive ? ` (até ${youtubeCap}/dia)` : " — conceda abaixo"}</li>
+              <li>{youtubeDeclaredOk ? "✓" : "○"} Canal declarado no cadastro de afiliado do ML{youtubeDeclaredOk ? "" : " — sem declarar, venda não paga comissão"}</li>
+              <li>
+                Publicados hoje: {youtubePublishedToday}
+                {youtubeMandateActive ? ` de ${youtubeCap}` : ""}
+              </li>
+            </ul>
+          </>
         )}
         {notice && (
           <p className={`text-xs ${notice.kind === "ok" ? "text-emerald-300" : "text-red-300"}`}>
@@ -271,11 +337,24 @@ export function VaultTab() {
             <select
               id="vault-purpose"
               value={purpose}
-              onChange={(event) => setPurpose(event.target.value as BotCredentialPurpose)}
+              onChange={(event) => {
+                const next = event.target.value as BotCredentialPurpose;
+                setPurpose(next);
+                if (next === "youtube_publish") {
+                  setSite("youtube.com");
+                  setLabel("OAuth YouTube — publicação de Shorts");
+                } else if (next === "instagram_publish") {
+                  setSite("instagram.com");
+                  setLabel("Token Meta — publicação Instagram");
+                }
+              }}
               className={inputClass}
             >
               <option value="instagram_publish">
                 {BOT_CREDENTIAL_PURPOSE_LABELS.instagram_publish}
+              </option>
+              <option value="youtube_publish">
+                {BOT_CREDENTIAL_PURPOSE_LABELS.youtube_publish}
               </option>
               <option value="generic">{BOT_CREDENTIAL_PURPOSE_LABELS.generic}</option>
             </select>
@@ -310,7 +389,9 @@ export function VaultTab() {
               onChange={(event) => setUsername(event.target.value)}
               className={inputClass}
               autoComplete="off"
-              placeholder="@sua_conta_profissional"
+              placeholder={
+                purpose === "youtube_publish" ? "@seu_canal" : "@sua_conta_profissional"
+              }
             />
           </div>
           {purpose === "instagram_publish" && (
@@ -329,20 +410,66 @@ export function VaultTab() {
               />
             </div>
           )}
-          <div>
-            <label className={labelClass} htmlFor="vault-secret">
-              SEGREDO (token/senha — não volta a aparecer depois de salvar)
-            </label>
-            <input
-              id="vault-secret"
-              type="password"
-              value={secret}
-              onChange={(event) => setSecret(event.target.value)}
-              className={inputClass}
-              autoComplete="new-password"
-              placeholder="Cole aqui — nunca no chat"
-            />
-          </div>
+          {purpose === "youtube_publish" ? (
+            <>
+              <div>
+                <label className={labelClass} htmlFor="vault-yt-client-id">
+                  CLIENT ID DO OAUTH (Google Cloud — o roteiro mostra onde achar)
+                </label>
+                <input
+                  id="vault-yt-client-id"
+                  value={ytClientId}
+                  onChange={(event) => setYtClientId(event.target.value)}
+                  className={inputClass}
+                  autoComplete="off"
+                  placeholder="1234567890-abc.apps.googleusercontent.com"
+                />
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="vault-yt-client-secret">
+                  CLIENT SECRET (não volta a aparecer depois de salvar)
+                </label>
+                <input
+                  id="vault-yt-client-secret"
+                  type="password"
+                  value={ytClientSecret}
+                  onChange={(event) => setYtClientSecret(event.target.value)}
+                  className={inputClass}
+                  autoComplete="new-password"
+                  placeholder="Cole aqui — nunca no chat"
+                />
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="vault-yt-refresh-token">
+                  REFRESH TOKEN DO CANAL (autorização única do roteiro — não volta a aparecer)
+                </label>
+                <input
+                  id="vault-yt-refresh-token"
+                  type="password"
+                  value={ytRefreshToken}
+                  onChange={(event) => setYtRefreshToken(event.target.value)}
+                  className={inputClass}
+                  autoComplete="new-password"
+                  placeholder="Cole aqui — nunca no chat"
+                />
+              </div>
+            </>
+          ) : (
+            <div>
+              <label className={labelClass} htmlFor="vault-secret">
+                SEGREDO (token/senha — não volta a aparecer depois de salvar)
+              </label>
+              <input
+                id="vault-secret"
+                type="password"
+                value={secret}
+                onChange={(event) => setSecret(event.target.value)}
+                className={inputClass}
+                autoComplete="new-password"
+                placeholder="Cole aqui — nunca no chat"
+              />
+            </div>
+          )}
           <button
             type="button"
             disabled={busy === "save-credential" || tableMissing}
@@ -406,8 +533,8 @@ export function VaultTab() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={busy === "save-mandate" || tableMissing}
-            onClick={() => void saveMandate()}
+            disabled={busy === "save-mandate-instagram" || tableMissing}
+            onClick={() => void saveMandate("instagram")}
             className="px-3 py-2 rounded-lg border border-emerald-500/60 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-40"
           >
             {mandateActive ? "Atualizar mandato" : "Conceder mandato"}
@@ -415,8 +542,76 @@ export function VaultTab() {
           {mandateActive && (
             <button
               type="button"
-              disabled={busy === "revoke-mandate"}
-              onClick={() => void revokeMandate()}
+              disabled={busy === "revoke-mandate-instagram"}
+              onClick={() => void revokeMandate("instagram")}
+              className="px-3 py-2 rounded-lg border border-red-500/50 text-xs font-medium text-red-300 cursor-pointer disabled:opacity-40"
+            >
+              Revogar mandato
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-3">
+        <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+          MANDATO DE PUBLICAÇÃO (YOUTUBE)
+        </p>
+        <p className="text-xs text-[var(--text-muted)]">
+          Mesma regra do Instagram, mandato separado: o bot publica Short só de item
+          aprovado com link e vídeo aprovado, até o teto diário, e só no canal
+          declarado. Cada publicação gera registro visível. Revogar para o YouTube
+          na hora, sem mexer no Instagram.
+        </p>
+        <div>
+          <label className={labelClass} htmlFor="yt-mandate-cap">TETO POR DIA (1–{MAX_YOUTUBE_DAILY_CAP})</label>
+          <input
+            id="yt-mandate-cap"
+            type="number"
+            min={1}
+            max={MAX_YOUTUBE_DAILY_CAP}
+            value={ytMaxPerDay}
+            onChange={(event) => setYtMaxPerDay(Number(event.target.value))}
+            className={inputClass}
+          />
+        </div>
+        <div>
+          <label className={labelClass} htmlFor="yt-mandate-username">@ DO CANAL QUE VAI PUBLICAR</label>
+          <input
+            id="yt-mandate-username"
+            value={ytAccountUsername}
+            onChange={(event) => setYtAccountUsername(event.target.value)}
+            className={inputClass}
+            autoComplete="off"
+            placeholder="@seu_canal"
+          />
+        </div>
+        <label className="flex items-start gap-2 text-xs cursor-pointer">
+          <input
+            type="checkbox"
+            checked={ytDeclared}
+            onChange={(event) => setYtDeclared(event.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            Declarei este canal/mídia no cadastro de afiliado do Mercado Livre. Sem
+            essa declaração, venda gerada pela mídia não paga comissão — por isso
+            nada publica sem ela marcada.
+          </span>
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={busy === "save-mandate-youtube" || tableMissing}
+            onClick={() => void saveMandate("youtube")}
+            className="px-3 py-2 rounded-lg border border-emerald-500/60 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-40"
+          >
+            {youtubeMandateActive ? "Atualizar mandato" : "Conceder mandato"}
+          </button>
+          {youtubeMandateActive && (
+            <button
+              type="button"
+              disabled={busy === "revoke-mandate-youtube"}
+              onClick={() => void revokeMandate("youtube")}
               className="px-3 py-2 rounded-lg border border-red-500/50 text-xs font-medium text-red-300 cursor-pointer disabled:opacity-40"
             >
               Revogar mandato
@@ -439,6 +634,20 @@ export function VaultTab() {
         <p className="text-[11px] text-[var(--text-muted)]">
           Passo a passo completo: <span className="font-mono">docs/INSTAGRAM_PUBLICACAO_ROTEIRO.md</span>.
           Você faz login e cola o token você mesmo — nunca mande token ou senha no chat.
+        </p>
+        <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)] pt-2">
+          ROTEIRO RÁPIDO YOUTUBE (≈20 MIN, UMA VEZ)
+        </p>
+        <ol className="text-xs space-y-1 list-decimal pl-4">
+          <li>Crie o canal faceless no YouTube (sem aparecer) e confirme o @ do canal.</li>
+          <li>No Google Cloud, crie um projeto e ative a YouTube Data API v3 (grátis, 100 uploads/dia).</li>
+          <li>Crie a credencial OAuth (tipo Web) e autorize o canal uma vez para gerar o refresh token.</li>
+          <li>Cole Client ID, Client Secret e refresh token aqui no cofre (finalidade YouTube).</li>
+          <li>Declare o canal no cadastro de afiliado do ML e conceda o mandato do YouTube acima.</li>
+        </ol>
+        <p className="text-[11px] text-[var(--text-muted)]">
+          Passo a passo completo: <span className="font-mono">docs/YOUTUBE_PUBLICACAO_ROTEIRO.md</span>.
+          Você autoriza e cola as credenciais você mesmo — nunca mande segredo no chat.
         </p>
       </div>
     </div>

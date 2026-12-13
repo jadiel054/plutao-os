@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { dispatchAppNotification } from "@/lib/notifications/notifyService";
+import type { WriteGateDetail } from "@/lib/connectors/gateDetailView";
 
 export type WriteGateCardProps = {
   gateId: string;
@@ -13,6 +14,9 @@ export type WriteGateCardProps = {
   /** Prazo do gate (ISO). Com a prop, mostra contagem regressiva e
    * desabilita os botões ao expirar. Sem ela, comportamento atual. */
   expiresAt?: string | null;
+  /** Detalhe rico (faz/não-faz/conta/reversível/quem pediu). Sem ele,
+   * o card mostra só resumo/alvo, como antes. */
+  detail?: WriteGateDetail | null;
   onResolved?: (result: { status: string; output?: string; error?: string }) => void;
 };
 
@@ -31,6 +35,7 @@ export function WriteGateCard({
   summary,
   contentPreview,
   expiresAt,
+  detail,
   onResolved,
 }: WriteGateCardProps) {
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
@@ -133,6 +138,48 @@ export function WriteGateCard({
           </p>
         ) : null}
       </div>
+      {detail ? (
+        <div className="space-y-2 text-xs leading-relaxed">
+          <div>
+            <p className="font-mono font-semibold text-[var(--text-muted)]">O QUE FAZ</p>
+            <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-[var(--text-primary)]">
+              {detail.does.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
+          {detail.doesNot.length > 0 ? (
+            <div>
+              <p className="font-mono font-semibold text-[var(--text-muted)]">O QUE NÃO FAZ</p>
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-[var(--text-secondary)]">
+                {detail.doesNot.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <dl className="space-y-0.5 text-[var(--text-secondary)]">
+            {detail.account ? (
+              <div>
+                <dt className="inline font-mono font-semibold text-[var(--text-muted)]">Conta/recurso: </dt>
+                <dd className="inline">{detail.account}</dd>
+              </div>
+            ) : null}
+            {detail.reversible ? (
+              <div>
+                <dt className="inline font-mono font-semibold text-[var(--text-muted)]">Reversível? </dt>
+                <dd className="inline">{detail.reversible}</dd>
+              </div>
+            ) : null}
+            {detail.requestedBy ? (
+              <div>
+                <dt className="inline font-mono font-semibold text-[var(--text-muted)]">Quem pediu: </dt>
+                <dd className="inline">{detail.requestedBy}</dd>
+              </div>
+            ) : null}
+          </dl>
+        </div>
+      ) : null}
       {contentPreview ? (
         <pre className="max-h-40 overflow-auto rounded-xl border border-[var(--border)] bg-[var(--base)] p-3 text-[11px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap">
           {contentPreview}

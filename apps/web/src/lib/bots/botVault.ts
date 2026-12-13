@@ -29,6 +29,7 @@ import { getDb } from "@/lib/db";
 import { canEncryptTokens, decryptToken, encryptToken } from "@/lib/connectors/crypto";
 import { extractSqlState } from "@/lib/runtime/runtimeJobErrors";
 import {
+  BOT_CREDENTIAL_PURPOSES,
   maskUsername,
   type BotCredentialInput,
   type BotCredentialPurpose,
@@ -45,6 +46,12 @@ function isMissingTableError(error: unknown): boolean {
 
 type BotCredentialRow = typeof botCredentials.$inferSelect;
 
+function normalizePurpose(value: string): BotCredentialPurpose {
+  return (BOT_CREDENTIAL_PURPOSES as readonly string[]).includes(value)
+    ? (value as BotCredentialPurpose)
+    : "generic";
+}
+
 /** DTO público: sem segredo, sem usuário inteiro. Exportado p/ teste. */
 export function toBotCredentialRecord(row: BotCredentialRow): BotCredentialRecord {
   const metadata =
@@ -56,9 +63,7 @@ export function toBotCredentialRecord(row: BotCredentialRow): BotCredentialRecor
     site: row.site,
     label: row.label,
     usernameMasked: row.usernameMasked,
-    purpose: (row.purpose === "instagram_publish"
-      ? "instagram_publish"
-      : "generic") as BotCredentialPurpose,
+    purpose: normalizePurpose(row.purpose),
     metadata,
     lastUsedAt: row.lastUsedAt instanceof Date ? row.lastUsedAt.toISOString() : row.lastUsedAt,
     createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
@@ -223,9 +228,7 @@ export async function getBotCredentialSecretForUse(
         : {};
     return {
       id: row.id,
-      purpose: (row.purpose === "instagram_publish"
-        ? "instagram_publish"
-        : "generic") as BotCredentialPurpose,
+      purpose: normalizePurpose(row.purpose),
       metadata,
       secret,
     };

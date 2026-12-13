@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_INSTAGRAM_DAILY_CAP,
   evaluateInstagramMandate,
+  evaluateYoutubeMandate,
   parseBotMandateBody,
   parseInstagramPublishConstraints,
   type BotMandateRecord,
@@ -107,6 +108,58 @@ describe("parseBotMandateBody", () => {
       mandate: null,
       publishedToday: 0,
       hasInstagramCredential: false,
+      youtubeMandate: null,
+      youtubePublishedToday: 0,
+      hasYoutubeCredential: false,
     });
+  });
+});
+
+describe("evaluateYoutubeMandate (F5)", () => {
+  it("canal não declarado não publica e a mensagem fala do canal", () => {
+    const result = evaluateYoutubeMandate({
+      mandate: mandate({
+        capability: "youtube.publish_short",
+        constraints: { maxPerDay: 3, declaredAccount: false, accountUsername: "canal" },
+      }),
+      publishedToday: 0,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("ACCOUNT_NOT_DECLARED");
+      expect(result.message).toContain("Canal");
+    }
+  });
+
+  it("teto do YouTube é independente e libera abaixo dele", () => {
+    const youtubeMandate = mandate({ capability: "youtube.publish_short" });
+    expect(evaluateYoutubeMandate({ mandate: youtubeMandate, publishedToday: 2 }).ok).toBe(true);
+    const capped = evaluateYoutubeMandate({ mandate: youtubeMandate, publishedToday: 3 });
+    expect(capped.ok).toBe(false);
+    if (!capped.ok) expect(capped.message).toContain("YouTube");
+  });
+
+  it("parser lê mandato e prontidão do YouTube; payload antigo degrada", () => {
+    const parsed = parseBotMandateBody({
+      tableExists: true,
+      mandate: null,
+      publishedToday: 1,
+      hasInstagramCredential: true,
+      youtubeMandate: {
+        id: "yt-1",
+        capability: "youtube.publish_short",
+        constraints: { maxPerDay: 3, declaredAccount: true, accountUsername: "canal" },
+      },
+      youtubePublishedToday: 2,
+      hasYoutubeCredential: true,
+    });
+    expect(parsed.youtubeMandate?.id).toBe("yt-1");
+    expect(parsed.youtubePublishedToday).toBe(2);
+    expect(parsed.hasYoutubeCredential).toBe(true);
+
+    const legacy = parseBotMandateBody({ tableExists: true, mandate: null });
+    expect(legacy.youtubeMandate).toBeNull();
+    expect(legacy.youtubePublishedToday).toBe(0);
+    expect(legacy.hasYoutubeCredential).toBe(false);
   });
 });

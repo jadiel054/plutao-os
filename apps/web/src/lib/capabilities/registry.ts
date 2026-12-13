@@ -280,6 +280,20 @@ const DECLARATIONS: Record<ConnectorProviderId, Declaration[]> = {
       ],
     },
   ],
+  youtube: [
+    {
+      capability: "publish_short",
+      mode: "write",
+      notes:
+        "F5 do executor: serviço dedicado publica Short no canal faceless próprio via YouTube Data API v3 (upload resumable do MP4 público), com refresh token + client secret no cofre do bot, mandato escopado (teto diário, canal declarado, item aprovado) e Write Gate. Sem credencial/mandato/declaração, recusa explicando — nunca publica em silêncio.",
+      evidence: [
+        "lib/bots/storeYoutubePublish.ts",
+        "lib/bots/botVault.ts",
+        "lib/bots/botMandate.ts",
+        "app/api/bots/store/videos/[id]/publish-youtube/route.ts",
+      ],
+    },
+  ],
   artemis: [
     {
       capability: "device_execute",

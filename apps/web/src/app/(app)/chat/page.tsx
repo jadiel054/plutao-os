@@ -19,6 +19,11 @@ import { ChatAttachMenu } from "@/components/ChatAttachMenu";
 import { ConnectorsSheet } from "@/components/ConnectorsSheet";
 import { ConnectorActionCard, type SuggestedConnector } from "@/components/ConnectorActionCard";
 import { WriteGateCard } from "@/components/WriteGateCard";
+import { PendingApprovalBar } from "@/components/PendingApprovalBar";
+import {
+  parseWriteGateDetail,
+  type WriteGateDetail,
+} from "@/lib/connectors/gateDetailView";
 import { ImageAnnotatorModal } from "@/components/ImageAnnotatorModal";
 import { StructuredMessage, type StructuredStep } from "@/components/chat/StructuredMessage";
 import { MessageActions } from "@/components/chat/MessageActions";
@@ -60,6 +65,8 @@ type PendingWriteGate = {
   status?: string;
   missionId?: string | null;
   createdAt?: string;
+  expiresAt?: string | null;
+  detail?: WriteGateDetail | null;
 };
 
 function parseGatePendingFromOutput(
@@ -727,6 +734,8 @@ function ChatPageInner() {
                     status: String(g.status ?? "pending"),
                     missionId: g.missionId ? String(g.missionId) : null,
                     createdAt: g.createdAt ? String(g.createdAt) : undefined,
+                    expiresAt: g.expiresAt ? String(g.expiresAt) : null,
+                    detail: parseWriteGateDetail(g.detail),
                   }))
                   .filter((g: PendingWriteGate) => g.id.length > 0),
                 "chat"
@@ -2039,7 +2048,7 @@ function ChatPageInner() {
 
             {pendingGates.length > 0
               ? pendingGates.map((g) => (
-                  <div key={g.id} className="flex justify-start">
+                  <div key={g.id} id={`gate-card-${g.id}`} className="flex justify-start">
                     <WriteGateCard
                       gateId={g.id}
                       provider={g.provider}
@@ -2047,6 +2056,8 @@ function ChatPageInner() {
                       target={g.target}
                       summary={g.summary}
                       contentPreview={g.contentPreview}
+                      expiresAt={g.expiresAt ?? null}
+                      detail={g.detail ?? null}
                       onResolved={(result) => {
                         // Atualiza timeline de mensagens/cards quando o estado do gate muda
                         setMessages((prevMessages) =>
@@ -2295,6 +2306,17 @@ function ChatPageInner() {
           </div>
         )}
         <form onSubmit={handleSend} className="space-y-2">
+          <PendingApprovalBar
+            count={pendingGates.length}
+            onAnalyze={() => {
+              const first = pendingGates[0];
+              if (first) {
+                document
+                  .getElementById(`gate-card-${first.id}`)
+                  ?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }
+            }}
+          />
           {queue.length > 0 && (
             <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--selo)]/40 bg-[var(--surface)]/90 text-xs shadow-sm">
               <div className="flex items-center gap-2 min-w-0 flex-1">

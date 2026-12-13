@@ -18,6 +18,7 @@ export type ConnectorProviderId =
   | "render"
   | "slack"
   | "meta"
+  | "youtube"
   | "artemis"
   | "maestro"
   | "appium"
@@ -162,6 +163,14 @@ export const CONNECTOR_CATALOG: ConnectorCatalogEntry[] = [
       "instagram_manage_insights",
     ],
     defaultServerUrl: "https://graph.facebook.com/v21.0",
+  },
+  {
+    provider: "youtube",
+    displayName: "YouTube",
+    description:
+      "Canal próprio via YouTube Data API v3. Publicação de Shorts pelo Bot Loja usa OAuth do canal com refresh token guardado no cofre do bot e mandato escopado; sem runner genérico.",
+    defaultScopes: ["https://www.googleapis.com/auth/youtube.upload"],
+    defaultServerUrl: "https://www.googleapis.com/youtube/v3",
   },
 ];
 
