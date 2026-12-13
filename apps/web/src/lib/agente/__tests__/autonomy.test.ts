@@ -3,6 +3,7 @@ import {
   AUTO_APPROVE_DENYLIST,
   ELEVATED_WRITE_ALLOWLIST,
   autonomyModeLabel,
+  canonicalCapabilityName,
   isAutoApproveCapable,
   isDestructiveCapability,
 } from "../autonomy";
@@ -65,5 +66,61 @@ describe("autonomy — proteção proporcional (destruição + financeiro nunca 
     expect(autonomyModeLabel("standard")).toContain("Padrão");
     expect(autonomyModeLabel("elevated")).toContain("Elevada");
     expect(autonomyModeLabel("full")).toContain("Total");
+  });
+
+  // Regressão do furo 1: os executores chamam o guardWrite com a capability
+  // CRUA do registry (sem prefixo). A trava tem que normalizar pelo provider.
+  it("nomes reais dos executores exigem card mesmo no modo Total", () => {
+    const real: Array<[string, string]> = [
+      ["vercel", "deploy_create"],
+      ["supabase", "sql_exec"],
+      ["cloudflare", "dns_record_create"],
+      ["cloudflare", "pages_deploy"],
+      ["render", "deploy_trigger"],
+      ["render", "env_set"],
+      ["artemis", "device_execute"],
+      ["maestro", "device_execute"],
+      ["appium", "device_execute"],
+      ["playwright", "browser_execute"],
+    ];
+    for (const [provider, capability] of real) {
+      expect(isDestructiveCapability(capability, provider)).toBe(true);
+      expect(isAutoApproveCapable(capability, "full", provider)).toBe(false);
+      expect(isAutoApproveCapable(capability, "elevated", provider)).toBe(false);
+    }
+  });
+
+  it("nome cru sem provider também casa com a denylist (fail-closed)", () => {
+    for (const capability of [
+      "deploy_create",
+      "sql_exec",
+      "dns_record_create",
+      "pages_deploy",
+      "deploy_trigger",
+      "env_set",
+      "device_execute",
+      "browser_execute",
+    ]) {
+      expect(isDestructiveCapability(capability)).toBe(true);
+      expect(isAutoApproveCapable(capability, "full")).toBe(false);
+    }
+  });
+
+  it("rotina continua fluindo: aliases do GitHub e Telegram na Elevada", () => {
+    expect(isAutoApproveCapable("push_files", "elevated", "github")).toBe(true);
+    expect(isAutoApproveCapable("branches_create", "elevated", "github")).toBe(true);
+    expect(isAutoApproveCapable("prs_create", "elevated", "github")).toBe(true);
+    expect(isAutoApproveCapable("send_message", "elevated", "telegram")).toBe(true);
+    // Criar repo não é rotina de baixo risco: card na Elevada, flui no Total.
+    expect(isAutoApproveCapable("repo_create", "elevated", "github")).toBe(false);
+    expect(isAutoApproveCapable("repo_create", "full", "github")).toBe(true);
+    expect(isAutoApproveCapable("project_create", "full", "vercel")).toBe(true);
+  });
+
+  it("canonicalCapabilityName prefixa e resolve aliases sem duplicar prefixo", () => {
+    expect(canonicalCapabilityName("vercel", "deploy_create")).toBe("vercel.deploy_create");
+    expect(canonicalCapabilityName("github", "github.files.write")).toBe("github.files.write");
+    expect(canonicalCapabilityName("github", "push_files")).toBe("github.files.write");
+    expect(canonicalCapabilityName("telegram", "send_message")).toBe("telegram.send_message");
   });
 });

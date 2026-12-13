@@ -135,9 +135,9 @@ export async function guardWrite(opts: {
       // não destrutivas executam sem novas interrupções (auditoria mantida).
       const missionGranted =
         !!opts.missionId &&
-        !isDestructiveCapability(opts.capability) &&
+        !isDestructiveCapability(opts.capability, opts.provider) &&
         (await hasMissionBatchGrant(opts.missionId, opts.userId));
-      if (isAutoApproveCapable(opts.capability, autonomyMode) || missionGranted) {
+      if (isAutoApproveCapable(opts.capability, autonomyMode, opts.provider) || missionGranted) {
         const approved = await approveGate(gate.id, opts.userId);
         if (approved) {
           const payloadHash = computeGatePayloadHash(opts.provider, opts.capability, opts.payload);

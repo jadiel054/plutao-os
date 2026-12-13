@@ -30,7 +30,7 @@ export const ELEVATED_WRITE_ALLOWLIST = new Set<string>([
   "files.export_html",
 ]);
 
-/** Never auto-approve these in any mode. */
+/** Never auto-approve these in any mode (canonical `provider.capability` names). */
 export const AUTO_APPROVE_DENYLIST = new Set<string>([
   "github.repos.delete",
   "supabase.sql_exec",
@@ -39,14 +39,51 @@ export const AUTO_APPROVE_DENYLIST = new Set<string>([
   "render.deploy_trigger",
   "render.env_set",
   "vercel.deploy_create",
+  // Execução em device/browser real: gate obrigatório (registry declara assim).
+  "artemis.device_execute",
+  "maestro.device_execute",
+  "appium.device_execute",
+  "playwright.browser_execute",
 ]);
+
+/**
+ * Aliases históricos dos executores → nome canônico `provider.capability`.
+ *
+ * Os executores chamam o guardWrite com a capability "crua" do registry
+ * (ex.: `deploy_create`, `push_files`), enquanto allowlist/denylist usam o
+ * nome canônico com prefixo (`vercel.deploy_create`, `github.files.write`).
+ * Sem normalizar, nada casa e o modo Total auto-aprova deploy/SQL/DNS.
+ * A normalização acontece aqui, na entrada da trava, para nenhum chamador
+ * precisar lembrar do prefixo.
+ */
+const CAPABILITY_ALIASES: Record<string, string> = {
+  "github.push_files": "github.files.write",
+  "github.branches_create": "github.branches.create",
+  "github.prs_create": "github.prs.create",
+};
+
+/** Nome canônico `provider.capability` a partir do provider + capability crua. */
+export function canonicalCapabilityName(provider: string, capability: string): string {
+  const p = provider.trim().toLowerCase();
+  const cap = capability.trim();
+  const raw = cap.toLowerCase().startsWith(`${p}.`) ? cap : `${p}.${cap}`;
+  return CAPABILITY_ALIASES[raw] ?? raw;
+}
 
 /** @deprecated use AUTO_APPROVE_DENYLIST */
 export const ELEVATED_WRITE_DENYLIST = AUTO_APPROVE_DENYLIST;
 
-export function isDestructiveCapability(capability: string): boolean {
-  if (AUTO_APPROVE_DENYLIST.has(capability)) return true;
-  const lower = capability.toLowerCase();
+export function isDestructiveCapability(capability: string, provider?: string): boolean {
+  const canonical = provider ? canonicalCapabilityName(provider, capability) : capability;
+  if (AUTO_APPROVE_DENYLIST.has(canonical)) return true;
+  // Fail-closed: nome cru sem provider (ex.: "deploy_create") também casa com
+  // a denylist pelo sufixo, para nenhum chamador escapar por esquecer o prefixo.
+  if (!canonical.includes(".")) {
+    for (const denied of AUTO_APPROVE_DENYLIST) {
+      if (denied.endsWith(`.${canonical}`)) return true;
+    }
+  }
+  const lower = canonical.toLowerCase();
   // Destruição + FINANCEIRO (proteção da continuidade econômica do Plutão):
   // pagamentos, cobranças e reembolsos nunca são auto-aprovados.
   return /(delete|destroy|drop|truncate|force.?push|production|payment|charge|payout|refund)/.test(lower);
@@ -56,12 +93,17 @@ export function isDestructiveCapability(capability: string): boolean {
  * Whether this capability should skip the human write-gate card.
  * Gate rows are still created for audit; they are auto-approved + consumed.
  */
-export function isAutoApproveCapable(capability: string, mode: AutonomyMode): boolean {
+export function isAutoApproveCapable(
+  capability: string,
+  mode: AutonomyMode,
+  provider?: string
+): boolean {
   if (mode === "standard") return false;
-  if (isDestructiveCapability(capability)) return false;
+  if (isDestructiveCapability(capability, provider)) return false;
   if (mode === "full") return true;
-  // elevated
-  return ELEVATED_WRITE_ALLOWLIST.has(capability);
+  // elevated: só a allowlist, pelo nome canônico
+  const canonical = provider ? canonicalCapabilityName(provider, capability) : capability;
+  return ELEVATED_WRITE_ALLOWLIST.has(canonical);
 }
 
 /** @deprecated use isAutoApproveCapable */
