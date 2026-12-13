@@ -131,8 +131,13 @@ select {
 }
 
 .chat-bubble {
-  animation: chat-bubble-in 180ms ease-out both;
+  animation: chat-bubble-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* Entrada em sequência (fatia 2): atraso por mensagem via variável,
+     com teto no cálculo (messageEntranceDelayMs). */
+  animation-delay: var(--chat-enter-delay, 0ms);
+  transform-origin: bottom left;
 }
+.chat-bubble-user { transform-origin: bottom right; }
 
 @keyframes chat-bubble-in {
   from { opacity: 0; transform: translateY(4px); }
@@ -379,6 +384,17 @@ html.view-desktop .desktop-top-nav {
 }
 
 /* Desktop: reaparece ao passar o cursor sobre a mensagem */
+/* Toque (sem hover): a barra de ações da última resposta fica visível
+   em vez de depender de passar o cursor — nada só-de-hover no celular. */
+@media (hover: none) {
+  .chat-bubble:last-of-type .msg-actions-wrap {
+    max-height: 5rem;
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+  }
+}
+
 @media (hover: hover) {
   .chat-bubble:hover .msg-actions-wrap {
     max-height: 5rem;

@@ -262,7 +262,7 @@ export function MessageActions({ content, messageId, conversationId, onRegenerat
   }
 
   const btn =
-    "w-8 h-8 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]/80 transition-colors disabled:opacity-30";
+    "h-11 w-11 sm:h-8 sm:w-8 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--base)]/80 transition-colors disabled:opacity-30";
 
   const barVisible = visible || speaking || speakLoading;
 
