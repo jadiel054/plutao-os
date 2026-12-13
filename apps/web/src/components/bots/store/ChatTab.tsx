@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PendingApprovalBar } from "@/components/PendingApprovalBar";
+import { EmptyState, SkeletonList } from "@/components/ui/foundation";
 
 export type StoreChatMessage = {
   id: string;
@@ -269,7 +270,7 @@ export function ChatTab({
   return (
     <section
       aria-label="Chat com o Bot Loja"
-      className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4 sm:p-5"
     >
       <div>
         <h2 className="text-base font-bold">Conversar com o Bot Loja</h2>
@@ -280,12 +281,12 @@ export function ChatTab({
       </div>
 
       {loadError && (
-        <div className="rounded-xl border border-red-500/40 bg-red-500/5 p-3 space-y-2">
-          <p className="text-xs text-red-200">{loadError}</p>
+        <div className="rounded-xl border border-[var(--danger)] bg-[var(--surface)] p-3 space-y-2">
+          <p className="text-xs text-[var(--danger)]">{loadError}</p>
           <button
             type="button"
             onClick={() => void refresh()}
-            className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs text-red-200 cursor-pointer"
+            className="rounded-lg border border-[var(--danger)] min-h-11 px-3 py-2 text-xs text-[var(--danger)] cursor-pointer"
           >
             Nova tentativa
           </button>
@@ -294,17 +295,17 @@ export function ChatTab({
 
       <div className="space-y-4" aria-live="polite">
         {loading && timeline.length === 0 ? (
-          <p className="text-sm text-[var(--text-muted)]">Carregando a conversa…</p>
+          <SkeletonList rows={3} />
         ) : timeline.length === 0 ? (
-          <p className="text-sm text-[var(--text-muted)] leading-relaxed">
-            Nenhuma conversa ainda. Manda a primeira mensagem — por exemplo: “como foi
-            a última rodada?” ou “o que você recomenda anunciar hoje?”.
-          </p>
+          <EmptyState
+            title="Nenhuma conversa ainda"
+            description="Manda a primeira mensagem no campo abaixo — por exemplo: “como foi a última rodada?” ou “o que você recomenda anunciar hoje?”."
+          />
         ) : (
           timeline.map((item) =>
             item.type === "message" ? (
               item.message.role === "user" ? (
-                <div key={item.message.id} className="flex justify-end">
+                <div key={item.message.id} className="plutao-stagger-in flex justify-end">
                   <div className="relative max-w-[85%]">
                     <div className="rounded-2xl rounded-br-md bg-[var(--selo)] px-4 py-2.5 text-sm leading-relaxed text-[var(--base)] whitespace-pre-wrap break-words">
                       {item.message.content}
@@ -317,7 +318,7 @@ export function ChatTab({
                         {item.message.reactions.join("")}
                       </span>
                     )}
-                    <p className="mt-1 text-right text-[10px] font-mono text-[var(--text-muted)]">
+                    <p className="mt-1 text-right text-xs font-mono text-[var(--text-muted)]">
                       {formatWhen(item.message.createdAt)}
                       {item.message.id === pendingLocalId && sending
                         ? " · enviando…"
@@ -326,8 +327,8 @@ export function ChatTab({
                   </div>
                 </div>
               ) : (
-                <div key={item.message.id} className="max-w-[92%]">
-                  <p className="text-[10px] font-mono font-semibold text-[var(--text-muted)]">
+                <div key={item.message.id} className="plutao-stagger-in max-w-[92%]">
+                  <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                     BOT LOJA · {formatWhen(item.message.createdAt)}
                   </p>
                   <p className="mt-0.5 text-sm leading-relaxed whitespace-pre-wrap break-words">
@@ -344,7 +345,7 @@ export function ChatTab({
               <article
                 key={`card-${item.card.runKey}`}
                 aria-label={`Trabalho do Bot Loja: ${SLOT_LABELS[item.card.slot] ?? item.card.slot}`}
-                className="rounded-2xl border border-[var(--selo)]/40 bg-[var(--base)] p-4 space-y-2"
+                className="plutao-stagger-in rounded-2xl border border-[var(--selo)]/40 bg-[var(--base)] p-3 space-y-2 sm:p-4"
               >
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <h3 className="text-sm font-semibold">
@@ -355,8 +356,8 @@ export function ChatTab({
                       item.card.status === "running"
                         ? "text-xs font-semibold text-[var(--selo)]"
                         : item.card.status === "done"
-                          ? "text-xs font-semibold text-emerald-400"
-                          : "text-xs font-semibold text-red-400"
+                          ? "text-xs font-semibold text-[var(--success)]"
+                          : "text-xs font-semibold text-[var(--danger)]"
                     }
                   >
                     {item.card.status === "running"
@@ -365,7 +366,7 @@ export function ChatTab({
                         ? "✓ concluído"
                         : "✕ falhou"}
                   </span>
-                  <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                  <span className="text-xs font-mono text-[var(--text-muted)]">
                     {formatWhen(item.card.startedAt)}
                     {item.card.finishedAt
                       ? ` → ${formatWhen(item.card.finishedAt)}`
@@ -418,16 +419,16 @@ export function ChatTab({
       {sendError && (
         <div
           role="alert"
-          className="rounded-xl border border-red-500/40 bg-red-500/5 p-3 space-y-2"
+          className="rounded-xl border border-[var(--danger)] bg-[var(--surface)] p-3 space-y-2"
         >
-          <p className="text-xs text-red-200">
+          <p className="text-xs text-[var(--danger)]">
             {sendError} Sua mensagem ficou na tela — nada foi perdido.
           </p>
           <button
             type="button"
             disabled={sending || !pendingLocalId}
             onClick={retry}
-            className="min-h-11 rounded-lg border border-red-500/40 px-4 py-2 text-xs font-semibold text-red-200 cursor-pointer disabled:opacity-50"
+            className="min-h-11 rounded-lg border border-[var(--danger)] px-4 py-2 text-xs font-semibold text-[var(--danger)] cursor-pointer disabled:opacity-50"
           >
             Tentar de novo
           </button>
@@ -443,7 +444,7 @@ export function ChatTab({
         }
       />
 
-      <div className="flex items-end gap-2">
+      <div className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 -mx-1 flex items-end gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-lg sm:bottom-4">
         <label className="sr-only" htmlFor="store-chat-input">
           Mensagem para o Bot Loja
         </label>
@@ -459,7 +460,7 @@ export function ChatTab({
           }}
           rows={2}
           placeholder="Mensagem para o Bot Loja…"
-          className="min-h-12 flex-1 resize-none rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2.5 text-sm placeholder:text-[var(--text-muted)] focus:border-[var(--selo)]/60 focus:outline-none"
+          className="min-h-12 min-w-0 flex-1 resize-none rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2.5 text-base placeholder:text-[var(--text-muted)] focus:border-[var(--selo)]/60 focus:outline-none sm:text-sm"
         />
         <button
           type="button"

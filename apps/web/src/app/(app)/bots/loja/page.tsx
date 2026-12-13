@@ -26,6 +26,18 @@ import { ComputerTab } from "@/components/bots/store/ComputerTab";
 import { ConversionTab } from "@/components/bots/store/ConversionTab";
 import { VaultTab } from "@/components/bots/store/VaultTab";
 import {
+  RollingNumber,
+  StoreSwipeArea,
+  StoreTabBar,
+  type StoreTab,
+} from "@/components/bots/store/StoreSpaceUi";
+import {
+  ConfirmDialog,
+  EmptyState,
+  SkeletonList,
+  type ConfirmDetail,
+} from "@/components/ui/foundation";
+import {
   parseStorePublicationsBody,
   type StorePublicationsPayload,
 } from "@/lib/bots/storePublicationView";
@@ -64,16 +76,6 @@ const SLOT_BUTTONS: Array<{ id: StoreRunSlotId; label: string }> = [
   { id: "triage", label: "Triagem" },
   { id: "ranking", label: "Ranking + roteiros" },
   { id: "closing", label: "Fechamento" },
-];
-
-type StoreTab = "fila" | "computador" | "chat" | "cofre" | "conversao";
-
-const TAB_BUTTONS: Array<{ id: StoreTab; label: string }> = [
-  { id: "fila", label: "Fila" },
-  { id: "computador", label: "Computador" },
-  { id: "chat", label: "Chat" },
-  { id: "cofre", label: "Cofre" },
-  { id: "conversao", label: "Conversão" },
 ];
 
 function formatPrice(price: number): string {
@@ -125,6 +127,16 @@ export default function BotLojaPanelPage() {
   const [publicationsPayload, setPublicationsPayload] =
     useState<StorePublicationsPayload | null>(null);
   const [mandatePayload, setMandatePayload] = useState<BotMandatePayload | null>(null);
+  // Confirmação única da fundação antes de ação irreversível (publicar,
+  // descartar vídeo): card detalhado faz/não faz/conta/reversível.
+  const [confirm, setConfirm] = useState<{
+    title: string;
+    detail: ConfirmDetail;
+    confirmLabel: string;
+    danger: boolean;
+    action: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const addToast = useCallback((message: string, type: ToastType = "info", title?: string) => {
     setToasts((prev) => [...prev, { id: crypto.randomUUID(), message, type, title }]);
@@ -491,8 +503,13 @@ export default function BotLojaPanelPage() {
 
   if (loading && !payload) {
     return (
-      <div className="min-h-dvh flex items-center justify-center text-[var(--text-muted)] text-sm font-mono">
-        Carregando painel do Bot Loja…
+      <div className="min-h-dvh bg-[var(--base)]">
+        <main
+          aria-label="Carregando painel do Bot Loja"
+          className="mx-auto w-full max-w-4xl space-y-4 px-3 py-6 sm:px-4"
+        >
+          <SkeletonList rows={4} />
+        </main>
       </div>
     );
   }
@@ -502,7 +519,7 @@ export default function BotLojaPanelPage() {
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--base)] text-[var(--text-primary)] pb-20 sm:pb-8">
       <Header userEmail={userEmail} onNotify={(msg, type) => addToast(msg, type)} />
-      <main className="flex-1 mx-auto max-w-4xl w-full px-4 py-8 space-y-6">
+      <main className="flex-1 mx-auto max-w-4xl w-full px-3 py-5 space-y-4 sm:px-4 sm:py-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border)] pb-4">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Bot Loja</h1>
@@ -514,7 +531,7 @@ export default function BotLojaPanelPage() {
           <button
             type="button"
             onClick={() => void refresh()}
-            className="px-3 py-1.5 rounded-xl border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50 self-start sm:self-auto"
+            className="min-h-11 px-3 py-2 rounded-xl border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50 self-start sm:self-auto"
           >
             Atualizar
           </button>
@@ -522,45 +539,27 @@ export default function BotLojaPanelPage() {
 
         <ApprovalsInbox />
 
-        <nav
-          aria-label="Abas do espaço do Bot Loja"
-          className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {TAB_BUTTONS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              aria-pressed={activeTab === tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`min-h-12 shrink-0 whitespace-nowrap rounded-2xl border px-4 py-3 text-sm font-semibold cursor-pointer transition-colors sm:flex-1 ${
-                activeTab === tab.id
-                  ? "border-[var(--selo)] bg-[var(--selo)] text-[var(--base)]"
-                  : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:border-[var(--selo)]/50 hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </nav>
+        <StoreTabBar activeTab={activeTab} onChange={setActiveTab} />
 
+        <StoreSwipeArea activeTab={activeTab} onChange={setActiveTab}>
         {activeTab === "computador" && <ComputerTab />}
         {activeTab === "chat" && <ChatTab onOpenTab={setActiveTab} />}
-        {activeTab === "cofre" && <VaultTab />}
-        {activeTab === "conversao" && <ConversionTab />}
+        {activeTab === "cofre" && <VaultTab onNotify={addToast} />}
+        {activeTab === "conversao" && <ConversionTab onNotify={addToast} />}
 
         {activeTab === "fila" && (
           <>
         {loadError && (
-          <div className="rounded-2xl border border-red-500/40 bg-red-500/5 p-4 space-y-2">
-            <p className="text-sm font-semibold text-red-200">{loadError.message}</p>
-            <p className="text-[11px] font-mono text-[var(--text-muted)]">
+          <div className="rounded-2xl border border-[var(--danger)] bg-[var(--surface)] p-4 space-y-2">
+            <p className="text-sm font-semibold text-[var(--danger)]">{loadError.message}</p>
+            <p className="text-xs font-mono text-[var(--text-muted)]">
               código: {loadError.code}
               {loadError.reference ? ` · ref: ${loadError.reference}` : ""}
             </p>
             <button
               type="button"
               onClick={() => void refresh()}
-              className="rounded-lg border border-red-500/40 px-3 py-1 text-xs text-red-200 cursor-pointer"
+              className="rounded-lg border border-[var(--danger)] min-h-11 px-3 py-2 text-xs text-[var(--danger)] cursor-pointer"
             >
               Nova tentativa
             </button>
@@ -568,8 +567,8 @@ export default function BotLojaPanelPage() {
         )}
 
         {payload && !payload.tableExists && !payload.readError && (
-          <section className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-5 space-y-2">
-            <h2 className="text-sm font-semibold text-amber-200">Painel ainda não ativado</h2>
+          <section className="rounded-2xl border border-[var(--warning)] bg-[var(--surface)] p-4 space-y-2 sm:p-5">
+            <h2 className="text-sm font-semibold text-[var(--warning)]">Painel ainda não ativado</h2>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
               A tabela do histórico (migration 0048) ainda não foi aplicada no Neon. As rodadas
               seguem rodando nos horários (9h/14h/19h) e o resultado continua no artefato do
@@ -580,8 +579,8 @@ export default function BotLojaPanelPage() {
         )}
 
         {payload?.readError && (
-          <section className="rounded-2xl border border-red-500/40 bg-red-500/5 p-5 space-y-2">
-            <h2 className="text-sm font-semibold text-red-200">Erro ao ler o histórico</h2>
+          <section className="rounded-2xl border border-[var(--danger)] bg-[var(--surface)] p-4 space-y-2 sm:p-5">
+            <h2 className="text-sm font-semibold text-[var(--danger)]">Erro ao ler o histórico</h2>
             <p className="text-xs text-[var(--text-muted)]">
               O banco não respondeu à leitura das rodadas. Tente atualizar em instantes.
             </p>
@@ -590,7 +589,7 @@ export default function BotLojaPanelPage() {
 
         {payload?.tableExists && (
           <>
-            <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+            <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 sm:p-5">
               <div className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                 RODAR AGORA
               </div>
@@ -601,13 +600,13 @@ export default function BotLojaPanelPage() {
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void requestRun(slot.id)}
-                    className="px-3 py-2 rounded-xl border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] hover:bg-[var(--selo)]/20 cursor-pointer disabled:opacity-50"
+                    className="min-h-11 px-3 py-2 rounded-xl border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] hover:bg-[var(--selo)]/20 cursor-pointer disabled:opacity-50"
                   >
                     {busyAction === `request:${slot.id}` ? "Pedindo…" : `▶ ${slot.label}`}
                   </button>
                 ))}
               </div>
-              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
                 {payload.dispatchConfigured
                   ? "Disparo imediato configurado: a rodada começa agora no worker e aparece no histórico em alguns minutos."
                   : "Sem token de disparo configurado: o pedido fica na fila e o worker roda o slot logo após a próxima rodada (9h/14h/19h). Para disparo imediato, configure PLUTAO_STORE_DISPATCH_TOKEN no ambiente do app."}
@@ -617,7 +616,7 @@ export default function BotLojaPanelPage() {
                   {payload.pendingRequests.map((request) => (
                     <li
                       key={request.id}
-                      className="text-[11px] font-mono text-amber-300"
+                      className="text-xs font-mono text-[var(--warning)]"
                     >
                       ⏳ {storeRunSlotLabel(request.slot)} na fila desde{" "}
                       {formatWhen(request.createdAt)}
@@ -628,15 +627,13 @@ export default function BotLojaPanelPage() {
             </section>
 
             {payload.runs.length === 0 ? (
-              <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-                <p className="text-sm text-[var(--text-muted)]">
-                  Nenhuma rodada registrada ainda. A próxima rodada (9h, 14h ou 19h) aparece aqui
-                  com o top 5 e os roteiros — ou peça uma agora nos botões acima.
-                </p>
-              </section>
+              <EmptyState
+                title="Nenhuma rodada registrada ainda"
+                description="A próxima rodada (9h, 14h ou 19h) aparece aqui com o top 5 e os roteiros — ou peça uma agora nos botões Rodar agora acima."
+              />
             ) : (
               <>
-                <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+                <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 sm:p-5">
                   <div className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                     HISTÓRICO
                   </div>
@@ -647,7 +644,7 @@ export default function BotLojaPanelPage() {
                       onChange={(e) => setFilter({ ...filter, query: e.target.value })}
                       placeholder="Buscar produto…"
                       aria-label="Buscar produto no histórico"
-                      className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm placeholder:text-[var(--text-muted)] focus:border-[var(--selo)]/60 focus:outline-none"
+                      className="min-h-11 flex-1 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base placeholder:text-[var(--text-muted)] sm:text-sm focus:border-[var(--selo)]/60 focus:outline-none"
                     />
                     <select
                       value={filter.slot}
@@ -655,7 +652,7 @@ export default function BotLojaPanelPage() {
                         setFilter({ ...filter, slot: e.target.value as StoreRunFilter["slot"] })
                       }
                       aria-label="Filtrar por rodada"
-                      className="rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm"
+                      className="min-h-11 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base sm:text-sm"
                     >
                       <option value="all">Todas as rodadas</option>
                       <option value="triage">Triagem (9h)</option>
@@ -671,7 +668,7 @@ export default function BotLojaPanelPage() {
                         })
                       }
                       aria-label="Filtrar por resultado"
-                      className="rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm"
+                      className="min-h-11 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base sm:text-sm"
                     >
                       <option value="all">OK e falhas</option>
                       <option value="ok">Só OK</option>
@@ -686,7 +683,7 @@ export default function BotLojaPanelPage() {
                         })
                       }
                       aria-label="Filtrar por período"
-                      className="rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm"
+                      className="min-h-11 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base sm:text-sm"
                     >
                       <option value="all">Todo o período</option>
                       <option value="today">Hoje</option>
@@ -695,9 +692,10 @@ export default function BotLojaPanelPage() {
                     </select>
                   </div>
                   {filteredRuns.length === 0 ? (
-                    <p className="text-xs text-[var(--text-muted)]">
-                      Nenhuma rodada casa com esse filtro.
-                    </p>
+                    <EmptyState
+                      title="Nenhuma rodada casa com esse filtro"
+                      description="Limpe a busca ou volte os filtros para Todas as rodadas / Todo o período."
+                    />
                   ) : (
                     <ul className="space-y-2">
                       {filteredRuns.map((run) => (
@@ -720,14 +718,15 @@ export default function BotLojaPanelPage() {
                               </span>
                               <span
                                 className={
-                                  run.ok ? "text-emerald-400 font-semibold" : "text-red-400 font-semibold"
+                                  run.ok ? "text-[var(--success)] font-semibold" : "text-[var(--danger)] font-semibold"
                                 }
                               >
                                 {run.ok ? "OK" : "Falhou"}
                               </span>
                               <span className="font-mono text-[var(--text-muted)]">
-                                coletados {run.collected} · top {run.ranked.length} · roteiros{" "}
-                                {run.scripts.length}
+                                coletados <RollingNumber value={run.collected} /> · top{" "}
+                                <RollingNumber value={run.ranked.length} /> · roteiros{" "}
+                                <RollingNumber value={run.scripts.length} />
                               </span>
                             </span>
                           </button>
@@ -738,7 +737,7 @@ export default function BotLojaPanelPage() {
                 </section>
 
                 {selectedRun && (
-                  <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
+                  <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4 sm:p-5">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <h2 className="text-base font-bold">{storeRunSlotLabel(selectedRun.slot)}</h2>
                       <span className="text-xs font-mono text-[var(--text-muted)]">
@@ -747,8 +746,8 @@ export default function BotLojaPanelPage() {
                       <span
                         className={
                           selectedRun.ok
-                            ? "text-xs text-emerald-400 font-semibold"
-                            : "text-xs text-red-400 font-semibold"
+                            ? "text-xs text-[var(--success)] font-semibold"
+                            : "text-xs text-[var(--danger)] font-semibold"
                         }
                       >
                         {selectedRun.ok ? "OK" : "Falhou"}
@@ -756,24 +755,24 @@ export default function BotLojaPanelPage() {
                     </div>
 
                     {!selectedRun.ok && selectedRun.error && (
-                      <div className="rounded-xl border border-red-500/40 bg-red-500/5 p-3">
-                        <p className="text-xs font-mono text-red-200 break-words">
+                      <div className="rounded-xl border border-[var(--danger)] bg-[var(--surface)] p-3">
+                        <p className="text-xs font-mono text-[var(--danger)] break-words">
                           {selectedRun.error}
                         </p>
                       </div>
                     )}
 
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono text-[var(--text-muted)]">
-                      <span>coletados: {selectedRun.collected}</span>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono text-[var(--text-muted)]">
+                      <span>coletados: <RollingNumber value={selectedRun.collected} /></span>
                       <span>chamadas ao modelo: {selectedRun.callsMade}</span>
                       {Object.entries(selectedRun.tokensUsed).map(([model, used]) => (
                         <span key={model}>
                           {model}: {used.toLocaleString("pt-BR")} tokens
                         </span>
                       ))}
-                      {selectedRun.fellBack && <span className="text-amber-300">fallback 20B</span>}
+                      {selectedRun.fellBack && <span className="text-[var(--warning)]">fallback 20B</span>}
                       {selectedRun.budgetExhausted && (
-                        <span className="text-amber-300">orçamento esgotado</span>
+                        <span className="text-[var(--warning)]">orçamento esgotado</span>
                       )}
                       {selectedRun.browserSession && (
                         <span>
@@ -791,8 +790,8 @@ export default function BotLojaPanelPage() {
                     )}
 
                     {selectedRun.scriptFailures.length > 0 && (
-                      <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
-                        <p className="text-xs text-amber-200">
+                      <div className="rounded-xl border border-[var(--warning)] bg-[var(--surface)] p-3">
+                        <p className="text-xs text-[var(--warning)]">
                           Sem roteiro nesta rodada: {selectedRun.scriptFailures.join(" · ")}
                         </p>
                       </div>
@@ -824,22 +823,22 @@ export default function BotLojaPanelPage() {
                                 <h4 className="text-xs font-mono font-semibold">
                                   LOTE DE LINKS DE AFILIADO
                                 </h4>
-                                <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                                <span className="text-xs font-mono text-[var(--text-muted)]">
                                   etiqueta: {storeRunTag(selectedRun)}
                                 </span>
-                                <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                                  {approvedCount} aprovado(s) · {readyCount} pronto(s) para
-                                  anunciar
+                                <span className="text-xs font-mono text-[var(--text-muted)]">
+                                  <RollingNumber value={approvedCount} /> aprovado(s) ·{" "}
+                                  <RollingNumber value={readyCount} /> pronto(s) para anunciar
                                 </span>
                               </div>
-                              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
                                 Aprove os produtos abaixo, copie as URLs do lote, cole no gerador
                                 de links do Mercado Livre usando a etiqueta acima, e cole os
                                 links gerados de volta aqui — um por linha, na mesma ordem. O
                                 painel distribui cada link para o seu produto.
                               </p>
                               {approvedCount > batch.length && (
-                                <p className="text-[11px] text-amber-300">
+                                <p className="text-xs text-[var(--warning)]">
                                   {approvedCount - batch.length} aprovado(s) sem URL não entram
                                   no lote (coleta sem link).
                                 </p>
@@ -854,7 +853,7 @@ export default function BotLojaPanelPage() {
                                       `${batch.length} URL(s) do lote copiada(s).`
                                     )
                                   }
-                                  className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                  className="min-h-11 px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
                                 >
                                   Copiar URLs do lote ({batch.length})
                                 </button>
@@ -863,7 +862,7 @@ export default function BotLojaPanelPage() {
                                   onClick={() =>
                                     void copyText(storeRunTag(selectedRun), "Etiqueta copiada.")
                                   }
-                                  className="px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer"
+                                  className="min-h-11 px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer"
                                 >
                                   Copiar etiqueta
                                 </button>
@@ -883,7 +882,7 @@ export default function BotLojaPanelPage() {
                                     : "Aprove ao menos um produto para montar o lote…"
                                 }
                                 aria-label="Links de afiliado gerados no portal do ML"
-                                className="w-full rounded-lg border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs font-mono placeholder:text-[var(--text-muted)] focus:border-[var(--selo)]/60 focus:outline-none"
+                                className="w-full rounded-lg border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base font-mono placeholder:text-[var(--text-muted)] sm:text-sm focus:border-[var(--selo)]/60 focus:outline-none"
                               />
                               <button
                                 type="button"
@@ -893,7 +892,7 @@ export default function BotLojaPanelPage() {
                                   !(batchDrafts[selectedRun.id] ?? "").trim()
                                 }
                                 onClick={() => void distributeLinks(selectedRun)}
-                                className="px-3 py-2 rounded-lg border border-emerald-500/60 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-40"
+                                className="min-h-11 px-3 py-2 rounded-lg border border-[var(--success)] bg-[var(--surface)] text-xs font-semibold text-[var(--success)] cursor-pointer disabled:opacity-40"
                               >
                                 {busyAction === `batch:${selectedRun.id}`
                                   ? "Distribuindo…"
@@ -923,7 +922,12 @@ export default function BotLojaPanelPage() {
                             return (
                               <li
                                 key={`${key}-${index}`}
-                                className="rounded-xl border border-[var(--border)] bg-[var(--base)] p-4 space-y-3"
+                                className={`plutao-stagger-in rounded-xl border bg-[var(--base)] p-3 space-y-3 sm:p-4 ${
+                                  isReadyToAnnounce(status)
+                                    ? "border-[var(--success)] shadow-[0_0_0_1px_var(--success)]"
+                                    : "border-[var(--border)]"
+                                }`}
+                                style={{ animationDelay: `${Math.min(index, 8) * 60}ms` }}
                               >
                                 <div className="flex items-start gap-3">
                                   {item.imageUrl && (
@@ -954,7 +958,7 @@ export default function BotLojaPanelPage() {
                                         item.title
                                       )}
                                     </p>
-                                    <p className="text-[11px] font-mono text-[var(--text-muted)] mt-1">
+                                    <p className="text-xs font-mono text-[var(--text-muted)] mt-1">
                                       {formatPrice(item.price)}
                                       {item.previousPrice !== undefined && (
                                         <>
@@ -965,7 +969,7 @@ export default function BotLojaPanelPage() {
                                         </>
                                       )}
                                       {item.discountPercent !== undefined && (
-                                        <span className="text-emerald-400">
+                                        <span className="text-[var(--success)]">
                                           {" "}
                                           -{item.discountPercent}%
                                         </span>
@@ -983,32 +987,32 @@ export default function BotLojaPanelPage() {
                                       · score {item.score}
                                     </p>
                                     {item.sellerName && (
-                                      <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                                      <p className="text-xs text-[var(--text-muted)] mt-0.5">
                                         {item.sellerName}
                                         {item.sellerOfficialStore ? " · loja oficial" : ""}
                                       </p>
                                     )}
                                     {item.reasons.length > 0 && (
-                                      <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                                      <p className="text-xs text-[var(--text-muted)] mt-0.5">
                                         {item.reasons.join(" · ")}
                                       </p>
                                     )}
                                     {status.tag && (
-                                      <p className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
+                                      <p className="text-xs font-mono text-[var(--text-muted)] mt-0.5">
                                         etiqueta: {status.tag}
                                       </p>
                                     )}
                                   </div>
                                   {isReadyToAnnounce(status) ? (
-                                    <span className="shrink-0 text-[10px] font-mono font-semibold text-emerald-300 border border-emerald-500/60 bg-emerald-500/10 rounded-lg px-2 py-1">
-                                      PRONTO PARA ANUNCIAR
+                                    <span className="shrink-0 text-xs font-mono font-bold text-[var(--base)] border border-[var(--success)] bg-[var(--success)] rounded-lg px-2 py-1">
+                                      ★ PRONTO PARA ANUNCIAR
                                     </span>
                                   ) : status.executionState === "approved" ? (
-                                    <span className="shrink-0 text-[10px] font-mono font-semibold text-[var(--selo)] border border-[var(--selo)]/50 rounded-lg px-2 py-1">
+                                    <span className="shrink-0 text-xs font-mono font-semibold text-[var(--selo)] border border-[var(--selo)]/50 rounded-lg px-2 py-1">
                                       APROVADO
                                     </span>
                                   ) : status.executionState === "rejected" ? (
-                                    <span className="shrink-0 text-[10px] font-mono font-semibold text-red-300 border border-red-500/50 rounded-lg px-2 py-1">
+                                    <span className="shrink-0 text-xs font-mono font-semibold text-[var(--danger)] border border-[var(--danger)] rounded-lg px-2 py-1">
                                       DESCARTADO
                                     </span>
                                   ) : null}
@@ -1026,7 +1030,7 @@ export default function BotLojaPanelPage() {
                                         chosen: status.executionState !== "approved",
                                       })
                                     }
-                                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                                    className={`min-h-11 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
                                       status.executionState === "approved"
                                         ? "border-[var(--selo)]/60 bg-[var(--selo)]/15 text-[var(--selo)]"
                                         : "border-[var(--border)] text-[var(--text-muted)]"
@@ -1047,9 +1051,9 @@ export default function BotLojaPanelPage() {
                                         chosen: false,
                                       })
                                     }
-                                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                                    className={`min-h-11 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
                                       status.executionState === "rejected"
-                                        ? "border-red-500/60 bg-red-500/10 text-red-300"
+                                        ? "border-[var(--danger)] bg-[var(--surface)] text-[var(--danger)]"
                                         : "border-[var(--border)] text-[var(--text-muted)]"
                                     }`}
                                   >
@@ -1064,9 +1068,9 @@ export default function BotLojaPanelPage() {
                                         videoPosted: !status.videoPosted,
                                       })
                                     }
-                                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                                    className={`min-h-11 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
                                       status.videoPosted
-                                        ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-300"
+                                        ? "border-[var(--success)] bg-[var(--surface)] text-[var(--success)]"
                                         : "border-[var(--border)] text-[var(--text-muted)]"
                                     }`}
                                   >
@@ -1080,9 +1084,9 @@ export default function BotLojaPanelPage() {
                                           scriptUsed: !status.scriptUsed,
                                         })
                                       }
-                                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                                      className={`min-h-11 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
                                         status.scriptUsed
-                                          ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-300"
+                                          ? "border-[var(--success)] bg-[var(--surface)] text-[var(--success)]"
                                           : "border-[var(--border)] text-[var(--text-muted)]"
                                       }`}
                                     >
@@ -1103,7 +1107,7 @@ export default function BotLojaPanelPage() {
                                     }
                                     placeholder="Colar link de afiliado do portal do ML…"
                                     aria-label={`Link de afiliado de ${item.title}`}
-                                    className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs placeholder:text-[var(--text-muted)] focus:border-[var(--selo)]/60 focus:outline-none"
+                                    className="min-h-11 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base placeholder:text-[var(--text-muted)] sm:text-sm focus:border-[var(--selo)]/60 focus:outline-none"
                                   />
                                   <button
                                     type="button"
@@ -1113,7 +1117,7 @@ export default function BotLojaPanelPage() {
                                         affiliateLink: linkValue.trim(),
                                       })
                                     }
-                                    className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                    className="min-h-11 px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
                                   >
                                     Salvar link
                                   </button>
@@ -1122,7 +1126,7 @@ export default function BotLojaPanelPage() {
                                       href={status.affiliateLink}
                                       target="_blank"
                                       rel="noreferrer"
-                                      className="px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium text-center"
+                                      className="min-h-11 px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium text-center"
                                     >
                                       Abrir link
                                     </a>
@@ -1130,11 +1134,11 @@ export default function BotLojaPanelPage() {
                                 </div>
 
                                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2">
-                                  <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+                                  <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                                     VÍDEO (FORMATO PROVADOR · MOTOR TEMPLATE)
                                   </p>
                                   {videosPayload && !videosPayload.tableExists ? (
-                                    <p className="text-[11px] text-amber-300">
+                                    <p className="text-xs text-[var(--warning)]">
                                       Vídeos ainda não ativados (migration 0050 aguardando
                                       aplicação).
                                     </p>
@@ -1148,7 +1152,7 @@ export default function BotLojaPanelPage() {
                                         {video.voice ? ` · voz ${video.voice}` : ""}
                                       </p>
                                       {video.state === "failed" && video.error && (
-                                        <p className="text-[11px] text-red-300">{video.error}</p>
+                                        <p className="text-xs text-[var(--danger)]">{video.error}</p>
                                       )}
                                       {video.videoUrl && (
                                         <video
@@ -1164,7 +1168,7 @@ export default function BotLojaPanelPage() {
                                           <a
                                             href={video.videoUrl}
                                             download
-                                            className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-medium"
+                                            className="min-h-11 px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium"
                                           >
                                             Baixar MP4
                                           </a>
@@ -1177,7 +1181,7 @@ export default function BotLojaPanelPage() {
                                               onClick={() =>
                                                 void transitionVideo(video, "approved")
                                               }
-                                              className="px-3 py-1.5 rounded-lg border border-emerald-500/60 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-40"
+                                              className="min-h-11 px-3 py-2 rounded-lg border border-[var(--success)] bg-[var(--surface)] text-xs font-semibold text-[var(--success)] cursor-pointer disabled:opacity-40"
                                             >
                                               Aprovar vídeo
                                             </button>
@@ -1185,9 +1189,24 @@ export default function BotLojaPanelPage() {
                                               type="button"
                                               disabled={busyAction === `video-state:${video.id}`}
                                               onClick={() =>
-                                                void transitionVideo(video, "rejected")
+                                                setConfirm({
+                                                  title: "Descartar este vídeo?",
+                                                  confirmLabel: "Descartar vídeo",
+                                                  danger: true,
+                                                  detail: {
+                                                    does: `Marca o vídeo de “${item.title}” como descartado — ele sai da fila de publicação.`,
+                                                    doesNot:
+                                                      "Não apaga o produto nem o link de afiliado, e não mexe no que já foi publicado.",
+                                                    target: item.title,
+                                                    reversible: true,
+                                                    reversibleNote: "dá para gerar o vídeo de novo depois",
+                                                    requestedBy: "Você, pelo botão Descartar vídeo",
+                                                  },
+                                                  action: () =>
+                                                    transitionVideo(video, "rejected"),
+                                                })
                                               }
-                                              className="px-3 py-1.5 rounded-lg border border-red-500/50 text-xs font-medium text-red-300 cursor-pointer disabled:opacity-40"
+                                              className="min-h-11 px-3 py-2 rounded-lg border border-[var(--danger)] text-xs font-medium text-[var(--danger)] cursor-pointer disabled:opacity-40"
                                             >
                                               Descartar vídeo
                                             </button>
@@ -1199,7 +1218,7 @@ export default function BotLojaPanelPage() {
                                             type="button"
                                             disabled={busyAction === `video:${selectedRun.id}:${key}`}
                                             onClick={() => void requestVideo(selectedRun, key)}
-                                            className="px-3 py-1.5 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                            className="min-h-11 px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
                                           >
                                             Gerar de novo
                                           </button>
@@ -1207,7 +1226,7 @@ export default function BotLojaPanelPage() {
                                       </div>
                                       {video.state === "approved" && (
                                         <div className="rounded-lg border border-[var(--border)] p-2 space-y-2">
-                                          <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+                                          <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                                             PUBLICAÇÃO INSTAGRAM
                                           </p>
                                           {(() => {
@@ -1219,7 +1238,7 @@ export default function BotLojaPanelPage() {
                                               ) ?? null;
                                             if (publication?.state === "published") {
                                               return (
-                                                <p className="text-xs text-emerald-300">
+                                                <p className="text-xs text-[var(--success)]">
                                                   ✓ Publicado
                                                   {publication.publishedAt
                                                     ? ` em ${formatWhen(publication.publishedAt)}`
@@ -1263,14 +1282,14 @@ export default function BotLojaPanelPage() {
                                             return (
                                               <>
                                                 {publication?.state === "publishing" && (
-                                                  <p className="text-xs text-amber-300">
+                                                  <p className="text-xs text-[var(--warning)]">
                                                     Instagram processando — clique Publicar de novo
                                                     para concluir (não duplica).
                                                   </p>
                                                 )}
                                                 {publication?.state === "failed" &&
                                                   publication.error && (
-                                                    <p className="text-xs text-red-300">
+                                                    <p className="text-xs text-[var(--danger)]">
                                                       Última tentativa falhou: {publication.error}
                                                     </p>
                                                   )}
@@ -1291,8 +1310,27 @@ export default function BotLojaPanelPage() {
                                                     disabled={
                                                       busyAction === `publish:${video.id}`
                                                     }
-                                                    onClick={() => void publishVideo(video)}
-                                                    className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                                    onClick={() =>
+                                                      setConfirm({
+                                                        title: "Publicar Reel no Instagram?",
+                                                        confirmLabel: "Publicar agora",
+                                                        danger: false,
+                                                        detail: {
+                                                          does: `Publica o vídeo aprovado de “${item.title}” como Reel, com a legenda pronta (#publi, preço datado e link de afiliado).`,
+                                                          doesNot:
+                                                            "Não altera o produto, o link nem o mandato — e não publica nos outros canais.",
+                                                          target: mandatePayload?.mandate?.constraints.accountUsername
+                                                            ? `Conta declarada ${mandatePayload.mandate.constraints.accountUsername}`
+                                                            : "Conta profissional declarada no ML",
+                                                          reversible: false,
+                                                          reversibleNote:
+                                                            "dá para apagar o Reel depois no Instagram, mas quem já viu, viu",
+                                                          requestedBy: "Você, pelo botão Publicar",
+                                                        },
+                                                        action: () => publishVideo(video),
+                                                      })
+                                                    }
+                                                    className="min-h-11 px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
                                                   >
                                                     {busyAction === `publish:${video.id}`
                                                       ? "Publicando…"
@@ -1308,7 +1346,7 @@ export default function BotLojaPanelPage() {
                                       )}
                                       {video.state === "approved" && (
                                         <div className="rounded-lg border border-[var(--border)] p-2 space-y-2">
-                                          <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+                                          <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                                             PUBLICAÇÃO YOUTUBE
                                           </p>
                                           {(() => {
@@ -1320,7 +1358,7 @@ export default function BotLojaPanelPage() {
                                               ) ?? null;
                                             if (publication?.state === "published") {
                                               return (
-                                                <p className="text-xs text-emerald-300">
+                                                <p className="text-xs text-[var(--success)]">
                                                   ✓ Publicado
                                                   {publication.publishedAt
                                                     ? ` em ${formatWhen(publication.publishedAt)}`
@@ -1364,14 +1402,14 @@ export default function BotLojaPanelPage() {
                                             return (
                                               <>
                                                 {publication?.state === "publishing" && (
-                                                  <p className="text-xs text-amber-300">
+                                                  <p className="text-xs text-[var(--warning)]">
                                                     Upload incompleto — clique Publicar de novo
                                                     para continuar de onde parou (não duplica).
                                                   </p>
                                                 )}
                                                 {publication?.state === "failed" &&
                                                   publication.error && (
-                                                    <p className="text-xs text-red-300">
+                                                    <p className="text-xs text-[var(--danger)]">
                                                       Última tentativa falhou: {publication.error}
                                                     </p>
                                                   )}
@@ -1392,8 +1430,27 @@ export default function BotLojaPanelPage() {
                                                     disabled={
                                                       busyAction === `publish-youtube:${video.id}`
                                                     }
-                                                    onClick={() => void publishYoutube(video)}
-                                                    className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                                    onClick={() =>
+                                                      setConfirm({
+                                                        title: "Publicar Short no YouTube?",
+                                                        confirmLabel: "Publicar agora",
+                                                        danger: false,
+                                                        detail: {
+                                                          does: `Publica o vídeo aprovado de “${item.title}” como Short, com título e descrição prontos (#publi, #Shorts e link de afiliado).`,
+                                                          doesNot:
+                                                            "Não altera o produto, o link nem o mandato — e não publica nos outros canais.",
+                                                          target: mandatePayload?.youtubeMandate?.constraints.accountUsername
+                                                            ? `Canal declarado ${mandatePayload.youtubeMandate.constraints.accountUsername}`
+                                                            : "Canal declarado no ML",
+                                                          reversible: false,
+                                                          reversibleNote:
+                                                            "dá para apagar o Short depois no YouTube, mas quem já viu, viu",
+                                                          requestedBy: "Você, pelo botão Publicar",
+                                                        },
+                                                        action: () => publishYoutube(video),
+                                                      })
+                                                    }
+                                                    className="min-h-11 px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
                                                   >
                                                     {busyAction === `publish-youtube:${video.id}`
                                                       ? "Publicando…"
@@ -1413,12 +1470,12 @@ export default function BotLojaPanelPage() {
                                       type="button"
                                       disabled={busyAction === `video:${selectedRun.id}:${key}`}
                                       onClick={() => void requestVideo(selectedRun, key)}
-                                      className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                      className="min-h-11 px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
                                     >
                                       Gerar vídeo
                                     </button>
                                   ) : (
-                                    <p className="text-[11px] text-[var(--text-muted)]">
+                                    <p className="text-xs text-[var(--text-muted)]">
                                       {videoCandidate?.reason ??
                                         "Aprove o produto e cole o link para gerar o vídeo."}
                                     </p>
@@ -1439,13 +1496,13 @@ export default function BotLojaPanelPage() {
                                       <button
                                         type="button"
                                         onClick={() => void copyScript(script.script)}
-                                        className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50"
+                                        className="min-h-11 px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50"
                                       >
                                         Copiar roteiro
                                       </button>
                                       {script.caption ? (
                                         <div className="rounded-lg border border-[var(--border)] bg-[var(--base)] p-3 space-y-2">
-                                          <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+                                          <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                                             LEGENDA PRONTA
                                           </p>
                                           <pre className="whitespace-pre-wrap text-xs leading-relaxed font-sans">
@@ -1456,13 +1513,13 @@ export default function BotLojaPanelPage() {
                                             onClick={() =>
                                               void copyText(script.caption!, "Legenda copiada.")
                                             }
-                                            className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50"
+                                            className="min-h-11 px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50"
                                           >
                                             Copiar legenda
                                           </button>
                                         </div>
                                       ) : (
-                                        <p className="text-[11px] text-amber-300">
+                                        <p className="text-xs text-[var(--warning)]">
                                           Sem legenda nesta rodada (roteiro antigo ou o modelo não
                                           devolveu a legenda).
                                         </p>
@@ -1496,7 +1553,7 @@ export default function BotLojaPanelPage() {
                                 <button
                                   type="button"
                                   onClick={() => void copyScript(script.script)}
-                                  className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer"
+                                  className="min-h-11 px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer"
                                 >
                                   Copiar roteiro
                                 </button>
@@ -1515,7 +1572,7 @@ export default function BotLojaPanelPage() {
                           {selectedRun.diagnostics.map((diagnostic, index) => (
                             <li
                               key={`${diagnostic.niche}-${index}`}
-                              className="text-[11px] font-mono text-[var(--text-muted)]"
+                              className="text-xs font-mono text-[var(--text-muted)]"
                             >
                               {diagnostic.niche}
                               {diagnostic.source ? ` · via ${diagnostic.source}` : ""}
@@ -1540,7 +1597,28 @@ export default function BotLojaPanelPage() {
         )}
           </>
         )}
+        </StoreSwipeArea>
       </main>
+
+      <ConfirmDialog
+        open={confirm !== null}
+        title={confirm?.title ?? ""}
+        detail={confirm?.detail ?? { does: "", reversible: true }}
+        confirmLabel={confirm?.confirmLabel}
+        danger={confirm?.danger}
+        busy={confirmBusy}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => {
+          if (!confirm) return;
+          setConfirmBusy(true);
+          void confirm
+            .action()
+            .finally(() => {
+              setConfirmBusy(false);
+              setConfirm(null);
+            });
+        }}
+      />
       
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

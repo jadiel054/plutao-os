@@ -86,7 +86,7 @@ export function ApprovalsInbox() {
   if (gates.length === 0) {
     if (!loadError) return null;
     return (
-      <p className="text-[11px] text-[var(--text-muted)]" role="status">
+      <p className="text-xs text-[var(--text-muted)]" role="status">
         Não foi possível verificar aprovações pendentes agora.
       </p>
     );
@@ -96,9 +96,9 @@ export function ApprovalsInbox() {
     <section
       id="approvals-inbox"
       aria-label="Aprovações pendentes"
-      className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-5 space-y-3"
+      className="rounded-2xl border border-[var(--warning)] bg-[var(--surface)] p-4 space-y-3 sm:p-5"
     >
-      <h2 className="text-sm font-semibold text-amber-200">
+      <h2 className="text-sm font-semibold text-[var(--warning)]">
         Aprovações pendentes ({gates.length})
       </h2>
       <div className="space-y-3">
