@@ -14,6 +14,11 @@ export const BROWSERLESS_ENV_NAMES = {
   monthlyUnits: "PLUTAO_COMPUTER_MONTHLY_UNITS",
 } as const;
 
+export const KERNEL_ENV_NAMES = {
+  apiKey: "KERNEL_API_KEY",
+  maxSessionMs: "KERNEL_MAX_SESSION_MS",
+} as const;
+
 export const SELF_HOSTED_ENV_NAMES = {
   endpoint: "SELF_HOSTED_COMPUTER_ENDPOINT",
   token: "SELF_HOSTED_COMPUTER_TOKEN",
@@ -23,6 +28,7 @@ export const SELF_HOSTED_ENV_NAMES = {
 /** Nomes para mensagem/auditoria — os valores NUNCA saem do servidor. */
 export const COMPUTER_ENV_NAMES = {
   provider: COMPUTE_PROVIDER_ENV.name,
+  kernel: KERNEL_ENV_NAMES,
   browserless: BROWSERLESS_ENV_NAMES,
   selfHosted: SELF_HOSTED_ENV_NAMES,
 } as const;

@@ -50,6 +50,23 @@ export type BrowserlessConfig = {
   endpoint: string; // wss://…/chromium (sem token dependendo do fluxo)
   maxSessionMs: number;
   monthlyBudgetUnits: number;
+  /**
+   * Provedor dono da sessão quando o endpoint vem de outro serviço
+   * (ex.: Kernel cria o browser via API e devolve a URL CDP pronta).
+   * Ausente = "browserless".
+   */
+  providerKind?: ComputerSessionSnapshot["provider"];
+  /**
+   * Resolve a URL CDP completa (com credencial efêmera) sob demanda e,
+   * opcionalmente, como liberar o recurso remoto ao encerrar. Usado pelo
+   * provedor Kernel: a URL só existe depois do POST /browsers e o browser
+   * remoto precisa de DELETE ao fechar — sem isso ele fica em standby
+   * consumindo a janela de inatividade. A URL NUNCA é persistida/logada.
+   */
+  resolveCdpEndpoint?: () => Promise<{
+    url: string;
+    dispose?: () => Promise<void>;
+  }>;
 };
 
 export function readBrowserlessConfig(): BrowserlessConfig | null {
@@ -94,7 +111,7 @@ function cdpUrl(config: BrowserlessConfig): string {
 
 class BrowserlessSession implements ComputerSession {
   readonly id: string;
-  readonly provider: ComputerSessionSnapshot["provider"] = "browserless";
+  readonly provider: ComputerSessionSnapshot["provider"];
   private status: ComputerSessionStatus = "creating";
   private controller: ComputerController = "agent";
   private error: string | null = null;
@@ -118,7 +135,10 @@ class BrowserlessSession implements ComputerSession {
     // Id durável (linha computer_sessions) quando o manager já fechou o
     // gate no store; re-attach de outra instância reabre o MESMO id.
     this.id = durableId ?? `cbrl-${randomUUID()}`;
+    this.provider = config.providerKind ?? "browserless";
   }
+
+  private disposeRemote: (() => Promise<void>) | null = null;
 
   async open(): Promise<void> {
     if (this.closed) throw new ComputerProviderError("SESSION_NOT_FOUND", "Sessão já encerrada.");
@@ -131,7 +151,13 @@ class BrowserlessSession implements ComputerSession {
       // rotas que nunca usam navegador morriam no import (ver
       // outputFileTracingIncludes no next.config.ts).
       const { chromium } = await import("playwright-core");
-      this.browser = await chromium.connectOverCDP(cdpUrl(this.config));
+      let url = cdpUrl(this.config);
+      if (this.config.resolveCdpEndpoint) {
+        const resolved = await this.config.resolveCdpEndpoint();
+        url = resolved.url;
+        this.disposeRemote = resolved.dispose ?? null;
+      }
+      this.browser = await chromium.connectOverCDP(url);
       const context = this.browser.contexts()[0] ?? (await this.browser.newContext());
       this.page = context.pages()[0] ?? (await context.newPage());
       this.cdp = await context.newCDPSession(this.page);
@@ -510,6 +536,11 @@ class BrowserlessSession implements ComputerSession {
     this.cdp = null;
     this.page = null;
     this.browser = null;
+    if (this.disposeRemote) {
+      const dispose = this.disposeRemote;
+      this.disposeRemote = null;
+      await dispose().catch(() => undefined);
+    }
   }
 
   async close(): Promise<void> {

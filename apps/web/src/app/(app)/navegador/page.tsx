@@ -265,9 +265,11 @@ export default function NavigatorPage() {
               </p>
             </div>
             {provider && provider.missingEnvNames.length > 0 ? (
-              <div className="space-y-2">
-                <p className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                  O que falta configurar (somente nomes — valores nunca saem do servidor)
+              <div className="space-y-3">
+                <p className="text-xs text-[var(--text-secondary)]">
+                  <strong>Isto não é um campo para digitar.</strong> A chave do navegador
+                  hospedado nunca é colada nesta tela — ela mora só no servidor. O nome
+                  abaixo é o da variável que falta criar na Vercel:
                 </p>
                 <ul className="flex flex-wrap gap-2">
                   {provider.missingEnvNames.map((name) => (
@@ -279,6 +281,52 @@ export default function NavigatorPage() {
                     </li>
                   ))}
                 </ul>
+                <ol className="list-decimal space-y-1 pl-5 text-xs text-[var(--text-secondary)]">
+                  {provider.kind === "kernel" ? (
+                    <>
+                      <li>
+                        Crie a conta gratuita no Kernel (kernel.sh) e gere uma API key no
+                        painel deles. Roteiro completo: docs/NAVEGADOR_KERNEL_ROTEIRO.md
+                      </li>
+                      <li>
+                        Na Vercel, em Environment Variables do projeto, crie{" "}
+                        <span className="font-mono">KERNEL_API_KEY</span> com a chave e{" "}
+                        <span className="font-mono">PLUTAO_COMPUTER_PROVIDER=kernel</span>.
+                      </li>
+                      <li>Faça um novo deploy (redeploy) para o servidor ler as variáveis.</li>
+                    </>
+                  ) : provider.kind === "self-hosted" ? (
+                    <>
+                      <li>Suba o navegador próprio (mini PC) e anote o endpoint wss dele.</li>
+                      <li>
+                        Na Vercel, em Environment Variables, crie{" "}
+                        <span className="font-mono">SELF_HOSTED_COMPUTER_ENDPOINT</span> com
+                        esse endpoint.
+                      </li>
+                      <li>Faça um novo deploy (redeploy) para o servidor ler a variável.</li>
+                    </>
+                  ) : (
+                    <>
+                      <li>
+                        O provedor recomendado hoje é o <strong>Kernel</strong> (sessão
+                        longa, crédito mensal gratuito); o Browserless Free limita a sessão
+                        a 2 minutos e virou legado. Roteiro: docs/NAVEGADOR_KERNEL_ROTEIRO.md
+                      </li>
+                      <li>
+                        Para usar o Kernel: crie a conta gratuita, gere a API key e, na
+                        Vercel (Environment Variables), crie{" "}
+                        <span className="font-mono">KERNEL_API_KEY</span> e{" "}
+                        <span className="font-mono">PLUTAO_COMPUTER_PROVIDER=kernel</span>.
+                      </li>
+                      <li>Faça um novo deploy (redeploy) para o servidor ler as variáveis.</li>
+                    </>
+                  )}
+                </ol>
+                <p className="text-xs text-[var(--text-muted)]">
+                  As rodadas do Bot Loja (coleta 9h/14h/19h) rodam no GitHub Actions e{" "}
+                  <strong>não precisam de chave nenhuma</strong> — esta configuração é só
+                  para o navegador hospedado interativo. Nunca mande a chave no chat.
+                </p>
               </div>
             ) : null}
             <div className="space-y-1 text-[11px] text-[var(--text-muted)]">
@@ -288,7 +336,7 @@ export default function NavigatorPage() {
               {provider?.limits.notes.map((note) => (
                 <p key={note}>· {note}</p>
               ))}
-              <p>Depois de configurar a variável no servidor e reiniciar o deploy, esta tela passa a operar.</p>
+              <p>Depois do redeploy com as variáveis criadas, esta tela passa a operar sozinha.</p>
               <p className="font-semibold text-[var(--text-secondary)]">
                 Nenhuma sessão foi aberta e nada aqui é simulado.
               </p>
