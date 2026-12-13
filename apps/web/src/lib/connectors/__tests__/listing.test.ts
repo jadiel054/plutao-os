@@ -317,3 +317,59 @@ describe("filtros e contadores", () => {
     expect(listConnectorCategories(list)).toEqual(["desenvolvedores", "finanças", "comunicacao"]);
   });
 });
+
+describe("honestidade do conector (fatia 5)", () => {
+  it("youtube/meta publicam pelo cofre: sem botão de conectar aqui, com caminho", async () => {
+    const { connectorHonesty } = await import("../listing");
+    for (const provider of ["youtube", "meta"]) {
+      const h = connectorHonesty(provider);
+      expect(h.level).toBe("vault");
+      expect(h.connectableHere).toBe(false);
+      expect(h.testable).toBe(false);
+      expect(h.actionHref).toBe("/bots/loja");
+    }
+  });
+
+  it("slack é casca fail-closed nomeada; neon/stripe são parciais testáveis", async () => {
+    const { connectorHonesty } = await import("../listing");
+    expect(connectorHonesty("slack").level).toBe("fail_closed");
+    expect(connectorHonesty("slack").testable).toBe(false);
+    expect(connectorHonesty("neon").level).toBe("partial");
+    expect(connectorHonesty("stripe").testable).toBe(true);
+    expect(connectorHonesty("github").level).toBe("full");
+    expect(connectorHonesty("desconhecido").connectableHere).toBe(false);
+  });
+
+  it("requiresConfiguration só quando nenhuma ferramenta executa", () => {
+    const meta = toConnectorListingEntry(
+      { ...rawGithub(), provider: "meta", status: "disconnected" },
+      { now: NOW, capabilityStatus: enabledStatus }
+    );
+    // Meta tem publish habilitado: banner de bloqueio total seria mentira.
+    expect(meta?.requiresConfiguration).toBe(false);
+    const slack = toConnectorListingEntry(
+      { ...rawGithub(), provider: "slack", status: "disconnected" },
+      { now: NOW, capabilityStatus: enabledStatus }
+    );
+    expect(slack?.requiresConfiguration).toBe(true);
+  });
+
+  it("agrupa por categoria para os grupos expansíveis", async () => {
+    const { groupConnectorEntries } = await import("../listing");
+    const entries = sanitizeConnectorListing(
+      [
+        { ...rawGithub(), provider: "github" },
+        { ...rawGithub(), provider: "stripe", status: "disconnected" },
+        { ...rawGithub(), provider: "neon", status: "disconnected" },
+      ],
+      { now: NOW, capabilityStatus: enabledStatus }
+    );
+    const groups = groupConnectorEntries(entries);
+    expect(groups.length).toBeGreaterThan(1);
+    expect(groups.flatMap((g) => g.entries.map((e) => e.provider)).sort()).toEqual([
+      "github",
+      "neon",
+      "stripe",
+    ]);
+  });
+});

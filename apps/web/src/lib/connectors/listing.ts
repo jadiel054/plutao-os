@@ -39,7 +39,104 @@ export type CapabilityStatusMap = Record<
   { enabled: boolean; reason: string | null }
 >;
 
+/**
+ * Verdade operacional de cada conector (fatia 5 / F7): o que executa de
+ * verdade hoje, sem prometer o que não roda.
+ * - full: executor real alcançável pelo agente.
+ * - partial: leituras reais no chat; fora de missões/bots.
+ * - fail_closed: casca intencional — conectar não libera ferramenta.
+ * - vault: a credencial que executa mora no cofre do Bot Loja, não aqui.
+ */
+export type ConnectorHonestyLevel = "full" | "partial" | "fail_closed" | "vault";
+
+export type ConnectorHonesty = {
+  level: ConnectorHonestyLevel;
+  label: string;
+  detail: string;
+  /** false = conectar nesta página não é o caminho (cofre do bot). */
+  connectableHere: boolean;
+  /** true = botão testar faz leitura segura no provedor. */
+  testable: boolean;
+  /** Para onde ir quando a credencial real mora fora daqui. */
+  actionHref?: string;
+  actionLabel?: string;
+};
+
+const FULL: ConnectorHonesty = {
+  level: "full",
+  label: "Funciona de verdade",
+  detail: "Executor real alcançável pelo agente; escritas passam pelo portão de aprovação.",
+  connectableHere: true,
+  testable: true,
+};
+
+export const CONNECTOR_HONESTY: Record<string, ConnectorHonesty> = {
+  github: FULL,
+  vercel: FULL,
+  supabase: FULL,
+  telegram: FULL,
+  cloudflare: FULL,
+  render: FULL,
+  neon: {
+    level: "partial",
+    label: "Parcial — leitura no chat",
+    detail:
+      "Projetos, branches e bancos são consultáveis no chat com a Nix. Ainda não é ferramenta de missões nem de bots.",
+    connectableHere: true,
+    testable: true,
+  },
+  stripe: {
+    level: "partial",
+    label: "Parcial — leitura no chat",
+    detail:
+      "Saldo, produtos, clientes, cobranças e assinaturas são consultáveis no chat com a Nix. Ainda não é ferramenta de missões nem de bots.",
+    connectableHere: true,
+    testable: true,
+  },
+  slack: {
+    level: "fail_closed",
+    label: "Casca — nada executa",
+    detail:
+      "Conectar não libera ferramenta nenhuma: as capacidades estão bloqueadas de propósito (fail-closed) até existir executor dedicado.",
+    connectableHere: true,
+    testable: false,
+  },
+  meta: {
+    level: "vault",
+    label: "Publica pelo cofre do bot",
+    detail:
+      "Quem publica Reel é o Bot Loja, com o token guardado no cofre dele e mandato seu. Conectar o Meta aqui não é o que publica, e as leituras (perfil/páginas/mídia) estão bloqueadas de propósito.",
+    connectableHere: false,
+    testable: false,
+    actionHref: "/bots/loja",
+    actionLabel: "Abrir o Bot Loja (aba Cofre)",
+  },
+  youtube: {
+    level: "vault",
+    label: "Publica pelo cofre do bot",
+    detail:
+      "Quem publica Short é o Bot Loja, com a credencial OAuth guardada no cofre dele e mandato seu. Não há botão de conectar aqui porque essa página não guarda essa credencial.",
+    connectableHere: false,
+    testable: false,
+    actionHref: "/bots/loja",
+    actionLabel: "Abrir o Bot Loja (aba Cofre)",
+  },
+};
+
+export function connectorHonesty(provider: string): ConnectorHonesty {
+  return (
+    CONNECTOR_HONESTY[provider] ?? {
+      level: "fail_closed",
+      label: "Sem executor conhecido",
+      detail: "Nenhum executor conhecido para este provedor; nada é prometido.",
+      connectableHere: false,
+      testable: false,
+    }
+  );
+}
+
 export type ConnectorListingEntry = Omit<ConnectorPublicView, "capabilities"> & {
+  honesty: ConnectorHonesty;
   description: string;
   category: string;
   authMode: "oauth" | "token" | "internal";
@@ -303,7 +400,10 @@ export function toConnectorListingEntry(
     connectedAt: safeIsoDate(obj.connectedAt),
     tokenExpiresAt,
     updatedAt,
-    requiresConfiguration: capabilities.length === 0 || capabilities.some((c) => !c.enabled),
+    honesty: connectorHonesty(manifest.provider),
+    // Só é "requer configuração" quando NENHUMA ferramenta executa; uma
+    // capability bloqueada ao lado de outra habilitada não bloqueia o todo.
+    requiresConfiguration: capabilities.length === 0 || capabilities.every((c) => !c.enabled),
     credentialRequirements: getCredentialRequirements(manifest),
     oauthConfigured:
       manifest.authMode === "oauth" ? (opts.oauthConfigured ?? null) : null,
@@ -409,4 +509,15 @@ export function listUserConnectorManifests(): ConnectorManifest[] {
 
 export function isConnectorProviderId(value: string): value is ConnectorProviderId {
   return Object.prototype.hasOwnProperty.call(CONNECTOR_MANIFESTS, value);
+}
+
+export type ConnectorGroup = { category: string; label: string; entries: ConnectorListingEntry[] };
+
+/** Agrupa por categoria na ordem estável de exibição (grupos expansíveis da UI). */
+export function groupConnectorEntries(entries: ConnectorListingEntry[]): ConnectorGroup[] {
+  return listConnectorCategories(entries).map((category) => ({
+    category,
+    label: categoryLabel(category),
+    entries: entries.filter((e) => e.category === category),
+  }));
 }
