@@ -80,6 +80,7 @@ describe("Coleta do Bot Loja via scraper (sidecar)", () => {
       sold: 100,
       rating: 4.6,
       url: "https://www.mercadolivre.com.br/gel-mata-baratas/p/MLB56339017",
+      externalId: "MLB4794045293",
     });
   });
 
@@ -168,5 +169,70 @@ describe("Coleta do Bot Loja via scraper (sidecar)", () => {
     await expect(
       fetchMlScraperListings("http://127.0.0.1:8000", "Casa Útil barato", { fetchFn: down })
     ).rejects.toMatchObject({ name: "MlScraperError" });
+  });
+});
+
+describe("F1 executor — matéria-prima do scraper (formato real da run #13)", () => {
+  it("mapeia id, product_id, foto, vendedor oficial, desconto e parcelas", () => {
+    const listing = mapMlScraperResult({
+      id: "MLB4794045293",
+      product_id: "MLB56339017",
+      title: "Gel Mata Baratas 10g",
+      link: "https://www.mercadolivre.com.br/gel/p/MLB56339017",
+      image: "https://http2.mlstatic.com/D_NQ_NP_638699-MLA112319347970_062026-O.webp",
+      seller: { name: "KROMAX por ETOOLS", is_official_store: true },
+      price: {
+        current: { amount: 37.99, currency: "BRL" },
+        previous: { amount: 44, currency: "BRL" },
+        discount_percent: 13,
+        installments: {
+          quantity: 4,
+          amount: { amount: 33.04, currency: "BRL" },
+          is_interest_free: true,
+        },
+      },
+      rating: 4.6,
+      sold_quantity: 100,
+    });
+    expect(listing).toMatchObject({
+      externalId: "MLB4794045293",
+      productId: "MLB56339017",
+      imageUrl:
+        "https://http2.mlstatic.com/D_NQ_NP_638699-MLA112319347970_062026-O.webp",
+      sellerName: "KROMAX por ETOOLS",
+      sellerOfficialStore: true,
+      previousPrice: 44,
+      discountPercent: 13,
+      installments: { count: 4, amount: 33.04, interestFree: true },
+    });
+  });
+
+  it("seller null e campos ausentes não quebram nem inventam valor", () => {
+    const listing = mapMlScraperResult({
+      title: "Produto simples",
+      price: { current: { amount: 50, currency: "BRL" }, previous: null, installments: null },
+      seller: null,
+      image: null,
+    });
+    expect(listing).toBeDefined();
+    expect(listing?.sellerName).toBeUndefined();
+    expect(listing?.imageUrl).toBeUndefined();
+    expect(listing?.previousPrice).toBeUndefined();
+    expect(listing?.installments).toBeUndefined();
+  });
+
+  it("foto não-https e desconto inválido são descartados", () => {
+    const listing = mapMlScraperResult({
+      title: "Produto",
+      image: "http://exemplo.com/foto.jpg",
+      price: {
+        current: { amount: 50, currency: "BRL" },
+        previous: { amount: 40, currency: "BRL" },
+        discount_percent: 150,
+      },
+    });
+    expect(listing?.imageUrl).toBeUndefined();
+    expect(listing?.previousPrice).toBeUndefined(); // anterior menor que o atual
+    expect(listing?.discountPercent).toBeUndefined();
   });
 });

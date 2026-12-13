@@ -77,11 +77,22 @@ export function buildMlScraperSearchUrl(baseUrl: string, query: string): string 
 
 type ScraperPrice = {
   current?: { amount?: unknown; currency?: unknown } | null;
+  previous?: { amount?: unknown; currency?: unknown } | null;
+  discount_percent?: unknown;
+  installments?: {
+    quantity?: unknown;
+    amount?: { amount?: unknown; currency?: unknown } | null;
+    is_interest_free?: unknown;
+  } | null;
 };
 
 type ScraperResult = {
+  id?: unknown;
+  product_id?: unknown;
   title?: unknown;
   link?: unknown;
+  image?: unknown;
+  seller?: { name?: unknown; is_official_store?: unknown } | null;
   price?: ScraperPrice | null;
   rating?: unknown;
   sold_quantity?: unknown;
@@ -103,6 +114,12 @@ function asNonEmptyString(value: unknown): string | undefined {
  * Formato confirmado no artefato da run #13 (`spike-search.json`):
  * `price.current.amount` (número), `sold_quantity` (número|null),
  * `rating` (número|null), `link` (URL do produto).
+ *
+ * F1 do executor: também mapeia a matéria-prima de execução que já vinha
+ * no resultado e era descartada — `id`, `product_id`, `image` (50/50 na
+ * run #13), `seller` (pode ser null), `price.previous`,
+ * `price.discount_percent` e `price.installments`. Tudo opcional e
+ * defensivo: campo ausente/inválido simplesmente não entra no listing.
  */
 export function mapMlScraperResult(result: unknown): StoreListing | undefined {
   if (!result || typeof result !== "object") return undefined;
@@ -121,7 +138,47 @@ export function mapMlScraperResult(result: unknown): StoreListing | undefined {
   if (rating !== undefined) listing.rating = rating;
   const url = asNonEmptyString(item.link);
   if (url) listing.url = url;
+  const externalId = asNonEmptyString(item.id);
+  if (externalId) listing.externalId = externalId;
+  const productId = asNonEmptyString(item.product_id);
+  if (productId) listing.productId = productId;
+  const image = asNonEmptyString(item.image);
+  if (image && isHttpsUrl(image)) listing.imageUrl = image;
+  const sellerName = asNonEmptyString(item.seller?.name);
+  if (sellerName) listing.sellerName = sellerName.slice(0, 120);
+  if (item.seller?.is_official_store === true) listing.sellerOfficialStore = true;
+  const previousPrice = asFiniteNumber(item.price?.previous?.amount);
+  if (previousPrice !== undefined && previousPrice > price) {
+    listing.previousPrice = previousPrice;
+  }
+  const discountPercent = asFiniteNumber(item.price?.discount_percent);
+  if (discountPercent !== undefined && discountPercent > 0 && discountPercent < 100) {
+    listing.discountPercent = Math.round(discountPercent);
+  }
+  const installments = item.price?.installments;
+  const installmentCount = asFiniteNumber(installments?.quantity);
+  const installmentAmount = asFiniteNumber(installments?.amount?.amount);
+  if (
+    installmentCount !== undefined &&
+    installmentCount >= 2 &&
+    installmentAmount !== undefined &&
+    installmentAmount > 0
+  ) {
+    listing.installments = {
+      count: Math.floor(installmentCount),
+      amount: installmentAmount,
+      ...(installments?.is_interest_free === true ? { interestFree: true } : {}),
+    };
+  }
   return listing;
+}
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 /**
