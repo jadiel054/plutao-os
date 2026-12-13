@@ -523,14 +523,17 @@ export default function BotLojaPanelPage() {
 
         <ApprovalsInbox />
 
-        <nav aria-label="Abas do espaço do Bot Loja" className="flex gap-2">
+        <nav
+          aria-label="Abas do espaço do Bot Loja"
+          className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {TAB_BUTTONS.map((tab) => (
             <button
               key={tab.id}
               type="button"
               aria-pressed={activeTab === tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`min-h-12 flex-1 rounded-2xl border px-4 py-3 text-sm font-semibold cursor-pointer transition-colors ${
+              className={`min-h-12 shrink-0 whitespace-nowrap rounded-2xl border px-4 py-3 text-sm font-semibold cursor-pointer transition-colors sm:flex-1 ${
                 activeTab === tab.id
                   ? "border-[var(--selo)] bg-[var(--selo)] text-[var(--base)]"
                   : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:border-[var(--selo)]/50 hover:text-[var(--text-primary)]"

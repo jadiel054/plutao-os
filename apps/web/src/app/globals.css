@@ -79,6 +79,14 @@
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
+html,
+body {
+  /* Trava de rolagem lateral: um elemento largo demais não alarga a
+     página inteira no celular. `clip` (não `hidden`) não cria contêiner
+     de rolagem, então o header sticky continua funcionando. */
+  overflow-x: clip;
+}
+
 body {
   background: var(--bg);
   background-image: radial-gradient(ellipse at center, #0E1512 0%, #070908 100%);
