@@ -88,7 +88,7 @@ export default function PlanosPage() {
     currentPlan === "free" || currentPlan === "orbita_livre";
 
   return (
-    <div className="min-h-screen bg-[var(--base)] text-[var(--text-primary)] p-4 sm:p-8 max-w-6xl mx-auto space-y-10 animate-in fade-in duration-300">
+    <div className="min-h-screen bg-[var(--base)] text-[var(--text-primary)] p-4 pb-24 sm:p-8 md:pb-8 max-w-6xl mx-auto space-y-10 animate-in fade-in duration-300">
       <div className="text-center space-y-3 pt-6">
         <span className="text-xs font-mono text-[var(--selo)] uppercase tracking-wider px-3 py-1 rounded-full border border-[var(--selo)]/30 bg-[var(--selo)]/10 font-semibold">
           ÓRBITA DE OPERAÇÃO

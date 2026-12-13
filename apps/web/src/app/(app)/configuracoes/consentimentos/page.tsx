@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Header } from "@/components/Header";
-import { MobileNav } from "@/components/MobileNav";
 import { CONSENT_POLICY_VERSION, EMPTY_CONSENTS, type ConsentScope, type ConsentState } from "@/lib/consent";
 
 const CARDS: Array<{ scope: ConsentScope; title: string; description: string; legal: string }> = [
@@ -112,7 +111,7 @@ export default function ConsentimentosPage() {
           </div>
         )}
       </main>
-      <MobileNav />
+      
     </div>
   );
 }

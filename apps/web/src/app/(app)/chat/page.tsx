@@ -4,7 +4,6 @@ import { FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState, K
 import { useRouter, useSearchParams } from "next/navigation";
 import { Header } from "@/components/Header";
 import { ChatHistoryDrawer } from "@/components/ChatHistoryDrawer";
-import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { LongInputModal, type ArtifactRef } from "@/components/LongInputModal";
@@ -2484,7 +2483,7 @@ function ChatPageInner() {
         </div>
       )}
 
-      <MobileNav />
+      
       <ConfirmModal
         isOpen={isClearModalOpen}
         title="Limpar histórico?"

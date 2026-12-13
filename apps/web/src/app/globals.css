@@ -6,45 +6,35 @@
    ============================================================ */
 
 :root {
-  /* Brand base - Fundo com temperatura esverdeada */
-  --base: #0B0E0C;
-  --bg: #0B0E0C;
-  --surface: rgba(61, 190, 130, 0.07);
-  --surface-elevated: #1F3D33;
-  --mid: #2E5C4C;
-  --pinho: #1F3D33;
-  --papel: #06110C;
-
-  /* Borders - alpha almost invisible */
-  --border: rgba(255, 255, 255, 0.06);
-  --border-subtle: rgba(255, 255, 255, 0.04);
-  --border-strong: rgba(255, 255, 255, 0.10);
-
-  /* Text - nunca branco puro */
-  --text-primary: #E8F0EC;
-  --text-secondary: #9DB3A8;
-  --text-muted: #5FA88C;
-
-  /* Brand accent (selo / núcleo) */
-  --selo: #3DBE82;
-  --nucleo: #9DB3A8;
-  --accent: #3DBE82;
-  --accent-hover: #2FA76F;
-  --accent-muted: #1F3D33;
-
-  /* Status (functional — not brand mark) */
-  --cyan: #9CD9C2;
+  /* Identidade padrão: noite índigo + âmbar (fundação visual, 2026-12-13) */
+  --base: #0A0E1F;
+  --bg: #0A0E1F;
+  --surface: rgba(99,102,241,0.10);
+  --surface-elevated: #171E3D;
+  --mid: #232C52;
+  --pinho: #171E3D;
+  --papel: #070B18;
+  --border: rgba(255,255,255,0.08);
+  --border-subtle: rgba(255,255,255,0.05);
+  --border-strong: rgba(255,255,255,0.14);
+  --text-primary: #E9ECF8;
+  --text-secondary: #A8B0D4;
+  --text-muted: #7C86B8;
+  --selo: #F2B857;
+  --accent: #F2B857;
+  --accent-hover: #E0A63F;
+  --accent-muted: #2A2140;
+  --nucleo: #A8B0D4;
+  --cyan: #8FD8E8;
   --success: #10B981;
   --warning: #F59E0B;
   --danger: #EF4444;
-
-  /* User message bubble gradient */
-  --user-gradient-start: #3DBE82;
-  --user-gradient-end: #2FA76F;
-
-  /* Agent message bubble - glass effect */
-  --agent-surface: rgba(61, 190, 130, 0.07);
-  --agent-border: rgba(255, 255, 255, 0.06);
+  --user-gradient-start: #F2B857;
+  --user-gradient-end: #E08A3C;
+  --agent-surface: rgba(99,102,241,0.10);
+  --agent-border: rgba(255,255,255,0.08);
+  --bg-grad-1: #111736;
+  --bg-grad-2: #070B18;
 
   --background: var(--bg);
   --foreground: var(--text-primary);
@@ -89,7 +79,7 @@ body {
 
 body {
   background: var(--bg);
-  background-image: radial-gradient(ellipse at center, #0E1512 0%, #070908 100%);
+  background-image: radial-gradient(ellipse at center, var(--bg-grad-1) 0%, var(--bg-grad-2) 100%);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: calc(1rem * var(--plutao-font-scale, 1));
@@ -110,7 +100,7 @@ body {
   padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
 }
 
-@media (min-width: 640px) {
+@media (min-width: 768px) {
   .mobile-chat-shell {
     height: 100dvh;
     padding-bottom: 1rem;
@@ -506,10 +496,215 @@ html[data-theme="light"] {
   --agent-border: rgba(10, 40, 28, 0.10);
 }
 
-html[data-theme="light"] body {
-  background-image: radial-gradient(ellipse at center, #F8FAF8 0%, #EDF2EF 100%);
-}
+
 
 html[data-density="compact"] body {
   --plutao-font-scale: 0.9;
+}
+
+/* Paletas pré-instaladas (fundação visual): tokens completos por paleta.
+   A padrão noite-indigo vive no :root acima. */
+html[data-palette="grafite-orbital"] {
+  --base: #0B0E0C;
+  --bg: #0B0E0C;
+  --surface: rgba(61,190,130,0.07);
+  --surface-elevated: #1F3D33;
+  --mid: #2E5C4C;
+  --pinho: #1F3D33;
+  --papel: #06110C;
+  --border: rgba(255,255,255,0.06);
+  --border-subtle: rgba(255,255,255,0.04);
+  --border-strong: rgba(255,255,255,0.10);
+  --text-primary: #E8F0EC;
+  --text-secondary: #9DB3A8;
+  --text-muted: #5FA88C;
+  --selo: #3DBE82;
+  --accent: #3DBE82;
+  --accent-hover: #2FA76F;
+  --accent-muted: #1F3D33;
+  --nucleo: #9DB3A8;
+  --cyan: #9CD9C2;
+  --success: #10B981;
+  --warning: #F59E0B;
+  --danger: #EF4444;
+  --user-gradient-start: #3DBE82;
+  --user-gradient-end: #2FA76F;
+  --agent-surface: rgba(61,190,130,0.07);
+  --agent-border: rgba(255,255,255,0.06);
+  --bg-grad-1: #0E1512;
+  --bg-grad-2: #070908;
+}
+html[data-palette="papel-quente"] {
+  --base: #F7F1E6;
+  --bg: #F7F1E6;
+  --surface: rgba(146,64,14,0.06);
+  --surface-elevated: #FFFDF8;
+  --mid: #EADFCB;
+  --pinho: #FFFDF8;
+  --papel: #FFFDF8;
+  --border: rgba(87,52,18,0.14);
+  --border-subtle: rgba(87,52,18,0.09);
+  --border-strong: rgba(87,52,18,0.22);
+  --text-primary: #2B2118;
+  --text-secondary: #5C4A38;
+  --text-muted: #8A7460;
+  --selo: #B45309;
+  --accent: #B45309;
+  --accent-hover: #92400E;
+  --accent-muted: #F3E3C8;
+  --nucleo: #5C4A38;
+  --cyan: #0F766E;
+  --success: #15803D;
+  --warning: #B45309;
+  --danger: #B91C1C;
+  --user-gradient-start: #D97706;
+  --user-gradient-end: #B45309;
+  --agent-surface: rgba(146,64,14,0.05);
+  --agent-border: rgba(87,52,18,0.12);
+  --bg-grad-1: #FBF6EC;
+  --bg-grad-2: #F1E7D5;
+}
+html[data-palette="floresta-profunda"] {
+  --base: #07130D;
+  --bg: #07130D;
+  --surface: rgba(163,230,53,0.06);
+  --surface-elevated: #123324;
+  --mid: #1C4A34;
+  --pinho: #123324;
+  --papel: #04100A;
+  --border: rgba(255,255,255,0.07);
+  --border-subtle: rgba(255,255,255,0.04);
+  --border-strong: rgba(255,255,255,0.12);
+  --text-primary: #E7F5EA;
+  --text-secondary: #A9C7B2;
+  --text-muted: #6E947C;
+  --selo: #A3E635;
+  --accent: #A3E635;
+  --accent-hover: #84CC16;
+  --accent-muted: #1C3A24;
+  --nucleo: #A9C7B2;
+  --cyan: #6EE7B7;
+  --success: #10B981;
+  --warning: #F59E0B;
+  --danger: #EF4444;
+  --user-gradient-start: #A3E635;
+  --user-gradient-end: #65A30D;
+  --agent-surface: rgba(163,230,53,0.06);
+  --agent-border: rgba(255,255,255,0.07);
+  --bg-grad-1: #0B1D13;
+  --bg-grad-2: #04100A;
+}
+html[data-palette="oceano-noturno"] {
+  --base: #04121E;
+  --bg: #04121E;
+  --surface: rgba(34,211,238,0.07);
+  --surface-elevated: #0C2A3F;
+  --mid: #14425F;
+  --pinho: #0C2A3F;
+  --papel: #020B13;
+  --border: rgba(255,255,255,0.08);
+  --border-subtle: rgba(255,255,255,0.05);
+  --border-strong: rgba(255,255,255,0.14);
+  --text-primary: #E6F4FA;
+  --text-secondary: #9FC3D6;
+  --text-muted: #6390A8;
+  --selo: #22D3EE;
+  --accent: #22D3EE;
+  --accent-hover: #06B6D4;
+  --accent-muted: #0E3448;
+  --nucleo: #9FC3D6;
+  --cyan: #67E8F9;
+  --success: #10B981;
+  --warning: #F59E0B;
+  --danger: #EF4444;
+  --user-gradient-start: #22D3EE;
+  --user-gradient-end: #0891B2;
+  --agent-surface: rgba(34,211,238,0.07);
+  --agent-border: rgba(255,255,255,0.08);
+  --bg-grad-1: #071E30;
+  --bg-grad-2: #020B13;
+}
+html[data-palette="vinho-eclipse"] {
+  --base: #160A1C;
+  --bg: #160A1C;
+  --surface: rgba(244,114,182,0.07);
+  --surface-elevated: #2E1738;
+  --mid: #452252;
+  --pinho: #2E1738;
+  --papel: #0E0614;
+  --border: rgba(255,255,255,0.08);
+  --border-subtle: rgba(255,255,255,0.05);
+  --border-strong: rgba(255,255,255,0.14);
+  --text-primary: #F6EAF7;
+  --text-secondary: #CDB2D6;
+  --text-muted: #9A7CA8;
+  --selo: #F472B6;
+  --accent: #F472B6;
+  --accent-hover: #EC4899;
+  --accent-muted: #3D1D33;
+  --nucleo: #CDB2D6;
+  --cyan: #C4B5FD;
+  --success: #10B981;
+  --warning: #F59E0B;
+  --danger: #EF4444;
+  --user-gradient-start: #F472B6;
+  --user-gradient-end: #DB2777;
+  --agent-surface: rgba(244,114,182,0.07);
+  --agent-border: rgba(255,255,255,0.08);
+  --bg-grad-1: #20102A;
+  --bg-grad-2: #0E0614;
+}
+html[data-palette="areia-clara"] {
+  --base: #F4EFE8;
+  --bg: #F4EFE8;
+  --surface: rgba(41,37,36,0.05);
+  --surface-elevated: #FFFFFF;
+  --mid: #E7DED2;
+  --pinho: #FFFFFF;
+  --papel: #FFFFFF;
+  --border: rgba(41,37,36,0.12);
+  --border-subtle: rgba(41,37,36,0.08);
+  --border-strong: rgba(41,37,36,0.20);
+  --text-primary: #292524;
+  --text-secondary: #57534E;
+  --text-muted: #8A8178;
+  --selo: #C2410C;
+  --accent: #C2410C;
+  --accent-hover: #9A3412;
+  --accent-muted: #F5E0D2;
+  --nucleo: #57534E;
+  --cyan: #0F766E;
+  --success: #15803D;
+  --warning: #B45309;
+  --danger: #B91C1C;
+  --user-gradient-start: #EA580C;
+  --user-gradient-end: #C2410C;
+  --agent-surface: rgba(41,37,36,0.04);
+  --agent-border: rgba(41,37,36,0.10);
+  --bg-grad-1: #FAF7F1;
+  --bg-grad-2: #EFE8DC;
+}
+
+/* Toast da fundação: barra que esvazia e some sozinho. */
+@keyframes plutao-toast-bar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.plutao-toast-bar {
+  transform-origin: left;
+  animation: plutao-toast-bar linear forwards;
+}
+
+/* Skeleton da fundação. */
+@keyframes plutao-skeleton {
+  0% { opacity: 0.55; }
+  50% { opacity: 0.95; }
+  100% { opacity: 0.55; }
+}
+.plutao-skeleton {
+  animation: plutao-skeleton 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plutao-skeleton { animation: none; }
 }

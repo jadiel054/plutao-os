@@ -2,9 +2,13 @@
 
 type FontScale = "small" | "default" | "large" | "xlarge";
 
+import { PALETTES, type PaletteId } from "@/lib/preferences/palettes";
+
 type Props = {
   fontScale: FontScale;
   setFontScale: (value: FontScale) => void;
+  palette: PaletteId;
+  setPalette: (value: PaletteId) => void;
 };
 
 const options: Array<{ value: FontScale; label: string; description: string; multiplier: string }> = [
@@ -14,7 +18,7 @@ const options: Array<{ value: FontScale; label: string; description: string; mul
   { value: "xlarge", label: "Extra grande", description: "Máxima legibilidade", multiplier: "125%" },
 ];
 
-export function SettingsAppearanceSection({ fontScale, setFontScale }: Props) {
+export function SettingsAppearanceSection({ fontScale, setFontScale, palette, setPalette }: Props) {
   const selected = options.find((option) => option.value === fontScale) ?? options[1];
   const previewScale = { small: 0.9, default: 1, large: 1.12, xlarge: 1.25 }[fontScale];
 
@@ -42,6 +46,41 @@ export function SettingsAppearanceSection({ fontScale, setFontScale }: Props) {
           </div>
         </div>
       </div>
+
+      <fieldset className="space-y-2">
+        <legend className="text-xs font-semibold text-[var(--text-primary)]">Paleta de cores</legend>
+        <p className="text-xs text-[var(--text-muted)]">
+          Toque numa paleta para ver o sistema inteiro mudar na hora. A escolha fica salva na sua conta.
+        </p>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {PALETTES.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              onClick={() => setPalette(option.id)}
+              aria-pressed={palette === option.id}
+              className={`min-h-11 rounded-xl border p-3 text-left transition ${
+                palette === option.id
+                  ? "border-[var(--selo)] ring-1 ring-[var(--selo)]"
+                  : "border-[var(--border)] hover:border-[var(--border-strong)]"
+              }`}
+              style={{ background: option.swatches[0] }}
+            >
+              <span className="flex gap-1" aria-hidden>
+                {option.swatches.map((color) => (
+                  <span key={color} className="h-4 w-4 rounded-full border border-white/20" style={{ background: color }} />
+                ))}
+              </span>
+              <span className="mt-2 block text-xs font-semibold" style={{ color: option.swatches[3] }}>
+                {option.label}
+              </span>
+              <span className="mt-0.5 block text-xs leading-snug opacity-75" style={{ color: option.swatches[3] }}>
+                {option.description}
+              </span>
+            </button>
+          ))}
+        </div>
+      </fieldset>
 
       <fieldset className="space-y-2">
         <legend className="text-xs font-semibold text-[var(--text-primary)]">Tamanho da fonte</legend>
