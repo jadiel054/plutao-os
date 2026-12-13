@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { STORE_SLOTS } from "../storeSchedule";
-import { runStoreRound, scoreListing, StoreTokenBudget, type StoreListing } from "../storeRun";
+import {
+  normalizeCaption,
+  runStoreRound,
+  scoreListing,
+  splitScriptAndCaption,
+  StoreTokenBudget,
+  type StoreListing,
+} from "../storeRun";
 
 const listings: StoreListing[] = [
   { title: "Liquidificador bom", price: 129, sold: 150, rating: 4.9, commissionRate: 0.12, source: "mercado-livre" },
@@ -155,5 +162,70 @@ describe("Bot Loja — runStoreRound", () => {
     expect(report.scripts).toHaveLength(0);
     expect(report.scriptFailures).toHaveLength(3);
     expect(report.callsMade).toBe(1); // só o ranking; os roteiros vazios não contam
+  });
+});
+
+describe("F1 executor — legenda estruturada junto do roteiro", () => {
+  it("separa roteiro e legenda pelo marcador; sem marcador, tudo é roteiro", () => {
+    expect(splitScriptAndCaption("gancho...\n---LEGENDA---\nOlha isso! #casa")).toEqual({
+      script: "gancho...",
+      caption: "Olha isso! #casa",
+    });
+    expect(splitScriptAndCaption("só roteiro")).toEqual({ script: "só roteiro" });
+    expect(splitScriptAndCaption("roteiro\n---LEGENDA---\n  ")).toEqual({
+      script: "roteiro",
+    });
+  });
+
+  it("normaliza legenda: #publi garantido e preço com data, mesmo se o modelo esquecer", () => {
+    const caption = normalizeCaption(
+      "Achadinho de cozinha! #casautil",
+      { price: 76 },
+      new Date("2026-12-12T17:00:00.000Z")
+    );
+    expect(caption).toContain("#publi");
+    expect(caption).toContain("Preço em 12/12/2026: R$");
+    expect(caption).toContain("76,00");
+    const already = normalizeCaption("Oi #publi #casa", { price: 10 });
+    expect(already.match(/#publi/g)).toHaveLength(1);
+  });
+
+  it("ranking: legenda vem junto do roteiro na mesma chamada", async () => {
+    const complete = vi.fn()
+      .mockResolvedValueOnce({ content: "ranking ok", tokensUsed: 100 })
+      .mockResolvedValue({
+        content: "Gancho forte!\n---LEGENDA---\nVocê precisa ver isso #achadinhos",
+        tokensUsed: 500,
+      });
+    const report = await runStoreRound({
+      slot: STORE_SLOTS[1],
+      complete,
+      collect: async () => listings.slice(0, 3),
+      niches,
+      confirmPreconditions: true,
+    });
+    expect(report.scripts).toHaveLength(3);
+    expect(report.scripts[0].script).toBe("Gancho forte!");
+    expect(report.scripts[0].caption).toContain("#publi");
+    expect(report.scripts[0].caption).toContain("Preço em ");
+    expect(report.captionFailures).toEqual([]);
+    expect(report.callsMade).toBe(4); // 1 ranking + 3 roteiros (legenda não é chamada extra)
+  });
+
+  it("ranking: sem seção de legenda, roteiro fica e a falha é registrada", async () => {
+    const complete = vi.fn()
+      .mockResolvedValueOnce({ content: "ranking ok", tokensUsed: 100 })
+      .mockResolvedValue({ content: "roteiro sem legenda", tokensUsed: 500 });
+    const report = await runStoreRound({
+      slot: STORE_SLOTS[1],
+      complete,
+      collect: async () => listings.slice(0, 3),
+      niches,
+      confirmPreconditions: true,
+    });
+    expect(report.scripts).toHaveLength(3);
+    expect(report.scripts[0].caption).toBeUndefined();
+    expect(report.captionFailures).toHaveLength(3);
+    expect(report.scriptFailures).toEqual([]);
   });
 });

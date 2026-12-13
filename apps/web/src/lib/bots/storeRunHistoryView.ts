@@ -27,11 +27,25 @@ export type StoreRunRankedItem = {
   url?: string;
   score: number;
   reasons: string[];
+  /**
+   * Matéria-prima de execução (F1): foto, vendedor, desconto, parcelas.
+   * Ausentes em rodadas antigas — o painel degrada sem quebrar.
+   */
+  externalId?: string;
+  productId?: string;
+  imageUrl?: string;
+  sellerName?: string;
+  sellerOfficialStore?: boolean;
+  previousPrice?: number;
+  discountPercent?: number;
+  installments?: { count: number; amount: number; interestFree?: boolean };
 };
 
 export type StoreRunScript = {
   product: string;
   script: string;
+  /** Legenda pronta (hashtags + #publi + preço datado); ausente = antiga/sem legenda. */
+  caption?: string;
 };
 
 export type StoreRunDiagnostic = {
@@ -46,12 +60,25 @@ export type StoreRunDiagnostic = {
 };
 
 /**
+ * Estado de execução de um produto na fila do executor (F1):
+ * `pending` aguardando decisão, `approved` entra no lote de links,
+ * `rejected` descartado nesta rodada.
+ */
+export type StoreItemExecutionState = "pending" | "approved" | "rejected";
+
+export const STORE_ITEM_EXECUTION_STATES: StoreItemExecutionState[] = [
+  "pending",
+  "approved",
+  "rejected",
+];
+
+/**
  * Status operável de um produto do top 5 (ações do painel). A chave no
  * mapa `itemStatus` é a URL do produto — ou o título, quando a coleta não
  * trouxe URL (coleta por navegador). Ver `storeRunItemKey`.
  */
 export type StoreRunItemStatus = {
-  /** Jadiel escolheu este produto para divulgar. */
+  /** Jadiel escolheu este produto para divulgar (legado; ver executionState). */
   chosen: boolean;
   /** Link de afiliado gerado no portal do ML (colado no painel). */
   affiliateLink: string;
@@ -59,6 +86,14 @@ export type StoreRunItemStatus = {
   videoPosted: boolean;
   /** Roteiro deste produto já usado (gravado/postado). */
   scriptUsed: boolean;
+  /** Decisão na fila de execução (F1). */
+  executionState: StoreItemExecutionState;
+  /**
+   * Etiqueta aplicada no gerador de links do ML para esta rodada
+   * (ex.: "plutao-20261212-ranking") — é por ela que o painel de
+   * métricas do ML agrupa cliques/pedidos (livro de conversão, F6).
+   */
+  tag: string;
 };
 
 export const EMPTY_STORE_RUN_ITEM_STATUS: StoreRunItemStatus = {
@@ -66,7 +101,110 @@ export const EMPTY_STORE_RUN_ITEM_STATUS: StoreRunItemStatus = {
   affiliateLink: "",
   videoPosted: false,
   scriptUsed: false,
+  executionState: "pending",
+  tag: "",
 };
+
+/** Aprovado + link presente = pronto para anunciar. */
+export function isReadyToAnnounce(status: StoreRunItemStatus): boolean {
+  return status.executionState === "approved" && status.affiliateLink.trim() !== "";
+}
+
+/**
+ * Etiqueta determinística da rodada (data em America/Sao_Paulo + slot).
+ * É o valor para usar no gerador de links do ML e o agrupador futuro do
+ * livro de conversão. Função pura.
+ */
+export function storeRunTag(run: { slot: string; createdAt: string }): string {
+  const date = new Date(run.createdAt);
+  const parts = Number.isNaN(date.getTime())
+    ? null
+    : new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      })
+        .format(date)
+        .replaceAll("-", "");
+  return `plutao-${parts ?? "sem-data"}-${run.slot}`;
+}
+
+export type StoreBatchEntry = { key: string; title: string; url: string };
+
+/**
+ * Produtos aprovados com URL, na ordem do ranking — é a ordem das URLs
+ * copiadas para o gerador do ML e a ordem esperada dos links colados de
+ * volta. Aprovado sem URL fica fora (painel avisa a diferença).
+ */
+export function approvedBatchEntries(run: StoreRunRecord): StoreBatchEntry[] {
+  const entries: StoreBatchEntry[] = [];
+  for (const item of run.ranked) {
+    const key = storeRunItemKey(item);
+    const status = run.itemStatus[key] ?? EMPTY_STORE_RUN_ITEM_STATUS;
+    if (status.executionState !== "approved") continue;
+    if (!item.url?.trim()) continue;
+    entries.push({ key, title: item.title, url: item.url.trim() });
+  }
+  return entries;
+}
+
+export type DistributeBatchLinksResult =
+  | { ok: true; updates: Array<{ key: string; affiliateLink: string; tag: string }> }
+  | { ok: false; error: string };
+
+/**
+ * Distribui os links colados do gerador do ML entre os aprovados, por
+ * ordem. Valida: um link por linha (linhas vazias ignoradas), todos
+ * https, quantidade EXATA igual à de aprovados com URL — qualquer
+ * divergência devolve erro claro e nada é distribuído (nunca casa link
+ * com produto errado em silêncio). Função pura.
+ */
+export function distributeBatchLinks(
+  run: StoreRunRecord,
+  pastedText: string
+): DistributeBatchLinksResult {
+  const entries = approvedBatchEntries(run);
+  if (entries.length === 0) {
+    return {
+      ok: false,
+      error: "Nenhum produto aprovado com URL nesta rodada — aprove ao menos um antes de distribuir links.",
+    };
+  }
+  const links = pastedText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (links.length !== entries.length) {
+    return {
+      ok: false,
+      error: `Quantidade não bate: ${entries.length} produto(s) aprovado(s), mas ${links.length} link(s) colado(s). Cole um link por linha, na mesma ordem das URLs copiadas.`,
+    };
+  }
+  for (const [index, link] of links.entries()) {
+    let parsed: URL;
+    try {
+      parsed = new URL(link);
+    } catch {
+      return { ok: false, error: `Linha ${index + 1} não é uma URL válida: "${link.slice(0, 80)}"` };
+    }
+    if (parsed.protocol !== "https:") {
+      return { ok: false, error: `Linha ${index + 1} não é https: "${link.slice(0, 80)}"` };
+    }
+    if (link.length > 500) {
+      return { ok: false, error: `Linha ${index + 1} é longa demais para um link de afiliado.` };
+    }
+  }
+  const tag = storeRunTag(run);
+  return {
+    ok: true,
+    updates: entries.map((entry, index) => ({
+      key: entry.key,
+      affiliateLink: links[index],
+      tag,
+    })),
+  };
+}
 
 export function storeRunItemKey(item: { title: string; url?: string }): string {
   return item.url?.trim() ? item.url.trim() : item.title;
@@ -147,12 +285,50 @@ function asStringArray(value: unknown): string[] {
 
 export function parseStoreRunItemStatus(value: unknown): StoreRunItemStatus {
   if (!isRecord(value)) return { ...EMPTY_STORE_RUN_ITEM_STATUS };
+  const chosen = value.chosen === true;
+  // Compatibilidade: status antigo não tem executionState — produto que o
+  // Jadiel já tinha marcado como escolhido entra como aprovado, não volta
+  // para a fila como se nunca tivesse sido decidido.
+  const executionState = STORE_ITEM_EXECUTION_STATES.includes(
+    value.executionState as StoreItemExecutionState
+  )
+    ? (value.executionState as StoreItemExecutionState)
+    : chosen
+      ? "approved"
+      : "pending";
   return {
-    chosen: value.chosen === true,
+    chosen,
     affiliateLink: asString(value.affiliateLink),
     videoPosted: value.videoPosted === true,
     scriptUsed: value.scriptUsed === true,
+    executionState,
+    tag: asString(value.tag),
   };
+}
+
+function parseInstallments(
+  value: unknown
+): { count: number; amount: number; interestFree?: boolean } | undefined {
+  if (!isRecord(value)) return undefined;
+  const count = asOptionalNumber(value.count);
+  const amount = asOptionalNumber(value.amount);
+  if (count === undefined || count < 2 || amount === undefined || amount <= 0) {
+    return undefined;
+  }
+  return {
+    count: Math.floor(count),
+    amount,
+    ...(value.interestFree === true ? { interestFree: true } : {}),
+  };
+}
+
+function asHttpsUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+  try {
+    return new URL(value).protocol === "https:" ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseRanked(value: unknown): StoreRunRankedItem[] {
@@ -169,6 +345,21 @@ function parseRanked(value: unknown): StoreRunRankedItem[] {
       url: typeof entry.url === "string" && entry.url ? entry.url : undefined,
       score: asNumber(entry.score),
       reasons: asStringArray(entry.reasons),
+      externalId:
+        typeof entry.externalId === "string" && entry.externalId
+          ? entry.externalId
+          : undefined,
+      productId:
+        typeof entry.productId === "string" && entry.productId ? entry.productId : undefined,
+      imageUrl: asHttpsUrl(entry.imageUrl),
+      sellerName:
+        typeof entry.sellerName === "string" && entry.sellerName
+          ? entry.sellerName
+          : undefined,
+      sellerOfficialStore: entry.sellerOfficialStore === true ? true : undefined,
+      previousPrice: asOptionalNumber(entry.previousPrice),
+      discountPercent: asOptionalNumber(entry.discountPercent),
+      installments: parseInstallments(entry.installments),
     });
   }
   return items;
@@ -179,7 +370,12 @@ function parseScripts(value: unknown): StoreRunScript[] {
   const scripts: StoreRunScript[] = [];
   for (const entry of value) {
     if (!isRecord(entry) || typeof entry.product !== "string") continue;
-    scripts.push({ product: entry.product, script: asString(entry.script) });
+    scripts.push({
+      product: entry.product,
+      script: asString(entry.script),
+      caption:
+        typeof entry.caption === "string" && entry.caption ? entry.caption : undefined,
+    });
   }
   return scripts;
 }

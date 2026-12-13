@@ -8,9 +8,11 @@
  * e histórico filtrável. Ações (não é só leitura):
  *  - rodar rodada manual (disparo imediato com token configurado, ou
  *    pedido na fila consumido pelo worker na próxima execução);
- *  - status por produto: escolhido, link de afiliado (colar e salvar),
- *    vídeo postado, roteiro usado — persistido via PATCH autenticado;
- *  - copiar roteiro.
+ *  - status por produto: aprovar/descartar na fila de execução, link de
+ *    afiliado (individual ou em lote assistido: copiar URLs aprovadas,
+ *    colar no gerador do ML com a etiqueta da rodada, colar os links de
+ *    volta e distribuir), vídeo postado, roteiro usado — PATCH autenticado;
+ *  - copiar roteiro e legenda pronta (#publi + preço datado).
  * Estados honestos: migration não aplicada, erro de leitura e histórico
  * vazio aparecem como são — nenhum dado inventado.
  */
@@ -21,11 +23,15 @@ import { MobileNav } from "@/components/MobileNav";
 import { ToastContainer, type ToastMessage, type ToastType } from "@/components/Toast";
 import {
   EMPTY_STORE_RUN_ITEM_STATUS,
+  approvedBatchEntries,
+  distributeBatchLinks,
   filterStoreRuns,
+  isReadyToAnnounce,
   parseStoreRunsBody,
   parseStoreRunsErrorBody,
   storeRunItemKey,
   storeRunSlotLabel,
+  storeRunTag,
   type StoreRunFilter,
   type StoreRunItemStatus,
   type StoreRunRecord,
@@ -82,6 +88,7 @@ export default function BotLojaPanelPage() {
   });
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [linkDrafts, setLinkDrafts] = useState<Record<string, string>>({});
+  const [batchDrafts, setBatchDrafts] = useState<Record<string, string>>({});
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const addToast = useCallback((message: string, type: ToastType = "info", title?: string) => {
@@ -195,7 +202,12 @@ export default function BotLojaPanelPage() {
   );
 
   const patchItemStatus = useCallback(
-    async (run: StoreRunRecord, key: string, patch: Partial<StoreRunItemStatus>) => {
+    async (
+      run: StoreRunRecord,
+      key: string,
+      patch: Partial<StoreRunItemStatus>,
+      opts?: { silent?: boolean }
+    ): Promise<boolean> => {
       // Otimista: aplica já, reverte se o servidor recusar.
       setPayload((current) => {
         if (!current) return current;
@@ -222,17 +234,73 @@ export default function BotLojaPanelPage() {
           const error = parseStoreRunsErrorBody(res.status, body);
           addToast(error.message, "error");
           await refresh();
-          return;
+          return false;
         }
-        if (patch.affiliateLink !== undefined) {
+        if (patch.affiliateLink !== undefined && !opts?.silent) {
           addToast("Link de afiliado salvo.", "success");
         }
+        return true;
       } catch {
         addToast("Erro de rede ao salvar o status.", "error");
         await refresh();
+        return false;
       }
     },
     [addToast, refresh]
+  );
+
+  const copyText = useCallback(
+    async (text: string, successMessage: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        addToast(successMessage, "success");
+      } catch {
+        addToast("Não consegui copiar — selecione o texto manualmente.", "error");
+      }
+    },
+    [addToast]
+  );
+
+  /**
+   * Link em lote assistido (F1): os links colados do gerador do ML são
+   * distribuídos entre os aprovados, por ordem, com validação de
+   * quantidade/https antes de salvar qualquer um.
+   */
+  const distributeLinks = useCallback(
+    async (run: StoreRunRecord) => {
+      const pasted = batchDrafts[run.id] ?? "";
+      const result = distributeBatchLinks(run, pasted);
+      if (!result.ok) {
+        addToast(result.error, "error");
+        return;
+      }
+      setBusyAction(`batch:${run.id}`);
+      let saved = 0;
+      for (const update of result.updates) {
+        const ok = await patchItemStatus(
+          run,
+          update.key,
+          { affiliateLink: update.affiliateLink, tag: update.tag },
+          { silent: true }
+        );
+        if (ok) saved += 1;
+      }
+      setBusyAction(null);
+      if (saved === result.updates.length) {
+        setBatchDrafts((current) => ({ ...current, [run.id]: "" }));
+        addToast(
+          `${saved} link(s) distribuído(s) — produtos aprovados com link estão prontos para anunciar.`,
+          "success"
+        );
+      } else {
+        addToast(
+          `Só ${saved} de ${result.updates.length} link(s) salvaram — confira os produtos e tente de novo.`,
+          "error"
+        );
+        await refresh();
+      }
+    },
+    [addToast, batchDrafts, patchItemStatus, refresh]
   );
 
   const copyScript = useCallback(
@@ -532,6 +600,104 @@ export default function BotLojaPanelPage() {
                           {selectedRun.slot === "triage" ? "Top da triagem" : "Top 5"} (
                           {selectedRun.ranked.length})
                         </h3>
+                        {(() => {
+                          const batch = approvedBatchEntries(selectedRun);
+                          const approvedCount = selectedRun.ranked.filter((item) => {
+                            const status =
+                              selectedRun.itemStatus[storeRunItemKey(item)] ??
+                              EMPTY_STORE_RUN_ITEM_STATUS;
+                            return status.executionState === "approved";
+                          }).length;
+                          const readyCount = selectedRun.ranked.filter((item) => {
+                            const status =
+                              selectedRun.itemStatus[storeRunItemKey(item)] ??
+                              EMPTY_STORE_RUN_ITEM_STATUS;
+                            return isReadyToAnnounce(status);
+                          }).length;
+                          return (
+                            <div className="rounded-xl border border-[var(--selo)]/40 bg-[var(--selo)]/5 p-4 space-y-3">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <h4 className="text-xs font-mono font-semibold">
+                                  LOTE DE LINKS DE AFILIADO
+                                </h4>
+                                <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                                  etiqueta: {storeRunTag(selectedRun)}
+                                </span>
+                                <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                                  {approvedCount} aprovado(s) · {readyCount} pronto(s) para
+                                  anunciar
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                                Aprove os produtos abaixo, copie as URLs do lote, cole no gerador
+                                de links do Mercado Livre usando a etiqueta acima, e cole os
+                                links gerados de volta aqui — um por linha, na mesma ordem. O
+                                painel distribui cada link para o seu produto.
+                              </p>
+                              {approvedCount > batch.length && (
+                                <p className="text-[11px] text-amber-300">
+                                  {approvedCount - batch.length} aprovado(s) sem URL não entram
+                                  no lote (coleta sem link).
+                                </p>
+                              )}
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={batch.length === 0}
+                                  onClick={() =>
+                                    void copyText(
+                                      batch.map((entry) => entry.url).join("\n"),
+                                      `${batch.length} URL(s) do lote copiada(s).`
+                                    )
+                                  }
+                                  className="px-3 py-2 rounded-lg border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] cursor-pointer disabled:opacity-40"
+                                >
+                                  Copiar URLs do lote ({batch.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void copyText(storeRunTag(selectedRun), "Etiqueta copiada.")
+                                  }
+                                  className="px-3 py-2 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer"
+                                >
+                                  Copiar etiqueta
+                                </button>
+                              </div>
+                              <textarea
+                                value={batchDrafts[selectedRun.id] ?? ""}
+                                onChange={(e) =>
+                                  setBatchDrafts((current) => ({
+                                    ...current,
+                                    [selectedRun.id]: e.target.value,
+                                  }))
+                                }
+                                rows={Math.max(3, batch.length)}
+                                placeholder={
+                                  batch.length > 0
+                                    ? `Cole aqui os ${batch.length} links gerados, um por linha, na ordem das URLs copiadas…`
+                                    : "Aprove ao menos um produto para montar o lote…"
+                                }
+                                aria-label="Links de afiliado gerados no portal do ML"
+                                className="w-full rounded-lg border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs font-mono placeholder:text-[var(--text-muted)] focus:border-[var(--selo)]/60 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={
+                                  batch.length === 0 ||
+                                  busyAction !== null ||
+                                  !(batchDrafts[selectedRun.id] ?? "").trim()
+                                }
+                                onClick={() => void distributeLinks(selectedRun)}
+                                className="px-3 py-2 rounded-lg border border-emerald-500/60 bg-emerald-500/10 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-40"
+                              >
+                                {busyAction === `batch:${selectedRun.id}`
+                                  ? "Distribuindo…"
+                                  : "Distribuir links para os produtos"}
+                              </button>
+                            </div>
+                          );
+                        })()}
                         <ol className="space-y-3">
                           {selectedRun.ranked.map((item, index) => {
                             const key = storeRunItemKey(item);
@@ -547,8 +713,20 @@ export default function BotLojaPanelPage() {
                                 key={`${key}-${index}`}
                                 className="rounded-xl border border-[var(--border)] bg-[var(--base)] p-4 space-y-3"
                               >
-                                <div className="flex items-start justify-between gap-3">
-                                  <div className="min-w-0">
+                                <div className="flex items-start gap-3">
+                                  {item.imageUrl && (
+                                    // Foto do anúncio (mlstatic): img simples, sem
+                                    // otimizador — domínio externo do ML.
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={item.imageUrl}
+                                      alt=""
+                                      loading="lazy"
+                                      referrerPolicy="no-referrer"
+                                      className="h-16 w-16 shrink-0 rounded-lg border border-[var(--border)] object-cover bg-[var(--surface)]"
+                                    />
+                                  )}
+                                  <div className="min-w-0 flex-1">
                                     <p className="text-sm font-medium leading-snug">
                                       {index + 1}.{" "}
                                       {item.url ? (
@@ -566,21 +744,62 @@ export default function BotLojaPanelPage() {
                                     </p>
                                     <p className="text-[11px] font-mono text-[var(--text-muted)] mt-1">
                                       {formatPrice(item.price)}
+                                      {item.previousPrice !== undefined && (
+                                        <>
+                                          {" "}
+                                          <span className="line-through">
+                                            {formatPrice(item.previousPrice)}
+                                          </span>
+                                        </>
+                                      )}
+                                      {item.discountPercent !== undefined && (
+                                        <span className="text-emerald-400">
+                                          {" "}
+                                          -{item.discountPercent}%
+                                        </span>
+                                      )}
+                                      {item.installments && (
+                                        <>
+                                          {" "}
+                                          · {item.installments.count}x{" "}
+                                          {formatPrice(item.installments.amount)}
+                                          {item.installments.interestFree ? " sem juros" : ""}
+                                        </>
+                                      )}
                                       {item.sold !== undefined ? ` · ${item.sold} vendidos` : ""}
                                       {item.rating !== undefined ? ` · nota ${item.rating}` : ""}{" "}
                                       · score {item.score}
                                     </p>
+                                    {item.sellerName && (
+                                      <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                                        {item.sellerName}
+                                        {item.sellerOfficialStore ? " · loja oficial" : ""}
+                                      </p>
+                                    )}
                                     {item.reasons.length > 0 && (
                                       <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
                                         {item.reasons.join(" · ")}
                                       </p>
                                     )}
+                                    {status.tag && (
+                                      <p className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
+                                        etiqueta: {status.tag}
+                                      </p>
+                                    )}
                                   </div>
-                                  {status.chosen && (
-                                    <span className="shrink-0 text-[10px] font-mono font-semibold text-[var(--selo)] border border-[var(--selo)]/50 rounded-lg px-2 py-1">
-                                      ESCOLHIDO
+                                  {isReadyToAnnounce(status) ? (
+                                    <span className="shrink-0 text-[10px] font-mono font-semibold text-emerald-300 border border-emerald-500/60 bg-emerald-500/10 rounded-lg px-2 py-1">
+                                      PRONTO PARA ANUNCIAR
                                     </span>
-                                  )}
+                                  ) : status.executionState === "approved" ? (
+                                    <span className="shrink-0 text-[10px] font-mono font-semibold text-[var(--selo)] border border-[var(--selo)]/50 rounded-lg px-2 py-1">
+                                      APROVADO
+                                    </span>
+                                  ) : status.executionState === "rejected" ? (
+                                    <span className="shrink-0 text-[10px] font-mono font-semibold text-red-300 border border-red-500/50 rounded-lg px-2 py-1">
+                                      DESCARTADO
+                                    </span>
+                                  ) : null}
                                 </div>
 
                                 <div className="flex flex-wrap gap-2">
@@ -588,16 +807,43 @@ export default function BotLojaPanelPage() {
                                     type="button"
                                     onClick={() =>
                                       void patchItemStatus(selectedRun, key, {
-                                        chosen: !status.chosen,
+                                        executionState:
+                                          status.executionState === "approved"
+                                            ? "pending"
+                                            : "approved",
+                                        chosen: status.executionState !== "approved",
                                       })
                                     }
                                     className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
-                                      status.chosen
+                                      status.executionState === "approved"
                                         ? "border-[var(--selo)]/60 bg-[var(--selo)]/15 text-[var(--selo)]"
                                         : "border-[var(--border)] text-[var(--text-muted)]"
                                     }`}
                                   >
-                                    {status.chosen ? "✓ Escolhido" : "Escolher"}
+                                    {status.executionState === "approved"
+                                      ? "✓ Aprovado"
+                                      : "Aprovar"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void patchItemStatus(selectedRun, key, {
+                                        executionState:
+                                          status.executionState === "rejected"
+                                            ? "pending"
+                                            : "rejected",
+                                        chosen: false,
+                                      })
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                                      status.executionState === "rejected"
+                                        ? "border-red-500/60 bg-red-500/10 text-red-300"
+                                        : "border-[var(--border)] text-[var(--text-muted)]"
+                                    }`}
+                                  >
+                                    {status.executionState === "rejected"
+                                      ? "✓ Descartado"
+                                      : "Descartar"}
                                   </button>
                                   <button
                                     type="button"
@@ -689,6 +935,30 @@ export default function BotLojaPanelPage() {
                                       >
                                         Copiar roteiro
                                       </button>
+                                      {script.caption ? (
+                                        <div className="rounded-lg border border-[var(--border)] bg-[var(--base)] p-3 space-y-2">
+                                          <p className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+                                            LEGENDA PRONTA
+                                          </p>
+                                          <pre className="whitespace-pre-wrap text-xs leading-relaxed font-sans">
+                                            {script.caption}
+                                          </pre>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void copyText(script.caption!, "Legenda copiada.")
+                                            }
+                                            className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50"
+                                          >
+                                            Copiar legenda
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <p className="text-[11px] text-amber-300">
+                                          Sem legenda nesta rodada (roteiro antigo ou o modelo não
+                                          devolveu a legenda).
+                                        </p>
+                                      )}
                                     </div>
                                   </details>
                                 )}

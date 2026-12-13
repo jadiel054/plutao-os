@@ -77,8 +77,14 @@ import {
   updateStoreRunItemStatus,
 } from "../storeRunHistory";
 import {
+  approvedBatchEntries,
+  distributeBatchLinks,
   filterStoreRuns,
+  isReadyToAnnounce,
+  parseStoreRunItemStatus,
+  parseStoreRunRecord,
   parseStoreRunsBody,
+  storeRunTag,
   type StoreRunRecord,
 } from "../storeRunHistoryView";
 import type { StoreRoundReport } from "../storeRun";
@@ -100,6 +106,7 @@ const REPORT: StoreRoundReport = {
   ],
   scripts: [{ product: "Caixa Maquiagem Adolescente", script: "Roteiro completo." }],
   scriptFailures: [],
+  captionFailures: [],
   dropped: [],
   tokensUsed: { "openai/gpt-oss-20b": 0, "openai/gpt-oss-120b": 5283 },
   callsMade: 6,
@@ -246,6 +253,9 @@ describe("updateStoreRunItemStatus", () => {
         affiliateLink: "https://mercadolivre.com.br/afiliado",
         videoPosted: false,
         scriptUsed: true,
+        // F1: chosen sem executionState deriva aprovado (invariante).
+        executionState: "approved",
+        tag: "",
       });
     }
   });
@@ -392,5 +402,180 @@ describe("deduplicação das tentativas agendadas (agendamento 2026-12-11)", () 
   it("recentOkStoreRun com banco fora do ar devolve null (rodada segue)", async () => {
     state.failWith = new Error("connection refused");
     await expect(recentOkStoreRun("ranking", NOW)).resolves.toBeNull();
+  });
+});
+
+describe("F1 executor — fila de execução, etiqueta e link em lote", () => {
+  const rankedItem = (title: string, url?: string) => ({
+    title,
+    price: 76,
+    url,
+    score: 85,
+    reasons: [] as string[],
+  });
+  const status = (partial: Record<string, unknown>) => ({
+    chosen: false,
+    affiliateLink: "",
+    videoPosted: false,
+    scriptUsed: false,
+    executionState: "pending" as const,
+    tag: "",
+    ...partial,
+  });
+
+  it("status antigo sem executionState: escolhido vira aprovado, resto pendente", () => {
+    expect(parseStoreRunItemStatus({ chosen: true }).executionState).toBe("approved");
+    expect(parseStoreRunItemStatus({ chosen: false }).executionState).toBe("pending");
+    expect(
+      parseStoreRunItemStatus({ chosen: true, executionState: "rejected" }).executionState
+    ).toBe("rejected");
+    expect(parseStoreRunItemStatus({ executionState: "voando" }).executionState).toBe(
+      "pending"
+    );
+  });
+
+  it("sanitize aceita executionState e etiqueta válidos, recusa inválidos", () => {
+    expect(sanitizeItemStatusPatch({ executionState: "approved" })).toEqual({
+      executionState: "approved",
+    });
+    expect(sanitizeItemStatusPatch({ executionState: "voando" })).toBeNull();
+    expect(sanitizeItemStatusPatch({ tag: "plutao-20261212-ranking" })).toEqual({
+      tag: "plutao-20261212-ranking",
+    });
+    expect(sanitizeItemStatusPatch({ tag: "com espaço" })).toBeNull();
+    expect(sanitizeItemStatusPatch({ tag: "x".repeat(65) })).toBeNull();
+  });
+
+  it("etiqueta da rodada é determinística (data SP + slot)", () => {
+    expect(storeRunTag({ slot: "ranking", createdAt: "2026-12-12T17:40:00.000Z" })).toBe(
+      "plutao-20261212-ranking"
+    );
+    // 01:30 UTC ainda é dia 11 em São Paulo.
+    expect(storeRunTag({ slot: "closing", createdAt: "2026-12-12T01:30:00.000Z" })).toBe(
+      "plutao-20261211-closing"
+    );
+  });
+
+  it("lote só inclui aprovados com URL, na ordem do ranking", () => {
+    const run = record({
+      ranked: [
+        rankedItem("A", "https://ml.com/a"),
+        rankedItem("B", "https://ml.com/b"),
+        rankedItem("C"),
+        rankedItem("D", "https://ml.com/d"),
+      ],
+      itemStatus: {
+        "https://ml.com/a": status({ executionState: "approved" }),
+        "https://ml.com/b": status({ executionState: "rejected" }),
+        C: status({ executionState: "approved" }),
+        "https://ml.com/d": status({ executionState: "approved" }),
+      },
+    });
+    expect(approvedBatchEntries(run).map((e) => e.title)).toEqual(["A", "D"]);
+  });
+
+  it("distribui links colados por ordem e carimba a etiqueta", () => {
+    const run = record({
+      createdAt: "2026-12-12T17:40:00.000Z",
+      ranked: [rankedItem("A", "https://ml.com/a"), rankedItem("D", "https://ml.com/d")],
+      itemStatus: {
+        "https://ml.com/a": status({ executionState: "approved" }),
+        "https://ml.com/d": status({ executionState: "approved" }),
+      },
+    });
+    const result = distributeBatchLinks(
+      run,
+      "https://mercadolivre.com.br/social/x/1\n\nhttps://mercadolivre.com.br/social/x/2\n"
+    );
+    expect(result).toEqual({
+      ok: true,
+      updates: [
+        {
+          key: "https://ml.com/a",
+          affiliateLink: "https://mercadolivre.com.br/social/x/1",
+          tag: "plutao-20261212-ranking",
+        },
+        {
+          key: "https://ml.com/d",
+          affiliateLink: "https://mercadolivre.com.br/social/x/2",
+          tag: "plutao-20261212-ranking",
+        },
+      ],
+    });
+  });
+
+  it("quantidade errada ou link inválido: erro claro e nada distribuído", () => {
+    const run = record({
+      ranked: [rankedItem("A", "https://ml.com/a"), rankedItem("D", "https://ml.com/d")],
+      itemStatus: {
+        "https://ml.com/a": status({ executionState: "approved" }),
+        "https://ml.com/d": status({ executionState: "approved" }),
+      },
+    });
+    const short = distributeBatchLinks(run, "https://mercadolivre.com.br/social/x/1");
+    expect(short.ok).toBe(false);
+    if (!short.ok) expect(short.error).toContain("Quantidade não bate");
+    const http = distributeBatchLinks(
+      run,
+      "http://mercadolivre.com.br/social/x/1\nhttps://mercadolivre.com.br/social/x/2"
+    );
+    expect(http.ok).toBe(false);
+    if (!http.ok) expect(http.error).toContain("não é https");
+    const junk = distributeBatchLinks(run, "não é link\nhttps://mercadolivre.com.br/social/x/2");
+    expect(junk.ok).toBe(false);
+  });
+
+  it("pronto para anunciar = aprovado + link; parse antigo segue renderizando", () => {
+    expect(
+      isReadyToAnnounce(status({ executionState: "approved", affiliateLink: "https://x" }))
+    ).toBe(true);
+    expect(isReadyToAnnounce(status({ executionState: "approved" }))).toBe(false);
+    expect(
+      isReadyToAnnounce(status({ executionState: "pending", affiliateLink: "https://x" }))
+    ).toBe(false);
+    // Rodada antiga (jsonb sem campos F1) continua parseável.
+    const parsed = parseStoreRunRecord({
+      id: "run-old",
+      slot: "ranking",
+      ok: true,
+      ranked: [{ title: "Antigo", price: 10, score: 50, reasons: [] }],
+      scripts: [{ product: "Antigo", script: "roteiro" }],
+      itemStatus: { Antigo: { chosen: true, affiliateLink: "https://ml.com/x" } },
+      createdAt: "2026-12-11T17:00:00.000Z",
+    });
+    expect(parsed?.ranked[0].imageUrl).toBeUndefined();
+    expect(parsed?.scripts[0].caption).toBeUndefined();
+    expect(parsed?.itemStatus["Antigo"].executionState).toBe("approved");
+  });
+
+  it("parse novo traz foto/vendedor/desconto/parcelas e legenda", () => {
+    const parsed = parseStoreRunRecord({
+      id: "run-new",
+      slot: "ranking",
+      ok: true,
+      ranked: [
+        {
+          title: "Novo",
+          price: 37.99,
+          score: 85,
+          reasons: [],
+          imageUrl: "https://http2.mlstatic.com/foto.webp",
+          sellerName: "KROMAX",
+          sellerOfficialStore: true,
+          previousPrice: 44,
+          discountPercent: 13,
+          installments: { count: 4, amount: 33.04, interestFree: true },
+        },
+      ],
+      scripts: [{ product: "Novo", script: "roteiro", caption: "legenda #publi" }],
+      createdAt: "2026-12-12T17:40:00.000Z",
+    });
+    expect(parsed?.ranked[0]).toMatchObject({
+      imageUrl: "https://http2.mlstatic.com/foto.webp",
+      sellerName: "KROMAX",
+      discountPercent: 13,
+      installments: { count: 4, amount: 33.04, interestFree: true },
+    });
+    expect(parsed?.scripts[0].caption).toBe("legenda #publi");
   });
 });

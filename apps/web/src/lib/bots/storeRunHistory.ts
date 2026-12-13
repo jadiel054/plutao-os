@@ -236,6 +236,23 @@ export function sanitizeItemStatusPatch(
     }
     clean.affiliateLink = link;
   }
+  if ("executionState" in raw) {
+    if (
+      raw.executionState !== "pending" &&
+      raw.executionState !== "approved" &&
+      raw.executionState !== "rejected"
+    ) {
+      return null;
+    }
+    clean.executionState = raw.executionState;
+  }
+  if ("tag" in raw) {
+    if (typeof raw.tag !== "string") return null;
+    const tag = raw.tag.trim();
+    // Etiqueta do gerador do ML: curta e sem espaço/caractere especial.
+    if (tag.length > 64 || (tag && !/^[a-z0-9][a-z0-9_-]*$/i.test(tag))) return null;
+    clean.tag = tag;
+  }
   return Object.keys(clean).length > 0 ? clean : null;
 }
 
@@ -269,7 +286,15 @@ export async function updateStoreRunItemStatus(
     ]);
     if (!knownKeys.has(key)) return { ok: false, code: "ITEM_NOT_FOUND" };
     const current = parseStoreRunItemStatus(run.itemStatus[key] ?? EMPTY_STORE_RUN_ITEM_STATUS);
-    const itemStatus = { ...run.itemStatus, [key]: { ...current, ...patch } };
+    const merged: StoreRunItemStatus = { ...current, ...patch };
+    // Invariante chosen ⇄ executionState, mesmo se o cliente mandar só um
+    // dos dois (painel antigo mandava só `chosen`).
+    if (patch.executionState !== undefined && patch.chosen === undefined) {
+      merged.chosen = patch.executionState === "approved";
+    } else if (patch.chosen !== undefined && patch.executionState === undefined) {
+      merged.executionState = patch.chosen ? "approved" : "pending";
+    }
+    const itemStatus = { ...run.itemStatus, [key]: merged };
     await db.update(storeRuns).set({ itemStatus }).where(eq(storeRuns.id, runId));
     return { ok: true, itemStatus };
   } catch (error) {

@@ -33,6 +33,38 @@ export type StoreListing = {
   url?: string;
   source: "mercado-livre" | "shopee";
   daysWithoutSale?: number;
+  /**
+   * Matéria-prima de execução (F1 do executor, 2026-12-12): campos que a
+   * coleta já recebia e descartava. Todos opcionais/aditivos — rodadas
+   * antigas persistidas sem eles continuam válidas no painel.
+   */
+  /** Id do anúncio na plataforma (ex.: "MLB4794045293"). */
+  externalId?: string;
+  /** Id do produto de catálogo (ex.: "MLB56339017"), quando houver. */
+  productId?: string;
+  /** Foto principal do anúncio (URL https) — miniatura e futuro vídeo. */
+  imageUrl?: string;
+  /** Nome do vendedor do anúncio. */
+  sellerName?: string;
+  /** Vendedor é loja oficial da marca. */
+  sellerOfficialStore?: boolean;
+  /** Preço anterior (antes do desconto), quando o anúncio informa. */
+  previousPrice?: number;
+  /** Percentual de desconto informado pelo anúncio (ex.: 13 = -13%). */
+  discountPercent?: number;
+  /** Parcelamento informado pelo anúncio. */
+  installments?: { count: number; amount: number; interestFree?: boolean };
+};
+
+export type StoreScript = {
+  product: string;
+  script: string;
+  /**
+   * Legenda pronta para o post (hashtags + #publi + preço datado),
+   * gerada junto do roteiro (F1). Ausente em roteiros antigos e quando o
+   * modelo não devolve a seção de legenda (ver `captionFailures`).
+   */
+  caption?: string;
 };
 
 export type StoreListingScore = StoreListing & {
@@ -44,9 +76,15 @@ export type StoreRoundReport = {
   slot: StoreSlot["id"];
   collected: number;
   ranked: StoreListingScore[];
-  scripts: Array<{ product: string; script: string }>;
+  scripts: StoreScript[];
   /** Títulos do top 5 sem roteiro (chamada de modelo falhou ou voltou vazia). */
   scriptFailures: string[];
+  /**
+   * Títulos com roteiro mas SEM legenda (modelo não devolveu a seção).
+   * Não derruba a rodada nem o roteiro — o painel mostra "sem legenda"
+   * derivando da ausência de `caption` no roteiro persistido.
+   */
+  captionFailures: string[];
   dropped: string[];
   tokensUsed: { "openai/gpt-oss-20b": number; "openai/gpt-oss-120b": number };
   callsMade: number;
@@ -77,6 +115,49 @@ export const RANKING_SCRIPT_COUNT = 5;
  * ainda limita o tamanho do JSON do relatório.
  */
 export const MAX_SCRIPT_CHARS = 6000;
+
+/** Marcador que separa roteiro e legenda na resposta do modelo (F1). */
+export const SCRIPT_CAPTION_MARKER = "---LEGENDA---";
+
+/** Teto da legenda (limite do Instagram é 2200; folga para o rodapé datado). */
+export const MAX_CAPTION_CHARS = 2000;
+
+/**
+ * Separa roteiro e legenda da resposta do modelo. Sem o marcador, tudo é
+ * roteiro e a legenda vem undefined (compatível com respostas antigas).
+ * Função pura.
+ */
+export function splitScriptAndCaption(content: string): {
+  script: string;
+  caption?: string;
+} {
+  const markerAt = content.indexOf(SCRIPT_CAPTION_MARKER);
+  if (markerAt === -1) return { script: content.trim() };
+  const script = content.slice(0, markerAt).trim();
+  const caption = content.slice(markerAt + SCRIPT_CAPTION_MARKER.length).trim();
+  return caption ? { script, caption } : { script };
+}
+
+/**
+ * Normaliza a legenda com garantias determinísticas (não dependem do
+ * modelo obedecer o prompt): `#publi` sempre presente (divulgação de
+ * afiliado é publicidade) e rodapé com preço + data da rodada, para o
+ * post nunca prometer preço velho sem data. Função pura.
+ */
+export function normalizeCaption(
+  caption: string,
+  product: { price: number },
+  now: Date = new Date()
+): string {
+  let text = caption.trim().slice(0, MAX_CAPTION_CHARS);
+  if (!/#publi\b/i.test(text)) text = `${text}\n\n#publi`;
+  const date = now.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
+  const price = product.price.toLocaleString("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  });
+  return `${text}\nPreço em ${date}: ${price} — confira o valor atual no link.`;
+}
 
 export function scoreListing(l: StoreListing): StoreListingScore {
   const reasons: string[] = [];
@@ -135,6 +216,7 @@ export async function runStoreRound(opts: {
     ranked: [],
     scripts: [],
     scriptFailures: [],
+    captionFailures: [],
     dropped: [],
     tokensUsed: { "openai/gpt-oss-20b": 0, "openai/gpt-oss-120b": 0 },
     callsMade: 0,
@@ -214,7 +296,10 @@ export async function runStoreRound(opts: {
       try {
         const res = await opts.complete({
           model,
-          prompt: `Crie 1 roteiro de vídeo curto (20–40s, faceless, sem aparecer) para vender como AFILIADO o produto: ${product.title} (R$ ${product.price}). Só texto falado + sugestão de imagens; não prometa o que o produto não faz.`,
+          prompt:
+            `Crie 1 roteiro de vídeo curto (20–40s, faceless, sem aparecer) para vender como AFILIADO o produto: ${product.title} (R$ ${product.price}). ` +
+            `Estrutura do roteiro: gancho nos 3 primeiros segundos, benefícios SOMENTE os que o anúncio sustenta (não invente característica), chamada para ação para o link. Só texto falado + sugestão de imagens; não prometa o que o produto não faz.\n` +
+            `Depois do roteiro, escreva exatamente a linha ${SCRIPT_CAPTION_MARKER} e em seguida a legenda pronta do post: 2–4 linhas curtas, hashtags do nicho e a hashtag #publi (é publicidade de afiliado). Não coloque preço na legenda — o preço datado é acrescentado pelo sistema.`,
         });
         if (!res.content.trim()) {
           report.scriptFailures.push(product.title);
@@ -222,7 +307,22 @@ export async function runStoreRound(opts: {
         }
         budget.spend(model, res.tokensUsed);
         report.callsMade += 1;
-        report.scripts.push({ product: product.title, script: res.content.slice(0, MAX_SCRIPT_CHARS) });
+        const { script, caption } = splitScriptAndCaption(res.content);
+        if (!script) {
+          report.scriptFailures.push(product.title);
+          continue;
+        }
+        const entry: StoreScript = {
+          product: product.title,
+          script: script.slice(0, MAX_SCRIPT_CHARS),
+        };
+        if (caption) {
+          entry.caption = normalizeCaption(caption, product);
+        } else {
+          // Legenda faltando não derruba roteiro nem rodada.
+          report.captionFailures.push(product.title);
+        }
+        report.scripts.push(entry);
       } catch {
         report.scriptFailures.push(product.title);
       }
