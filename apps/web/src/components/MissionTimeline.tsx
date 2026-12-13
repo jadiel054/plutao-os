@@ -20,9 +20,9 @@ const TONE_DOT: Record<NonNullable<TimelineEvent["tone"]>, string> = {
 const TONE_BORDER: Record<NonNullable<TimelineEvent["tone"]>, string> = {
   neutral: "border-[var(--border)]",
   active: "border-[var(--selo)]",
-  success: "border-emerald-500/40",
-  warning: "border-amber-500/40",
-  danger: "border-red-500/40",
+  success: "border-[var(--success)]/40",
+  warning: "border-[var(--warning)]/50",
+  danger: "border-[var(--danger)]/40",
 };
 
 function formatAt(at?: string | null): string {
@@ -170,17 +170,17 @@ export function MissionTimeline({
                   {ev.label}
                 </span>
                 {ev.at ? (
-                  <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                  <span className="text-xs font-mono text-[var(--text-muted)] shrink-0">
                     {formatAt(ev.at)}
                   </span>
                 ) : null}
               </div>
               {ev.detail ? (
-                <p className="mt-1 text-[11px] text-[var(--text-secondary)] leading-relaxed break-words">
+                <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed break-words">
                   {ev.detail}
                 </p>
               ) : null}
-              <span className="mt-1 inline-block text-[9px] font-mono uppercase tracking-wide text-[var(--text-muted)]">
+              <span className="mt-1 inline-block text-xs font-mono uppercase tracking-wide text-[var(--text-muted)]">
                 {ev.kind}
               </span>
             </div>

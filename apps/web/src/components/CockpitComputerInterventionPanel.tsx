@@ -68,12 +68,12 @@ export function CockpitComputerInterventionPanel() {
                   {item.objective ?? "Tarefa em andamento no computador"}
                 </p>
                 {item.nextAction ? (
-                  <p className="text-[10px] font-mono text-[var(--text-muted)]">
+                  <p className="text-xs font-mono text-[var(--text-muted)]">
                     próximo passo: {item.nextAction}
                   </p>
                 ) : null}
               </div>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-[var(--border)] text-[var(--selo)]">
+              <span className="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--border)] text-[var(--selo)]">
                 origem: Cockpit
               </span>
             </div>

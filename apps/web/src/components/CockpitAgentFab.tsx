@@ -59,12 +59,12 @@ export function CockpitAgentFab({ missionId, missionObjective }: Props) {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-sm font-semibold">Ajuda do agente</p>
-                <p className="text-[10px] text-[var(--text-muted)]">O Cockpit continua no controle da missão</p>
+                <p className="text-xs text-[var(--text-muted)]">O Cockpit continua no controle da missão</p>
               </div>
               <button type="button" onClick={() => setOpen(false)} className="rounded-full px-2 py-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)]" aria-label="Fechar ajuda">×</button>
             </div>
             {missionId && (
-              <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[10px] text-[var(--text-secondary)]">
+              <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
                 <input type="checkbox" checked={linked} onChange={(event) => setLinked(event.target.checked)} className="mt-0.5 accent-[var(--selo)]" />
                 <span><strong className="text-[var(--text-primary)]">Ajudar a missão aberta</strong><br />{missionObjective || "Contexto da missão selecionada"}</span>
               </label>
@@ -77,8 +77,8 @@ export function CockpitAgentFab({ missionId, missionObjective }: Props) {
                 {message.content}
               </div>
             ))}
-            {busy && <p className="text-[10px] text-[var(--nucleo)]">Agente pensando…</p>}
-            {error && <p className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-[10px] text-red-300" role="alert">{error}</p>}
+            {busy && <p className="text-xs text-[var(--nucleo)]">Agente pensando…</p>}
+            {error && <p className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">{error}</p>}
           </div>
           <form onSubmit={send} className="flex gap-2 border-t border-[var(--border)] p-3">
             <input value={input} onChange={(event) => setInput(event.target.value)} disabled={busy} placeholder="Fale com o agente…" className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs outline-none focus:border-[var(--selo)]" aria-label="Mensagem para o agente" />
