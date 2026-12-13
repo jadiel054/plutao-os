@@ -38,10 +38,10 @@ const KIND_LABEL: Record<ComputerSessionKind, string> = {
 };
 
 const STATUS_STYLE: Record<ComputerSessionKindStatus, { label: string; className: string }> = {
-  active: { label: "Ativa", className: "text-emerald-400" },
-  empty: { label: "Sem sessões", className: "text-amber-400" },
+  active: { label: "Ativa", className: "text-[var(--success)]" },
+  empty: { label: "Sem sessões", className: "text-[var(--warning)]" },
   inactive: { label: "Inativa", className: "text-[var(--text-muted)]" },
-  error: { label: "Erro ao ler", className: "text-red-400" },
+  error: { label: "Erro ao ler", className: "text-[var(--danger)]" },
 };
 
 /**
@@ -112,7 +112,7 @@ export function CockpitComputerSessionsPanel() {
           <div className="text-xs font-mono font-semibold text-[var(--text-muted)] flex items-center gap-1.5">
             <span>💻</span> SESSÕES DO COMPUTADOR (M2)
           </div>
-          <p className="text-[11px] text-[var(--text-muted)] mt-1">
+          <p className="text-xs text-[var(--text-muted)] mt-1">
             Login do navegador e contexto do terminal salvos no Neon. Só metadados — nenhum cookie,
             variável ou saída de comando aparece aqui. Atualiza a cada 30s.
           </p>
@@ -128,9 +128,9 @@ export function CockpitComputerSessionsPanel() {
       </div>
 
       {loadError && (
-        <div className="rounded-xl border border-red-500/40 bg-red-500/5 p-3 space-y-2">
+        <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 space-y-2">
           <p className="text-xs font-semibold text-red-200">{loadError.message}</p>
-          <p className="text-[10px] font-mono text-[var(--text-muted)]">
+          <p className="text-xs font-mono text-[var(--text-muted)]">
             código: {loadError.code}
             {loadError.reference ? ` · ref: ${loadError.reference}` : ""} ·{" "}
             {loadError.retryable ? "pode tentar de novo" : "requer ação (não é transitório)"}
@@ -139,7 +139,7 @@ export function CockpitComputerSessionsPanel() {
             type="button"
             disabled={loading}
             onClick={() => void refresh()}
-            className="rounded-lg border border-red-500/40 px-3 py-1 text-[11px] text-red-200 cursor-pointer disabled:opacity-50"
+            className="rounded-lg border border-[var(--danger)]/40 px-3 py-1 text-xs text-red-200 cursor-pointer disabled:opacity-50"
           >
             Nova tentativa
           </button>
@@ -160,11 +160,11 @@ export function CockpitComputerSessionsPanel() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold">{KIND_LABEL[kindHealth.kind]}</span>
-                  <span className={`text-[11px] font-mono font-semibold ${style.className}`}>
+                  <span className={`text-xs font-mono font-semibold ${style.className}`}>
                     {style.label}
                   </span>
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   {describeComputerSessionKind(kindHealth.kind, status)}
                 </p>
                 {kindHealth.sessions.length > 0 && (
@@ -172,7 +172,7 @@ export function CockpitComputerSessionsPanel() {
                     {kindHealth.sessions.map((row) => (
                       <li
                         key={row.scope}
-                        className="flex flex-wrap gap-x-3 text-[11px] font-mono text-[var(--text-muted)]"
+                        className="flex flex-wrap gap-x-3 text-xs font-mono text-[var(--text-muted)]"
                       >
                         <span className="text-[var(--text-primary)]">{row.scope}</span>
                         <span>último save: {formatAge(row.updatedAt)}</span>
@@ -188,7 +188,7 @@ export function CockpitComputerSessionsPanel() {
       )}
 
       {sessions?.checkedAt && (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]">
+        <p className="text-xs font-mono text-[var(--text-muted)]">
           check: {new Date(sessions.checkedAt).toLocaleTimeString("pt-BR")}
         </p>
       )}

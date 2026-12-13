@@ -266,7 +266,7 @@ export function MissionWorkspaceBar({
 
   if (loading && !plan) {
     return (
-      <div className="text-[10px] font-mono text-[var(--text-muted)] px-1 py-2">
+      <div className="text-xs font-mono text-[var(--text-muted)] px-1 py-2">
         Carregando workspace…
       </div>
     );

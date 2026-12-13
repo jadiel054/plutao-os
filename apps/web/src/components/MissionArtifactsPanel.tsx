@@ -73,10 +73,10 @@ export function MissionArtifactsPanel({ artifacts }: { artifacts: MissionArtifac
   return (
     <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+        <h2 className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           ARTEFATOS GERADOS ({artifacts.length})
         </h2>
-        <span className="text-[10px] font-mono text-[var(--text-muted)]">download e preview privados</span>
+        <span className="text-xs font-mono text-[var(--text-muted)]">download e preview privados</span>
       </div>
 
       {artifacts.length === 0 ? (
@@ -91,7 +91,7 @@ export function MissionArtifactsPanel({ artifacts }: { artifacts: MissionArtifac
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="truncate text-xs font-semibold text-[var(--text-primary)]">{artifact.name}</p>
-                  <p className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                  <p className="mt-0.5 font-mono text-xs text-[var(--text-muted)]">
                     {artifact.type} · {formatSize(artifact.size)}
                     {artifact.createdAt ? ` · ${formatAt(artifact.createdAt)}` : ""}
                   </p>
@@ -101,7 +101,7 @@ export function MissionArtifactsPanel({ artifacts }: { artifacts: MissionArtifac
                     <button
                       type="button"
                       onClick={() => void openPreview(artifact)}
-                      className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-[11px] text-[var(--text-secondary)]"
+                      className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
                     >
                       {previewId === artifact.id ? "Fechar preview" : "Pré-visualizar"}
                     </button>
@@ -109,7 +109,7 @@ export function MissionArtifactsPanel({ artifacts }: { artifacts: MissionArtifac
                   <a
                     href={`/api/artifacts/${artifact.id}/content`}
                     download={artifact.name}
-                    className="rounded-lg bg-[var(--selo)] px-3 py-1.5 text-[11px] font-semibold text-[var(--base)]"
+                    className="rounded-lg bg-[var(--selo)] px-3 py-1.5 text-xs font-semibold text-[var(--base)]"
                   >
                     Baixar
                   </a>
@@ -118,9 +118,9 @@ export function MissionArtifactsPanel({ artifacts }: { artifacts: MissionArtifac
               {previewId === artifact.id ? (
                 <div className="mt-2">
                   {previewLoading ? (
-                    <p className="text-[11px] text-[var(--text-muted)]">Carregando pré-visualização…</p>
+                    <p className="text-xs text-[var(--text-muted)]">Carregando pré-visualização…</p>
                   ) : previewError ? (
-                    <p className="text-[11px] text-red-300">{previewError}</p>
+                    <p className="text-xs text-[var(--danger)]">{previewError}</p>
                   ) : previewText != null ? (
                     previewType === "text/html" ? (
                       <iframe
@@ -130,7 +130,7 @@ export function MissionArtifactsPanel({ artifacts }: { artifacts: MissionArtifac
                         className="h-96 w-full rounded-lg border border-[var(--border)] bg-white"
                       />
                     ) : (
-                      <pre className="max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border)] bg-[var(--base)] p-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      <pre className="max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border)] bg-[var(--base)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
                         {previewText}
                       </pre>
                     )

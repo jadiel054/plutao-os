@@ -26,7 +26,7 @@ const STATUS_STYLE: Record<RuntimeNodeState["status"], string> = {
   PENDING: "border-[var(--border)] bg-[var(--surface)]/50 text-[var(--text-muted)]",
   RUNNING: "border-[var(--nucleo)]/50 bg-[var(--nucleo)]/10 text-[var(--nucleo)]",
   PASSED: "border-[var(--success)]/35 bg-[var(--success)]/8 text-[var(--success)]",
-  FAILED: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+  FAILED: "border-[var(--warning)]/50 bg-[var(--warning)]/10 text-amber-200",
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -121,15 +121,15 @@ export function MissionGraphView({
   return (
     <section className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/35 p-2.5 space-y-2.5" aria-label="Grafo da missão">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-[10px] font-mono uppercase tracking-wide text-[var(--text-muted)]">
+        <p className="text-xs font-mono uppercase tracking-wide text-[var(--text-muted)]">
           Grafo V2 · execução serial
         </p>
-        <span className="ml-auto text-[10px] text-[var(--text-secondary)]">
+        <span className="ml-auto text-xs text-[var(--text-secondary)]">
           {completedCount}/{orderedNodes.length} nós concluídos
         </span>
       </div>
       {jobStatus === "WAITING_APPROVAL" ? (
-        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-100">
+        <p className="rounded-lg border border-[var(--warning)]/50 bg-[var(--warning)]/10 px-2 py-1.5 text-xs text-amber-100">
           Aguardando decisão humana; o worker retomará a missão após a decisão.
         </p>
       ) : null}
@@ -141,25 +141,25 @@ export function MissionGraphView({
           return (
             <li key={node.id} className={`min-w-0 rounded-lg border p-2.5 ${STATUS_STYLE[status]}`}>
               <div className="flex items-start gap-2">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full border border-current/30 text-[10px] font-mono">
+                <span className="grid size-5 shrink-0 place-items-center rounded-full border border-current/30 text-xs font-mono">
                   {index + 1}
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-semibold leading-snug break-words">{node.title}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] opacity-85">
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs opacity-85">
                     <span>{kindLabel(node.kind)}</span>
                     <span>{STATUS_COPY[status]}</span>
                     {state && state.attempts > 0 ? <span>tentativa {state.attempts}</span> : null}
                   </div>
                   {specialistsEditable && onSpecialistChange ? (
-                    <label className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-secondary)]">
+                    <label className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
                       <span>Especialista</span>
                       <select
                         aria-label={`Especialista do nó ${node.title}`}
                         value={node.specialistProfileId ?? ""}
                         disabled={specialistsBusy}
                         onChange={(event) => onSpecialistChange(node.id, event.target.value || null)}
-                        className="min-w-0 max-w-full rounded-md border border-[var(--border)] bg-[var(--base)] px-2 py-1 text-[10px] text-[var(--text-primary)] disabled:opacity-50"
+                        className="min-w-0 max-w-full rounded-md border border-[var(--border)] bg-[var(--base)] px-2 py-1 text-xs text-[var(--text-primary)] disabled:opacity-50"
                       >
                         <option value="">Perfil padrão</option>
                         {specialistProfiles.map((profile) => (
@@ -168,7 +168,7 @@ export function MissionGraphView({
                       </select>
                     </label>
                   ) : node.specialistProfileId ? (
-                    <p className="mt-1 text-[10px] text-[var(--text-secondary)]">
+                    <p className="mt-1 text-xs text-[var(--text-secondary)]">
                       Especialista: {assignedProfile?.label ?? node.specialistProfileId.replaceAll("_", " ")}
                     </p>
                   ) : null}
@@ -176,10 +176,10 @@ export function MissionGraphView({
               </div>
               {node.dependsOn.length > 0 ? (
                 <div className="mt-2 border-t border-current/15 pt-1.5">
-                  <p className="text-[9px] uppercase tracking-wide opacity-65">Depende de</p>
+                  <p className="text-xs uppercase tracking-wide opacity-65">Depende de</p>
                   <div className="mt-1 flex flex-wrap gap-1">
                     {node.dependsOn.map((dependencyId) => (
-                      <span key={dependencyId} className="max-w-full truncate rounded-md border border-current/20 px-1.5 py-0.5 text-[10px]" title={nodeById.get(dependencyId)?.title ?? dependencyId}>
+                      <span key={dependencyId} className="max-w-full truncate rounded-md border border-current/20 px-1.5 py-0.5 text-xs" title={nodeById.get(dependencyId)?.title ?? dependencyId}>
                         {nodeById.get(dependencyId)?.title ?? dependencyId}
                       </span>
                     ))}
@@ -187,7 +187,7 @@ export function MissionGraphView({
                 </div>
               ) : null}
               {state?.errorCode ? (
-                <p className="mt-1.5 break-words text-[10px] opacity-85">Código: {state.errorCode}</p>
+                <p className="mt-1.5 break-words text-xs opacity-85">Código: {state.errorCode}</p>
               ) : null}
             </li>
           );

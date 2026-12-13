@@ -92,8 +92,8 @@ const STATUS_CLASS: Record<MissionStepStatus, string> = {
   RUNNING: "text-[var(--nucleo)] font-semibold",
   PASSED: "text-[var(--success)]",
   FAILED: "text-[var(--text-primary)]",
-  INSPECTING: "text-amber-400",
-  FIXING: "text-amber-300",
+  INSPECTING: "text-[var(--warning)]",
+  FIXING: "text-[var(--warning)]",
   TESTING: "text-[var(--nucleo)]",
   BLOCKED: "text-amber-500/80",
   CANCELLED: "text-[var(--text-muted)] line-through",
@@ -117,12 +117,12 @@ function StepRow({
           {step.title}
         </div>
         {step.status === "FAILED" && step.failureCause ? (
-          <p className="mt-0.5 text-[10px] text-red-400/90 leading-relaxed">
+          <p className="mt-0.5 text-xs text-[var(--danger)]/90 leading-relaxed">
             Causa: {step.failureCause}
           </p>
         ) : null}
         {inLoop && step.status !== "FAILED" ? (
-          <p className="mt-0.5 text-[10px] text-amber-400/80 font-mono uppercase tracking-wide">
+          <p className="mt-0.5 text-xs text-[var(--warning)]/80 font-mono uppercase tracking-wide">
             {step.status === "INSPECTING"
               ? "Inspecionar"
               : step.status === "FIXING"
@@ -156,7 +156,7 @@ export function MissionPlanner({
     <div className={`${motionClass(plan)} bg-[var(--surface)]/80 ${compact ? "p-3" : "p-4"}`}>
       <div className="flex items-center justify-between gap-2 mb-2 relative z-[1]">
         <div className="min-w-0">
-          <p className="text-[10px] font-mono uppercase tracking-wide text-[var(--text-muted)]">
+          <p className="text-xs font-mono uppercase tracking-wide text-[var(--text-muted)]">
             Planejamento
           </p>
           {missionObjective ? (

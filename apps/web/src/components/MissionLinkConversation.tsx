@@ -73,7 +73,7 @@ export function MissionLinkConversation({
         </button>
       ) : (
         <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--base)] p-3">
-          <p className="text-[11px] text-[var(--text-secondary)]">
+          <p className="text-xs text-[var(--text-secondary)]">
             Selecione uma conversa existente. A associação é validada no servidor;
             a troca de vínculo posterior não é permitida nesta etapa.
           </p>
@@ -95,7 +95,7 @@ export function MissionLinkConversation({
               ))}
             </select>
           )}
-          {error ? <p className="text-xs text-red-300">{error}</p> : null}
+          {error ? <p className="text-xs text-[var(--danger)]">{error}</p> : null}
           <div className="flex gap-2">
             <button
               type="button"

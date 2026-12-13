@@ -67,10 +67,10 @@ export function MissionEvidencePanel({
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--base)] p-3 space-y-2 max-h-72 overflow-y-auto">
       <div className="flex items-center justify-between gap-2 sticky top-0 bg-[var(--base)] pb-2 z-10">
-        <div className="text-[10px] font-mono text-[var(--text-muted)] font-semibold">
+        <div className="text-xs font-mono text-[var(--text-muted)] font-semibold">
           EVIDÊNCIAS ({items.length})
         </div>
-        <span className="text-[9px] font-mono text-[var(--text-muted)]">mais recente primeiro</span>
+        <span className="text-xs font-mono text-[var(--text-muted)]">mais recente primeiro</span>
       </div>
       {ordered.map((e) => {
         const pretty = tryPretty(e.content);
@@ -83,16 +83,16 @@ export function MissionEvidencePanel({
             className="text-xs border border-[var(--border)] rounded-xl bg-[var(--surface)]/50 overflow-hidden"
           >
             <header className="flex flex-wrap items-center justify-between gap-1 px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface)]">
-              <span className="font-mono text-[10px] text-[var(--selo)]">
+              <span className="font-mono text-xs text-[var(--selo)]">
                 {e.source || "source"} · {e.type || "item"}
               </span>
               {e.createdAt ? (
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">{formatAt(e.createdAt)}</span>
+                <span className="font-mono text-xs text-[var(--text-muted)]">{formatAt(e.createdAt)}</span>
               ) : null}
             </header>
             <div className="px-3 py-2">
               {isJson ? (
-                <pre className="text-[10px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-words leading-relaxed m-0">
+                <pre className="text-xs font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-words leading-relaxed m-0">
                   {pretty}
                 </pre>
               ) : (
@@ -104,11 +104,11 @@ export function MissionEvidencePanel({
                 <a
                   href={`/api/artifacts/${exportRef.artifactId}/content`}
                   download={exportRef.path.replace(/^exports\//, "")}
-                  className="rounded-lg bg-[var(--selo)] px-3 py-1 text-[11px] font-semibold text-[var(--base)]"
+                  className="rounded-lg bg-[var(--selo)] px-3 py-1 text-xs font-semibold text-[var(--base)]"
                 >
                   Baixar artefato
                 </a>
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                <span className="font-mono text-xs text-[var(--text-muted)]">
                   {exportRef.path}
                   {exportRef.sizeBytes != null ? ` · ${exportRef.sizeBytes} B` : ""}
                 </span>

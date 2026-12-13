@@ -27,16 +27,16 @@ export function MissionDoDPanel({
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--base)] p-4 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <div className="text-[11px] font-mono text-[var(--text-muted)] font-semibold">
+        <div className="text-xs font-mono text-[var(--text-muted)] font-semibold">
           DEFINITION OF DONE
         </div>
         {passed === true && (
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-emerald-500/40 text-emerald-300">
+          <span className="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--success)]/40 text-[var(--success)]">
             PASSED
           </span>
         )}
         {passed === false && (
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-red-500/40 text-red-300">
+          <span className="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--danger)]/40 text-[var(--danger)]">
             FAILED
           </span>
         )}
@@ -53,15 +53,15 @@ export function MissionDoDPanel({
           {checks.map((c) => (
             <li
               key={c.id}
-              className="text-[11px] flex items-start gap-2 p-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+              className="text-xs flex items-start gap-2 p-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
             >
-              <span className={c.passed ? "text-emerald-400" : "text-red-400"}>
+              <span className={c.passed ? "text-[var(--success)]" : "text-[var(--danger)]"}>
                 {c.passed ? "✓" : "✗"}
               </span>
               <span className="flex-1">
                 <span className="text-[var(--text-primary)]">{c.label}</span>
                 {c.detail && (
-                  <span className="block text-[10px] font-mono text-[var(--text-muted)] mt-0.5">
+                  <span className="block text-xs font-mono text-[var(--text-muted)] mt-0.5">
                     {c.detail}
                   </span>
                 )}

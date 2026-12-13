@@ -78,24 +78,24 @@ export function MissionApprovalPanel({
 
   return (
     <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-      <h2 className="mb-2 text-[11px] font-mono font-semibold text-[var(--text-muted)]">
+      <h2 className="mb-2 text-xs font-mono font-semibold text-[var(--text-muted)]">
         {label.toUpperCase()}
       </h2>
       <p className="mb-3 text-xs text-[var(--text-muted)]">{loading ? "Carregando…" : hint}</p>
       <div className="space-y-2">
         {gates.map((gate) => (
-          <div key={gate.id} className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+          <div key={gate.id} className="rounded-lg border border-[var(--warning)]/50 bg-[var(--warning)]/10 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="truncate text-xs font-semibold">{gate.provider} · {gate.capability}</p>
-                <p className="truncate font-mono text-[10px] text-[var(--text-muted)]">{gate.target}</p>
+                <p className="truncate font-mono text-xs text-[var(--text-muted)]">{gate.target}</p>
               </div>
               <div className="flex gap-2">
                 <button
                   type="button"
                   disabled={busyId === gate.id}
                   onClick={() => void decide(gate.id, "approve")}
-                  className="rounded-lg bg-[var(--selo)] px-3 py-1.5 text-[11px] font-semibold text-[var(--base)] disabled:opacity-40"
+                  className="rounded-lg bg-[var(--selo)] px-3 py-1.5 text-xs font-semibold text-[var(--base)] disabled:opacity-40"
                 >
                   {busyId === gate.id ? "…" : "Aprovar"}
                 </button>
@@ -103,7 +103,7 @@ export function MissionApprovalPanel({
                   type="button"
                   disabled={busyId === gate.id}
                   onClick={() => void decide(gate.id, "reject")}
-                  className="rounded-lg border border-red-500/40 px-3 py-1.5 text-[11px] text-red-300 disabled:opacity-40"
+                  className="rounded-lg border border-[var(--danger)]/40 px-3 py-1.5 text-xs text-[var(--danger)] disabled:opacity-40"
                 >
                   Recusar
                 </button>
@@ -112,13 +112,13 @@ export function MissionApprovalPanel({
             <p className="mt-2 text-xs text-[var(--text-secondary)]">{gate.summary}</p>
             {gate.contentPreview ? (
               expanded === gate.id ? (
-                <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border)] bg-[var(--base)] p-2 text-[10px] text-[var(--text-secondary)]">{gate.contentPreview}</pre>
+                <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border)] bg-[var(--base)] p-2 text-xs text-[var(--text-secondary)]">{gate.contentPreview}</pre>
               ) : null
             ) : null}
             {gate.contentPreview ? (
               <button
                 type="button"
-                className="mt-1 text-[10px] text-[var(--text-muted)] hover:underline"
+                className="mt-1 text-xs text-[var(--text-muted)] hover:underline"
                 onClick={() => setExpanded(expanded === gate.id ? null : gate.id)}
               >
                 {expanded === gate.id ? "Ocultar conteúdo" : "Ver conteúdo"}

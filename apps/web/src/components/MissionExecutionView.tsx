@@ -71,7 +71,7 @@ export function MissionExecutionView({
         className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left relative z-[1]"
       >
         <div className="min-w-0">
-          <p className="text-[10px] font-mono uppercase tracking-wide text-[var(--text-muted)]">
+          <p className="text-xs font-mono uppercase tracking-wide text-[var(--text-muted)]">
             View · execução
           </p>
           <p className="text-xs text-[var(--text-secondary)] truncate">
@@ -82,10 +82,10 @@ export function MissionExecutionView({
                 : "Aguardando execução"}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0 text-[10px] font-mono text-[var(--text-muted)]">
+        <div className="flex items-center gap-2 shrink-0 text-xs font-mono text-[var(--text-muted)]">
           <span>{toolCount} tools</span>
           {failCount > 0 ? (
-            <span className="text-amber-400">{failCount} falhas</span>
+            <span className="text-[var(--warning)]">{failCount} falhas</span>
           ) : null}
           <span>{open ? "▾" : "▸"}</span>
         </div>
@@ -99,7 +99,7 @@ export function MissionExecutionView({
                 type="button"
                 disabled={busy || stopped}
                 onClick={onStop}
-                className="px-2.5 py-1 rounded-lg border border-red-500/40 text-red-300 text-[11px] disabled:opacity-40"
+                className="px-2.5 py-1 rounded-lg border border-[var(--danger)]/40 text-[var(--danger)] text-xs disabled:opacity-40"
               >
                 Parar missão
               </button>
@@ -107,12 +107,12 @@ export function MissionExecutionView({
           </div>
 
           {inFailure ? (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 space-y-2">
+            <div className="rounded-xl border border-[var(--warning)]/50 bg-[var(--warning)]/10 px-3 py-2 space-y-2">
               <p className="text-xs text-amber-200 font-medium">
                 Passo bloqueado — ciclo de correção obrigatório
               </p>
               {active.failureCause ? (
-                <p className="text-[11px] text-amber-100/85">
+                <p className="text-xs text-amber-100/85">
                   Causa: {active.failureCause}
                 </p>
               ) : null}
@@ -122,7 +122,7 @@ export function MissionExecutionView({
                     type="button"
                     disabled={busy}
                     onClick={() => onInspect(active)}
-                    className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-[11px] disabled:opacity-40"
+                    className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs disabled:opacity-40"
                   >
                     Inspecionar
                   </button>
@@ -132,7 +132,7 @@ export function MissionExecutionView({
                     type="button"
                     disabled={busy}
                     onClick={() => onFix(active)}
-                    className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-[11px] disabled:opacity-40"
+                    className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs disabled:opacity-40"
                   >
                     Corrigir
                   </button>
@@ -142,7 +142,7 @@ export function MissionExecutionView({
                     type="button"
                     disabled={busy}
                     onClick={() => onTest(active)}
-                    className="px-2.5 py-1 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40"
+                    className="px-2.5 py-1 rounded-lg bg-[var(--selo)] text-[var(--base)] text-xs font-semibold disabled:opacity-40"
                   >
                     Testar
                   </button>
@@ -172,7 +172,7 @@ export function MissionExecutionView({
               {events.map((ev: MissionEvent) => (
                 <li
                   key={ev.id}
-                  className="flex gap-2 text-[11px] leading-snug"
+                  className="flex gap-2 text-xs leading-snug"
                 >
                   <span className="font-mono text-[var(--text-muted)] shrink-0 w-14">
                     {formatAt(ev.at)}

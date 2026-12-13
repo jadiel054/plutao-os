@@ -163,7 +163,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
           <div className="text-xs font-mono font-semibold text-[var(--text-muted)] flex items-center gap-1.5">
             <span>⚙️</span> FILA DO WORKER (suas missões)
           </div>
-          <p className="text-[11px] text-[var(--text-muted)] mt-1">
+          <p className="text-xs text-[var(--text-muted)] mt-1">
             Jobs duráveis desta conta. Atualiza a cada 30s · cron global a cada ~2 min.
           </p>
         </div>
@@ -195,9 +195,9 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
       </div>
 
       {loadError && (
-        <div className="rounded-xl border border-red-500/40 bg-red-500/5 p-3 space-y-2">
+        <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 space-y-2">
           <p className="text-xs font-semibold text-red-200">{loadError.message}</p>
-          <p className="text-[10px] font-mono text-[var(--text-muted)]">
+          <p className="text-xs font-mono text-[var(--text-muted)]">
             código: {loadError.code}
             {loadError.reference ? ` · ref: ${loadError.reference}` : ""} ·{" "}
             {loadError.retryable ? "pode tentar de novo" : "requer ação (não é transitório)"}
@@ -206,7 +206,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
             type="button"
             disabled={loading || processing}
             onClick={() => void refresh()}
-            className="rounded-lg border border-red-500/40 px-3 py-1 text-[11px] text-red-200 cursor-pointer disabled:opacity-50"
+            className="rounded-lg border border-[var(--danger)]/40 px-3 py-1 text-xs text-red-200 cursor-pointer disabled:opacity-50"
           >
             Nova tentativa
           </button>
@@ -214,9 +214,9 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
       )}
 
       {processError && (
-        <div className="rounded-xl border border-red-500/40 bg-red-500/5 p-3 space-y-2">
+        <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 space-y-2">
           <p className="text-xs font-semibold text-red-200">Processamento não concluído: {processError.message}</p>
-          <p className="text-[10px] font-mono text-[var(--text-muted)]">
+          <p className="text-xs font-mono text-[var(--text-muted)]">
             código: {processError.code}
             {processError.reference ? ` · ref: ${processError.reference}` : ""}
           </p>
@@ -224,7 +224,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
             type="button"
             disabled={processing}
             onClick={() => void processNow()}
-            className="rounded-lg border border-red-500/40 px-3 py-1 text-[11px] text-red-200 cursor-pointer disabled:opacity-50"
+            className="rounded-lg border border-[var(--danger)]/40 px-3 py-1 text-xs text-red-200 cursor-pointer disabled:opacity-50"
           >
             Tentar processar de novo
           </button>
@@ -236,18 +236,18 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
       ) : (
         <>
           {triggerWarning && (
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
-              <p className="text-[11px] text-amber-300/90">{triggerWarning}</p>
+            <div className="rounded-xl border border-[var(--warning)]/50 bg-[var(--warning)]/10 p-3">
+              <p className="text-xs text-[var(--warning)]/90">{triggerWarning}</p>
             </div>
           )}
 
           {workerStatus?.status === "unavailable" && queue && (
-            <div className="rounded-xl border border-red-500/40 bg-red-500/5 p-3 space-y-1">
+            <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 space-y-1">
               <p className="text-xs font-semibold text-red-200">
                 Worker indisponível — sem drenagem{" "}
                 {queue.lastActivityAt ? `há ${formatAge(queue.lastActivityAt)}` : "nunca houve drenagem"}.
               </p>
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-xs text-[var(--text-muted)]">
                 Última atividade do worker:{" "}
                 {queue.lastActivityAt
                   ? new Date(queue.lastActivityAt).toLocaleString("pt-BR")
@@ -261,11 +261,11 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             {(
               [
-                { key: "pending", label: "PENDING", color: "text-amber-400" },
+                { key: "pending", label: "PENDING", color: "text-[var(--warning)]" },
                 { key: "running", label: "RUNNING", color: "text-sky-400" },
                 { key: "waitingApproval", label: "WAITING", color: "text-violet-400" },
-                { key: "succeeded", label: "OK", color: "text-emerald-400" },
-                { key: "failed", label: "FAILED", color: "text-red-400" },
+                { key: "succeeded", label: "OK", color: "text-[var(--success)]" },
+                { key: "failed", label: "FAILED", color: "text-[var(--danger)]" },
                 { key: "cancelled", label: "CANCEL", color: "text-[var(--text-muted)]" },
               ] as const
             ).map((item) => (
@@ -273,7 +273,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
                 key={item.key}
                 className="rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2.5"
               >
-                <span className="block text-[10px] font-mono text-[var(--text-muted)]">{item.label}</span>
+                <span className="block text-xs font-mono text-[var(--text-muted)]">{item.label}</span>
                 <span className={`text-lg font-bold tabular-nums ${item.color}`}>
                   {c ? c[item.key] : "—"}
                 </span>
@@ -281,14 +281,14 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
             ))}
           </div>
 
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] font-mono text-[var(--text-muted)]">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono text-[var(--text-muted)]">
             <span>
               Leases expirados:{" "}
               <strong className="text-[var(--text-primary)]">{queue?.expiredRunningLeases ?? 0}</strong>
             </span>
             <span>
               PENDING antigos:{" "}
-              <strong className={queue?.stalePending ? "text-amber-400" : "text-[var(--text-primary)]"}>
+              <strong className={queue?.stalePending ? "text-[var(--warning)]" : "text-[var(--text-primary)]"}>
                 {queue?.stalePending ?? 0}
               </strong>
             </span>
@@ -308,14 +308,14 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
 
           {lastSummary && (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--base)] p-3 space-y-1">
-              <p className="text-[11px] font-mono text-[var(--selo)]">
+              <p className="text-xs font-mono text-[var(--selo)]">
                 {lastOutcome?.message ?? formatQueueProcessSummary(lastSummary)}
               </p>
               {lastOutcome?.detail && (
-                <p className="text-[10px] font-mono text-[var(--text-muted)]">{lastOutcome.detail}</p>
+                <p className="text-xs font-mono text-[var(--text-muted)]">{lastOutcome.detail}</p>
               )}
               {lastRecovery && (lastRecovery.recovered > 0 || lastRecovery.failed > 0) && (
-                <p className="text-[10px] font-mono text-[var(--text-muted)]">
+                <p className="text-xs font-mono text-[var(--text-muted)]">
                   recuperação: {lastRecovery.recovered} devolvido(s) à fila
                   {lastRecovery.failed > 0 ? ` · ${lastRecovery.failed} esgotado(s)` : ""}
                 </p>
@@ -323,7 +323,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
               {failedEntries.length > 0 && (
                 <ul className="space-y-0.5">
                   {failedEntries.slice(0, 5).map((entry) => (
-                    <li key={entry.id} className="text-[10px] font-mono text-red-300/90 truncate">
+                    <li key={entry.id} className="text-xs font-mono text-[var(--danger)]/90 truncate">
                       {entry.id.slice(0, 8)}… · {entry.status}
                       {entry.error ? ` · ${entry.error.slice(0, 80)}` : ""}
                     </li>
@@ -334,12 +334,12 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
           )}
 
           {(c?.pending ?? 0) > 0 && workerStatus?.status !== "unavailable" && (
-            <p className="text-[11px] text-amber-400/90">
+            <p className="text-xs text-[var(--warning)]/90">
               Há {c!.pending} job(s) pendente(s). Use &quot;Processar fila agora&quot; ou aguarde o cron (~2 min).
             </p>
           )}
           {(c?.waitingApproval ?? 0) > 0 && (
-            <p className="text-[11px] text-violet-400/90">
+            <p className="text-xs text-violet-400/90">
               {c!.waitingApproval} job(s) aguardando Write Gate — aprove o card no chat ou ative autonomia
               elevada/total em Configurações → Conta.
             </p>
