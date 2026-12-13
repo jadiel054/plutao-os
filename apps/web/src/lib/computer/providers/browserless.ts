@@ -20,6 +20,7 @@
  *    o Plutao NAO usa: tela e input passam pelas rotas autenticadas.
  */
 import { randomUUID } from "node:crypto";
+import { normalizeEnvValue } from "../env";
 import { isForbiddenNavigateUrl, egressDecisionForUrl, isLoginScreen } from "../urlGuard";
 // Import apenas de TIPOS: o `playwright-core` em runtime é carregado por
 // import dinâmico dentro de open() (abaixo). Um import estático aqui faz o
@@ -70,10 +71,10 @@ export type BrowserlessConfig = {
 };
 
 export function readBrowserlessConfig(): BrowserlessConfig | null {
-  const token = process.env.BROWSERLESS_API_TOKEN;
+  const token = normalizeEnvValue(process.env.BROWSERLESS_API_TOKEN);
   if (!token) return null;
   const endpoint =
-    process.env.BROWSERLESS_ENDPOINT?.trim() ||
+    normalizeEnvValue(process.env.BROWSERLESS_ENDPOINT) ||
     "wss://production-sfo.browserless.io/chromium";
   // Parse de int opcional: undefined/string vazia/inválida → null (usa o
   // fallback); "0" é valor EXPLÍCITO e é respeitado (auditoria P2: uma cota

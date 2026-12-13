@@ -14,14 +14,15 @@
  */
 import { ComputerProviderError } from "../provider";
 import { createBrowserlessProvider, type BrowserlessConfig } from "./browserless";
+import { normalizeEnvValue } from "../env";
 import type { ComputerProvider } from "../provider";
 
 export type SelfHostedConfig = BrowserlessConfig;
 
 export function readSelfHostedConfig(): SelfHostedConfig | null {
-  const endpoint = process.env.SELF_HOSTED_COMPUTER_ENDPOINT?.trim();
+  const endpoint = normalizeEnvValue(process.env.SELF_HOSTED_COMPUTER_ENDPOINT);
   if (!endpoint) return null;
-  const token = process.env.SELF_HOSTED_COMPUTER_TOKEN?.trim() || "";
+  const token = normalizeEnvValue(process.env.SELF_HOSTED_COMPUTER_TOKEN);
   const maxSessionMs = Math.max(
     10_000,
     Number(process.env.SELF_HOSTED_MAX_SESSION_MS) || 30 * 60 * 1000

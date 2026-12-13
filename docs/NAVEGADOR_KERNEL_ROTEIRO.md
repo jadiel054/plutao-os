@@ -42,8 +42,13 @@ variável que falta.
 1. Vercel → projeto **plutao-os** → **Settings → Environment
    Variables** (Production).
 2. Crie **`KERNEL_API_KEY`** com a chave copiada.
-3. Crie **`PLUTAO_COMPUTER_PROVIDER`** com o valor **`kernel`**.
+3. Não precisa declarar provedor: o Plutão detecta automaticamente o
+   que estiver executável. **`PLUTAO_COMPUTER_PROVIDER`** é só
+   preferência opcional (ex.: `kernel`) quando mais de um provedor
+   estiver configurado.
 4. **Redeploy** da produção para o servidor ler as variáveis novas.
+   Variável criada sem redeploy — ou só no escopo Preview — o servidor
+   de produção não lê, e a tela continua mostrando o estado antigo.
 
 (Opcional, depois: `KERNEL_MAX_SESSION_MS` muda o limite local da
 sessão — padrão 30 min, teto de segurança 2 h. Não precisa mexer.)
@@ -71,7 +76,8 @@ sessão — padrão 30 min, teto de segurança 2 h. Não precisa mexer.)
 
 ## Voltar atrás
 
-Apagar `PLUTAO_COMPUTER_PROVIDER` (ou trocar para `browserless`) e
-redeploy volta ao comportamento anterior. Apagar a `KERNEL_API_KEY`
+Para voltar ao Browserless com os dois configurados, declare a
+preferência `PLUTAO_COMPUTER_PROVIDER=browserless` e redeploy.
+Apagar a `KERNEL_API_KEY`
 desliga o navegador hospedado sem quebrar nada — a tela volta a
 mostrar o bloqueio honesto, e o Bot Loja segue rodando no Actions.

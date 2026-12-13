@@ -45,7 +45,9 @@ describe("workspace — status do provedor", () => {
     expect(status.kind).toBe("browserless");
     expect(status.configured).toBe(false);
     expect(status.missingEnvNames).toEqual(["BROWSERLESS_API_TOKEN"]);
-    expect(status.message).toMatch(/token do provedor/);
+    expect(status.message).toMatch(/Nenhum provedor/);
+    expect(status.activeKind).toBeNull();
+    expect(status.detected).toHaveLength(3);
   });
 
   it("self-hosted selecionado sem endpoint: aponta SELF_HOSTED_COMPUTER_ENDPOINT", () => {
@@ -54,7 +56,9 @@ describe("workspace — status do provedor", () => {
     expect(missingProviderEnvNames("self-hosted", env)).toEqual(["SELF_HOSTED_COMPUTER_ENDPOINT"]);
     const status = describeComputerProviderStatus(env);
     expect(status.configured).toBe(false);
-    expect(status.message).toMatch(/self-hosted/);
+    expect(status.message).toMatch(/Nenhum provedor/);
+    expect(status.preferredKind).toBe("self-hosted");
+    expect(status.activeKind).toBeNull();
   });
 
   it("com token/endpoint: configurado e sem mensagem de bloqueio", () => {

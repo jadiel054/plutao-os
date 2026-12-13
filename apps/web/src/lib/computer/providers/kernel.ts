@@ -23,6 +23,7 @@
  */
 import { ComputerProviderError, type ComputerProvider } from "../provider";
 import { createBrowserlessProvider } from "./browserless";
+import { normalizeEnvValue } from "../env";
 
 export const KERNEL_API_BASE = "https://api.onkernel.com";
 
@@ -51,7 +52,7 @@ export type KernelConfig = {
 export function readKernelConfig(
   env: Record<string, string | undefined> = process.env
 ): KernelConfig | null {
-  const apiKey = (env.KERNEL_API_KEY ?? "").trim();
+  const apiKey = normalizeEnvValue(env.KERNEL_API_KEY);
   if (!apiKey) return null;
   const parsed = Number((env.KERNEL_MAX_SESSION_MS ?? "").trim());
   const requested =
