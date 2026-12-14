@@ -34,6 +34,8 @@ export type LiveStoreState = {
   lastReply: string;
   /** Aviso quando a voz de saída é a do aparelho sem pt-BR. */
   voiceNote: string | null;
+  /** Microfone mutado pelo usuário no palco Live. */
+  muted: boolean;
 };
 
 const initial: LiveStoreState = {
@@ -47,6 +49,7 @@ const initial: LiveStoreState = {
   lastUserText: "",
   lastReply: "",
   voiceNote: null,
+  muted: false,
 };
 
 let state: LiveStoreState = initial;
@@ -68,7 +71,8 @@ export function setLiveState(patch: Partial<LiveStoreState>): void {
     next.partial === state.partial &&
     next.lastUserText === state.lastUserText &&
     next.lastReply === state.lastReply &&
-    next.voiceNote === state.voiceNote
+    next.voiceNote === state.voiceNote &&
+    next.muted === state.muted
   ) {
     return;
   }

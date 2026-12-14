@@ -21,6 +21,15 @@ import {
   type PackStatus,
 } from "@/lib/voice/engine";
 import { formatPlaybackClock } from "@/lib/voice/audioPlayback";
+import {
+  effectiveVoicePath,
+  filterVoices,
+  friendlyVoiceName,
+  voiceBadge,
+  voiceSubtitle,
+  voiceVerificationLines,
+  type VoiceGenderFilter,
+} from "@/lib/voice/voiceCatalog";
 
 type Props = {
   onNotify?: (message: string, type: "success" | "info" | "warning" | "error") => void;
@@ -71,6 +80,7 @@ export function SettingsVoiceSection({ onNotify }: Props) {
   const [detail, setDetail] = useState<Record<string, string>>({});
   const [sampleBusy, setSampleBusy] = useState(false);
   const [sampleClock, setSampleClock] = useState<string | null>(null);
+  const [genderFilter, setGenderFilter] = useState<VoiceGenderFilter>("todas");
   const downloadingRef = useRef<Set<string>>(new Set());
   const resumeAttemptedRef = useRef(false);
 
@@ -108,6 +118,25 @@ export function SettingsVoiceSection({ onNotify }: Props) {
     void load();
   }, [load]);
 
+
+  const persist = useCallback(async (next: VoiceRuntimePrefs) => {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/user/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ voice: next }),
+      });
+      if (!res.ok) {
+        onNotify?.("Não foi possível salvar preferências de voz", "error");
+        return;
+      }
+      setPrefs(next);
+    } finally {
+      setSaving(false);
+    }
+    }, [onNotify]);
+
   const runDownload = useCallback(
     async (packId: VoicePackId, opts?: { silentResume?: boolean }) => {
       if (downloadingRef.current.has(packId)) return;
@@ -121,6 +150,14 @@ export function SettingsVoiceSection({ onNotify }: Props) {
           if (d) setDetail((x) => ({ ...x, [packId]: d }));
         });
         setPackStatuses((s) => ({ ...s, [packId]: "ready" }));
+        // Pack baixado é para falar: liga a voz do Plutão em vez de
+        // deixar desligado falando pela voz do aparelho sem avisar.
+        setPrefs((current) => {
+          if (current.packId === packId && !current.enabled) {
+            void persist({ ...current, enabled: true });
+          }
+          return current;
+        });
         if (packId === "supertonic-pt-br") {
           onNotify?.("Pack pronto — voz Supertonic disponível", "success");
           playSuccessToneIfEnabled();
@@ -142,7 +179,7 @@ export function SettingsVoiceSection({ onNotify }: Props) {
         downloadingRef.current.delete(packId);
       }
     },
-    [onNotify]
+    [onNotify, persist]
   );
 
   useEffect(() => {
@@ -182,23 +219,6 @@ export function SettingsVoiceSection({ onNotify }: Props) {
     };
   }, [onNotify, runDownload]);
 
-  async function persist(next: VoiceRuntimePrefs) {
-    setSaving(true);
-    try {
-      const res = await fetch("/api/user/preferences", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ voice: next }),
-      });
-      if (!res.ok) {
-        onNotify?.("Não foi possível salvar preferências de voz", "error");
-        return;
-      }
-      setPrefs(next);
-    } finally {
-      setSaving(false);
-    }
-  }
 
   function handleRemove(packId: string) {
     clearPackReady(packId);
@@ -246,7 +266,8 @@ export function SettingsVoiceSection({ onNotify }: Props) {
     const pack = getPack(packId);
     if (!pack) return;
     const voiceId = pack.voices[0]?.id ?? DEFAULT_VOICE_ID;
-    void persist({ ...prefs, packId, voiceId });
+    const ready = isPackMarkedReady(packId);
+    void persist({ ...prefs, packId, voiceId, enabled: prefs.enabled || ready });
   }
 
   const activePack = getPack(prefs.packId) ?? VOICE_PACKS[0];
@@ -267,21 +288,48 @@ export function SettingsVoiceSection({ onNotify }: Props) {
         </p>
       </div>
 
-      <label className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
-        <div>
-          <div className="text-sm text-[var(--text-primary)]">Usar voz do Plutão (on-device)</div>
-          <div className="text-xs text-[var(--text-muted)] mt-0.5">
-            Desligado: sempre speechSynthesis do sistema
+      {(() => {
+        const path = effectiveVoicePath({
+          enabled: prefs.enabled,
+          packReady: (packStatuses[prefs.packId] ?? "idle") === "ready",
+          packName: activePack.name,
+        });
+        return (
+          <div
+            className={`rounded-xl border px-4 py-3 ${
+              path.packReadyButOff
+                ? "border-[var(--warning)]/60 bg-[var(--warning)]/10"
+                : "border-[var(--border)] bg-[var(--surface)]"
+            }`}
+          >
+            <label className="flex min-h-11 items-center justify-between gap-4">
+              <div>
+                <div className="text-sm text-[var(--text-primary)]">
+                  Usar voz do Plutão (neste aparelho)
+                </div>
+                <div className="text-xs text-[var(--text-muted)] mt-0.5">{path.explanation}</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.enabled}
+                disabled={saving}
+                onChange={(e) => void persist({ ...prefs, enabled: e.target.checked })}
+                className="h-5 w-5 shrink-0 accent-[var(--selo)]"
+              />
+            </label>
+            {path.packReadyButOff ? (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void persist({ ...prefs, enabled: true })}
+                className="mt-2 min-h-11 rounded-lg bg-[var(--selo)] px-4 text-xs font-semibold text-[var(--base)] disabled:opacity-40"
+              >
+                Usar a voz do Plutão agora
+              </button>
+            ) : null}
           </div>
-        </div>
-        <input
-          type="checkbox"
-          checked={prefs.enabled}
-          disabled={saving}
-          onChange={(e) => void persist({ ...prefs, enabled: e.target.checked })}
-          className="h-4 w-4 accent-[var(--selo)]"
-        />
-      </label>
+        );
+      })()}
 
       <div className="space-y-3">
         <div className="text-xs uppercase tracking-wider text-[var(--text-muted)]">Packs</div>
@@ -368,22 +416,104 @@ export function SettingsVoiceSection({ onNotify }: Props) {
         })}
       </div>
 
-      <label className="block space-y-1.5">
-        <span className="text-xs uppercase tracking-wider text-[var(--text-muted)]">Voz</span>
-        <select
-          value={prefs.voiceId}
-          disabled={saving}
-          onChange={(e) => void persist({ ...prefs, voiceId: e.target.value })}
-          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2.5 text-sm text-[var(--text-primary)]"
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs uppercase tracking-wider text-[var(--text-muted)]">Voz</span>
+          <div className="flex gap-1" role="group" aria-label="Filtrar vozes por gênero">
+            {(
+              [
+                ["todas", "Todas"],
+                ["Female", "Feminino"],
+                ["Male", "Masculino"],
+              ] as Array<[VoiceGenderFilter, string]>
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={genderFilter === value}
+                onClick={() => setGenderFilter(value)}
+                className={`min-h-11 rounded-full border px-3 text-xs font-medium ${
+                  genderFilter === value
+                    ? "border-[var(--selo)] bg-[var(--selo)]/15 text-[var(--text-primary)]"
+                    : "border-[var(--border)] text-[var(--text-secondary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div
+          role="radiogroup"
+          aria-label="Escolher voz"
+          className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]"
         >
-          {activePack.voices.map((v) => (
-            <option key={v.id} value={v.id}>
-              {v.name} ({v.language} · {v.gender}
-              {v.grade ? ` · ${v.grade}` : ""})
-            </option>
-          ))}
-        </select>
-      </label>
+          {filterVoices(activePack.voices, genderFilter).map((v) => {
+            const selected = prefs.voiceId === v.id;
+            const badge = voiceBadge(v);
+            return (
+              <button
+                key={v.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={saving}
+                onClick={() => void persist({ ...prefs, voiceId: v.id })}
+                className={`flex min-h-11 w-full items-center gap-3 border-b border-[var(--border)] px-4 py-2.5 text-left last:border-b-0 ${
+                  selected ? "bg-[var(--selo)]/10" : ""
+                }`}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium text-[var(--text-primary)]">
+                      {friendlyVoiceName(v)}
+                    </span>
+                    {badge ? (
+                      <span className="shrink-0 rounded-full border border-[var(--border)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                        {badge}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="block truncate text-xs text-[var(--text-muted)]">
+                    {voiceSubtitle(v)}
+                  </span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${
+                    selected
+                      ? "border-[var(--selo)] bg-[var(--selo)] text-[var(--base)]"
+                      : "border-[var(--border)] text-transparent"
+                  }`}
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4 12.5 9.5 18 20 6.5" />
+                  </svg>
+                </span>
+              </button>
+            );
+          })}
+          {filterVoices(activePack.voices, genderFilter).length === 0 ? (
+            <p className="px-4 py-3 text-xs text-[var(--text-muted)]">
+              Nenhuma voz neste filtro para o pack ativo.
+            </p>
+          ) : null}
+        </div>
+        {(() => {
+          const [savedLine, pathLine] = voiceVerificationLines({
+            pack: activePack,
+            voice: activePack.voices.find((v) => v.id === prefs.voiceId),
+            enabled: prefs.enabled,
+            packReady: (packStatuses[prefs.packId] ?? "idle") === "ready",
+          });
+          return (
+            <div className="space-y-0.5 text-xs leading-relaxed text-[var(--text-muted)]">
+              <p>{savedLine}</p>
+              <p>{pathLine}</p>
+            </div>
+          );
+        })()}
+      </div>
 
       <label className="block space-y-2">
         <div className="flex justify-between text-xs uppercase tracking-wider text-[var(--text-muted)]">
