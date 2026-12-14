@@ -77,10 +77,10 @@ export default function ConsentimentosPage() {
       <Header />
       <main className="mx-auto max-w-3xl px-4 py-8 space-y-6">
         <div className="space-y-2">
-          <Link href="/configuracoes" className="text-xs text-[var(--selo)] hover:underline">← Configurações</Link>
+          <Link href="/configuracoes" className="inline-flex min-h-11 items-center text-sm text-[var(--selo)] hover:underline">← Configurações</Link>
           <h1 className="text-2xl font-bold tracking-tight">Central de Consentimentos</h1>
           <p className="text-sm leading-6 text-[var(--text-secondary)]">Escolhas separadas por finalidade. Recusar qualquer item não impede o uso normal do Plutão.</p>
-          <p className="text-[11px] text-[var(--text-muted)]">Versão da política: {CONSENT_POLICY_VERSION}</p>
+          <p className="text-xs text-[var(--text-muted)]">Versão da política: {CONSENT_POLICY_VERSION}</p>
         </div>
         {error && <p role="alert" className="rounded-xl border border-red-500/40 bg-red-950/20 p-3 text-sm text-red-300">{error}</p>}
         {loading ? <p className="text-sm text-[var(--text-muted)]">Carregando escolhas…</p> : (
@@ -93,7 +93,7 @@ export default function ConsentimentosPage() {
                     <p className="text-sm text-[var(--text-secondary)]">{card.description}</p>
                     <p className="text-xs leading-5 text-[var(--text-muted)]">{card.legal}</p>
                   </div>
-                  <label className="flex shrink-0 items-center gap-2 text-xs text-[var(--text-muted)]">
+                  <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-xs text-[var(--text-muted)]">
                     <span>{consents[card.scope] ? "Ligado" : "Desligado"}</span>
                     <input
                       type="checkbox"
@@ -102,7 +102,7 @@ export default function ConsentimentosPage() {
                       checked={consents[card.scope]}
                       disabled={saving === card.scope}
                       onChange={(event) => void changeConsent(card.scope, event.target.checked)}
-                      className="h-5 w-5 accent-[var(--selo)]"
+                      className="h-6 w-6 accent-[var(--selo)]"
                     />
                   </label>
                 </div>

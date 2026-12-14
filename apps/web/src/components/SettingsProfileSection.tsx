@@ -29,42 +29,42 @@ export function SettingsProfileSection({
       </div>
 
       <div className="space-y-1.5">
-        <label className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">E-mail</label>
+        <label className="text-xs uppercase tracking-wider text-[var(--text-muted)]">E-mail</label>
         <input
           type="email"
           value={userEmail}
           disabled
-          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm text-[var(--text-muted)]"
+          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] min-h-11 px-3.5 py-2.5 text-base text-[var(--text-muted)]"
         />
       </div>
 
       <div className="space-y-1.5">
-        <label className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Nome do agente</label>
+        <label className="text-xs uppercase tracking-wider text-[var(--text-muted)]">Nome do agente</label>
         <input
           type="text"
           value={agentName}
           onChange={(e) => setAgentName(e.target.value)}
-          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--selo)]"
+          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] min-h-11 px-3.5 py-2.5 text-base outline-none focus:border-[var(--selo)]"
         />
       </div>
 
       <div className="space-y-1.5">
-        <label className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Identidade</label>
+        <label className="text-xs uppercase tracking-wider text-[var(--text-muted)]">Identidade</label>
         <input
           type="text"
           value={agentIdentity}
           onChange={(e) => setAgentIdentity(e.target.value)}
-          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--selo)]"
+          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] min-h-11 px-3.5 py-2.5 text-base outline-none focus:border-[var(--selo)]"
         />
       </div>
 
       <div className="space-y-1.5">
-        <label className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Personalidade</label>
+        <label className="text-xs uppercase tracking-wider text-[var(--text-muted)]">Personalidade</label>
         <textarea
           value={agentPersonality}
           onChange={(e) => setAgentPersonality(e.target.value)}
           rows={3}
-          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--selo)] resize-none"
+          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] min-h-11 px-3.5 py-2.5 text-base outline-none focus:border-[var(--selo)] resize-none"
         />
       </div>
     </section>

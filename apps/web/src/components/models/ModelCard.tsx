@@ -45,7 +45,7 @@ export function ModelCard({
           <div className="flex items-center gap-1.5 flex-wrap">
             {/* Provider Tag */}
             <span
-              className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+              className={`text-xs font-mono px-2 py-0.5 rounded-full border ${
                 model.providerType === "cloud"
                   ? "bg-purple-500/10 text-purple-400 border-purple-500/20"
                   : "bg-blue-500/10 text-blue-400 border-blue-500/20"
@@ -55,7 +55,7 @@ export function ModelCard({
             </span>
 
             {/* Category Tag */}
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--base)] text-[var(--text-muted)]">
+            <span className="text-xs font-mono px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--base)] text-[var(--text-muted)]">
               {model.category === "text" && "Texto"}
               {model.category === "code" && "Código"}
               {model.category === "vision" && "Visão"}
@@ -64,7 +64,7 @@ export function ModelCard({
 
             {/* Recommended Badge */}
             {model.isRecommended && (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">
+              <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-semibold">
               Recomendado
               </span>
             )}
@@ -73,23 +73,23 @@ export function ModelCard({
           {/* Status Badge */}
           <div>
             {model.comingSoon ? (
-              <span className="text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20">
+              <span className="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20">
                 Em Breve
               </span>
             ) : isActive ? (
-              <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-[var(--selo)] text-[var(--base)] shadow-xs">
+              <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-full bg-[var(--selo)] text-[var(--base)] shadow-xs">
                 ATIVO
               </span>
             ) : isDownloading ? (
-              <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-amber-500 text-black animate-pulse">
+              <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-full bg-amber-500 text-black animate-pulse">
               BAIXANDO...
               </span>
             ) : isDownloaded || model.providerType === "cloud" ? (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <span className="text-xs font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
               Pronto
               </span>
             ) : (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--base)] text-[var(--text-muted)] border border-[var(--border)]">
+              <span className="text-xs font-mono px-2 py-0.5 rounded bg-[var(--base)] text-[var(--text-muted)] border border-[var(--border)]">
                 Não Baixado
               </span>
             )}
@@ -101,7 +101,7 @@ export function ModelCard({
           <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
             {model.name}
           </h3>
-          <p className="text-[11px] text-[var(--text-muted)] font-mono mt-0.5">
+          <p className="text-xs text-[var(--text-muted)] font-mono mt-0.5">
             {model.providerName} • {model.parameters} Parâmetros
           </p>
           <p className="text-xs text-[var(--text-secondary)] mt-2 leading-relaxed line-clamp-2">
@@ -113,7 +113,7 @@ export function ModelCard({
       {/* Realtime Download Progress Section */}
       {isDownloading && progress && (
         <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-950/20 space-y-2">
-          <div className="flex items-center justify-between text-[11px] font-mono">
+          <div className="flex items-center justify-between text-xs font-mono">
             <span className="text-amber-300 font-semibold">Progresso de Download: {progress.progress}%</span>
             <span className="text-amber-400">{progress.speedMBs} MB/s</span>
           </div>
@@ -123,7 +123,7 @@ export function ModelCard({
               style={{ width: `${progress.progress}%` }}
             />
           </div>
-          <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+          <div className="flex items-center justify-between text-xs font-mono text-[var(--text-muted)]">
             <span>
               {(progress.loadedBytes / 1000000).toFixed(0)} MB / {(progress.totalBytes / 1000000).toFixed(0)} MB
             </span>
@@ -139,17 +139,17 @@ export function ModelCard({
       )}
 
       {/* Model Specs Grid */}
-      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[var(--border)] text-[11px] font-mono">
-        <div className="p-2 rounded-lg bg-[var(--base)] border border-[var(--border)]">
-          <span className="text-[9px] text-[var(--text-muted)] block">TAMANHO</span>
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-3 gap-2 pt-2 border-t border-[var(--border)] text-xs font-mono">
+        <div className="min-w-0 p-2 rounded-lg bg-[var(--base)] border border-[var(--border)]">
+          <span className="text-xs text-[var(--text-muted)] block">TAMANHO</span>
           <span className="font-semibold text-[var(--text-primary)]">{model.sizeLabel}</span>
         </div>
-        <div className="p-2 rounded-lg bg-[var(--base)] border border-[var(--border)]">
-          <span className="text-[9px] text-[var(--text-muted)] block">HARDWARE</span>
+        <div className="min-w-0 p-2 rounded-lg bg-[var(--base)] border border-[var(--border)]">
+          <span className="text-xs text-[var(--text-muted)] block">HARDWARE</span>
           <span className="font-semibold text-[var(--text-primary)] uppercase">{model.hardware}</span>
         </div>
-        <div className="p-2 rounded-lg bg-[var(--base)] border border-[var(--border)]">
-          <span className="text-[9px] text-[var(--text-muted)] block">LICENÇA</span>
+        <div className="min-w-0 p-2 rounded-lg bg-[var(--base)] border border-[var(--border)]">
+          <span className="text-xs text-[var(--text-muted)] block">LICENÇA</span>
           <span className="font-semibold text-[var(--text-primary)] truncate block">{model.license}</span>
         </div>
       </div>

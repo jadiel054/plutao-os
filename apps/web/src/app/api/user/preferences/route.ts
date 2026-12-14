@@ -18,6 +18,7 @@ import {
   type ChatPreferences,
   type PreferencePatch,
 } from "@/lib/preferences/personalization";
+import { sanitizePrivacy, type PrivacyPreferences } from "@/lib/preferences/privacy";
 
 export const runtime = "nodejs";
 
@@ -50,6 +51,7 @@ type ModelPrefs = {
  * nunca apaga seções que não vieram no payload.
  */
 type PreferencesShape = {
+  privacy?: Partial<PrivacyPreferences>;
   voice?: VoicePrefs;
   model?: ModelPrefs;
   notifications?: NotificationPrefs;
@@ -145,6 +147,13 @@ export async function PATCH(req: NextRequest) {
     }
 
     const patch: PreferencePatch = {};
+    if ("privacy" in body) {
+      const privacy = sanitizePrivacy(body.privacy);
+      if (privacy === undefined && body.privacy != null) {
+        return NextResponse.json({ error: "privacy inválido" }, { status: 400 });
+      }
+      if (privacy && Object.keys(privacy).length > 0) patch.privacy = privacy;
+    }
     if ("voice" in body) {
       const voice = sanitizeVoice(body.voice);
       if (voice === undefined && body.voice != null) {

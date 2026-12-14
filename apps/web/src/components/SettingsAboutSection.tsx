@@ -35,18 +35,18 @@ export function SettingsAboutSection() {
             <div key={row.label} className={className}>
               <span>{row.label}</span>
               {row.detail ? (
-                <span className="text-[11px] font-mono text-[var(--text-muted)]">{row.detail}</span>
+                <span className="text-xs font-mono text-[var(--text-muted)]">{row.detail}</span>
               ) : null}
             </div>
           );
         })}
         <div className="flex items-center justify-between w-full px-4 py-3.5 text-sm text-[var(--text-primary)]">
           <span>Plutão</span>
-          <span className="text-[11px] font-mono text-[var(--text-muted)]">0.1.0</span>
+          <span className="text-xs font-mono text-[var(--text-muted)]">0.1.0</span>
         </div>
       </div>
 
-      <p className="text-[11px] text-[var(--text-muted)] text-center px-4 leading-relaxed">
+      <p className="text-xs text-[var(--text-muted)] text-center px-4 leading-relaxed">
         Sistema operacional autônomo pessoal. Versão e detalhes técnicos ficam aqui —
         a interface principal permanece limpa.
       </p>

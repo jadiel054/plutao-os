@@ -270,7 +270,7 @@ export function SettingsVoiceSection({ onNotify }: Props) {
       <label className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
         <div>
           <div className="text-sm text-[var(--text-primary)]">Usar voz do Plutão (on-device)</div>
-          <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
+          <div className="text-xs text-[var(--text-muted)] mt-0.5">
             Desligado: sempre speechSynthesis do sistema
           </div>
         </div>
@@ -284,7 +284,7 @@ export function SettingsVoiceSection({ onNotify }: Props) {
       </label>
 
       <div className="space-y-3">
-        <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Packs</div>
+        <div className="text-xs uppercase tracking-wider text-[var(--text-muted)]">Packs</div>
         {VOICE_PACKS.map((pack) => {
           const st = packStatuses[pack.id] ?? "idle";
           const pct = progress[pack.id] ?? 0;
@@ -316,15 +316,15 @@ export function SettingsVoiceSection({ onNotify }: Props) {
                   <div className="text-sm font-medium text-[var(--text-primary)]">
                     {pack.name}
                     {selected ? (
-                      <span className="ml-2 text-[10px] text-[var(--selo)] font-mono">ativo</span>
+                      <span className="ml-2 text-xs text-[var(--selo)] font-mono">ativo</span>
                     ) : null}
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)] mt-1">{pack.description}</div>
-                  <div className="text-[10px] font-mono text-[var(--text-muted)] mt-2">
+                  <div className="text-xs text-[var(--text-muted)] mt-1">{pack.description}</div>
+                  <div className="text-xs font-mono text-[var(--text-muted)] mt-2">
                     ~{pack.approxSizeMb} MB · {pack.languages.join(", ")} · {statusLabel}
                   </div>
                   {detail[pack.id] && (st === "downloading" || st === "error") ? (
-                    <div className="text-[10px] text-[var(--text-secondary)] mt-1">{detail[pack.id]}</div>
+                    <div className="text-xs text-[var(--text-secondary)] mt-1">{detail[pack.id]}</div>
                   ) : null}
                 </button>
               </div>
@@ -369,7 +369,7 @@ export function SettingsVoiceSection({ onNotify }: Props) {
       </div>
 
       <label className="block space-y-1.5">
-        <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Voz</span>
+        <span className="text-xs uppercase tracking-wider text-[var(--text-muted)]">Voz</span>
         <select
           value={prefs.voiceId}
           disabled={saving}
@@ -386,7 +386,7 @@ export function SettingsVoiceSection({ onNotify }: Props) {
       </label>
 
       <label className="block space-y-2">
-        <div className="flex justify-between text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="flex justify-between text-xs uppercase tracking-wider text-[var(--text-muted)]">
           <span>Velocidade</span>
           <span className="font-mono normal-case">{prefs.speed.toFixed(1)}x</span>
         </div>
@@ -404,7 +404,7 @@ export function SettingsVoiceSection({ onNotify }: Props) {
       </label>
 
       <label className="block space-y-2">
-        <div className="flex justify-between text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="flex justify-between text-xs uppercase tracking-wider text-[var(--text-muted)]">
           <span>Volume</span>
           <span className="font-mono normal-case">{Math.round(prefs.volume * 100)}%</span>
         </div>
@@ -442,7 +442,7 @@ export function SettingsVoiceSection({ onNotify }: Props) {
           Parar
         </button>
         {sampleBusy && sampleClock && sampleClock.includes("/") ? (
-          <span className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+          <span className="text-xs font-mono text-[var(--text-muted)] tabular-nums">
             {sampleClock}
           </span>
         ) : null}

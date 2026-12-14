@@ -23,6 +23,9 @@ vi.mock("@/lib/missions/createMissionRecord", () => ({ createMissionRecord: mock
 vi.mock("@/lib/runtime/ensure", () => ({ ensureExecutionsTable: mocks.ensure }));
 vi.mock("@/lib/runtime/durableJobs", () => ({ enqueueMissionExecutionJob: mocks.enqueue }));
 vi.mock("@/lib/runtime/model/resolveUserConfig", () => ({ resolveUserBotCloudModelConfig: mocks.resolveModel }));
+vi.mock("@/lib/preferences/privacyServer", () => ({
+  getPrivacyPreferences: vi.fn(async () => ({ memories: true, shareLinks: true })),
+}));
 vi.mock("@/lib/bots/memories", () => ({
   recallBotMemories: vi.fn(async () => [{ id: "mem-1", content: "fato útil", kind: "confirmed" }]),
 }));

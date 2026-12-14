@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { sanitizeTitle } from "@/lib/security/sanitize";
 import { getOwnedProject } from "@/lib/missions/ownership";
 import { loadOwnedBot } from "@/lib/bots/context";
+import { getPrivacyPreferences } from "@/lib/preferences/privacyServer";
 
 export const runtime = "nodejs";
 
@@ -97,6 +98,14 @@ export async function PATCH(
 
     if (typeof body.enableShare === "boolean") {
       if (body.enableShare) {
+        // Fatia 7: toggle de privacidade respeitado no servidor.
+        const privacy = await getPrivacyPreferences(user.id);
+        if (!privacy.shareLinks) {
+          return NextResponse.json(
+            { error: "Compartilhamento por link está desligado em Configurações → Privacidade." },
+            { status: 403 }
+          );
+        }
         updateData.shareToken =
           check.conversation!.shareToken || `conv_${randomBytes(16).toString("hex")}`;
       } else {

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
 import { ConfirmModal } from "@/components/ConfirmModal";
+import { ConfirmDialog, SkeletonList } from "@/components/ui/foundation";
 import { DataControlsSection } from "@/components/DataControlsSection";
 import { SettingsModelsSection } from "@/components/SettingsModelsSection";
 import { SettingsAboutSection } from "@/components/SettingsAboutSection";
@@ -68,6 +69,7 @@ export default function SettingsPage() {
   }, []);
   const [isClearModalOpen, setIsClearModalOpen] = useState(false);
   const [isDeleteAccountModalOpen, setIsDeleteAccountModalOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [agentName, setAgentName] = useState("Nix");
   const [agentIdentity, setAgentIdentity] = useState("operador do Plutão OS, assistente pessoal do usuário");
   const [agentPersonality, setAgentPersonality] = useState("Prestativo, eficiente e focado em evidências");
@@ -263,12 +265,16 @@ export default function SettingsPage() {
       };
       const appearancePayload = { fontScale, palette };
 
-      // Persistir preferências de notificação server-side
-      await fetch("/api/user/preferences", {
+      // Persistir preferências server-side — sem falso sucesso (fatia 7).
+      const resPrefs = await fetch("/api/user/preferences", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ notifications: notifPayload, appearance: appearancePayload }),
       });
+      if (!resPrefs.ok) {
+        addToast("Agente salvo, mas as preferências falharam no servidor — tente de novo", "error");
+        return;
+      }
 
       // Persistir no cache local
       if (typeof window !== "undefined") {
@@ -328,10 +334,35 @@ export default function SettingsPage() {
     addToast("Cache e dados locais foram limpos", "warning");
   };
 
+  const handleDeleteAccount = async () => {
+    setDeletingAccount(true);
+    try {
+      const res = await fetch("/api/auth/account", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: "EXCLUIR" }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        addToast(d.error || "Não foi possível excluir a conta — nada foi apagado", "error");
+        setDeletingAccount(false);
+        return;
+      }
+      handleClearData();
+      window.location.href = "/login";
+    } catch {
+      addToast("Falha de rede ao excluir a conta — nada foi apagado", "error");
+      setDeletingAccount(false);
+    }
+  };
+
   if (loading) {
     return (
-      <div className="min-h-dvh flex items-center justify-center text-[var(--text-muted)] text-sm font-mono">
-        Carregando configurações…
+      <div className="min-h-dvh bg-[var(--base)] px-4 py-8">
+        <div className="mx-auto w-full max-w-5xl space-y-4">
+          <p className="text-sm text-[var(--text-muted)]">Carregando configurações…</p>
+          <SkeletonList rows={4} />
+        </div>
       </div>
     );
   }
@@ -354,13 +385,13 @@ export default function SettingsPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--border)] pb-4">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Painel de Configurações</h1>
-            <p className="text-xs text-[var(--text-muted)]">Modelos, conectores, voz, perfil, autonomia e dados</p>
+            <p className="text-sm text-[var(--text-muted)]">Modelos, conectores, voz, perfil, autonomia e dados</p>
           </div>
           <button
             type="button"
             disabled={saving}
             onClick={() => void handleSaveAll()}
-            className="self-start sm:self-auto px-5 py-2 rounded-xl bg-[var(--selo)] text-[var(--base)] text-xs font-semibold hover:bg-[var(--nucleo)] transition-all disabled:opacity-50 cursor-pointer flex items-center gap-2"
+            className="self-start sm:self-auto min-h-11 px-5 rounded-xl bg-[var(--selo)] text-[var(--base)] text-sm font-semibold hover:bg-[var(--nucleo)] transition-all disabled:opacity-50 cursor-pointer flex items-center gap-2"
           >
             {saving ? (
               <>
@@ -379,13 +410,13 @@ export default function SettingsPage() {
             )}
           </button>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2 border-b border-[var(--border)] pb-3">
+        <div className="-mx-4 flex gap-2 overflow-x-auto border-b border-[var(--border)] px-4 pb-3 [scrollbar-width:none]">
           {tabs.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => handleTabChange(t.id)}
-              className={`px-3 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer ${
+              className={`min-h-11 shrink-0 whitespace-nowrap px-4 rounded-xl text-sm font-medium transition-all cursor-pointer ${
                 activeTab === t.id
                   ? "bg-[var(--surface)] text-[var(--selo)] border border-[var(--border)] font-semibold"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -395,7 +426,7 @@ export default function SettingsPage() {
             </button>
           ))}
         </div>
-        <div className="space-y-6">
+        <div key={activeTab} className="plutao-stagger-in space-y-6">
           {activeTab === "ia" && <SettingsModelsSection onNotify={addToast} />}
           {activeTab === "aparencia" && <SettingsAppearanceSection fontScale={fontScale} setFontScale={setFontScale} palette={palette} setPalette={setPalette} />}
           {activeTab === "conectores" && <SettingsConnectorsSection onNotify={addToast} />}
@@ -461,24 +492,21 @@ export default function SettingsPage() {
         onConfirm={handleClearData}
         onCancel={() => setIsClearModalOpen(false)}
       />
-      <ConfirmModal
-        isOpen={isDeleteAccountModalOpen}
-        title="Excluir conta?"
-        message="Limpa dados locais e encerra a sessão. Exclusão completa no servidor virá em versão futura."
-        confirmLabel="Sair e limpar este dispositivo"
-        cancelLabel="Cancelar"
-        isDanger={true}
-        onConfirm={async () => {
-          setIsDeleteAccountModalOpen(false);
-          handleClearData();
-          try {
-            await fetch("/api/auth/logout", { method: "POST" });
-          } catch {
-            /* ignore */
-          }
-          window.location.href = "/login";
+      <ConfirmDialog
+        open={isDeleteAccountModalOpen}
+        title="Excluir sua conta de verdade?"
+        detail={{
+          does: "Apaga sua conta e, em cascata, conversas, missões, bots e memórias, conectores e credenciais, servidores MCP, cofre e mandatos do Bot Loja, sessões e preferências. A sessão neste dispositivo é encerrada.",
+          doesNot:
+            "Não apaga registros de auditoria e faturamento anonimizados (ficam sem vínculo com você), nem cancela assinatura no Stripe (passo separado), nem apaga contas externas conectadas, publicações já feitas ou backups até expirarem.",
+          target: userEmail || undefined,
+          reversible: false,
+          requestedBy: "Você, em Configurações → Privacidade",
         }}
+        confirmLabel="Excluir minha conta"
+        busy={deletingAccount}
         onCancel={() => setIsDeleteAccountModalOpen(false)}
+        onConfirm={() => void handleDeleteAccount()}
       />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

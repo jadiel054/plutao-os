@@ -396,6 +396,7 @@ export function normalizeStoredPreferences(raw: unknown): Loose {
 }
 
 export type PreferencePatch = {
+  privacy?: Loose;
   voice?: Loose;
   notifications?: Loose;
   appearance?: AppearancePreferences;
@@ -419,12 +420,13 @@ export function mergePreferencePatch(current: unknown, patch: PreferencePatch): 
   const base = normalizeStoredPreferences(current);
   const next: Loose = { ...base };
 
-  const mergeSection = (key: "voice" | "notifications" | "appearance" | "model") => {
+  const mergeSection = (key: "privacy" | "voice" | "notifications" | "appearance" | "model") => {
     const incoming = patch[key];
     if (!incoming) return;
     const previous = asObject(base[key]) ?? {};
     next[key] = { ...previous, ...incoming };
   };
+  mergeSection("privacy");
   mergeSection("voice");
   mergeSection("notifications");
   mergeSection("appearance");

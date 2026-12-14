@@ -8,6 +8,7 @@ import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
 import { resolveUserBotCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 import { ensureExecutionsTable } from "@/lib/runtime/ensure";
+import { getPrivacyPreferences } from "@/lib/preferences/privacyServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -45,8 +46,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   try {
     await ensureExecutionsTable();
-    // Memória durável do bot injetada no contexto (respeita memoryEnabled + orçamento).
-    const memories: SerializedBotMemory[] = bot.memoryEnabled
+    // Memória durável do bot injetada no contexto (respeita memoryEnabled,
+    // o toggle de privacidade do usuário — fatia 7 — e orçamento).
+    const privacy = await getPrivacyPreferences(user.id);
+    const memories: SerializedBotMemory[] = bot.memoryEnabled && privacy.memories
       ? (await recallBotMemories(bot.id, user.id)).map((memory) => ({
           content: memory.content,
           kind: memory.kind,
