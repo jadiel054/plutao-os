@@ -102,3 +102,35 @@ Todas passam por rate limit de 30 chamadas/minuto por grant e trilha de auditori
 - `apps/web/src/app/api/mcp/route.ts` — MCP Streamable HTTP + CORS
 - `apps/web/src/app/api/oauth/*` — registro, autorização, token e revogação
 - `apps/web/src/app/oauth/consent/page.tsx` — consentimento explícito
+
+## Modo híbrido (auth dupla) — diagnóstico 2026-12-13
+
+O servidor MCP aceita **dois caminhos de autenticação no mesmo endpoint**
+(`apps/web/src/lib/mcp/auth.ts`), e os dois funcionam de verdade:
+
+1. **OAuth 2.1** (caminho principal): descoberta RFC 9728/8414, CIMD ou
+   DCR, PKCE S256, consentimento com `mcp:write` desmarcado por padrão,
+   access token de 1h com audiência fixa, refresh opaco rotacionado e
+   revogação. Escrita exige token **e** grant com consentimento.
+2. **Chave operacional** `PLUTAO_MCP_API_KEY` + `PLUTAO_MCP_USER_ID`
+   (break-glass): só no header Bearer, escopo fixo `mcp:read`, nunca
+   escrita, nunca em query string. Sem as duas variáveis, o caminho
+   simplesmente não existe (401 honesto com descoberta OAuth).
+
+Transporte é Streamable HTTP (`mcp-handler`); SSE legado é caminho do
+**cliente** MCP do Plutão ao falar com terceiros, não deste servidor.
+
+## Plutão como cliente MCP com OAuth (fatia 6)
+
+Servidor MCP personalizado que exige autenticação na plataforma:
+botão **"Autorizar com a plataforma"** no card do servidor. O Plutão
+descobre o authorization server (401 + `resource_metadata` → PRM →
+metadata RFC 8414/OIDC), identifica-se por client_id manual, CIMD
+(`/.well-known/oauth-client.json`, callback same-origin
+`/api/mcp-servers/oauth/callback`) ou registro dinâmico RFC 7591,
+manda o usuário consentir na plataforma (PKCE S256 + state) e guarda
+access/refresh cifrados (AES-256-GCM). Token vencido renova sozinho
+com rotação; refresh recusado vira "precisa autorizar de novo", nunca
+chamada sem autenticação fingindo sucesso. **Desconectar OAuth**
+revoga na plataforma (RFC 7009, best-effort) e apaga os tokens locais.
+Escrita de ferramenta de terceiro continua sempre com card humano.

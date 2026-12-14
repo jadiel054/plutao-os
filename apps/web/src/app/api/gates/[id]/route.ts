@@ -15,6 +15,7 @@ import { runSupabase } from "@/lib/runtime/tools/supabase";
 import { runTelegram } from "@/lib/runtime/tools/telegram";
 import { runArtemis } from "@/lib/runtime/tools/artemis";
 import { runAutomationExecutor } from "@/lib/runtime/tools/automation";
+import { callCustomMcpTool } from "@/lib/mcp/customServers";
 import { runAutonomousMissionServer } from "@/lib/cockpit/runAutonomousMissionServer";
 import { getDb } from "@/lib/db";
 import { missions } from "@plutao/db";
@@ -134,6 +135,29 @@ async function executeApprovedGate(
     case "androidworld": {
       const r = await runAutomationExecutor(provider as "maestro" | "appium" | "playwright" | "androidworld", execInput, userId, executionId ?? undefined);
       return r.ok ? { ok: true, output: r.output } : { ok: false, error: r.error };
+    }
+    case "mcp": {
+      // Ferramenta MCP de terceiro aprovada no card: executa com o
+      // payload persistido (serverId/toolName/args) e o _gateId, que o
+      // guardWrite valida contra o hash antes de consumir.
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(execInput) as Record<string, unknown>;
+      } catch {
+        return { ok: false, error: "payload do gate MCP inválido" };
+      }
+      const serverId = typeof parsed.serverId === "string" ? parsed.serverId : "";
+      const toolName = typeof parsed.toolName === "string" ? parsed.toolName : "";
+      const gateId = typeof parsed._gateId === "string" ? parsed._gateId : null;
+      const args =
+        parsed.args && typeof parsed.args === "object" && !Array.isArray(parsed.args)
+          ? (parsed.args as Record<string, unknown>)
+          : {};
+      if (!serverId || !toolName || !gateId) {
+        return { ok: false, error: "payload do gate MCP incompleto" };
+      }
+      const r = await callCustomMcpTool({ userId, serverId, toolName, args, gateId });
+      return r.ok ? { ok: true, output: r.output } : { ok: false, error: r.message };
     }
     default:
       return null;

@@ -44,6 +44,9 @@ export const AUTO_APPROVE_DENYLIST = new Set<string>([
   "maestro.device_execute",
   "appium.device_execute",
   "playwright.browser_execute",
+  // Ferramenta MCP de terceiro (fatia 6): escrita nunca auto-aprova,
+  // nem no modo Total — card humano sempre.
+  "mcp.tool_call_write",
 ]);
 
 /**

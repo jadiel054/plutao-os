@@ -310,6 +310,32 @@ const DECLARATIONS: Record<ConnectorProviderId, Declaration[]> = {
   appium: [{ capability: "device_execute", mode: "write", notes: "Ações UiAutomator2 allowlisted; gate obrigatório.", evidence: ["lib/runtime/tools/automation.ts"] }],
   playwright: [{ capability: "browser_execute", mode: "write", notes: "Browser isolado e domínio validado; gate obrigatório.", evidence: ["lib/runtime/tools/automation.ts"] }],
   androidworld: [{ capability: "benchmark_execute", mode: "read", notes: "Benchmark somente para avaliação do agente.", evidence: ["lib/runtime/tools/automation.ts"] }],
+  // MCP personalizado (fatia 6): servidor de terceiro registrado pelo
+  // usuário. Leitura só com readOnlyHint do servidor; escrita sempre com
+  // gate humano (denylist de auto-aprovação). Descrição de ferramenta é
+  // conteúdo não confiável.
+  mcp: [
+    {
+      capability: "tools_list",
+      mode: "read",
+      controls: [...READ_DEFAULTS, "input_sanitization"],
+      evidence: ["lib/mcp/customClient.ts", "lib/mcp/customServers.ts"],
+      notes: "Lista ferramentas reais do servidor registrado; URL validada contra SSRF.",
+    },
+    {
+      capability: "tool_call_read",
+      mode: "read",
+      controls: [...READ_DEFAULTS, "input_sanitization", "rate_limit"],
+      evidence: ["lib/mcp/customServers.ts#callCustomMcpTool"],
+      notes: "Só ferramenta anotada readOnlyHint:true pelo servidor; sem anotação vira escrita.",
+    },
+    {
+      capability: "tool_call_write",
+      mode: "write",
+      evidence: ["lib/mcp/customServers.ts#callCustomMcpTool", "app/api/gates/[id]/route.ts"],
+      notes: "Ferramenta de terceiro: nunca auto-aprova, nem no modo Total.",
+    },
+  ],
 };
 
 function buildEntry(provider: ConnectorProviderId, decl: Declaration): CapabilityEntry {

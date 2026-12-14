@@ -23,7 +23,11 @@ export type ConnectorProviderId =
   | "maestro"
   | "appium"
   | "playwright"
-  | "androidworld";
+  | "androidworld"
+  // Servidores MCP personalizados registrados pelo usuário (fatia 6):
+  // provider genérico do runtime cliente MCP; cada servidor é uma linha
+  // própria (custom_mcp_servers), nunca um conector do catálogo.
+  | "mcp";
 
 export type ConnectorStatus =
   | "disconnected"

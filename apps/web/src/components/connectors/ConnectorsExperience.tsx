@@ -17,6 +17,7 @@ import {
   type ConnectorListingEntry,
 } from "@/lib/connectors/listing";
 import { ConfirmDialog, EmptyState, SkeletonList } from "@/components/ui/foundation";
+import { CustomMcpServers } from "@/components/connectors/CustomMcpServers";
 
 type UserPlan = { id: string; label: string; connectorsMax: number };
 
@@ -976,13 +977,16 @@ export function ConnectorsExperience({
       )}
 
       {embedded ? null : (
-        <footer className="text-[11px] text-[var(--text-muted)]">
+        <>
+          <CustomMcpServers onNotify={onNotify} />
+          <footer className="text-[11px] text-[var(--text-muted)]">
           A mesma lista, com o mesmo estado, aparece em{" "}
           <Link href="/configuracoes?tab=conectores" className="underline hover:text-[var(--text-secondary)]">
             Configurações → Conectores
           </Link>
           .
-        </footer>
+          </footer>
+        </>
       )}
 
       <ConfirmDialog

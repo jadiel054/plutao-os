@@ -1408,3 +1408,74 @@ export const storeConversionEntries = pgTable(
     index("store_conversion_entries_period_end_idx").on(table.periodEnd.desc()),
   ]
 );
+
+/**
+ * Servidores MCP personalizados (fatia 6 da frente de UX/F7).
+ * Migration: 0053_custom_mcp_servers.
+ *
+ * Antes desta tabela, o botão "Registrar Servidor MCP Personalizado"
+ * só mostrava um toast e limpava o formulário — o "Tabsus"
+ * (mcp.csx.app) que o Jadiel registrou em 2026-12-12 não estava salvo
+ * em lugar nenhum e não havia cliente MCP no repo. Agora o registro é
+ * real: nome, URL https validada contra SSRF (egress guard), transporte
+ * detectado, estado do último teste e as ferramentas reais listadas.
+ *
+ * Servidor MCP é código de terceiro: a credencial opcional fica
+ * cifrada AES-256-GCM (mesmo padrão do cofre/conectores) e nunca volta
+ * ao cliente; ferramenta de escrita só executa com Write Gate humano
+ * (denylist de auto-aprovação); descrição de ferramenta é conteúdo não
+ * confiável. Sem a tabela, a seção mostra "ainda não ativado" e nada
+ * quebra.
+ */
+export const customMcpServers = pgTable(
+  "custom_mcp_servers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Nome dado pelo usuário (ex.: "Tabsus"). */
+    name: text("name").notNull(),
+    /** URL https pública do endpoint MCP (validada, sem credencial). */
+    url: text("url").notNull(),
+    /** "streamable_http" | "sse" | "unknown" (detectado no teste). */
+    transport: text("transport").notNull().default("unknown"),
+    /** Credencial opcional cifrada (Bearer); nunca volta ao cliente. */
+    secretEncrypted: text("secret_encrypted"),
+    /**
+     * OAuth de cliente MCP (fatia 6, extensão): descoberta PRM/AS,
+     * registro dinâmico ou CIMD ou client_id manual, PKCE + state,
+     * tokens cifrados AES-256-GCM. Nenhum token volta ao cliente.
+     */
+    oauthIssuer: text("oauth_issuer"),
+    oauthAuthorizationEndpoint: text("oauth_authorization_endpoint"),
+    oauthTokenEndpoint: text("oauth_token_endpoint"),
+    oauthRevocationEndpoint: text("oauth_revocation_endpoint"),
+    oauthRegistrationEndpoint: text("oauth_registration_endpoint"),
+    oauthResource: text("oauth_resource"),
+    oauthScope: text("oauth_scope"),
+    oauthClientId: text("oauth_client_id"),
+    oauthClientSecretEncrypted: text("oauth_client_secret_encrypted"),
+    oauthTokenAuthMethod: text("oauth_token_auth_method"),
+    oauthAccessTokenEncrypted: text("oauth_access_token_encrypted"),
+    oauthRefreshTokenEncrypted: text("oauth_refresh_token_encrypted"),
+    oauthTokenExpiresAt: timestamp("oauth_token_expires_at", { withTimezone: true }),
+    /** Hash SHA-256 do state pendente (o state cru nunca é gravado). */
+    oauthPendingStateHash: text("oauth_pending_state_hash"),
+    oauthCodeVerifierEncrypted: text("oauth_code_verifier_encrypted"),
+    oauthPendingExpiresAt: timestamp("oauth_pending_expires_at", { withTimezone: true }),
+    /** "untested" | "connected" | "error". */
+    state: text("state").notNull().default("untested"),
+    /** Ferramentas reais do último teste: [{name, description, readOnly}]. */
+    tools: jsonb("tools").notNull().default([]),
+    /** Erro honesto do último teste/chamada (sem segredo). */
+    lastError: text("last_error"),
+    lastTestedAt: timestamp("last_tested_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("custom_mcp_servers_user_idx").on(table.userId),
+    uniqueIndex("custom_mcp_servers_user_url_uidx").on(table.userId, table.url),
+  ]
+);
