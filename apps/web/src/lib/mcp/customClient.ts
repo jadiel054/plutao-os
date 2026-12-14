@@ -15,9 +15,11 @@
  */
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
 import {
+  mcpEndpointCandidates,
   sanitizeMcpTools,
   type CustomMcpTool,
   type CustomMcpTransport,
+  type McpProbeKind,
 } from "./customServersView";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
@@ -298,6 +300,126 @@ export async function listCustomMcpTools(
   } catch (error) {
     return toClientError(error);
   }
+}
+
+const PROBE_TIMEOUT_MS = 6_000;
+
+export type McpProbeResult = {
+  kind: McpProbeKind;
+  status: number | null;
+  message: string;
+};
+
+/**
+ * Sonda leve de um candidato a endpoint MCP (autocompletar): um
+ * `initialize` curto classifica conectado / pede autenticação / não é
+ * MCP aqui / inalcançável. Redirect recusado e egress guard em toda
+ * URL, como no resto do cliente.
+ */
+export async function probeCustomMcpEndpoint(
+  url: string,
+  secret: string | null,
+  fetchFn: FetchFn = fetch
+): Promise<McpProbeResult> {
+  const guarded = assertPublicHttpUrl(url);
+  if (!guarded.ok) {
+    return { kind: "not_mcp", status: null, message: `URL recusada: ${guarded.reason}` };
+  }
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+  };
+  if (secret) headers.Authorization = `Bearer ${secret}`;
+  try {
+    const res = await fetchFn(guarded.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(rpcRequest(1, "initialize", INITIALIZE_PARAMS)),
+      redirect: "error",
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    const body = await res.text().catch(() => "");
+    if (res.status === 401 || res.status === 403) {
+      return {
+        kind: "auth_required",
+        status: res.status,
+        message: "O servidor pede autenticação/autorização.",
+      };
+    }
+    if (res.ok) {
+      const message = parseMcpResponseBody(body, res.headers.get("content-type") ?? "");
+      const isRpc =
+        message !== null &&
+        typeof message === "object" &&
+        (message as Record<string, unknown>).jsonrpc === "2.0";
+      if (isRpc) return { kind: "connected", status: res.status, message: "Endpoint MCP respondeu." };
+      return { kind: "not_mcp", status: res.status, message: "Respondeu, mas não como MCP." };
+    }
+    // SSE legado: POST pode dar 404/405; o GET abre o stream de eventos.
+    if (res.status === 404 || res.status === 405) {
+      const sseHeaders: Record<string, string> = { Accept: "text/event-stream" };
+      if (secret) sseHeaders.Authorization = `Bearer ${secret}`;
+      const sse = await fetchFn(guarded.url, {
+        headers: sseHeaders,
+        redirect: "error",
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      }).catch(() => null);
+      if (sse) {
+        const contentType = sse.headers.get("content-type") ?? "";
+        await sse.body?.cancel().catch(() => null);
+        if (sse.status === 401 || sse.status === 403) {
+          return { kind: "auth_required", status: sse.status, message: "O servidor pede autenticação/autorização." };
+        }
+        if (sse.ok && contentType.includes("text/event-stream")) {
+          return { kind: "connected", status: sse.status, message: "Endpoint MCP (SSE) respondeu." };
+        }
+      }
+    }
+    return {
+      kind: "not_mcp",
+      status: res.status,
+      message: `HTTP ${res.status} neste caminho.`,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      kind: "unreachable",
+      status: null,
+      message: /abort|timeout/i.test(message)
+        ? "Tempo esgotado sondando o servidor."
+        : message.slice(0, 200),
+    };
+  }
+}
+
+export type McpResolveResult =
+  | { ok: true; url: string; probe: McpProbeResult; tried: string[] }
+  | { ok: false; tried: string[]; lastMessage: string };
+
+/**
+ * Descobre o endpoint a partir do domínio: sonda os caminhos comuns
+ * em ordem e fica com o primeiro que responde como MCP (conectado ou
+ * pedindo autenticação). Nenhum respondeu = erro honesto com o que
+ * foi tentado, sem registrar endereço inventado.
+ */
+export async function resolveCustomMcpEndpoint(
+  url: string,
+  secret: string | null,
+  fetchFn: FetchFn = fetch
+): Promise<McpResolveResult> {
+  const candidates = mcpEndpointCandidates(url);
+  const tried: string[] = [];
+  let lastMessage = "Nenhum caminho respondeu como MCP.";
+  for (const candidate of candidates) {
+    tried.push(candidate);
+    const probe = await probeCustomMcpEndpoint(candidate, secret, fetchFn);
+    if (probe.kind === "connected" || probe.kind === "auth_required") {
+      return { ok: true, url: candidate, probe, tried };
+    }
+    lastMessage = probe.message;
+  }
+  return { ok: false, tried, lastMessage };
 }
 
 /** Chama uma ferramenta. Gate de escrita é responsabilidade do serviço. */

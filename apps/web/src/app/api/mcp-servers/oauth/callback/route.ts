@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { completeCustomMcpOAuth } from "@/lib/mcp/customServers";
+import { completeCustomMcpOAuth, testCustomMcpServer } from "@/lib/mcp/customServers";
 import { getMcpIssuer } from "@/lib/mcp/tokens";
 
 export const runtime = "nodejs";
@@ -28,8 +28,19 @@ export async function GET(req: NextRequest) {
       iss: params.get("iss"),
     });
     if (result.ok) {
+      // Volta já testando: ferramentas listadas para o card
+      // "Conectado ao Plutão" mostrar o servidor reconhecido.
+      const tested = await testCustomMcpServer(user.id, result.serverId).catch(() => null);
       back.searchParams.set("mcp_oauth", "ok");
       back.searchParams.set("mcp_server", result.serverName);
+      back.searchParams.set("mcp_server_id", result.serverId);
+      back.searchParams.set("mcp_connected", tested?.ok ? "1" : "0");
+      if (tested && !tested.ok) {
+        back.searchParams.set(
+          "mcp_message",
+          `Autorizado, mas o teste falhou: ${tested.message}`.slice(0, 300)
+        );
+      }
     } else {
       back.searchParams.set("mcp_oauth", "erro");
       back.searchParams.set("mcp_message", result.message.slice(0, 300));

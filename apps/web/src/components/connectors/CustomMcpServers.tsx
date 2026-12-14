@@ -3,18 +3,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, SkeletonList } from "@/components/ui/foundation";
 import {
+  connectedCardModel,
   parseCustomMcpServersPayload,
   type CustomMcpServerRecord,
 } from "@/lib/mcp/customServersView";
 
 /**
- * Servidores MCP personalizados (fatia 6) — registro de verdade.
+ * Servidores MCP personalizados (fatia 6 + correção do fluxo).
  *
- * Antes o botão só mostrava toast e limpava o form. Agora: registra
- * (nome + URL https + credencial opcional cifrada), testa conectando e
- * listando as ferramentas reais, mostra estado honesto por servidor e
- * exclui com confirmação detalhada. Ferramenta de escrita nunca roda
- * daqui sem card: a chamada passa pelo Write Gate.
+ * Registro profissional: pode digitar só o domínio que o sistema
+ * completa https, descobre o endpoint, testa na hora e — se a
+ * plataforma pede OAuth — redireciona sozinho para autorizar lá,
+ * voltando com o card "Conectado ao Plutão" + Experimente. Erro é
+ * inline no campo + toast, nunca silêncio. Credencial/OAuth são de
+ * cada servidor registrado; não existe token genérico do MCP.
+ * Ferramenta de escrita nunca roda daqui sem card: Write Gate.
  */
 export function CustomMcpServers({
   onNotify,
@@ -39,6 +42,14 @@ export function CustomMcpServers({
   const [manualClient, setManualClient] = useState<Record<string, { id: string; secret: string }>>(
     {}
   );
+  const [formError, setFormError] = useState<{ field: string; message: string } | null>(null);
+  const [connectedCard, setConnectedCard] = useState<{
+    server: CustomMcpServerRecord;
+    completed: string[];
+  } | null>(null);
+  const [oauthBanner, setOauthBanner] = useState<string | null>(null);
+  const pendingConnectedRef = useRef<{ id: string | null; name: string | null } | null>(null);
+  const autoTestedRef = useRef<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     try {
@@ -62,27 +73,29 @@ export function CustomMcpServers({
     void load();
   }, [load]);
 
-  // Retorno do consentimento OAuth (?mcp_oauth=ok|erro): toast honesto
-  // e limpa a query para não repetir a cada recarga.
+  // Retorno do consentimento OAuth (?mcp_oauth=ok|erro): o callback já
+  // testou o servidor; aqui a gente apresenta o card "Conectado ao
+  // Plutão" assim que a lista carregar. Erro vira banner visível,
+  // não só toast. Query limpa para não repetir a cada recarga.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const outcome = params.get("mcp_oauth");
     if (!outcome) return;
     if (outcome === "ok") {
-      const serverName = params.get("mcp_server");
-      onNotifyRef.current?.(
-        `Autorização concluída${serverName ? ` para "${serverName}"` : ""}. Toque em Testar para listar as ferramentas.`,
-        "success"
-      );
+      pendingConnectedRef.current = {
+        id: params.get("mcp_server_id"),
+        name: params.get("mcp_server"),
+      };
+      const message = params.get("mcp_message");
+      if (message) setOauthBanner(message);
     } else {
-      onNotifyRef.current?.(
-        params.get("mcp_message") ?? "A autorização não foi concluída.",
-        "error"
-      );
+      const message = params.get("mcp_message") ?? "A autorização não foi concluída.";
+      setOauthBanner(message);
+      onNotifyRef.current?.(message, "error");
     }
-    params.delete("mcp_oauth");
-    params.delete("mcp_server");
-    params.delete("mcp_message");
+    for (const key of ["mcp_oauth", "mcp_server", "mcp_server_id", "mcp_connected", "mcp_message"]) {
+      params.delete(key);
+    }
     const query = params.toString();
     window.history.replaceState(
       null,
@@ -91,11 +104,41 @@ export function CustomMcpServers({
     );
   }, []);
 
+  // Card de conectado no retorno do OAuth (e teste automático uma vez
+  // se o servidor voltou autorizado mas ainda sem ferramentas).
+  useEffect(() => {
+    const pending = pendingConnectedRef.current;
+    if (!pending || loading) return;
+    const server = servers.find(
+      (item) => (pending.id && item.id === pending.id) || (pending.name && item.name === pending.name)
+    );
+    if (!server) return;
+    if (server.state === "connected" || server.oauthStatus === "authorized") {
+      pendingConnectedRef.current = null;
+      setConnectedCard({ server, completed: [] });
+      setExpanded((prev) => new Set(prev).add(server.id));
+      onNotifyRef.current?.(`${server.name} conectado ao Plutão.`, "success");
+      if (server.state !== "connected" && !autoTestedRef.current.has(server.id)) {
+        autoTestedRef.current.add(server.id);
+        void test(server, { quiet: true });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [servers, loading]);
+
   async function register() {
-    if (!name.trim() || !url.trim()) {
-      onNotifyRef.current?.("Nome e URL obrigatórios.", "error");
+    if (!name.trim()) {
+      setFormError({ field: "name", message: "Dê um nome ao servidor (ex.: Tabsus)." });
       return;
     }
+    if (!url.trim()) {
+      setFormError({
+        field: "url",
+        message: "Informe o domínio ou a URL do servidor MCP (ex.: mcp.csx.app).",
+      });
+      return;
+    }
+    setFormError(null);
     setBusy("register");
     try {
       const res = await fetch("/api/mcp-servers", {
@@ -110,29 +153,58 @@ export function CustomMcpServers({
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         message?: string;
+        field?: string;
+        outcome?: string;
+        completed?: string[];
+        authorizationUrl?: string;
         server?: CustomMcpServerRecord;
       };
-      if (!res.ok || data.ok !== true) {
-        onNotifyRef.current?.(data.message ?? "Não consegui registrar o servidor.", "error");
+      if (!res.ok || data.ok !== true || !data.server) {
+        const message = data.message ?? "Não consegui registrar o servidor.";
+        setFormError({ field: data.field ?? "url", message });
+        onNotifyRef.current?.(message, "error");
         return;
       }
-      onNotifyRef.current?.(
-        `Servidor "${name.trim()}" registrado de verdade. Toque em Testar para listar as ferramentas.`,
-        "success"
-      );
+      const completed = Array.isArray(data.completed) ? data.completed : [];
+      const completedText = completed.length > 0 ? ` (${completed.join("; ")})` : "";
       setFormOpen(false);
       setName("");
       setUrl("");
       setSecret("");
+      if (data.outcome === "oauth_redirect" && data.authorizationUrl) {
+        onNotifyRef.current?.(
+          `${data.server.name} pede autorização na plataforma${completedText}. Indo para lá…`,
+          "info"
+        );
+        await load();
+        window.location.href = data.authorizationUrl;
+        return;
+      }
+      if (data.outcome === "connected") {
+        setConnectedCard({ server: data.server, completed });
+        setExpanded((prev) => new Set(prev).add(data.server!.id));
+        onNotifyRef.current?.(
+          `${data.server.name} conectado ao Plutão${completedText}.`,
+          "success"
+        );
+      } else {
+        setExpanded((prev) => new Set(prev).add(data.server!.id));
+        onNotifyRef.current?.(
+          `${data.message ?? "Servidor registrado."}${completedText}`,
+          data.outcome === "needs_credential" ? "warning" : "error"
+        );
+      }
       await load();
     } catch {
-      onNotifyRef.current?.("Erro de rede ao registrar.", "error");
+      const message = "Erro de rede ao registrar. Confira a conexão e tente de novo.";
+      setFormError({ field: "url", message });
+      onNotifyRef.current?.(message, "error");
     } finally {
       setBusy(null);
     }
   }
 
-  async function test(server: CustomMcpServerRecord) {
+  async function test(server: CustomMcpServerRecord, opts?: { quiet?: boolean }) {
     setBusy(`test-${server.id}`);
     try {
       const res = await fetch(`/api/mcp-servers/${server.id}/test`, { method: "POST" });
@@ -142,18 +214,22 @@ export function CustomMcpServers({
         server?: CustomMcpServerRecord | null;
       };
       if (!res.ok || data.ok !== true) {
-        onNotifyRef.current?.(data.message ?? `Teste do ${server.name} falhou.`, "error");
-      } else {
-        const count = data.server?.tools.length ?? 0;
-        onNotifyRef.current?.(
-          `${server.name} respondeu: ${count} ferramenta(s) real(is) listada(s).`,
-          "success"
-        );
+        if (!opts?.quiet) {
+          onNotifyRef.current?.(data.message ?? `Teste do ${server.name} falhou.`, "error");
+        }
+      } else if (data.server) {
+        setConnectedCard({ server: data.server, completed: [] });
         setExpanded((prev) => new Set(prev).add(server.id));
+        if (!opts?.quiet) {
+          onNotifyRef.current?.(
+            `${server.name} conectado ao Plutão: ${data.server.tools.length} ferramenta(s).`,
+            "success"
+          );
+        }
       }
       await load();
     } catch {
-      onNotifyRef.current?.("Erro de rede ao testar.", "error");
+      if (!opts?.quiet) onNotifyRef.current?.("Erro de rede ao testar.", "error");
     } finally {
       setBusy(null);
     }
@@ -267,8 +343,11 @@ export function CustomMcpServers({
             Servidores MCP personalizados
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-            Servidor de terceiro que você registra: leitura só para ferramenta
-            anotada como somente-leitura; escrita sempre pede sua aprovação no card.
+            Registre pelo nome e domínio — o Plutão completa o endereço, acha o
+            endpoint e, se a plataforma pedir, te leva para autorizar lá. A
+            credencial é de cada servidor registrado; não existe token genérico
+            do MCP. Leitura só para ferramenta anotada como somente-leitura;
+            escrita sempre pede sua aprovação no card.
           </p>
         </div>
         <button
@@ -282,6 +361,72 @@ export function CustomMcpServers({
         </button>
       </div>
 
+      {oauthBanner ? (
+        <p
+          role="alert"
+          className="rounded-2xl border border-[var(--warning)]/40 bg-[var(--surface)] p-3 text-xs leading-relaxed text-[var(--text-primary)]"
+        >
+          {oauthBanner}
+        </p>
+      ) : null}
+
+      {connectedCard
+        ? (() => {
+            const model = connectedCardModel(connectedCard.server);
+            return (
+              <div
+                role="status"
+                className="space-y-3 rounded-2xl border border-[var(--success)]/50 bg-[var(--surface)] p-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[var(--text-primary)]">
+                      ✓ {model.title}
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+                      {model.subtitle}
+                    </p>
+                    <p className="mt-1 break-all font-mono text-xs text-[var(--text-muted)]">
+                      {connectedCard.server.url}
+                    </p>
+                    {connectedCard.completed.length > 0 ? (
+                      <p className="mt-1 text-xs text-[var(--text-muted)]">
+                        Completei para você: {connectedCard.completed.join("; ")}.
+                      </p>
+                    ) : null}
+                    {model.toolNames.length > 0 ? (
+                      <p className="mt-2 break-words text-xs text-[var(--text-secondary)]">
+                        Ferramentas: {model.toolNames.join(" · ")}
+                        {connectedCard.server.tools.length > model.toolNames.length
+                          ? ` · +${connectedCard.server.tools.length - model.toolNames.length}`
+                          : ""}
+                      </p>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Fechar card de conectado"
+                    onClick={() => setConnectedCard(null)}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)]"
+                  >
+                    ×
+                  </button>
+                </div>
+                <a
+                  href={model.experimenteHref}
+                  className="flex min-h-11 items-center justify-center rounded-xl bg-[var(--selo)] px-4 text-sm font-semibold text-[var(--base)]"
+                >
+                  Experimente
+                </a>
+                <p className="text-center text-xs text-[var(--text-muted)]">
+                  Abre uma conversa nova no chat principal para usar o{" "}
+                  {connectedCard.server.name} com a Nix.
+                </p>
+              </div>
+            );
+          })()
+        : null}
+
       {!tableExists && !loading ? (
         <EmptyState
           title="Ainda não ativado"
@@ -294,27 +439,71 @@ export function CustomMcpServers({
           <p className="text-xs font-semibold text-[var(--text-primary)]">
             Registrar servidor MCP
           </p>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Nome (ex: Tabsus)"
-            className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)]"
-          />
-          <input
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://mcp.exemplo.com/mcp"
-            inputMode="url"
-            className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 font-mono text-base text-[var(--text-primary)]"
-          />
-          <input
-            value={secret}
-            onChange={(e) => setSecret(e.target.value)}
-            placeholder="Credencial (opcional, fica cifrada e nunca volta)"
-            type="password"
-            autoComplete="off"
-            className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)]"
-          />
+          <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+            Pode digitar só o domínio (ex.: <span className="font-mono">mcp.csx.app</span>) —
+            eu completo o https, acho o endpoint MCP e, se a plataforma pedir
+            autorização, te levo para lá automaticamente.
+          </p>
+          <div className="space-y-1">
+            <input
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (formError?.field === "name") setFormError(null);
+              }}
+              placeholder="Nome (ex: Tabsus)"
+              aria-invalid={formError?.field === "name"}
+              className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)]"
+            />
+            {formError?.field === "name" ? (
+              <p role="alert" className="text-xs leading-relaxed text-[var(--danger,#e5484d)]">
+                {formError.message}
+              </p>
+            ) : null}
+          </div>
+          <div className="space-y-1">
+            <input
+              value={url}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                if (formError?.field === "url") setFormError(null);
+              }}
+              placeholder="mcp.csx.app ou https://mcp.exemplo.com/mcp"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              aria-invalid={formError?.field === "url"}
+              className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 font-mono text-base text-[var(--text-primary)]"
+            />
+            {formError?.field === "url" ? (
+              <p role="alert" className="text-xs leading-relaxed text-[var(--danger,#e5484d)]">
+                {formError.message}
+              </p>
+            ) : null}
+          </div>
+          <div className="space-y-1">
+            <input
+              value={secret}
+              onChange={(e) => {
+                setSecret(e.target.value);
+                if (formError?.field === "secret") setFormError(null);
+              }}
+              placeholder="Credencial deste servidor (opcional, fica cifrada)"
+              type="password"
+              autoComplete="off"
+              aria-invalid={formError?.field === "secret"}
+              className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)]"
+            />
+            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+              Só se a plataforma te deu um token para este servidor. Se ela usa
+              login/autorização, deixe vazio que eu te levo para autorizar lá.
+            </p>
+            {formError?.field === "secret" ? (
+              <p role="alert" className="text-xs leading-relaxed text-[var(--danger,#e5484d)]">
+                {formError.message}
+              </p>
+            ) : null}
+          </div>
           <div className="flex gap-2">
             <button
               type="button"
@@ -322,11 +511,14 @@ export function CustomMcpServers({
               className="min-h-11 rounded-xl bg-[var(--selo)] px-4 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
               onClick={() => void register()}
             >
-              {busy === "register" ? "Registrando…" : "Registrar"}
+              {busy === "register" ? "Reconhecendo o servidor…" : "Registrar e conectar"}
             </button>
             <button
               type="button"
-              onClick={() => setFormOpen(false)}
+              onClick={() => {
+                setFormOpen(false);
+                setFormError(null);
+              }}
               className="min-h-11 rounded-xl border border-[var(--border)] px-4 text-xs"
             >
               Cancelar
@@ -340,7 +532,7 @@ export function CustomMcpServers({
       ) : servers.length === 0 && tableExists ? (
         <EmptyState
           title="Nenhum servidor MCP registrado"
-          description="Toque no + e registre nome e URL https do servidor. Depois toque em Testar para ver as ferramentas reais dele."
+          description="Toque no + e registre nome e domínio do servidor (ex.: mcp.csx.app). O Plutão completa o endereço, conecta e mostra as ferramentas reais."
         />
       ) : (
         <ul className="space-y-2">

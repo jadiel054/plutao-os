@@ -698,7 +698,10 @@ function ChatPageInner() {
             }
           } catch { /* ignore import failure */ }
         } else if (convs.length > 0) {
-          const fromConvQuery = searchParams.get("conversation");
+          // ?new=1 (ex.: botão "Experimente" do card de conector):
+          // conversa nova e limpa, sem restaurar histórico.
+          const wantsNew = searchParams.get("new") === "1";
+          const fromConvQuery = wantsNew ? null : searchParams.get("conversation");
           if (fromConvQuery && convs.some((c) => c.id === fromConvQuery)) {
             await selectConversation(fromConvQuery);
           }
