@@ -7,7 +7,11 @@ import {
   validateCustomMcpServerInput,
   type CustomMcpServerRecord,
 } from "../customServersView";
-import { probeCustomMcpEndpoint, resolveCustomMcpEndpoint } from "../customClient";
+import {
+  describeMcpFetchFailure,
+  probeCustomMcpEndpoint,
+  resolveCustomMcpEndpoint,
+} from "../customClient";
 
 /**
  * Correção do fluxo MCP (2026-12-13): autocompletar domínio,
@@ -121,6 +125,48 @@ describe("descoberta de endpoint MCP", () => {
     expect(nextStepAfterProbe("connected", false)).toBe("test_and_show_connected");
     expect(nextStepAfterProbe("unreachable", false)).toBe("registered_with_error");
     expect(nextStepAfterProbe("not_mcp", false)).toBe("registered_with_error");
+  });
+
+  // Caso real 2026-12-13: "mcp.csx.app" não existe no DNS (o host
+  // real do Tabsus é mcp.c8x.app); o undici resume em "fetch failed"
+  // e a causa ENOTFOUND ficava escondida em error.cause.
+  it("domínio inexistente nomeia o DNS e para na primeira sondagem", async () => {
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls++;
+      const cause = Object.assign(new Error("getaddrinfo ENOTFOUND mcp.csx.app"), {
+        code: "ENOTFOUND",
+      });
+      throw Object.assign(new TypeError("fetch failed"), { cause });
+    }) as typeof fetch;
+    const r = await resolveCustomMcpEndpoint("https://mcp.csx.app/", null, fetchFn);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe("dns");
+      expect(r.lastMessage).toContain("não existe no DNS");
+      expect(r.lastMessage).toContain("mcp.csx.app");
+      expect(r.lastMessage).not.toContain("fetch failed");
+      expect(r.tried.length).toBe(1);
+    }
+    expect(calls).toBe(1);
+  });
+
+  it("causas de rede têm nome próprio, nunca fetch failed cru", () => {
+    const wrap = (code: string) =>
+      Object.assign(new TypeError("fetch failed"), {
+        cause: Object.assign(new Error(code), { code }),
+      });
+    expect(describeMcpFetchFailure(wrap("ECONNREFUSED"), "mcp.exemplo.com").reason).toBe("refused");
+    expect(describeMcpFetchFailure(wrap("UND_ERR_CONNECT_TIMEOUT"), "mcp.exemplo.com").reason).toBe(
+      "connect_timeout"
+    );
+    expect(describeMcpFetchFailure(wrap("CERT_HAS_EXPIRED"), "mcp.exemplo.com").reason).toBe("tls");
+    expect(describeMcpFetchFailure(wrap("ECONNRESET"), "mcp.exemplo.com").reason).toBe("reset");
+    for (const code of ["ECONNREFUSED", "CERT_HAS_EXPIRED", "ECONNRESET"]) {
+      expect(describeMcpFetchFailure(wrap(code), "mcp.exemplo.com").message).not.toContain(
+        "fetch failed"
+      );
+    }
   });
 });
 
