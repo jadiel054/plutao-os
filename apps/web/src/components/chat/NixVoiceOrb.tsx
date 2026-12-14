@@ -22,6 +22,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import {
   detectPlatform,
   platformLabel,
@@ -83,6 +84,7 @@ const RING_CLASS: Record<VoiceSessionState, string> = {
 };
 
 export function NixVoiceOrb() {
+  const pathname = usePathname();
   const [platform, setPlatform] = useState<PlatformInfo | null>(null);
   const [open, setOpen] = useState(false);
   const [liveStatus, setLiveStatus] = useState<LiveStatus>("idle");
@@ -279,6 +281,10 @@ export function NixVoiceOrb() {
     liveError && liveStatus === "error"
       ? liveError
       : STATE_LABEL[sessionState];
+
+  // No /chat a voz vive no compositor (mic + Live); a orbe disputaria
+  // espaço com ele. Nas outras páginas ela continua sendo a entrada.
+  if (pathname === "/chat" || pathname?.startsWith("/chat/")) return null;
 
   return (
     <div className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-50 flex flex-col items-end gap-2 md:bottom-6 md:right-6">

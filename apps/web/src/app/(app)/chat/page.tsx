@@ -41,6 +41,11 @@ import {
 import { NixAvatar } from "@/components/chat/nix/NixAvatar";
 import { WelcomeHero } from "@/components/chat/WelcomeHero";
 import { SendMessageButton } from "@/components/SendMessageButton";
+import {
+  ComposerLiveButton,
+  ComposerLiveError,
+  ComposerMicButton,
+} from "@/components/chat/ComposerVoiceButtons";
 import { createMissionIntake } from "@/lib/missions/intakeClient";
 import {
   listInstalledModels,
@@ -2398,6 +2403,7 @@ function ChatPageInner() {
               )}
             </div>
           )}
+          <ComposerLiveError />
           <div className="chat-composer flex items-end gap-2 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-2.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
             <input
               type="file"
@@ -2434,11 +2440,16 @@ function ChatPageInner() {
               disabled={guestLimitReached || queue.length >= 3}
               className="min-h-[44px] min-w-0 max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
             />
-            <SendMessageButton
-              isProcessing={sending}
-              onStop={() => void stopAgentExecution()}
-              disabled={guestLimitReached || queue.length >= 3 || (!inputMessage.trim() && pendingArtifacts.length === 0)}
-            />
+            <ComposerMicButton disabled={guestLimitReached || queue.length >= 3} />
+            {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending ? (
+              <ComposerLiveButton disabled={guestLimitReached || queue.length >= 3} />
+            ) : (
+              <SendMessageButton
+                isProcessing={sending}
+                onStop={() => void stopAgentExecution()}
+                disabled={guestLimitReached || queue.length >= 3 || (!inputMessage.trim() && pendingArtifacts.length === 0)}
+              />
+            )}
           </div>
           {showLongInputHint && (
             <div className="flex items-center justify-between gap-2 p-2 rounded-xl border border-[var(--selo)]/30 bg-[var(--selo)]/10 text-xs">

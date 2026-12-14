@@ -7,6 +7,7 @@ import {
   startVoiceBackgroundService,
   stopVoiceBackgroundService,
 } from "@/lib/voice/voiceSessionService";
+import { setLiveState } from "@/lib/voice/liveStore";
 
 type LiveStatus = "idle" | "connecting" | "live" | "error";
 type RealtimeEvent = {
@@ -319,6 +320,8 @@ export function NixLiveControl({
   // o estado real por "plutao:nix-live-control-state".
   useEffect(() => {
     if (!embedded) return;
+    // Store compartilhado: quem montar depois lê o estado real corrente.
+    setLiveState({ status, screenSharing, error });
     window.dispatchEvent(
       new CustomEvent("plutao:nix-live-control-state", {
         detail: { status, screenSharing, error },
@@ -331,7 +334,7 @@ export function NixLiveControl({
     const onRequest = (event: Event) => {
       const action = (event as CustomEvent<{ action?: string }>).detail?.action;
       if (action === "live-toggle") {
-        if (status === "idle") void startLive();
+        if (status === "idle" || status === "error") void startLive();
         else if (status === "live" || status === "connecting") void stopLive();
       } else if (action === "screen-toggle" && status === "live") {
         void (screenSharing ? stopScreen() : shareScreen());

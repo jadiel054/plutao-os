@@ -1,0 +1,143 @@
+"use client";
+
+/**
+ * Botões de voz do compositor do chat (desenho da seção 6 do registro
+ * de sessão): microfone de ditado sempre ao lado; botão Live (ondas)
+ * no lugar do Enviar quando o rascunho está vazio. Estados reais vêm
+ * do store compartilhado (quem executa é o NixLiveControl embedded);
+ * disponibilidade vem de GET /api/nix/live/status — indisponível
+ * aparece desabilitado com motivo, nunca falha silenciosa no clique.
+ */
+import { useEffect, useState } from "react";
+import {
+  getLiveState,
+  subscribeLiveState,
+  type LiveStoreState,
+} from "@/lib/voice/liveStore";
+
+type Availability = { available: boolean; message?: string } | null;
+
+function request(action: "live-toggle" | "assist-toggle"): void {
+  window.dispatchEvent(
+    new CustomEvent("plutao:nix-voice-orb-request", { detail: { action } })
+  );
+}
+
+const buttonBase =
+  "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-secondary)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] disabled:cursor-not-allowed disabled:opacity-40";
+
+export function useLiveState(): LiveStoreState {
+  const [state, setState] = useState<LiveStoreState>(() => getLiveState());
+  useEffect(() => subscribeLiveState(setState), []);
+  return state;
+}
+
+export function ComposerMicButton({ disabled = false }: { disabled?: boolean }) {
+  const [listening, setListening] = useState(false);
+  useEffect(() => {
+    const onState = (event: Event) => {
+      setListening(Boolean((event as CustomEvent<{ listening?: boolean }>).detail?.listening));
+    };
+    window.addEventListener("plutao:nix-assist-state", onState);
+    return () => window.removeEventListener("plutao:nix-assist-state", onState);
+  }, []);
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => request("assist-toggle")}
+      aria-label={listening ? "Parar ditado por voz" : "Ditar mensagem por voz"}
+      aria-pressed={listening}
+      title={listening ? "Parar ditado" : "Ditar por voz"}
+      className={`${buttonBase} ${listening ? "border-[var(--selo)]/60 text-[var(--selo)]" : ""}`}
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={listening ? "motion-safe:animate-pulse" : ""}>
+        <rect x="9" y="2" width="6" height="12" rx="3" />
+        <path d="M5 10a7 7 0 0 0 14 0" />
+        <path d="M12 19v3" />
+      </svg>
+    </button>
+  );
+}
+
+export function ComposerLiveButton({ disabled = false }: { disabled?: boolean }) {
+  const live = useLiveState();
+  const [availability, setAvailability] = useState<Availability>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/nix/live/status", { credentials: "same-origin", cache: "no-store" })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (!res.ok) {
+          setAvailability({ available: false, message: "Não foi possível verificar a voz em tempo real." });
+          return;
+        }
+        const data = (await res.json()) as { available?: boolean; message?: string };
+        if (!cancelled) setAvailability({ available: Boolean(data.available), message: data.message });
+      })
+      .catch(() => {
+        if (!cancelled) setAvailability({ available: false, message: "Não foi possível verificar a voz em tempo real." });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const unavailable = availability !== null && !availability.available && live.status === "idle";
+  const label =
+    live.status === "live"
+      ? "Encerrar conversa por voz ao vivo"
+      : live.status === "connecting"
+        ? "Conectando conversa por voz…"
+        : unavailable
+          ? `Voz ao vivo indisponível: ${availability?.message ?? ""}`
+          : "Conversar por voz ao vivo";
+
+  return (
+    <button
+      type="button"
+      disabled={disabled || unavailable || availability === null}
+      onClick={() => request("live-toggle")}
+      aria-label={label}
+      aria-pressed={live.status === "live"}
+      title={unavailable ? availability?.message : "Voz ao vivo"}
+      className={`${buttonBase} ${
+        live.status === "live"
+          ? "border-[var(--selo)] bg-[var(--selo)] text-[var(--base)]"
+          : live.status === "error"
+            ? "border-[var(--danger)]/60 text-[var(--danger)]"
+            : "border-[var(--selo)]/50 text-[var(--selo)]"
+      }`}
+    >
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true" className={live.status === "live" || live.status === "connecting" ? "motion-safe:animate-pulse" : ""}>
+        <path d="M4 10v4" />
+        <path d="M8 7v10" />
+        <path d="M12 4v16" />
+        <path d="M16 7v10" />
+        <path d="M20 10v4" />
+      </svg>
+    </button>
+  );
+}
+
+/** Erro do Live inline acima do compositor, com tentar novamente. */
+export function ComposerLiveError() {
+  const live = useLiveState();
+  if (live.status !== "error" || !live.error) return null;
+  return (
+    <div
+      role="alert"
+      className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-primary)]"
+    >
+      <span className="min-w-0">{live.error}</span>
+      <button
+        type="button"
+        onClick={() => request("live-toggle")}
+        className="min-h-11 shrink-0 rounded-lg border border-[var(--border)] px-3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)]"
+      >
+        Tentar novamente
+      </button>
+    </div>
+  );
+}
