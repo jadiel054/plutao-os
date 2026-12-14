@@ -47,6 +47,17 @@ import {
   type WakeControllerState,
   type WakeRecognitionLike,
 } from "@/lib/voice/wakeWord";
+import { useDraggableFloating } from "@/components/ui/useDraggableFloating";
+
+/**
+ * Orbe arrastável/recolhível (fatia B): arrastar move (posição salva
+ * neste aparelho), empurrar contra a borda ou segurar recolhe encostado,
+ * toque no recolhido reabre. Padrão idêntico ao desenho anterior:
+ * celular acima da barra inferior à direita; desktop canto inferior
+ * direito. No /chat a orbe segue oculta (voz no compositor).
+ */
+const ORB_SIZE = { width: 56, height: 56 };
+const ORB_COLLAPSED_SIZE = { width: 44, height: 56 };
 
 type LiveStatus = "idle" | "connecting" | "live" | "error";
 
@@ -98,6 +109,19 @@ export function NixVoiceOrb() {
   const [battery, setBattery] = useState<BatteryAdvisory | null>(null);
   const [wakeOn, setWakeOn] = useState(false);
   const [wakeState, setWakeState] = useState<WakeControllerState>("stopped");
+  const drag = useDraggableFloating({
+    storageKey: "plutao:floating:voice-orb:v1",
+    expandedSize: ORB_SIZE,
+    collapsedSize: ORB_COLLAPSED_SIZE,
+    label: "Orbe de voz da Nix",
+    defaultPosition: (viewport, insets, size) => {
+      const mobile = viewport.width < 768;
+      return {
+        x: viewport.width - size.width - (insets.right + (mobile ? 8 : 16)),
+        y: viewport.height - size.height - (insets.bottom + (mobile ? 24 : 16)),
+      };
+    },
+  });
   const machineRef = useRef(createVoiceSessionMachine());
   const monitorRef = useRef<SpeechMonitor | null>(null);
   const wakeRef = useRef<WakePhraseController | null>(null);
@@ -294,17 +318,69 @@ export function NixVoiceOrb() {
       ? liveError
       : STATE_LABEL[sessionState];
 
+  // Recolher a orbe fecha o painel (ele reabre no próximo toque).
+  useEffect(() => {
+    if (drag.collapsed) setOpen(false);
+  }, [drag.collapsed]);
+
   // No /chat a voz vive no compositor (mic + Live); a orbe disputaria
   // espaço com ele. Nas outras páginas ela continua sendo a entrada.
   if (pathname === "/chat" || pathname?.startsWith("/chat/")) return null;
 
+  // Painel acompanha a orbe arrastada sem sair da tela: abre para o lado
+  // de dentro e para cima/baixo conforme a metade onde a orbe está.
+  const panelStyle =
+    drag.position && typeof window !== "undefined"
+      ? (() => {
+          const viewportWidth = window.innerWidth;
+          const viewportHeight = window.innerHeight;
+          const panelWidth = Math.min(320, viewportWidth - 16);
+          const left = Math.min(
+            Math.max(8, drag.position.x + ORB_SIZE.width - panelWidth),
+            Math.max(8, viewportWidth - panelWidth - 8)
+          );
+          const above = drag.position.y > viewportHeight / 2;
+          return above
+            ? {
+                left,
+                bottom: viewportHeight - drag.position.y + 8,
+                width: panelWidth,
+                maxHeight: Math.max(160, drag.position.y - 16),
+              }
+            : {
+                left,
+                top: drag.position.y + ORB_SIZE.height + 8,
+                width: panelWidth,
+                maxHeight: Math.max(
+                  160,
+                  viewportHeight - drag.position.y - ORB_SIZE.height - 16
+                ),
+              };
+        })()
+      : undefined;
+
   return (
-    <div className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-50 flex flex-col items-end gap-2 md:bottom-6 md:right-6">
-      {open && (
+    <div
+      className={`fixed z-50 ${
+        drag.position
+          ? ""
+          : "bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] md:bottom-6 md:right-6"
+      } ${drag.dragging ? "" : "transition-[left,top] duration-200 motion-reduce:transition-none"}`}
+      style={drag.style}
+    >
+      <span className="sr-only" role="status" aria-live="polite">
+        {drag.announcement}
+      </span>
+      {open && !drag.collapsed && (
         <section
           data-testid="nix-voice-panel"
           aria-label="Controle de voz da Nix"
-          className="w-[min(20rem,calc(100vw-2rem))] rounded-3xl border border-[var(--border)] bg-[var(--surface)]/95 p-4 shadow-2xl shadow-black/40 backdrop-blur"
+          style={panelStyle}
+          className={`fixed z-50 overflow-y-auto rounded-3xl border border-[var(--border)] bg-[var(--surface)]/95 p-4 shadow-2xl shadow-black/40 backdrop-blur ${
+            panelStyle
+              ? ""
+              : "bottom-[calc(9.75rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] w-[min(20rem,calc(100vw-2rem))] md:bottom-[5.5rem] md:right-6"
+          }`}
         >
           <header className="flex items-start justify-between gap-3">
             <div>
@@ -467,6 +543,19 @@ export function NixVoiceOrb() {
 
           <button
             type="button"
+            data-testid="nix-voice-collapse-action"
+            onClick={() => drag.collapse()}
+            className="mt-3 min-h-11 w-full rounded-xl border border-[var(--border)] px-3 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            Recolher orbe para a borda
+          </button>
+          <p className="mt-2 text-center text-[9px] text-[var(--text-muted)]">
+            Arraste a orbe para mover · segure ou empurre até a borda para
+            recolher · toque no recolhido para reabrir
+          </p>
+
+          <button
+            type="button"
             onClick={() => setOpen(false)}
             className="mt-3 w-full rounded-xl border border-[var(--border)] px-3 py-1.5 text-[10px] text-[var(--text-muted)]"
           >
@@ -477,11 +566,30 @@ export function NixVoiceOrb() {
 
       <button
         type="button"
+        ref={(element) => {
+          drag.elementRef.current = element;
+        }}
         data-testid="nix-voice-orb"
-        aria-label={open ? "Fechar controle de voz da Nix" : "Abrir controle de voz da Nix"}
-        aria-expanded={open}
-        onClick={onExpand}
-        className={`relative flex h-14 w-14 items-center justify-center rounded-full border-2 bg-[var(--surface)] shadow-xl shadow-black/30 transition-transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-[var(--selo)] ${RING_CLASS[sessionState]}`}
+        data-collapsed={drag.collapsed || undefined}
+        aria-label={
+          drag.collapsed
+            ? "Reabrir orbe de voz da Nix recolhida na borda"
+            : open
+              ? "Fechar controle de voz da Nix"
+              : "Abrir controle de voz da Nix"
+        }
+        aria-expanded={drag.collapsed ? false : open}
+        aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Home End"
+        title="Arraste para mover · segure ou empurre até a borda para recolher"
+        {...drag.handlers}
+        onClick={(event) => drag.handleClick(event, onExpand)}
+        className={`relative flex h-14 touch-none select-none items-center justify-center border-2 bg-[var(--surface)] shadow-xl shadow-black/30 transition-[width,border-radius,transform,box-shadow] duration-200 [-webkit-touch-callout:none] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)] motion-reduce:transition-none ${
+          drag.collapsed
+            ? `w-11 opacity-90 ${drag.edge === "left" ? "rounded-r-full" : "rounded-l-full"}`
+            : "w-14 rounded-full hover:scale-105 motion-reduce:hover:scale-100"
+        } ${drag.dragging ? "cursor-grabbing shadow-2xl" : "cursor-grab"} ${
+          drag.pressing && !drag.dragging ? "scale-95" : ""
+        } ${RING_CLASS[sessionState]}`}
       >
         <span className="text-xl" aria-hidden="true">◍</span>
         {(liveActive || assistListening) && (

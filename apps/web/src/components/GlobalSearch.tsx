@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState, SkeletonList } from "@/components/ui/foundation";
+import { useDraggableFloating } from "@/components/ui/useDraggableFloating";
 import { filterSearchablePages } from "@/lib/navigation/navModel";
 
 /**
@@ -11,7 +12,15 @@ import { filterSearchablePages } from "@/lib/navigation/navModel";
  * Celular: pílula "Buscar" flutuando acima da barra inferior (busca embaixo,
  * referência @jorgedaweb). Web: botão no Header + Ctrl/Cmd+K. Acha página
  * (filtro local imediato), missão, bot e conversa (rota autenticada).
+ *
+ * Fatia B: a pílula do celular/APK é arrastável e recolhível para a borda
+ * (posição salva neste aparelho; toque no recolhido reabre, sem abrir a
+ * busca). No desktop ela não existe — o Buscar fica no Header + Ctrl/Cmd+K,
+ * sem flutuar sobre o conteúdo.
  */
+
+const SEARCH_PILL_SIZE = { width: 112, height: 44 };
+const SEARCH_COLLAPSED_SIZE = { width: 44, height: 44 };
 
 export const GLOBAL_SEARCH_EVENT = "plutao:open-global-search";
 
@@ -81,6 +90,17 @@ export function GlobalSearch() {
   const [failed, setFailed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const requestRef = useRef(0);
+  const drag = useDraggableFloating({
+    storageKey: "plutao:floating:global-search:v1",
+    expandedSize: SEARCH_PILL_SIZE,
+    collapsedSize: SEARCH_COLLAPSED_SIZE,
+    label: "Botão Buscar",
+    defaultPosition: (viewport, insets, size) => ({
+      // Padrão de hoje: esquerda, acima da barra inferior.
+      x: insets.left + 4,
+      y: viewport.height - size.height - (insets.bottom + 8),
+    }),
+  });
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -159,15 +179,50 @@ export function GlobalSearch() {
   return (
     <>
       {/* Busca embaixo no celular: pílula acima da barra inferior, à esquerda
-          (a orbe de voz fica à direita). */}
+          (a orbe de voz fica à direita). Arrastável/recolhível (fatia B):
+          arrastar move e salva neste aparelho, empurrar até a borda ou
+          segurar recolhe encostado só com o ícone, toque reabre. */}
+      <span className="sr-only" role="status" aria-live="polite">
+        {drag.announcement}
+      </span>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        ref={(element) => {
+          drag.elementRef.current = element;
+        }}
+        data-testid="global-search-pill"
+        data-collapsed={drag.collapsed || undefined}
+        onClick={(event) => drag.handleClick(event, () => setOpen(true))}
         aria-haspopup="dialog"
-        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-3 z-40 flex min-h-11 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--surface-elevated)]/95 px-4 text-sm text-[var(--text-secondary)] shadow-lg backdrop-blur-md transition-transform active:scale-95 md:hidden"
+        aria-label={
+          drag.collapsed
+            ? "Reabrir botão Buscar recolhido na borda"
+            : "Buscar missão, bot, conversa ou página"
+        }
+        aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Home End"
+        title="Arraste para mover · segure ou empurre até a borda para recolher"
+        style={drag.style}
+        {...drag.handlers}
+        className={`fixed z-40 flex min-h-11 touch-none select-none items-center gap-2 border border-[var(--border-strong)] bg-[var(--surface-elevated)]/95 text-sm text-[var(--text-secondary)] shadow-lg backdrop-blur-md [-webkit-touch-callout:none] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)] md:hidden ${
+          drag.dragging
+            ? "transition-none"
+            : "transition-[left,top,width,border-radius,transform] duration-200 motion-reduce:transition-none"
+        } ${
+          drag.position
+            ? ""
+            : "bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-3"
+        } ${
+          drag.collapsed
+            ? `h-11 w-11 justify-center px-0 opacity-90 ${
+                drag.edge === "left" ? "rounded-r-full" : "rounded-l-full"
+              }`
+            : "rounded-full px-4 active:scale-95"
+        } ${drag.dragging ? "cursor-grabbing shadow-2xl" : "cursor-grab"} ${
+          drag.pressing && !drag.dragging ? "scale-95" : ""
+        }`}
       >
         <SearchIcon />
-        Buscar
+        {drag.collapsed ? <span className="sr-only">Buscar</span> : "Buscar"}
       </button>
 
       {open ? (
