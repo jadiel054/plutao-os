@@ -7,6 +7,8 @@ import { createSession } from "@/lib/auth/session";
 import { setSessionCookie } from "@/lib/auth/cookies";
 import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
 import { CONSENT_POLICY_VERSION } from "@/lib/consent";
+import { getClientIp } from "@/lib/auth/clientIp";
+import { requestEmailCode } from "@/lib/auth/emailCode";
 
 export const runtime = "nodejs";
 
@@ -48,11 +50,23 @@ export async function POST(req: NextRequest) {
 
     const db = getDb();
     const existing = await db
-      .select({ id: users.id })
+      .select({ id: users.id, emailVerifiedAt: users.emailVerifiedAt, passwordHash: users.passwordHash })
       .from(users)
       .where(eq(users.email, email))
       .limit(1);
     if (existing[0]) {
+      // Conta criada e ainda não confirmada: reenvia o código em vez de
+      // travar a pessoa num beco. Conta confirmada segue 409.
+      if (!existing[0].emailVerifiedAt && existing[0].passwordHash) {
+        const resent = await requestEmailCode({
+          email,
+          purpose: "confirm",
+          ip: getClientIp(req),
+        });
+        if (resent !== "unavailable") {
+          return NextResponse.json({ needsConfirmation: true, email });
+        }
+      }
       return NextResponse.json({ error: "E-mail já cadastrado" }, { status: 409 });
     }
 
@@ -70,6 +84,18 @@ export async function POST(req: NextRequest) {
       granted: true,
     });
     await handleGuestMigrationOnAuth(req, user.id);
+
+    // Confirmação de e-mail de verdade: a sessão só nasce depois do
+    // código certo. Sem a tabela da migration 0054, volta ao
+    // comportamento anterior para não quebrar o cadastro.
+    const codeResult = await requestEmailCode({
+      email,
+      purpose: "confirm",
+      ip: getClientIp(req),
+    });
+    if (codeResult !== "unavailable") {
+      return NextResponse.json({ needsConfirmation: true, email });
+    }
 
     const { token, expiresAt } = await createSession({
       userId: user.id,

@@ -852,3 +852,46 @@ html[data-palette="areia-clara"] {
     animation: none;
   }
 }
+
+/* Nova home/login (protótipo aprovado 2026-12-14): arte de fundo,
+   pontos da senha caindo no erro, caixas do código caindo como dominó
+   e carimbo no acerto. Reduced-motion desliga tudo. */
+.plutao-auth-art {
+  background:
+    radial-gradient(ellipse 80% 50% at 50% -10%, color-mix(in srgb, var(--selo) 22%, transparent), transparent 70%),
+    radial-gradient(ellipse 60% 45% at 85% 110%, color-mix(in srgb, var(--nucleo, var(--selo)) 18%, transparent), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 10% 90%, rgba(99, 102, 241, 0.16), transparent 70%),
+    var(--base);
+}
+@keyframes plutao-dot-fall {
+  0% { transform: translateY(0); opacity: 1; }
+  60% { opacity: 1; }
+  100% { transform: translateY(14px); opacity: 0; }
+}
+.plutao-dot-fall {
+  display: inline-block;
+  animation: plutao-dot-fall 520ms ease-in both;
+}
+@keyframes plutao-domino-fall {
+  0% { transform: rotate(0deg) translateY(0); opacity: 1; }
+  100% { transform: rotate(14deg) translateY(10px); opacity: 0.35; }
+}
+.plutao-domino-fall {
+  animation: plutao-domino-fall 420ms ease-in both;
+  transform-origin: bottom left;
+}
+@keyframes plutao-stamp-in {
+  0% { transform: scale(1.6) rotate(-8deg); opacity: 0; }
+  60% { transform: scale(0.94) rotate(-4deg); opacity: 1; }
+  100% { transform: scale(1) rotate(-4deg); opacity: 1; }
+}
+.plutao-stamp-in {
+  animation: plutao-stamp-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .plutao-dot-fall,
+  .plutao-domino-fall,
+  .plutao-stamp-in {
+    animation: none;
+  }
+}

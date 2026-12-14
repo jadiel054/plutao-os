@@ -114,6 +114,30 @@ export const magicLinkTokens = pgTable(
   ]
 );
 
+/**
+ * Códigos de 6 dígitos enviados por e-mail (migration 0054): confirmar
+ * e-mail no cadastro, entrar sem senha e recuperar conta. Só o hash do
+ * código é persistido — nunca o código em texto puro.
+ */
+export const emailCodes = pgTable(
+  "email_codes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    email: text("email").notNull(),
+    purpose: text("purpose").notNull(),
+    codeHash: text("code_hash").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    requestIpHash: text("request_ip_hash"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("email_codes_email_purpose_idx").on(t.email, t.purpose),
+    index("email_codes_created_idx").on(t.createdAt),
+  ]
+);
+
 export const usageCounters = pgTable(
   "usage_counters",
   {
