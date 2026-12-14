@@ -211,7 +211,7 @@ export async function loadConnectorRuntime(
     "",
     "CONECTORES (fonte de verdade — não invente status):",
     "Para cada provedor: se está no catálogo, se está CONECTADO, conta, e o que você PODE fazer (capabilities).",
-    "Só execute tools de conectores com status CONECTADO. Se desconectado, oriente Configurações → Conectores.",
+    "Só execute tools de conectores com status CONECTADO. Se desconectado, oriente a página Conectores (/conectores).",
     "",
     "ESCRITAS E APROVAÇÃO HUMANA (Princípio 1):",
     "- Capabilities mode=write (ex.: repo_create, push_files, project_create, deploy_create) existem e são executáveis quando o conector está connected.",

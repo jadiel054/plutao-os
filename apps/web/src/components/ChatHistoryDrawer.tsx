@@ -466,14 +466,14 @@ export function ChatHistoryDrawer({
             { href: "/bots", label: "Bots", hint: "Assistentes personalizados" },
             { href: "/cockpit", label: "Missões", hint: "Planos e evidência" },
             { href: "/planos", label: "Planos", hint: "Órbita e cota de uso" },
-            { href: "/configuracoes?tab=conectores", label: "Conectores", hint: "Integrações oficiais" },
+            { href: "/conectores", label: "Conectores", hint: "Integrações oficiais" },
             { href: "/ajuda", label: "Ajuda", hint: "Central Plutão" },
           ].map((item) => (
             <Link
               key={item.href}
               href={item.href}
               onClick={onClose}
-              className="flex flex-col px-3 py-2 rounded-xl text-left hover:bg-[var(--base)]/80 transition-colors"
+              className="flex min-h-11 flex-col justify-center px-3 py-2 rounded-xl text-left hover:bg-[var(--base)]/80 transition-colors motion-reduce:transition-none"
             >
               <span className="text-sm font-medium text-[var(--text-primary)]">{item.label}</span>
               <span className="text-[11px] text-[var(--text-muted)]">{item.hint}</span>

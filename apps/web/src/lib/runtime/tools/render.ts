@@ -153,7 +153,7 @@ export async function runRender(input: string, userId: string, executionId?: str
       ok: false,
       tool: "render",
       input,
-      error: "Render não conectado ou API Key indisponível. Conecte em Configurações → Conectores.",
+      error: "Render não conectado ou API Key indisponível. Conecte na página Conectores (/conectores).",
       durationMs: Date.now() - started,
     };
   }

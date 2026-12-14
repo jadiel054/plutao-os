@@ -160,7 +160,7 @@ export async function runVercel(input: string, userId: string, executionId?: str
       ok: false,
       tool: "vercel",
       input,
-      error: "Vercel não conectado ou token indisponível. Conecte em Configurações → Conectores.",
+      error: "Vercel não conectado ou token indisponível. Conecte na página Conectores (/conectores).",
       durationMs: Date.now() - started,
     };
   }

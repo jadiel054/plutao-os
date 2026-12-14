@@ -2533,7 +2533,6 @@ function ChatPageInner() {
       <ConnectorsSheet
         open={isConnectorsSheetOpen}
         onClose={() => setIsConnectorsSheetOpen(false)}
-        onNotify={(msg, type) => addToast(msg, type ?? "info")}
       />
       <ImageAnnotatorModal
         artifact={annotatorArtifact}

@@ -90,7 +90,7 @@ export function buildReasoningSteps(opts: BuildReasoningStepsOptions): Reasoning
   } else if (isVercelIntent && !vercelConnected) {
     steps.push(`▸ Intenção: consulta à Vercel`);
     steps.push(`▸ Contexto: conector Vercel não conectado`);
-    steps.push(`▸ Caminho: conector ausente — orientar conexão necessária em Configurações > Conectores`);
+    steps.push(`▸ Caminho: conector ausente — orientar conexão necessária na página Conectores`);
     steps.push(`▸ Decisão: responder direto: orientação para conectar Vercel.`);
   } else {
     // General chat / no tool required

@@ -101,7 +101,7 @@ export function decideEvidence(opts: {
   const { line } = buildInventorySummary(opts.connectors);
   const missing = opts.githubConnected
     ? "O GitHub está conectado, mas nenhuma leitura de arquivo foi executada nesta conversa, então eu não tenho evidência para afirmar achados. Peça de novo nomeando o repositório (ex.: \"audite o repositório jadiel054/plutao-os\") para a leitura rodar de verdade."
-    : "Para auditar código eu preciso ler os arquivos de verdade, e o conector GitHub não está conectado. Conecte em Configurações → Conectores e peça de novo — aí cada achado vem com arquivo:linha do que foi lido.";
+    : "Para auditar código eu preciso ler os arquivos de verdade, e o conector GitHub não está conectado. Conecte na página Conectores e peça de novo — aí cada achado vem com arquivo:linha do que foi lido.";
   return {
     allowed: false,
     refusal:
