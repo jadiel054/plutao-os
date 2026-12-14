@@ -98,15 +98,37 @@ export function isEvidenceItem(value: unknown): value is EvidenceItem {
   );
 }
 
+/**
+ * Formato LEGADO do runtime em `missions.evidence` (ownership.ts parseEvidence):
+ * `{id, type, status?, content, source, …}` — registra eventos de ferramenta e
+ * não comprova resultado. Item legado NÃO bloqueia a validação por si só
+ * (issue #223), MAS falha registrada no formato legado (`tool_error`,
+ * `status: error/failed`) NUNCA é escondida: bloqueia o succeeded.
+ */
+export function isLegacyEvidenceItem(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (isEvidenceItem(value)) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.id === "string" && typeof v.content === "string";
+}
+
+function legacyIndicatesFailure(item: Record<string, unknown>): boolean {
+  const type = typeof item.type === "string" ? item.type.trim().toLowerCase() : "";
+  const status = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+  return type.includes("error") || status === "error" || status === "failed";
+}
+
 /** Tipos de evidência que REALMENTE comprovam que a melhoria funcionou. */
 const VALIDATING_EVIDENCE_TYPES = new Set(["tests", "ci", "build"]);
 
 /**
- * Validação por evidência ESTRUTURADA. A regra considera TODAS as evidências:
- * qualquer `failed` ou `falhasPendentes > 0` BLOQUEIA o succeeded; item sem
- * estrutura válida impede a validação (deferred); e validated EXIGE ao menos
- * um item `tests`/`ci`/`build` passed — registro `note`/`review`/etc. NÃO
- * comprova que a melhoria funcionou.
+ * Validação por evidência ESTRUTURADA. Itens no formato LEGADO são filtrados
+ * ANTES da validação (não comprovam nem invalidam por si só), mas qualquer
+ * `failed`, `falhasPendentes > 0` ou falha registrada no formato legado
+ * BLOQUEIA o succeeded; item fora dos dois formatos impede a validação
+ * (deferred); e validated EXIGE ao menos um item `tests`/`ci`/`build`
+ * passed — registro `note`/`review`/etc. NÃO comprova que a melhoria
+ * funcionou.
  */
 export function evaluateEvidence(items: readonly unknown[]): {
   verdict: EvidenceVerdict;
@@ -115,36 +137,44 @@ export function evaluateEvidence(items: readonly unknown[]): {
   if (items.length === 0) {
     return { verdict: "unverified", reason: "nenhuma evidência estruturada" };
   }
-  const invalid = items.filter((i) => !isEvidenceItem(i)).length;
+  const structured = items.filter(isEvidenceItem);
+  const legacy = items.filter((i) => !isEvidenceItem(i) && isLegacyEvidenceItem(i));
+  const invalid = items.length - structured.length - legacy.length;
   if (invalid > 0) {
     return {
       verdict: "unverified",
       reason: `${invalid} de ${items.length} evidência(s) sem estrutura válida — não comprovam resultado`,
     };
   }
-  const blocked = items.filter(
+  const blocked = structured.filter(
     (i) =>
-      isEvidenceItem(i) &&
-      (i.resultado === "failed" || (typeof i.falhasPendentes === "number" && i.falhasPendentes > 0))
+      i.resultado === "failed" || (typeof i.falhasPendentes === "number" && i.falhasPendentes > 0)
   );
-  if (blocked.length > 0) {
+  const legacyFailed = legacy.filter((i) => legacyIndicatesFailure(i as Record<string, unknown>));
+  if (blocked.length > 0 || legacyFailed.length > 0) {
     return {
       verdict: "failed",
-      reason: `${blocked.length} evidência(s) com resultado failed ou falhas pendentes`,
+      reason: `${blocked.length + legacyFailed.length} evidência(s) com resultado failed ou falhas pendentes`,
     };
   }
-  const validating = items.filter(
-    (i) => isEvidenceItem(i) && VALIDATING_EVIDENCE_TYPES.has(i.tipo.trim().toLowerCase())
+  const validating = structured.filter((i) =>
+    VALIDATING_EVIDENCE_TYPES.has(i.tipo.trim().toLowerCase())
   );
   if (validating.length === 0) {
+    if (structured.length === 0) {
+      return {
+        verdict: "unverified",
+        reason: `apenas ${legacy.length} evidência(s) no formato legado — nenhuma do tipo tests/ci/build; resultado não comprovado`,
+      };
+    }
     return {
       verdict: "unverified",
-      reason: `${items.length} evidência(s) passed, mas NENHUMA do tipo tests/ci/build — resultado não comprovado`,
+      reason: `${structured.length} evidência(s) passed, mas NENHUMA do tipo tests/ci/build — resultado não comprovado`,
     };
   }
   return {
     verdict: "validated",
-    reason: `${validating.length} evidência(s) tests/ci/build passed (de ${items.length} no total), sem falhas pendentes`,
+    reason: `${validating.length} evidência(s) tests/ci/build passed (de ${items.length} no total, ${legacy.length} legada(s) ignorada(s)), sem falhas pendentes`,
   };
 }
 

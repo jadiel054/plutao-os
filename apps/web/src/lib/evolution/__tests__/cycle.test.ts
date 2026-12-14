@@ -226,6 +226,37 @@ describe("ciclo de autoevolução — 16 passos com tracking real de missão", (
     expect(evaluation.reason).toContain("tests/ci/build");
   });
 
+  it("formato LEGADO na mesma coluna é FILTRADO antes da validação (issue #223) e não bloqueia", () => {
+    const evaluation = evaluateEvidence([
+      { id: "e1", type: "tool_result", content: "tool:github → PR aberto", source: "tool_dispatcher", createdAt: "2026-01-01T00:00:00Z" },
+      { tipo: "ci", resultado: "passed", runId: "run-1", commit: "abc1234", objetivo: "x" },
+    ]);
+    expect(evaluation.verdict).toBe("validated");
+    expect(evaluation.reason).toContain("legada");
+  });
+
+  it("APENAS formato legado ⇒ unverified explícito (legado não comprova nada)", () => {
+    const evaluation = evaluateEvidence([
+      { id: "e1", type: "tool_result", content: "tool:github → ok", source: "tool_dispatcher", createdAt: "2026-01-01T00:00:00Z" },
+      { id: "e2", type: "tool_result", content: "tool:github → ok 2", source: "tool_dispatcher", createdAt: "2026-01-01T00:01:00Z" },
+    ]);
+    expect(evaluation.verdict).toBe("unverified");
+    expect(evaluation.reason).toContain("formato legado");
+  });
+
+  it("falha no formato LEGADO NÃO é escondida: tool_error/status error ⇒ failed", () => {
+    const evaluation = evaluateEvidence([
+      { tipo: "ci", resultado: "passed", runId: "run-1", commit: "abc", objetivo: "x" },
+      { id: "e1", type: "tool_error", content: "tool:github error: falhou", source: "tool_dispatcher", createdAt: "2026-01-01T00:00:00Z" },
+    ]);
+    expect(evaluation.verdict).toBe("failed");
+    const evaluation2 = evaluateEvidence([
+      { id: "e1", type: "tool_result", status: "error", content: "falhou", source: "tool_dispatcher", createdAt: "2026-01-01T00:00:00Z" },
+      { tipo: "tests", resultado: "passed", runId: "run-1", commit: "abc", objetivo: "x" },
+    ]);
+    expect(evaluation2.verdict).toBe("failed");
+  });
+
   it("CI success com evidência estruturada completa valida a missão", async () => {
     const { deps } = makeDeps({
       mission: {
