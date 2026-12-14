@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -17,6 +18,38 @@ import {
  * Tudo com tokens da paleta, toque ≥44px, nada corta a 320px e
  * reduced-motion respeitado no CSS (globals.css, classes plutao-*).
  */
+
+
+export type HelpTipPlacement = {
+  /** Deslocamento horizontal do balão em relação à âncora (px). */
+  left: number;
+  /** True quando não cabe abaixo e abre acima da âncora. */
+  above: boolean;
+};
+
+/**
+ * Posição do balão de ajuda sem cortar na tela: clamp horizontal com
+ * margem da viewport e flip para cima quando falta espaço abaixo
+ * (e há mais espaço acima). Puro para teste.
+ */
+export function helpTipPlacement(input: {
+  anchorLeft: number;
+  anchorTop: number;
+  anchorBottom: number;
+  tipWidth: number;
+  tipHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  margin?: number;
+}): HelpTipPlacement {
+  const margin = input.margin ?? 8;
+  const maxLeft = Math.max(margin, input.viewportWidth - margin - input.tipWidth);
+  const clampedLeft = Math.min(Math.max(input.anchorLeft, margin), maxLeft);
+  const spaceBelow = input.viewportHeight - input.anchorBottom;
+  const spaceAbove = input.anchorTop;
+  const above = spaceBelow < input.tipHeight + margin && spaceAbove > spaceBelow;
+  return { left: clampedLeft - input.anchorLeft, above };
+}
 
 /**
  * Ajuda contextual discreta: "?" pequeno ao lado do rótulo; toque abre
@@ -32,8 +65,42 @@ export function HelpTip({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const [placement, setPlacement] = useState<HelpTipPlacement | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
   const tipId = useId();
+
+  // Mede âncora + balão e encaixa na viewport (clamp/flip) antes de pintar;
+  // recalcula em resize/scroll enquanto aberto.
+  useLayoutEffect(() => {
+    if (!open) {
+      setPlacement(null);
+      return;
+    }
+    const place = () => {
+      const anchor = wrapRef.current?.getBoundingClientRect();
+      const tip = tipRef.current;
+      if (!anchor || !tip) return;
+      setPlacement(
+        helpTipPlacement({
+          anchorLeft: anchor.left,
+          anchorTop: anchor.top,
+          anchorBottom: anchor.bottom,
+          tipWidth: tip.offsetWidth,
+          tipHeight: tip.offsetHeight,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+        })
+      );
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -76,9 +143,18 @@ export function HelpTip({
       </button>
       {open ? (
         <span
+          ref={tipRef}
           id={tipId}
           role="note"
-          className="plutao-pop-in absolute left-0 top-[calc(100%+0.25rem)] z-50 block w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-3 text-left text-xs font-normal normal-case leading-relaxed tracking-normal text-[var(--text-secondary)] shadow-2xl"
+          style={{
+            left: placement?.left ?? 0,
+            visibility: placement ? "visible" : "hidden",
+          }}
+          className={`plutao-pop-in absolute z-50 block max-h-[60dvh] w-60 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-3 text-left text-xs font-normal normal-case leading-relaxed tracking-normal text-[var(--text-secondary)] shadow-2xl ${
+            placement?.above
+              ? "bottom-[calc(100%+0.25rem)]"
+              : "top-[calc(100%+0.25rem)]"
+          }`}
         >
           {children}
         </span>

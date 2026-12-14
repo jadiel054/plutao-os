@@ -34,11 +34,13 @@ import {
 import { SpeechMonitor } from "@/lib/voice/audioMeter";
 import { getBatteryAdvisory, type BatteryAdvisory } from "@/lib/voice/batteryAdvisory";
 import {
+  readVoicePermissionState,
   requestMicrophoneAccess,
   requestNotificationAccess,
   runFirstAccessOnboarding,
   type VoicePermissionReport,
 } from "@/lib/voice/voicePermissions";
+import { notificationPermissionHelp } from "@/lib/notifications/capacitorNotifications";
 import {
   WakePhraseController,
   type WakeControllerState,
@@ -274,6 +276,16 @@ export function NixVoiceOrb() {
     );
   }, []);
 
+  // Depois de liberar nas configurações do navegador/aparelho, relê o
+  // estado real sem pedir diálogo (negado não reabre pelo site).
+  const recheckPermissions = useCallback(async () => {
+    try {
+      setPermissions(await readVoicePermissionState());
+    } catch {
+      /* mantém o estado exibido */
+    }
+  }, []);
+
   const liveActive = liveStatus === "live" || liveStatus === "connecting";
   const statusLabel =
     liveError && liveStatus === "error"
@@ -384,26 +396,66 @@ export function NixVoiceOrb() {
             <div className="mt-3 border-t border-[var(--border)] pt-3">
               <p className="text-[10px] font-semibold text-[var(--text-muted)]">Permissões neste dispositivo</p>
               <div className="mt-2 space-y-1 text-[10px]">
-                {permissions.microphone !== "granted" && (
+                {permissions.microphone === "prompt" && (
                   <button
                     type="button"
                     data-testid="nix-voice-mic-permission"
                     onClick={() => void askMicrophone()}
-                    className="flex w-full items-center justify-between rounded-lg bg-amber-400/10 px-2 py-1.5 text-amber-200"
+                    className="flex min-h-11 w-full items-center justify-between rounded-lg bg-amber-400/10 px-2 py-1.5 text-amber-200"
                   >
-                    <span>Microfone: {permissions.microphone === "denied" ? "bloqueado" : "pendente"}</span>
+                    <span>Microfone: pendente</span>
                     <span className="font-semibold">Permitir</span>
                   </button>
                 )}
-                {permissions.notifications !== "granted" && (
+                {permissions.microphone === "denied" && (
+                  <div className="rounded-lg bg-amber-400/10 px-2 py-1.5 text-amber-200">
+                    <p className="font-semibold">Microfone: bloqueado</p>
+                    <p className="mt-0.5 text-[9px] leading-relaxed text-amber-200/80">
+                      O navegador não reabre esse diálogo pelo site. Libere o microfone nas
+                      permissões do site (cadeado na barra de endereço) e verifique de novo.
+                    </p>
+                  </div>
+                )}
+                {permissions.microphone === "unsupported" && (
+                  <p className="rounded-lg bg-amber-400/10 px-2 py-1.5 text-amber-200">
+                    Microfone indisponível neste navegador/aparelho.
+                  </p>
+                )}
+                {permissions.notifications === "prompt" && (
                   <button
                     type="button"
                     data-testid="nix-voice-notif-permission"
                     onClick={() => void askNotifications()}
-                    className="flex w-full items-center justify-between rounded-lg bg-amber-400/10 px-2 py-1.5 text-amber-200"
+                    className="flex min-h-11 w-full items-center justify-between rounded-lg bg-amber-400/10 px-2 py-1.5 text-amber-200"
                   >
-                    <span>Notificações: {permissions.notifications === "denied" ? "bloqueadas" : "pendentes"}</span>
+                    <span>Notificações: pendentes</span>
                     <span className="font-semibold">Permitir</span>
+                  </button>
+                )}
+                {(permissions.notifications === "denied" ||
+                  permissions.notifications === "unsupported") && (
+                  <div className="rounded-lg bg-amber-400/10 px-2 py-1.5 text-amber-200">
+                    <p className="font-semibold">
+                      Notificações:{" "}
+                      {permissions.notifications === "denied" ? "bloqueadas" : "indisponíveis"}
+                    </p>
+                    <p className="mt-0.5 text-[9px] leading-relaxed text-amber-200/80">
+                      {notificationPermissionHelp(
+                        permissions.notifications,
+                        platform?.isNative === true
+                      )}
+                    </p>
+                  </div>
+                )}
+                {(permissions.microphone === "denied" ||
+                  permissions.notifications === "denied") && (
+                  <button
+                    type="button"
+                    data-testid="nix-voice-permissions-recheck"
+                    onClick={() => void recheckPermissions()}
+                    className="min-h-11 w-full rounded-lg border border-[var(--border)] px-2 py-1.5 font-semibold text-[var(--text-secondary)]"
+                  >
+                    Verificar de novo
                   </button>
                 )}
                 {permissions.microphone === "granted" && permissions.notifications === "granted" && (

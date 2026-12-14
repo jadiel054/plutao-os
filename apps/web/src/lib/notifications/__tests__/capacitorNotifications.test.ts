@@ -3,6 +3,9 @@ import {
   setupCategoryChannel,
   syncNativeNotificationChannels,
   ensureNotificationPermissionWithStatus,
+  notificationPermissionHelp,
+  readNotificationPermissionStatus,
+  requestNotificationPermissionWithStatus,
   requestNativeNotificationPermissions,
   CATEGORY_CHANNELS,
 } from "../capacitorNotifications";
@@ -92,5 +95,66 @@ describe("Capacitor Native Notifications", () => {
 
     const status = await ensureNotificationPermissionWithStatus();
     expect(status).toBe("denied");
+  });
+});
+
+describe("permissão de notificações na Web (botão Permitir)", () => {
+  function stubWebNotification(permission: string, requestResult?: string) {
+    const requestPermission = vi.fn().mockResolvedValue(requestResult ?? permission);
+    vi.stubGlobal("window", {
+      isSecureContext: true,
+      Notification: { permission, requestPermission },
+    });
+    return requestPermission;
+  }
+
+  it("prompt: pede de verdade via requestPermission e reflete o resultado", async () => {
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+    const requestPermission = stubWebNotification("default", "granted");
+    expect(await requestNotificationPermissionWithStatus()).toBe("granted");
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
+  it("denied: não finge diálogo (requestPermission não é chamado)", async () => {
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+    const requestPermission = stubWebNotification("denied");
+    expect(await requestNotificationPermissionWithStatus()).toBe("denied");
+    expect(requestPermission).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("ler estado nunca pede diálogo", async () => {
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+    const requestPermission = stubWebNotification("default", "granted");
+    expect(await readNotificationPermissionStatus()).toBe("prompt");
+    expect(requestPermission).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("sem Notification API: unsupported honesto, nunca granted fingido", async () => {
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+    vi.stubGlobal("window", { isSecureContext: true });
+    expect(await readNotificationPermissionStatus()).toBe("unsupported");
+    expect(await requestNotificationPermissionWithStatus()).toBe("unsupported");
+    vi.unstubAllGlobals();
+  });
+
+  it("contexto não seguro: unsupported", async () => {
+    vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false);
+    vi.stubGlobal("window", {
+      isSecureContext: false,
+      Notification: { permission: "granted", requestPermission: vi.fn() },
+    });
+    expect(await readNotificationPermissionStatus()).toBe("unsupported");
+    vi.unstubAllGlobals();
+  });
+
+  it("orientação: denied web explica caminho real; granted/prompt sem texto", () => {
+    expect(notificationPermissionHelp("denied", false)).toContain("Configurações do site");
+    expect(notificationPermissionHelp("denied", true)).toContain("Aplicativos");
+    expect(notificationPermissionHelp("unsupported", false)).toContain("Chrome");
+    expect(notificationPermissionHelp("granted", false)).toBeNull();
+    expect(notificationPermissionHelp("prompt", false)).toBeNull();
   });
 });

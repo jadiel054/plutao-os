@@ -90,11 +90,16 @@ describe("requestMicrophoneAccess", () => {
 describe("requestNotificationAccess", () => {
   it("propaga o estado nativo", async () => {
     expect(
-      await requestNotificationAccess({ notifications: async () => "granted" })
+      await requestNotificationAccess({ requestNotifications: async () => "granted" })
     ).toBe("granted");
     expect(
-      await requestNotificationAccess({ notifications: async () => "denied" })
+      await requestNotificationAccess({ requestNotifications: async () => "denied" })
     ).toBe("denied");
+    expect(
+      await requestNotificationAccess({
+        requestNotifications: async () => "unsupported",
+      })
+    ).toBe("unsupported");
   });
 });
 

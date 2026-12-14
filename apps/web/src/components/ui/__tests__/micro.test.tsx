@@ -8,6 +8,7 @@ import {
   PULL_REFRESH_THRESHOLD,
   Stepper,
   clampStepperValue,
+  helpTipPlacement,
   pullRefreshDistance,
 } from "@/components/ui/micro";
 
@@ -95,5 +96,50 @@ describe("pullRefreshDistance (pull to refresh)", () => {
     expect(pullRefreshDistance(100, 100)).toBe(0);
     expect(pullRefreshDistance(100, 228)).toBe(PULL_REFRESH_THRESHOLD);
     expect(pullRefreshDistance(0, 1000)).toBe(96);
+  });
+});
+
+describe("helpTipPlacement (tooltip ? sem cortar)", () => {
+  const base = {
+    anchorTop: 100,
+    anchorBottom: 144,
+    tipWidth: 240,
+    tipHeight: 120,
+    viewportWidth: 360,
+    viewportHeight: 640,
+  };
+
+  it("âncora no meio: abre abaixo, sem deslocar", () => {
+    expect(helpTipPlacement({ ...base, anchorLeft: 16 })).toEqual({
+      left: 0,
+      above: false,
+    });
+  });
+
+  it("âncora perto da borda direita: clamp para dentro da viewport", () => {
+    const placement = helpTipPlacement({ ...base, anchorLeft: 320 });
+    // balão de 240px em viewport de 360 com margem 8: começa em 112
+    expect(320 + placement.left).toBe(112);
+    expect(320 + placement.left + base.tipWidth).toBeLessThanOrEqual(360 - 8);
+  });
+
+  it("perto do rodapé: flip para cima", () => {
+    const placement = helpTipPlacement({
+      ...base,
+      anchorLeft: 16,
+      anchorTop: 560,
+      anchorBottom: 604,
+    });
+    expect(placement.above).toBe(true);
+  });
+
+  it("viewport estreita (320px): nunca passa da margem", () => {
+    const placement = helpTipPlacement({
+      ...base,
+      anchorLeft: 280,
+      viewportWidth: 320,
+    });
+    expect(280 + placement.left).toBeGreaterThanOrEqual(8);
+    expect(280 + placement.left + base.tipWidth).toBeLessThanOrEqual(320 - 8);
   });
 });
