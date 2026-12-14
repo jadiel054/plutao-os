@@ -23,6 +23,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
+import { describeMcpFetchFailure } from "./customClient";
 
 const TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 256 * 1024;
@@ -71,6 +72,15 @@ function guardHttps(raw: unknown): string | null {
   if (!/^https:\/\//i.test(value)) return null;
   const guarded = assertPublicHttpUrl(value);
   return guarded.ok ? guarded.url : null;
+}
+
+/** Host para nomear a causa de uma falha de rede (DNS, TLS, …). */
+function hostOf(url: string | null): string {
+  try {
+    return url ? new URL(url).host : "a plataforma";
+  } catch {
+    return "a plataforma";
+  }
 }
 
 async function fetchJson(
@@ -171,8 +181,14 @@ export async function discoverMcpOAuth(
     prmUrl = guardHttps(challenge.resourceMetadata);
     challengeScope = challenge.scope;
     await probe.text().catch(() => "");
-  } catch {
-    /* sonda falhou: tenta os well-known mesmo assim */
+  } catch (error) {
+    // Domínio inexistente não se resolve tentando well-known: nomeia
+    // a causa na hora em vez de culpar a descoberta.
+    const failure = describeMcpFetchFailure(error, hostOf(guardedServer));
+    if (failure.reason === "dns") {
+      return { ok: false, code: "OAUTH_DISCOVERY_FAILED", message: failure.message };
+    }
+    /* outra falha da sonda: tenta os well-known mesmo assim */
   }
 
   // 2) Protected Resource Metadata → authorization_servers + resource.
@@ -311,11 +327,11 @@ export async function registerMcpOAuthClient(
             ? "none"
             : "client_secret_basic",
     };
-  } catch {
+  } catch (error) {
     return {
       ok: false,
       code: "OAUTH_REGISTRATION_FAILED",
-      message: "Falha de rede no registro dinâmico do cliente OAuth. Tente de novo.",
+      message: `Registro dinâmico do cliente OAuth não completou: ${describeMcpFetchFailure(error, hostOf(discovery.registrationEndpoint)).message}`,
     };
   }
 }
@@ -429,11 +445,11 @@ async function postToken(
       body: body.toString(),
     });
     return parseTokenResponse(status, json);
-  } catch {
+  } catch (error) {
     return {
       ok: false,
       code: "OAUTH_TOKEN_FAILED",
-      message: "Falha de rede falando com o endpoint de token da plataforma. Tente de novo.",
+      message: `Endpoint de token da plataforma não respondeu: ${describeMcpFetchFailure(error, hostOf(endpoint)).message}`,
     };
   }
 }

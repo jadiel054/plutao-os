@@ -19,6 +19,42 @@ import {
  * cada servidor registrado; não existe token genérico do MCP.
  * Ferramenta de escrita nunca roda daqui sem card: Write Gate.
  */
+/**
+ * Ícone do serviço no card de conectado: favicon da origem do
+ * servidor com fallback elegante para a inicial do nome (favicon de
+ * terceiro pode não existir ou falhar — nunca quebra o card).
+ */
+function ConnectedServiceIcon({ faviconUrl, initial, name }: {
+  faviconUrl: string | null;
+  initial: string;
+  name: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span
+      aria-hidden
+      className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] text-2xl font-bold text-[var(--selo)]"
+    >
+      {initial}
+      {faviconUrl && !failed ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={faviconUrl}
+          alt=""
+          width={40}
+          height={40}
+          className="absolute inset-0 m-auto h-10 w-10 rounded-lg object-contain"
+          onError={() => setFailed(true)}
+        />
+      ) : null}
+      <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--success)] text-[11px] font-bold text-white ring-2 ring-[var(--surface)]">
+        ✓
+      </span>
+      <span className="sr-only">{name} conectado</span>
+    </span>
+  );
+}
+
 export function CustomMcpServers({
   onNotify,
 }: {
@@ -134,7 +170,7 @@ export function CustomMcpServers({
     if (!url.trim()) {
       setFormError({
         field: "url",
-        message: "Informe o domínio ou a URL do servidor MCP (ex.: mcp.csx.app).",
+        message: "Informe o domínio ou a URL do servidor MCP (ex.: mcp.c8x.app).",
       });
       return;
     }
@@ -376,52 +412,72 @@ export function CustomMcpServers({
             return (
               <div
                 role="status"
-                className="space-y-3 rounded-2xl border border-[var(--success)]/50 bg-[var(--surface)] p-4"
+                className="plutao-stagger-in relative space-y-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-5 py-6 text-center"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-[var(--text-primary)]">
-                      ✓ {model.title}
+                <button
+                  type="button"
+                  aria-label="Fechar card de conectado"
+                  onClick={() => setConnectedCard(null)}
+                  className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-xl text-lg text-[var(--text-muted)]"
+                >
+                  ×
+                </button>
+                <div className="flex justify-center">
+                  <ConnectedServiceIcon
+                    faviconUrl={model.faviconUrl}
+                    initial={model.iconInitial}
+                    name={connectedCard.server.name}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <p className="break-words text-lg font-semibold text-[var(--text-primary)]">
+                    {model.title}
+                  </p>
+                  <p className="text-sm leading-relaxed text-[var(--text-muted)]">
+                    {model.subtitle}
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)]">{model.detail}</p>
+                  {connectedCard.completed.length > 0 ? (
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Completei para você: {connectedCard.completed.join("; ")}.
                     </p>
-                    <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                      {model.subtitle}
-                    </p>
-                    <p className="mt-1 break-all font-mono text-xs text-[var(--text-muted)]">
-                      {connectedCard.server.url}
-                    </p>
-                    {connectedCard.completed.length > 0 ? (
-                      <p className="mt-1 text-xs text-[var(--text-muted)]">
-                        Completei para você: {connectedCard.completed.join("; ")}.
-                      </p>
+                  ) : null}
+                </div>
+                {model.toolNames.length > 0 ? (
+                  <ul className="flex flex-wrap justify-center gap-1.5" aria-label="Ferramentas reconhecidas">
+                    {model.toolNames.map((tool) => (
+                      <li
+                        key={tool}
+                        className="max-w-full break-all rounded-full border border-[var(--border)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
+                      >
+                        {tool}
+                      </li>
+                    ))}
+                    {model.toolCount > model.toolNames.length ? (
+                      <li className="rounded-full border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--text-muted)]">
+                        +{model.toolCount - model.toolNames.length}
+                      </li>
                     ) : null}
-                    {model.toolNames.length > 0 ? (
-                      <p className="mt-2 break-words text-xs text-[var(--text-secondary)]">
-                        Ferramentas: {model.toolNames.join(" · ")}
-                        {connectedCard.server.tools.length > model.toolNames.length
-                          ? ` · +${connectedCard.server.tools.length - model.toolNames.length}`
-                          : ""}
-                      </p>
-                    ) : null}
-                  </div>
+                  </ul>
+                ) : null}
+                <div className="space-y-2">
+                  <a
+                    href={model.primaryHref}
+                    className="flex min-h-12 items-center justify-center rounded-2xl bg-[var(--selo)] px-4 text-sm font-semibold text-[var(--base)]"
+                  >
+                    {model.primaryLabel}
+                  </a>
                   <button
                     type="button"
-                    aria-label="Fechar card de conectado"
-                    onClick={() => setConnectedCard(null)}
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-muted)]"
+                    onClick={() => {
+                      setConnectedCard(null);
+                      setFormOpen(true);
+                    }}
+                    className="flex min-h-11 w-full items-center justify-center rounded-2xl px-4 text-sm font-medium text-[var(--text-primary)]"
                   >
-                    ×
+                    {model.secondaryLabel}
                   </button>
                 </div>
-                <a
-                  href={model.experimenteHref}
-                  className="flex min-h-11 items-center justify-center rounded-xl bg-[var(--selo)] px-4 text-sm font-semibold text-[var(--base)]"
-                >
-                  Experimente
-                </a>
-                <p className="text-center text-xs text-[var(--text-muted)]">
-                  Abre uma conversa nova no chat principal para usar o{" "}
-                  {connectedCard.server.name} com a Nix.
-                </p>
               </div>
             );
           })()
@@ -440,7 +496,7 @@ export function CustomMcpServers({
             Registrar servidor MCP
           </p>
           <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-            Pode digitar só o domínio (ex.: <span className="font-mono">mcp.csx.app</span>) —
+            Pode digitar só o domínio (ex.: <span className="font-mono">mcp.c8x.app</span>) —
             eu completo o https, acho o endpoint MCP e, se a plataforma pedir
             autorização, te levo para lá automaticamente.
           </p>
@@ -468,7 +524,7 @@ export function CustomMcpServers({
                 setUrl(e.target.value);
                 if (formError?.field === "url") setFormError(null);
               }}
-              placeholder="mcp.csx.app ou https://mcp.exemplo.com/mcp"
+              placeholder="mcp.c8x.app ou https://mcp.exemplo.com/mcp"
               inputMode="url"
               autoCapitalize="none"
               autoCorrect="off"
@@ -532,7 +588,7 @@ export function CustomMcpServers({
       ) : servers.length === 0 && tableExists ? (
         <EmptyState
           title="Nenhum servidor MCP registrado"
-          description="Toque no + e registre nome e domínio do servidor (ex.: mcp.csx.app). O Plutão completa o endereço, conecta e mostra as ferramentas reais."
+          description="Toque no + e registre nome e domínio do servidor (ex.: mcp.c8x.app). O Plutão completa o endereço, conecta e mostra as ferramentas reais."
         />
       ) : (
         <ul className="space-y-2">

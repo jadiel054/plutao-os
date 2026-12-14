@@ -372,6 +372,37 @@ function toClientError(error: unknown): McpClientError {
   return { ok: false, code: "MCP_UNREACHABLE", message: friendly };
 }
 
+/**
+ * Igual ao toClientError, mas nomeando o host real da URL — vale para
+ * Testar, registro com URL explícita e chamada de ferramenta, não só
+ * para a sondagem do autocompletar.
+ */
+function toClientErrorForUrl(error: unknown, url: string): McpClientError {
+  const message =
+    error instanceof Error ? error.message : "falha ao falar com o servidor MCP";
+  let host = "o servidor MCP";
+  try {
+    host = new URL(url).host;
+  } catch {
+    /* mantém o genérico */
+  }
+  if (message === "fetch failed") {
+    return {
+      ok: false,
+      code: "MCP_UNREACHABLE",
+      message: describeMcpFetchFailure(error, host).message,
+    };
+  }
+  if (/abort|timeout|tempo esgotado/i.test(message)) {
+    return {
+      ok: false,
+      code: "MCP_UNREACHABLE",
+      message: `Tempo esgotado falando com ${host}. Ele está no ar?`,
+    };
+  }
+  return toClientError(error);
+}
+
 /** Conecta e lista as ferramentas reais do servidor. */
 export async function listCustomMcpTools(
   url: string,
@@ -385,7 +416,7 @@ export async function listCustomMcpTools(
     });
     return { ok: true, transport, tools: value };
   } catch (error) {
-    return toClientError(error);
+    return toClientErrorForUrl(error, url);
   }
 }
 
@@ -546,6 +577,6 @@ export async function callCustomMcpToolRaw(
     );
     return { ok: true, transport, result: value };
   } catch (error) {
-    return toClientError(error);
+    return toClientErrorForUrl(error, url);
   }
 }
