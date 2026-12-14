@@ -245,7 +245,12 @@ export async function registerAndConnectCustomMcpServer(
         ok: false,
         code: "ENDPOINT_NOT_FOUND",
         field: "url",
-        message: `Não achei um endpoint MCP nesse domínio (tentei ${paths}). Confira se o domínio é o do servidor MCP ou cole a URL completa que a plataforma te deu. (${resolved.lastMessage})`,
+        // Causa de host nomeada (DNS inexistente, TLS, fora do ar)
+        // vem primeiro e sozinha: listar caminhos tentados culparia
+        // o caminho por um problema do domínio.
+        message: resolved.reason
+          ? resolved.lastMessage
+          : `Não achei um endpoint MCP nesse domínio (tentei ${paths}). Confira se o domínio é o do servidor MCP ou cole a URL completa que a plataforma te deu. (${resolved.lastMessage})`,
       };
     }
     finalUrl = resolved.url;
