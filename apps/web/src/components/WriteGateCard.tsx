@@ -186,12 +186,12 @@ export function WriteGateCard({
         </pre>
       ) : null}
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
           disabled={busy !== null || expired}
           onClick={() => void act("approve")}
-          className="rounded-xl bg-[var(--selo,theme(colors.emerald.600))] px-4 py-2 text-xs font-semibold text-[var(--base,#0a0a0a)] disabled:opacity-50 cursor-pointer"
+          className="plutao-press min-h-11 rounded-xl bg-[var(--selo,theme(colors.emerald.600))] px-4 text-xs font-semibold text-[var(--base,#0a0a0a)] disabled:opacity-50 cursor-pointer"
         >
           {busy === "approve" ? "Executando…" : "Aprovar"}
         </button>
@@ -199,7 +199,7 @@ export function WriteGateCard({
           type="button"
           disabled={busy !== null || expired}
           onClick={() => void act("reject")}
-          className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+          className="plutao-press min-h-11 rounded-xl border border-[var(--border)] px-4 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
         >
           {busy === "reject" ? "…" : "Recusar"}
         </button>

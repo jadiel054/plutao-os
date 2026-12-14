@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PendingApprovalBar } from "@/components/PendingApprovalBar";
+import { OPEN_APPROVAL_REVIEW_EVENT } from "@/components/ApprovalReview";
 import { EmptyState, SkeletonList } from "@/components/ui/foundation";
 
 export type StoreChatMessage = {
@@ -435,12 +436,12 @@ export function ChatTab({
         </div>
       )}
 
+      {/* Barra é a única entrada: Analisar abre a folha de revisão da
+          caixa de aprovações do espaço (card nunca fica solto aqui). */}
       <PendingApprovalBar
         count={pendingApprovals}
         onAnalyze={() =>
-          document
-            .getElementById("approvals-inbox")
-            ?.scrollIntoView({ behavior: "smooth", block: "start" })
+          window.dispatchEvent(new Event(OPEN_APPROVAL_REVIEW_EVENT))
         }
       />
 
