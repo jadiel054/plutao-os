@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { listCustomMcpTools } from "../customClient";
+import { discoverMcpOAuth } from "../customOAuth";
 import {
   connectedCardModel,
   mcpEndpointCandidates,
@@ -12,8 +14,6 @@ import {
   probeCustomMcpEndpoint,
   resolveCustomMcpEndpoint,
 } from "../customClient";
-import { listCustomMcpTools } from "../customClient";
-import { discoverMcpOAuth } from "../customOAuth";
 
 /**
  * Correção do fluxo MCP (2026-12-13): autocompletar domínio,
