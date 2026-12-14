@@ -31,6 +31,12 @@ import { persistMessagePair as persistMessagePairLib } from "@/lib/chat/persistC
 import { emitConnectorToolEvents } from "./emitConnectorToolEvents";
 import { OPERATOR_GOLDEN_RULE } from "@/lib/agente/operating-principles";
 import {
+  buildEvidenceSystemBlock,
+  decideEvidence,
+  inventoryActivityStep,
+  type ExecutedTool,
+} from "@/lib/chat/evidenceGuard";
+import {
   buildIdentityBlock,
   loadEffectiveAgentIdentity,
 } from "@/lib/agente/identity";
@@ -736,7 +742,9 @@ FALHAS E QUALIDADE:
 Se algo falhar na execução, o sistema exige: Falha → Causa → Inspecionar → Corrigir → Testar → Passed.
 Não incentive pular erros.
 
-${OPERATOR_GOLDEN_RULE}${autoMissionNotice}${buildNotice}
+${OPERATOR_GOLDEN_RULE}
+
+${buildEvidenceSystemBlock(connectorSnap.connectors)}${autoMissionNotice}${buildNotice}
 
 Após listar projetos/repositórios com tool de conector: em 1–2 frases, destaque o item mais relevante (ex.: plutao-os ou o mais recente) e convide o usuário a ir a fundo — sem listas genéricas de 'próximos passos'.
 
@@ -873,6 +881,13 @@ ${
                 };
               }
             }
+
+            // Atividade visível real: inventário de ferramentas antes de responder.
+            emit("reasoning_step", {
+              id: "step-inventory",
+              index: 0,
+              text: sanitizeText(inventoryActivityStep(connectorSnap.connectors)),
+            });
 
             // Progresso do fluxo de criação (CHAT) — etapas reais executadas
             // na conversa, exibidas como cards de ação na própria tela.
@@ -1099,7 +1114,29 @@ ${
             // ==========================================
             let assistantContent = "";
 
-            if (toolRunRes.contextBlocks.length > 0) {
+            // Trava anti-invenção: auditoria sem leitura real executada
+            // vira recusa honesta determinística, nunca texto do modelo.
+            const evidenceDecision = decideEvidence({
+              userText: lastUserText,
+              connectors: connectorSnap.connectors,
+              executedTools: [
+                { provider: "github", capability: toolRunRes.github.capability, executed: toolRunRes.github.executed },
+                { provider: "vercel", capability: toolRunRes.vercel.capability, executed: toolRunRes.vercel.executed },
+                ...(toolRunRes.generic
+                  ? [{ provider: toolRunRes.generic.provider ?? "generic", capability: toolRunRes.generic.capability, executed: toolRunRes.generic.executed } as ExecutedTool]
+                  : []),
+              ],
+              artifactsCount: validatedArtifacts.length,
+              githubConnected: connectorSnap.githubConnected,
+            });
+            if (!evidenceDecision.allowed) {
+              assistantContent = evidenceDecision.refusal;
+              for (const word of assistantContent.split(" ")) {
+                if (word) emit("content_delta", { text: `${word} ` });
+              }
+            }
+
+            if (!assistantContent && toolRunRes.contextBlocks.length > 0) {
               // Re-run LLM streaming with tool context blocks included so final answer uses real tool results
               const responsePayloadMessages: ModelMessage[] = [
                 ...payloadMessages,
@@ -1448,12 +1485,28 @@ ${
       .replace(/<\/?resposta>/gi, "")
       .trim();
 
-    const assistantContent = sanitizeText(
+    let assistantContent = sanitizeText(
       stripInventedToolCalls(cleanedNonStreamAnswer) ||
         (validatedArtifacts.length > 0
           ? `Recebi o arquivo anexado (${validatedArtifacts.map((a) => a.name).join(", ")}). Não consegui gerar um resumo completo agora — tente de novo em instantes.`
           : queuedBuildStateMessage || "Não consegui gerar uma resposta agora. Tente novamente.")
     );
+
+    // Trava anti-invenção (mesma guarda do caminho stream).
+    const evidenceDecision = decideEvidence({
+      userText: lastUserText,
+      connectors: connectorSnap.connectors,
+      executedTools: [
+        { provider: "github", capability: toolRunRes.github.capability, executed: toolRunRes.github.executed },
+        { provider: "vercel", capability: toolRunRes.vercel.capability, executed: toolRunRes.vercel.executed },
+        ...(toolRunRes.generic
+          ? [{ provider: toolRunRes.generic.provider ?? "generic", capability: toolRunRes.generic.capability, executed: toolRunRes.generic.executed } as ExecutedTool]
+          : []),
+      ],
+      artifactsCount: validatedArtifacts.length,
+      githubConnected: connectorSnap.githubConnected,
+    });
+    if (!evidenceDecision.allowed) assistantContent = evidenceDecision.refusal;
 
     const suggestedPlan = isExplicitMissionRequest(lastUserText)
       ? extractSuggestedPlan(assistantContent)
