@@ -19,6 +19,19 @@ export type CustomMcpTool = {
   readOnly: boolean;
 };
 
+/**
+ * Estado OAuth público (sem token): `none` nunca configurou,
+ * `pending` aguardando retorno da plataforma, `authorized` com token
+ * válido ou renovável, `expired` token vencido sem refresh,
+ * `needs_reauth` cliente conhecido mas sem token utilizável.
+ */
+export type CustomMcpOAuthStatus =
+  | "none"
+  | "pending"
+  | "authorized"
+  | "expired"
+  | "needs_reauth";
+
 export type CustomMcpServerRecord = {
   id: string;
   name: string;
@@ -26,6 +39,9 @@ export type CustomMcpServerRecord = {
   transport: CustomMcpTransport;
   state: CustomMcpState;
   hasSecret: boolean;
+  oauthStatus: CustomMcpOAuthStatus;
+  oauthScope: string | null;
+  oauthTokenExpiresAt: string | null;
   tools: CustomMcpTool[];
   lastError: string | null;
   lastTestedAt: string | null;
@@ -173,7 +189,16 @@ export function parseCustomMcpServersPayload(raw: unknown): CustomMcpServersPayl
   for (const item of serversRaw) {
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
-    if ("secretEncrypted" in row || "secret" in row) continue;
+    if (
+      "secretEncrypted" in row ||
+      "secret" in row ||
+      "oauthAccessTokenEncrypted" in row ||
+      "oauthRefreshTokenEncrypted" in row ||
+      "oauthClientSecretEncrypted" in row ||
+      "oauthCodeVerifierEncrypted" in row
+    ) {
+      continue;
+    }
     if (typeof row.id !== "string" || typeof row.name !== "string" || typeof row.url !== "string") {
       continue;
     }
@@ -188,6 +213,14 @@ export function parseCustomMcpServersPayload(raw: unknown): CustomMcpServersPayl
       state:
         row.state === "connected" || row.state === "error" ? row.state : "untested",
       hasSecret: row.hasSecret === true,
+      oauthStatus: (["pending", "authorized", "expired", "needs_reauth"].includes(
+        String(row.oauthStatus)
+      )
+        ? row.oauthStatus
+        : "none") as CustomMcpOAuthStatus,
+      oauthScope: typeof row.oauthScope === "string" ? row.oauthScope : null,
+      oauthTokenExpiresAt:
+        typeof row.oauthTokenExpiresAt === "string" ? row.oauthTokenExpiresAt : null,
       tools: sanitizeMcpTools(
         (Array.isArray(row.tools) ? row.tools : []).map((t) => {
           const tool = (t ?? {}) as Record<string, unknown>;

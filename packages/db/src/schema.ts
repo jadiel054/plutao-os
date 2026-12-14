@@ -1442,6 +1442,28 @@ export const customMcpServers = pgTable(
     transport: text("transport").notNull().default("unknown"),
     /** Credencial opcional cifrada (Bearer); nunca volta ao cliente. */
     secretEncrypted: text("secret_encrypted"),
+    /**
+     * OAuth de cliente MCP (fatia 6, extensão): descoberta PRM/AS,
+     * registro dinâmico ou CIMD ou client_id manual, PKCE + state,
+     * tokens cifrados AES-256-GCM. Nenhum token volta ao cliente.
+     */
+    oauthIssuer: text("oauth_issuer"),
+    oauthAuthorizationEndpoint: text("oauth_authorization_endpoint"),
+    oauthTokenEndpoint: text("oauth_token_endpoint"),
+    oauthRevocationEndpoint: text("oauth_revocation_endpoint"),
+    oauthRegistrationEndpoint: text("oauth_registration_endpoint"),
+    oauthResource: text("oauth_resource"),
+    oauthScope: text("oauth_scope"),
+    oauthClientId: text("oauth_client_id"),
+    oauthClientSecretEncrypted: text("oauth_client_secret_encrypted"),
+    oauthTokenAuthMethod: text("oauth_token_auth_method"),
+    oauthAccessTokenEncrypted: text("oauth_access_token_encrypted"),
+    oauthRefreshTokenEncrypted: text("oauth_refresh_token_encrypted"),
+    oauthTokenExpiresAt: timestamp("oauth_token_expires_at", { withTimezone: true }),
+    /** Hash SHA-256 do state pendente (o state cru nunca é gravado). */
+    oauthPendingStateHash: text("oauth_pending_state_hash"),
+    oauthCodeVerifierEncrypted: text("oauth_code_verifier_encrypted"),
+    oauthPendingExpiresAt: timestamp("oauth_pending_expires_at", { withTimezone: true }),
     /** "untested" | "connected" | "error". */
     state: text("state").notNull().default("untested"),
     /** Ferramentas reais do último teste: [{name, description, readOnly}]. */

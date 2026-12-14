@@ -35,7 +35,7 @@
 | 0050 | `0050_store_videos.sql` | **APLICADA em produção em 2026-12-13** (autorização do Jadiel; tabela `store_videos` verificada vazia no Neon, fila de vídeos da F3 ativada). |
 | 0051 | `0051_bot_vault_mandates_publications.sql` | **APLICADA em produção em 2026-12-13** (autorização do Jadiel; tabelas `bot_credentials`, `bot_mandates` e `store_publications` verificadas no Neon — cofre, mandatos e evidência de publicação Instagram/YouTube, F4/F5 do executor). |
 | 0052 | `0052_store_conversion_entries.sql` | **APLICADA em produção em 2026-12-13** (autorização do Jadiel; tabela `store_conversion_entries` verificada vazia no Neon — livro de conversão da F6 ativado). |
-| 0053 | `0053_custom_mcp_servers.sql` | **NOVA, NÃO aplicada** — tabela `custom_mcp_servers` (servidores MCP personalizados registrados pelo usuário, fatia 6 da frente de UX/F7). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem ela a seção de servidores MCP mostra "ainda não ativado" e nada quebra. |
+| 0053 | `0053_custom_mcp_servers.sql` | **NOVA, NÃO aplicada** — tabela `custom_mcp_servers` (servidores MCP personalizados registrados pelo usuário + colunas OAuth de cliente MCP — descoberta, DCR/CIMD, PKCE, tokens cifrados — fatia 6 da frente de UX/F7). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem ela a seção de servidores MCP mostra "ainda não ativado" e nada quebra. |
 
 ## Como conferir (somente leitura, sem aplicar nada)
 

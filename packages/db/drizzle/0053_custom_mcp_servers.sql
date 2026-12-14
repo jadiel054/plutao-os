@@ -26,6 +26,25 @@ CREATE TABLE IF NOT EXISTS "custom_mcp_servers" (
   "url" text NOT NULL,
   "transport" text DEFAULT 'unknown' NOT NULL,
   "secret_encrypted" text,
+  -- OAuth de cliente MCP (extensão da fatia 6, decisão 2026-12-13):
+  -- descoberta PRM/AS, DCR/CIMD/client_id manual, PKCE + state (hash),
+  -- access/refresh cifrados AES-256-GCM, renovação e revogação.
+  "oauth_issuer" text,
+  "oauth_authorization_endpoint" text,
+  "oauth_token_endpoint" text,
+  "oauth_revocation_endpoint" text,
+  "oauth_registration_endpoint" text,
+  "oauth_resource" text,
+  "oauth_scope" text,
+  "oauth_client_id" text,
+  "oauth_client_secret_encrypted" text,
+  "oauth_token_auth_method" text,
+  "oauth_access_token_encrypted" text,
+  "oauth_refresh_token_encrypted" text,
+  "oauth_token_expires_at" timestamptz,
+  "oauth_pending_state_hash" text,
+  "oauth_code_verifier_encrypted" text,
+  "oauth_pending_expires_at" timestamptz,
   "state" text DEFAULT 'untested' NOT NULL,
   "tools" jsonb DEFAULT '[]'::jsonb NOT NULL,
   "last_error" text,
@@ -39,3 +58,22 @@ CREATE INDEX IF NOT EXISTS "custom_mcp_servers_user_idx"
 
 CREATE UNIQUE INDEX IF NOT EXISTS "custom_mcp_servers_user_url_uidx"
   ON "custom_mcp_servers" ("user_id", "url");
+
+-- Idempotência se a tabela já existir de uma aplicação parcial anterior
+-- (sem as colunas OAuth): completa sem apagar dados.
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_issuer" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_authorization_endpoint" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_token_endpoint" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_revocation_endpoint" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_registration_endpoint" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_resource" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_scope" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_client_id" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_client_secret_encrypted" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_token_auth_method" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_access_token_encrypted" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_refresh_token_encrypted" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_token_expires_at" timestamptz;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_pending_state_hash" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_code_verifier_encrypted" text;
+ALTER TABLE "custom_mcp_servers" ADD COLUMN IF NOT EXISTS "oauth_pending_expires_at" timestamptz;

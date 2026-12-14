@@ -36,6 +36,9 @@ export function CustomMcpServers({
   const [busy, setBusy] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [deleteTarget, setDeleteTarget] = useState<CustomMcpServerRecord | null>(null);
+  const [manualClient, setManualClient] = useState<Record<string, { id: string; secret: string }>>(
+    {}
+  );
 
   const load = useCallback(async () => {
     try {
@@ -58,6 +61,35 @@ export function CustomMcpServers({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Retorno do consentimento OAuth (?mcp_oauth=ok|erro): toast honesto
+  // e limpa a query para não repetir a cada recarga.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const outcome = params.get("mcp_oauth");
+    if (!outcome) return;
+    if (outcome === "ok") {
+      const serverName = params.get("mcp_server");
+      onNotifyRef.current?.(
+        `Autorização concluída${serverName ? ` para "${serverName}"` : ""}. Toque em Testar para listar as ferramentas.`,
+        "success"
+      );
+    } else {
+      onNotifyRef.current?.(
+        params.get("mcp_message") ?? "A autorização não foi concluída.",
+        "error"
+      );
+    }
+    params.delete("mcp_oauth");
+    params.delete("mcp_server");
+    params.delete("mcp_message");
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${query ? `?${query}` : ""}`
+    );
+  }, []);
 
   async function register() {
     if (!name.trim() || !url.trim()) {
@@ -146,6 +178,79 @@ export function CustomMcpServers({
       setBusy(null);
     }
   }
+
+  async function authorize(server: CustomMcpServerRecord) {
+    setBusy(`oauth-${server.id}`);
+    try {
+      const manual = manualClient[server.id];
+      const res = await fetch(`/api/mcp-servers/${server.id}/oauth/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: manual?.id.trim() || undefined,
+          clientSecret: manual?.secret.trim() || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        authorizationUrl?: string;
+      };
+      if (!res.ok || data.ok !== true || !data.authorizationUrl) {
+        onNotifyRef.current?.(
+          data.message ?? "Não consegui iniciar a autorização na plataforma.",
+          "error"
+        );
+        return;
+      }
+      onNotifyRef.current?.("Indo para a plataforma autorizar…", "info");
+      window.location.href = data.authorizationUrl;
+    } catch {
+      onNotifyRef.current?.("Erro de rede ao iniciar a autorização.", "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function disconnectOAuth(server: CustomMcpServerRecord) {
+    setBusy(`oauth-off-${server.id}`);
+    try {
+      const res = await fetch(`/api/mcp-servers/${server.id}/oauth/disconnect`, {
+        method: "POST",
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        revoked?: boolean;
+      };
+      if (!res.ok || data.ok !== true) {
+        onNotifyRef.current?.(data.message ?? "Não consegui desconectar.", "error");
+        return;
+      }
+      onNotifyRef.current?.(
+        data.revoked
+          ? `OAuth de "${server.name}" revogado na plataforma e apagado aqui.`
+          : `Tokens OAuth de "${server.name}" apagados aqui (a plataforma não confirmou revogação).`,
+        "success"
+      );
+      await load();
+    } catch {
+      onNotifyRef.current?.("Erro de rede ao desconectar.", "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const oauthLabel = (server: CustomMcpServerRecord) =>
+    server.oauthStatus === "authorized"
+      ? "OAuth autorizado"
+      : server.oauthStatus === "pending"
+        ? "OAuth aguardando retorno"
+        : server.oauthStatus === "expired"
+          ? "OAuth expirado — autorize de novo"
+          : server.oauthStatus === "needs_reauth"
+            ? "OAuth precisa autorizar de novo"
+            : null;
 
   const stateLabel = (server: CustomMcpServerRecord) =>
     server.state === "connected"
@@ -266,6 +371,7 @@ export function CustomMcpServers({
                     <span className="block truncate text-xs text-[var(--text-muted)]">
                       {stateLabel(server)}
                       {server.hasSecret ? " · credencial guardada" : ""}
+                      {oauthLabel(server) ? ` · ${oauthLabel(server)}` : ""}
                     </span>
                   </span>
                   <span aria-hidden className="shrink-0 text-[var(--text-muted)]">
@@ -305,6 +411,56 @@ export function CustomMcpServers({
                         Nenhuma ferramenta listada ainda — toque em Testar.
                       </p>
                     )}
+                    {server.oauthStatus !== "authorized" ? (
+                      <div className="space-y-2">
+                        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                          Se a plataforma exige login/autorização, o Plutão descobre o
+                          fluxo sozinho e te leva para autorizar lá — você volta para
+                          cá já conectado. Client_id manual só se a plataforma te deu
+                          um.
+                        </p>
+                        <input
+                          value={manualClient[server.id]?.id ?? ""}
+                          onChange={(e) =>
+                            setManualClient((prev) => ({
+                              ...prev,
+                              [server.id]: {
+                                id: e.target.value,
+                                secret: prev[server.id]?.secret ?? "",
+                              },
+                            }))
+                          }
+                          placeholder="client_id manual (opcional)"
+                          autoComplete="off"
+                          className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 font-mono text-base text-[var(--text-primary)]"
+                        />
+                        <input
+                          value={manualClient[server.id]?.secret ?? ""}
+                          onChange={(e) =>
+                            setManualClient((prev) => ({
+                              ...prev,
+                              [server.id]: {
+                                id: prev[server.id]?.id ?? "",
+                                secret: e.target.value,
+                              },
+                            }))
+                          }
+                          placeholder="client_secret manual (opcional, fica cifrado)"
+                          type="password"
+                          autoComplete="off"
+                          className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)]"
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                        OAuth autorizado
+                        {server.oauthScope ? ` · escopo: ${server.oauthScope}` : ""}
+                        {server.oauthTokenExpiresAt
+                          ? ` · token renova sozinho (vence ${new Date(server.oauthTokenExpiresAt).toLocaleString("pt-BR")})`
+                          : " · token renova sozinho"}
+                        .
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
@@ -314,6 +470,29 @@ export function CustomMcpServers({
                       >
                         {busy === `test-${server.id}` ? "Testando…" : "Testar"}
                       </button>
+                      {server.oauthStatus !== "authorized" ? (
+                        <button
+                          type="button"
+                          disabled={busy === `oauth-${server.id}`}
+                          onClick={() => void authorize(server)}
+                          className="min-h-11 rounded-xl border border-[var(--selo)] px-4 text-xs font-semibold text-[var(--selo)] disabled:opacity-50"
+                        >
+                          {busy === `oauth-${server.id}`
+                            ? "Descobrindo a plataforma…"
+                            : "Autorizar com a plataforma"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy === `oauth-off-${server.id}`}
+                          onClick={() => void disconnectOAuth(server)}
+                          className="min-h-11 rounded-xl border border-[var(--border)] px-4 text-xs text-[var(--text-primary)] disabled:opacity-50"
+                        >
+                          {busy === `oauth-off-${server.id}`
+                            ? "Desconectando…"
+                            : "Desconectar OAuth"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(server)}
