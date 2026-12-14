@@ -204,6 +204,9 @@ export function ComposerLivePanel() {
       {live.lastReply ? (
         <p className="mt-1 break-words">Nix: {live.lastReply}</p>
       ) : null}
+      {free && live.voiceNote ? (
+        <p role="note" className="mt-1 break-words text-[var(--warning)]">{live.voiceNote}</p>
+      ) : null}
     </div>
   );
 }
