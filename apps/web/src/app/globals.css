@@ -749,7 +749,10 @@ html[data-palette="areia-clara"] {
   to { opacity: 1; transform: translateY(0); }
 }
 .plutao-page-in {
-  animation: plutao-page-in 0.26s ease both;
+  /* backwards, nunca both: fill forwards reteria o transform final e
+     viraria bloco contentor de todo position:fixed da página (toast,
+     folha, diálogo grudavam no documento em vez da tela). */
+  animation: plutao-page-in 0.26s ease backwards;
   transform-origin: bottom center;
 }
 
