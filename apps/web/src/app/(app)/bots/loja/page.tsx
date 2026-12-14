@@ -539,7 +539,9 @@ export default function BotLojaPanelPage() {
           </button>
         </div>
 
-        <ApprovalsInbox />
+        {/* Na aba Chat a entrada é a barra acima do campo de mensagem;
+            aqui a barra se esconde para não duplicar (a folha é a mesma). */}
+        <ApprovalsInbox hideBar={activeTab === "chat"} />
 
         <StoreTabBar activeTab={activeTab} onChange={setActiveTab} />
 

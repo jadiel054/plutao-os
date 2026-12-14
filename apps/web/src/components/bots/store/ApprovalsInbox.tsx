@@ -4,13 +4,23 @@
  * Caixa de aprovações do espaço do Bot Loja (F2).
  *
  * Lê GET /api/gates (gates pendentes do usuário) ao montar e a cada 15s.
- * Havendo gates, mostra "Aprovações pendentes (N)" com um WriteGateCard
- * por gate — o card faz o POST da decisão sozinho e avisa via
- * onResolved, que recarrega a lista. Sem gates, não renderiza nada.
- * Erro de leitura vira um aviso discreto de uma linha, sem travar a tela.
+ * Padrão Muse (Jadiel, 2026-12-14): a barra "Uma tarefa precisa de
+ * análise" é a única entrada — nenhum card fica solto na tela; o card
+ * detalhado só aparece depois do Analisar, na folha de revisão, um
+ * gate por vez. A barra do chat do bot abre a mesma folha via evento
+ * (OPEN_APPROVAL_REVIEW_EVENT); na aba Chat a barra daqui se esconde
+ * (`hideBar`) para não duplicar a entrada acima do campo de mensagem.
+ * Sem gates, não renderiza nada. Erro de leitura vira um aviso
+ * discreto de uma linha, sem travar a tela.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { WriteGateCard } from "@/components/WriteGateCard";
+import { PendingApprovalBar } from "@/components/PendingApprovalBar";
+import {
+  ApprovalReviewSheet,
+  OPEN_APPROVAL_REVIEW_EVENT,
+  useApprovalReview,
+  type GateResolution,
+} from "@/components/ApprovalReview";
 import {
   parseWriteGateDetail,
   type WriteGateDetail,
@@ -30,10 +40,12 @@ type PendingGate = {
   detail: WriteGateDetail | null;
 };
 
-export function ApprovalsInbox() {
+export function ApprovalsInbox({ hideBar = false }: { hideBar?: boolean }) {
   const [gates, setGates] = useState<PendingGate[]>([]);
   const [loadError, setLoadError] = useState(false);
   const mountedRef = useRef(true);
+  const gatesRef = useRef<PendingGate[]>([]);
+  const review = useApprovalReview(gates);
 
   const refresh = useCallback(async () => {
     try {
@@ -47,14 +59,12 @@ export function ApprovalsInbox() {
         return;
       }
       setLoadError(false);
-      setGates(
-        body.gates.map((gate) => ({
-          ...gate,
-          detail: parseWriteGateDetail(
-            (gate as { detail?: unknown }).detail
-          ),
-        }))
-      );
+      const parsed = body.gates.map((gate) => ({
+        ...gate,
+        detail: parseWriteGateDetail((gate as { detail?: unknown }).detail),
+      }));
+      gatesRef.current = parsed;
+      setGates(parsed);
     } catch {
       if (mountedRef.current) setLoadError(true);
     }
@@ -70,20 +80,43 @@ export function ApprovalsInbox() {
     };
   }, [refresh]);
 
+  // A barra acima do campo do chat do bot abre esta mesma folha.
+  const openReview = review.open;
+  useEffect(() => {
+    const onOpen = () => {
+      // Recarrega antes de abrir para a folha nascer com o gate real;
+      // gatesRef evita abrir com a lista velha do fechamento.
+      void refresh().then(() => {
+        const first = gatesRef.current[0];
+        if (first) openReview(first.id);
+      });
+    };
+    window.addEventListener(OPEN_APPROVAL_REVIEW_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_APPROVAL_REVIEW_EVENT, onOpen);
+  }, [openReview, refresh]);
+
   const handleResolved = useCallback(
-    (gateId: string, status: string) => {
-      if (status !== "failed") {
-        // Sai da caixa na hora; o reload confirma com o servidor. Se a
-        // decisão falhar depois (onResolved "failed"), o reload traz o
-        // gate de volta para nova tentativa.
-        setGates((current) => current.filter((gate) => gate.id !== gateId));
+    (gate: PendingGate, result: GateResolution) => {
+      // "approved" é só o início da execução no servidor: a folha fica
+      // aberta mostrando "Executando…" até a decisão terminal chegar.
+      if (result.status === "approved") return;
+      if (result.status === "failed") {
+        // Folha continua aberta com o erro no card para nova tentativa;
+        // o reload confirma o estado real do gate.
+        void refresh();
+        return;
       }
+      // Terminal (executado/recusado): sai da lista, avança para o
+      // próximo pendente ou fecha; o reload confirma com o servidor.
+      review.advanceAfter(gate.id);
+      gatesRef.current = gatesRef.current.filter((item) => item.id !== gate.id);
+      setGates((current) => current.filter((item) => item.id !== gate.id));
       void refresh();
     },
-    [refresh]
+    [refresh, review]
   );
 
-  if (gates.length === 0) {
+  if (gates.length === 0 && !review.reviewGate) {
     if (!loadError) return null;
     return (
       <p className="text-xs text-[var(--text-muted)]" role="status">
@@ -93,30 +126,19 @@ export function ApprovalsInbox() {
   }
 
   return (
-    <section
-      id="approvals-inbox"
-      aria-label="Aprovações pendentes"
-      className="rounded-2xl border border-[var(--warning)] bg-[var(--surface)] p-4 space-y-3 sm:p-5"
-    >
-      <h2 className="text-sm font-semibold text-[var(--warning)]">
-        Aprovações pendentes ({gates.length})
-      </h2>
-      <div className="space-y-3">
-        {gates.map((gate) => (
-          <WriteGateCard
-            key={gate.id}
-            gateId={gate.id}
-            provider={gate.provider}
-            capability={gate.capability}
-            target={gate.target}
-            summary={gate.summary}
-            contentPreview={gate.contentPreview}
-            expiresAt={gate.expiresAt}
-            detail={gate.detail}
-            onResolved={(result) => handleResolved(gate.id, result.status)}
-          />
-        ))}
-      </div>
+    <section id="approvals-inbox" aria-label="Aprovações pendentes">
+      {!hideBar ? (
+        <PendingApprovalBar count={gates.length} onAnalyze={() => review.open()} />
+      ) : null}
+      <ApprovalReviewSheet
+        gate={review.reviewGate}
+        position={review.position}
+        total={review.total}
+        onClose={review.close}
+        onResolved={(gate, result) =>
+          handleResolved(gate as PendingGate, result)
+        }
+      />
     </section>
   );
 }

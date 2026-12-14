@@ -19,7 +19,11 @@ import type { BotListItem } from "@/lib/bots/client";
 import { ChatAttachMenu } from "@/components/ChatAttachMenu";
 import { ConnectorsSheet } from "@/components/ConnectorsSheet";
 import { ConnectorActionCard, type SuggestedConnector } from "@/components/ConnectorActionCard";
-import { WriteGateCard } from "@/components/WriteGateCard";
+import {
+  ApprovalReviewSheet,
+  useApprovalReview,
+  type GateResolution,
+} from "@/components/ApprovalReview";
 import { PendingApprovalBar } from "@/components/PendingApprovalBar";
 import {
   parseWriteGateDetail,
@@ -206,6 +210,119 @@ function ChatPageInner() {
   const [suggestedConnectors, setSuggestedConnectors] = useState<SuggestedConnector[]>([]);
   const [suggestedFollowUps, setSuggestedFollowUps] = useState<FollowUpChip[]>([]);
   const [pendingGates, setPendingGates] = useState<PendingWriteGate[]>([]);
+  // Revisão de aprovação: barra acima do campo é a única entrada; o
+  // card detalhado só aparece na folha depois do Analisar (2026-12-14).
+  const approvalReview = useApprovalReview(pendingGates);
+  const handleGateResolved = (g: PendingWriteGate, result: GateResolution) => {
+    // Atualiza timeline de mensagens/cards quando o estado do gate muda
+    setMessages((prevMessages) =>
+      prevMessages.map((msg) => {
+        if (!msg.steps && !msg.trace) return msg;
+
+        let updatedSteps = msg.steps;
+        if (updatedSteps) {
+          updatedSteps = updatedSteps.map((step) => {
+            if (step.type === "tool_call") {
+              const matchesGate =
+                step.toolCall.gateId === g.id ||
+                step.toolCall.summaryOutput?.includes(g.id) ||
+                (typeof step.toolCall.fullOutput === "string" && step.toolCall.fullOutput.includes(g.id));
+              if (matchesGate) {
+                if (result.status === "approved") {
+                  return {
+                    ...step,
+                    toolCall: {
+                      ...step.toolCall,
+                      status: "approved",
+                      summaryOutput: "Gate aprovado. Executando...",
+                      gateId: g.id,
+                    },
+                  };
+                }
+                if (result.status === "executed") {
+                  return {
+                    ...step,
+                    toolCall: {
+                      ...step.toolCall,
+                      status: "executed",
+                      summaryOutput: result.output ? result.output.slice(0, 300) : "Executado com sucesso.",
+                      fullOutput: result.output ?? step.toolCall.fullOutput,
+                      gateId: g.id,
+                    },
+                  };
+                }
+                if (result.status === "rejected") {
+                  return {
+                    ...step,
+                    toolCall: {
+                      ...step.toolCall,
+                      status: "rejected",
+                      summaryOutput: "Recusado pelo usuário.",
+                      fullOutput: "Operação de escrita recusada pelo usuário.",
+                      gateId: g.id,
+                    },
+                  };
+                }
+                if (result.status === "failed") {
+                  return {
+                    ...step,
+                    toolCall: {
+                      ...step.toolCall,
+                      status: "failed",
+                      summaryOutput: result.error || "Execução falhou.",
+                      fullOutput: result.error || "Execução falhou.",
+                      gateId: g.id,
+                    },
+                  };
+                }
+              }
+            }
+            return step;
+          });
+        }
+
+        let updatedTrace = msg.trace;
+        if (updatedTrace?.toolCalls) {
+          updatedTrace = {
+            ...updatedTrace,
+            toolCalls: updatedTrace.toolCalls.map((tc) => {
+              const matchesGate =
+                tc.gateId === g.id ||
+                tc.summaryOutput?.includes(g.id) ||
+                (typeof tc.fullOutput === "string" && tc.fullOutput.includes(g.id));
+              if (matchesGate) {
+                if (result.status === "approved") return { ...tc, status: "approved", gateId: g.id };
+                if (result.status === "executed") return { ...tc, status: "executed", summaryOutput: result.output ? result.output.slice(0, 300) : tc.summaryOutput, fullOutput: result.output ?? tc.fullOutput, gateId: g.id };
+                if (result.status === "rejected") return { ...tc, status: "rejected", summaryOutput: "Recusado pelo usuário.", gateId: g.id };
+                if (result.status === "failed") return { ...tc, status: "failed", summaryOutput: result.error || "Execução falhou.", gateId: g.id };
+              }
+              return tc;
+            }),
+          };
+        }
+
+        return { ...msg, steps: updatedSteps, trace: updatedTrace };
+      })
+    );
+
+    if (result.status === "approved") {
+      // Gate está sendo executado no servidor: a folha fica aberta
+      // mostrando "Executando…" até a decisão terminal.
+      return;
+    }
+
+    // Decisão terminal: avança para o próximo pendente ou fecha a
+    // folha; a barra some se não sobrar nenhuma pendência.
+    approvalReview.advanceAfter(g.id);
+    setPendingGates((prev) => prev.filter((x) => x.id !== g.id));
+    if (result.status === "executed") {
+      addToast("Escrita aprovada e executada.", "success");
+    } else if (result.status === "rejected") {
+      addToast("Escrita rejeitada. Nada foi alterado no provedor.", "info");
+    } else if (result.error) {
+      addToast(result.error, "error");
+    }
+  };
   const [applyingPlan, setApplyingPlan] = useState(false);
   const planIntakeKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [workspaceKey, setWorkspaceKey] = useState(0);
@@ -2056,128 +2173,6 @@ function ChatPageInner() {
               </div>
             ) : null}
 
-            {pendingGates.length > 0
-              ? pendingGates.map((g) => (
-                  <div key={g.id} id={`gate-card-${g.id}`} className="flex justify-start">
-                    <WriteGateCard
-                      gateId={g.id}
-                      provider={g.provider}
-                      capability={g.capability}
-                      target={g.target}
-                      summary={g.summary}
-                      contentPreview={g.contentPreview}
-                      expiresAt={g.expiresAt ?? null}
-                      detail={g.detail ?? null}
-                      onResolved={(result) => {
-                        // Atualiza timeline de mensagens/cards quando o estado do gate muda
-                        setMessages((prevMessages) =>
-                          prevMessages.map((msg) => {
-                            if (!msg.steps && !msg.trace) return msg;
-
-                            let updatedSteps = msg.steps;
-                            if (updatedSteps) {
-                              updatedSteps = updatedSteps.map((step) => {
-                                if (step.type === "tool_call") {
-                                  const matchesGate =
-                                    step.toolCall.gateId === g.id ||
-                                    step.toolCall.summaryOutput?.includes(g.id) ||
-                                    (typeof step.toolCall.fullOutput === "string" && step.toolCall.fullOutput.includes(g.id));
-                                  if (matchesGate) {
-                                    if (result.status === "approved") {
-                                      return {
-                                        ...step,
-                                        toolCall: {
-                                          ...step.toolCall,
-                                          status: "approved",
-                                          summaryOutput: "Gate aprovado. Executando...",
-                                          gateId: g.id,
-                                        },
-                                      };
-                                    }
-                                    if (result.status === "executed") {
-                                      return {
-                                        ...step,
-                                        toolCall: {
-                                          ...step.toolCall,
-                                          status: "executed",
-                                          summaryOutput: result.output ? result.output.slice(0, 300) : "Executado com sucesso.",
-                                          fullOutput: result.output ?? step.toolCall.fullOutput,
-                                          gateId: g.id,
-                                        },
-                                      };
-                                    }
-                                    if (result.status === "rejected") {
-                                      return {
-                                        ...step,
-                                        toolCall: {
-                                          ...step.toolCall,
-                                          status: "rejected",
-                                          summaryOutput: "Recusado pelo usuário.",
-                                          fullOutput: "Operação de escrita recusada pelo usuário.",
-                                          gateId: g.id,
-                                        },
-                                      };
-                                    }
-                                    if (result.status === "failed") {
-                                      return {
-                                        ...step,
-                                        toolCall: {
-                                          ...step.toolCall,
-                                          status: "failed",
-                                          summaryOutput: result.error || "Execução falhou.",
-                                          fullOutput: result.error || "Execução falhou.",
-                                          gateId: g.id,
-                                        },
-                                      };
-                                    }
-                                  }
-                                }
-                                return step;
-                              });
-                            }
-
-                            let updatedTrace = msg.trace;
-                            if (updatedTrace?.toolCalls) {
-                              updatedTrace = {
-                                ...updatedTrace,
-                                toolCalls: updatedTrace.toolCalls.map((tc) => {
-                                  const matchesGate =
-                                    tc.gateId === g.id ||
-                                    tc.summaryOutput?.includes(g.id) ||
-                                    (typeof tc.fullOutput === "string" && tc.fullOutput.includes(g.id));
-                                  if (matchesGate) {
-                                    if (result.status === "approved") return { ...tc, status: "approved", gateId: g.id };
-                                    if (result.status === "executed") return { ...tc, status: "executed", summaryOutput: result.output ? result.output.slice(0, 300) : tc.summaryOutput, fullOutput: result.output ?? tc.fullOutput, gateId: g.id };
-                                    if (result.status === "rejected") return { ...tc, status: "rejected", summaryOutput: "Recusado pelo usuário.", gateId: g.id };
-                                    if (result.status === "failed") return { ...tc, status: "failed", summaryOutput: result.error || "Execução falhou.", gateId: g.id };
-                                  }
-                                  return tc;
-                                }),
-                              };
-                            }
-
-                            return { ...msg, steps: updatedSteps, trace: updatedTrace };
-                          })
-                        );
-
-                        if (result.status === "approved") {
-                          // Gate está sendo executado no servidor
-                          return;
-                        }
-
-                        setPendingGates((prev) => prev.filter((x) => x.id !== g.id));
-                        if (result.status === "executed") {
-                          addToast("Escrita aprovada e executada.", "success");
-                        } else if (result.status === "rejected") {
-                          addToast("Escrita rejeitada. Nada foi alterado no provedor.", "info");
-                        } else if (result.error) {
-                          addToast(result.error, "error");
-                        }
-                      }}
-                    />
-                  </div>
-                ))
-              : null}
 
             {suggestedFollowUps.length > 0 ? (
               <FollowUpChips
@@ -2320,14 +2315,16 @@ function ChatPageInner() {
         <form onSubmit={handleSend} className="space-y-2 pb-[env(safe-area-inset-bottom)]">
           <PendingApprovalBar
             count={pendingGates.length}
-            onAnalyze={() => {
-              const first = pendingGates[0];
-              if (first) {
-                document
-                  .getElementById(`gate-card-${first.id}`)
-                  ?.scrollIntoView({ behavior: "smooth", block: "center" });
-              }
-            }}
+            onAnalyze={() => approvalReview.open()}
+          />
+          <ApprovalReviewSheet
+            gate={approvalReview.reviewGate}
+            position={approvalReview.position}
+            total={approvalReview.total}
+            onClose={approvalReview.close}
+            onResolved={(gate, result) =>
+              handleGateResolved(gate as PendingWriteGate, result)
+            }
           />
           {queue.length > 0 && (
             <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--selo)]/40 bg-[var(--surface)]/90 text-xs shadow-sm">

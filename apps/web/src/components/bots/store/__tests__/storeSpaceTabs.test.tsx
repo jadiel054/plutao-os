@@ -232,7 +232,7 @@ describe("ApprovalsInbox + WriteGateCard expiresAt", () => {
     expect(container.textContent).toBe("");
   });
 
-  it("com gate mostra a caixa e a contagem regressiva", async () => {
+  it("com gate mostra só a barra; card e contagem só depois do Analisar", async () => {
     stubFetch(() => ({
       ok: true,
       body: {
@@ -253,7 +253,11 @@ describe("ApprovalsInbox + WriteGateCard expiresAt", () => {
       },
     }));
     render(<ApprovalsInbox />);
-    expect(await screen.findByText("Aprovações pendentes (1)")).toBeDefined();
+    // Barra é a única entrada: nenhum card solto antes do Analisar.
+    expect(await screen.findByText(/Uma tarefa precisa de análise/)).toBeDefined();
+    expect(screen.queryByText("Publicar anúncio")).toBeNull();
+    fireEvent.click(screen.getByText("Analisar"));
+    expect(screen.getByText("Publicar anúncio")).toBeDefined();
     expect(screen.getByText(/expira em 01:(29|30)/)).toBeDefined();
   });
 
