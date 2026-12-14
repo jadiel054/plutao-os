@@ -26,7 +26,7 @@
     "ipaddr.js": "^2.5.0",
     "kokoro-js": "^1.2.1",
     "mcp-handler": "^2.0.0",
-    "next": "15.5.28",
+    "next": "15.5.29",
     "pdf-lib": "^1.17.1",
     "pdf-parse": "^2.4.5",
     "playwright-core": "^1.63.0",
