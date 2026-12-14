@@ -37,6 +37,7 @@ import {
   SkeletonList,
   type ConfirmDetail,
 } from "@/components/ui/foundation";
+import { ExpandableText, PullToRefresh, ZoomableImage } from "@/components/ui/micro";
 import {
   parseStorePublicationsBody,
   type StorePublicationsPayload,
@@ -519,6 +520,7 @@ export default function BotLojaPanelPage() {
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--base)] text-[var(--text-primary)] pb-20 sm:pb-8">
       <Header userEmail={userEmail} onNotify={(msg, type) => addToast(msg, type)} />
+      <PullToRefresh onRefresh={refresh}>
       <main className="flex-1 mx-auto max-w-4xl w-full px-3 py-5 space-y-4 sm:px-4 sm:py-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border)] pb-4">
           <div>
@@ -531,7 +533,7 @@ export default function BotLojaPanelPage() {
           <button
             type="button"
             onClick={() => void refresh()}
-            className="min-h-11 px-3 py-2 rounded-xl border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50 self-start sm:self-auto"
+            className="plutao-press min-h-11 px-3 py-2 rounded-xl border border-[var(--border)] text-xs font-medium cursor-pointer hover:border-[var(--selo)]/50 self-start sm:self-auto"
           >
             Atualizar
           </button>
@@ -600,7 +602,7 @@ export default function BotLojaPanelPage() {
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void requestRun(slot.id)}
-                    className="min-h-11 px-3 py-2 rounded-xl border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] hover:bg-[var(--selo)]/20 cursor-pointer disabled:opacity-50"
+                    className="plutao-press min-h-11 px-3 py-2 rounded-xl border border-[var(--selo)]/50 bg-[var(--selo)]/10 text-xs font-semibold text-[var(--selo)] hover:bg-[var(--selo)]/20 cursor-pointer disabled:opacity-50"
                   >
                     {busyAction === `request:${slot.id}` ? "Pedindo…" : `▶ ${slot.label}`}
                   </button>
@@ -931,14 +933,9 @@ export default function BotLojaPanelPage() {
                               >
                                 <div className="flex items-start gap-3">
                                   {item.imageUrl && (
-                                    // Foto do anúncio (mlstatic): img simples, sem
-                                    // otimizador — domínio externo do ML.
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img
+                                    <ZoomableImage
                                       src={item.imageUrl}
-                                      alt=""
-                                      loading="lazy"
-                                      referrerPolicy="no-referrer"
+                                      alt={item.title}
                                       className="h-16 w-16 shrink-0 rounded-lg border border-[var(--border)] object-cover bg-[var(--surface)]"
                                     />
                                   )}
@@ -1490,9 +1487,10 @@ export default function BotLojaPanelPage() {
                                       {status.scriptUsed ? " · usado" : ""}
                                     </summary>
                                     <div className="px-3 pb-3 space-y-2">
-                                      <pre className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-primary)] font-sans">
-                                        {script.script}
-                                      </pre>
+                                      <ExpandableText
+                                        text={script.script}
+                                        className="text-xs leading-relaxed text-[var(--text-primary)]"
+                                      />
                                       <button
                                         type="button"
                                         onClick={() => void copyScript(script.script)}
@@ -1505,9 +1503,10 @@ export default function BotLojaPanelPage() {
                                           <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
                                             LEGENDA PRONTA
                                           </p>
-                                          <pre className="whitespace-pre-wrap text-xs leading-relaxed font-sans">
-                                            {script.caption}
-                                          </pre>
+                                          <ExpandableText
+                                            text={script.caption}
+                                            className="text-xs leading-relaxed"
+                                          />
                                           <button
                                             type="button"
                                             onClick={() =>
@@ -1547,9 +1546,10 @@ export default function BotLojaPanelPage() {
                                 {script.product}
                               </summary>
                               <div className="px-3 pb-3 space-y-2">
-                                <pre className="whitespace-pre-wrap text-xs leading-relaxed font-sans">
-                                  {script.script}
-                                </pre>
+                                <ExpandableText
+                                  text={script.script}
+                                  className="text-xs leading-relaxed"
+                                />
                                 <button
                                   type="button"
                                   onClick={() => void copyScript(script.script)}
@@ -1599,6 +1599,7 @@ export default function BotLojaPanelPage() {
         )}
         </StoreSwipeArea>
       </main>
+      </PullToRefresh>
 
       <ConfirmDialog
         open={confirm !== null}

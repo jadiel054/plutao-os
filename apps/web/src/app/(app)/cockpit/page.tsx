@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
@@ -11,6 +11,7 @@ import { formatModelLabel } from "@/lib/runtime/model/label";
 import { createMissionIntake } from "@/lib/missions/intakeClient";
 import { ConfirmDialog, EmptyState, SkeletonList } from "@/components/ui/foundation";
 import { RollingNumber } from "@/components/bots/store/StoreSpaceUi";
+import { BlurSwapText, PullToRefresh } from "@/components/ui/micro";
 import {
   canCancelMission,
   canRunMission,
@@ -48,6 +49,14 @@ export default function CockpitPage() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
+  const refreshMissions = useCallback(async () => {
+    const res = await fetch("/api/missions", { cache: "no-store" });
+    if (res.ok) {
+      const data = await res.json();
+      setMissions(data.missions ?? []);
+    }
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -58,11 +67,7 @@ export default function CockpitPage() {
         }
         const meData = await me.json();
         setUserEmail(meData.user?.email ?? "");
-        const res = await fetch("/api/missions", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          setMissions(data.missions ?? []);
-        }
+        await refreshMissions();
       } catch {
         setError("Erro de rede ao carregar cockpit");
       } finally {
@@ -81,7 +86,7 @@ export default function CockpitPage() {
         /* ignore */
       }
     })();
-  }, [router]);
+  }, [router, refreshMissions]);
 
   if (loading) {
     return (
@@ -123,6 +128,7 @@ export default function CockpitPage() {
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--base)] text-[var(--text-primary)] pb-20 sm:pb-8">
       <Header userEmail={userEmail} onNotify={(msg, type) => addToast(msg, type)} />
+      <PullToRefresh onRefresh={refreshMissions}>
       <main className="flex-1 mx-auto max-w-4xl w-full px-4 py-8 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border)] pb-4">
           <div>
@@ -173,7 +179,7 @@ export default function CockpitPage() {
                   >
                     <span className="min-w-0 break-words">{m.objective}</span>
                     <span className={`shrink-0 rounded-full border px-2 py-1 text-xs ${missionToneClass(m.status)}`}>
-                      {missionStatusLabel(m.status)}
+                      <BlurSwapText text={missionStatusLabel(m.status)} />
                     </span>
                   </button>
                 </li>
@@ -261,7 +267,7 @@ export default function CockpitPage() {
                   <div className="flex items-start justify-between gap-2">
                     <p className="min-w-0 break-words text-sm font-medium">{m.objective}</p>
                     <span className={`shrink-0 rounded-full border px-2 py-1 text-xs ${missionToneClass(m.status)}`}>
-                      {missionStatusLabel(m.status)}
+                      <BlurSwapText text={missionStatusLabel(m.status)} />
                     </span>
                   </div>
                   <p className="break-all text-xs font-mono text-[var(--text-muted)]">
@@ -317,6 +323,7 @@ export default function CockpitPage() {
 
         {error && <p className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 text-sm text-[var(--danger)]">{error}</p>}
       </main>
+      </PullToRefresh>
       
       <ConfirmDialog
         open={!!cancelTarget}

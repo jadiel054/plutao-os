@@ -86,7 +86,7 @@ export function ConfirmDialog({
             type="button"
             onClick={onCancel}
             disabled={busy}
-            className="min-h-11 rounded-xl border border-[var(--border-strong)] px-4 text-sm font-medium text-[var(--text-primary)] disabled:opacity-50"
+            className="plutao-press min-h-11 rounded-xl border border-[var(--border-strong)] px-4 text-sm font-medium text-[var(--text-primary)] disabled:opacity-50"
           >
             {cancelLabel}
           </button>
@@ -94,7 +94,7 @@ export function ConfirmDialog({
             type="button"
             onClick={onConfirm}
             disabled={busy}
-            className={`min-h-11 rounded-xl px-4 text-sm font-semibold disabled:opacity-50 ${
+            className={`plutao-press min-h-11 rounded-xl px-4 text-sm font-semibold disabled:opacity-50 ${
               danger ? "bg-[var(--danger)] text-white" : "bg-[var(--selo)] text-[var(--base)]"
             }`}
           >

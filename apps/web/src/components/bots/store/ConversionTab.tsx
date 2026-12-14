@@ -20,6 +20,7 @@ import {
   type ConfirmDetail,
 } from "@/components/ui/foundation";
 import { RollingNumber } from "@/components/bots/store/StoreSpaceUi";
+import { HelpTip } from "@/components/ui/micro";
 import type { ToastType } from "@/components/Toast";
 import { parseBotMandateBody } from "@/lib/bots/botMandateView";
 import {
@@ -340,7 +341,15 @@ export function ConversionTab({
               linha, sem duplicar.
             </p>
             <div>
-              <label className={labelClass} htmlFor="conversion-tag">Etiqueta</label>
+              <label className={labelClass} htmlFor="conversion-tag">
+                Etiqueta
+                <HelpTip label="etiqueta de conversão">
+                  É o código que vai nos links de afiliado do lote (ex.:
+                  plutao-20261213-ranking). No painel do Mercado Livre você filtra
+                  por ela para ver cliques, pedidos e comissão daquele lote — é
+                  assim que o ranking aprende com venda real.
+                </HelpTip>
+              </label>
               <input
                 id="conversion-tag"
                 className={inputClass}
@@ -443,7 +452,7 @@ export function ConversionTab({
               type="button"
               disabled={busy === "save"}
               onClick={() => void submitEntry()}
-              className="min-h-11 w-full rounded-lg bg-[var(--selo)] px-3 py-2 text-sm font-semibold text-[var(--base)] disabled:opacity-60"
+              className="plutao-press min-h-11 w-full rounded-lg bg-[var(--selo)] px-3 py-2 text-sm font-semibold text-[var(--base)] disabled:opacity-60"
             >
               {busy === "save" ? "Gravando…" : "Gravar lançamento"}
             </button>
