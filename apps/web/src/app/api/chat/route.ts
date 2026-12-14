@@ -50,6 +50,7 @@ import {
   toBotSummary,
   type BotRecord,
 } from "@/lib/bots/context";
+import { loadBotPromptExtras } from "@/lib/bots/botExtrasStore";
 import {
   sanitizeTitle,
   sanitizeText,
@@ -673,7 +674,12 @@ export async function POST(req: NextRequest) {
     const agentProfile = await loadEffectiveAgentIdentity(user.id);
     // Com bot ativo, o nome exibido e a identidade são do BOT (não do Nix).
     const agentName = activeBot?.name ?? agentProfile.name;
-    const botBlock = activeBot ? buildBotContextBlock(activeBot) : "";
+    // Arquivos + skills do bot (0055): sem a migration ou sem nada ligado,
+    // extras vem vazio e o bloco fica idêntico ao de antes da Fatia C.
+    const botExtras = activeBot
+      ? await loadBotPromptExtras(activeBot.id, user.id)
+      : { files: [], skills: [] };
+    const botBlock = activeBot ? buildBotContextBlock(activeBot, botExtras) : "";
     const connectorBlock = activeBot
       ? buildBotConnectorBlock(activeBot.name, activeBotTools ?? [], connectorSnap)
       : connectorSnap.systemBlock;

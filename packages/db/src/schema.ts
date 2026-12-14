@@ -679,6 +679,70 @@ export const botMemories = pgTable(
 );
 
 /**
+ * 0055 — Arquivos de contexto do bot (Fatia C).
+ * Guarda SOMENTE o texto extraído no servidor (PDF/Markdown/Excel/CSV/texto)
+ * + metadados; o binário original não é persistido. Ownership duplo
+ * (user_id + bot_id) em toda leitura/remoção. Conteúdo é dado não confiável
+ * do usuário: entra no prompt rotulado como contexto, nunca como instrução
+ * de sistema.
+ */
+export const botFiles = pgTable(
+  "bot_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    botId: uuid("bot_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    fileName: text("file_name").notNull(),
+    /** "pdf" | "markdown" | "excel" | "csv" | "text" (detectado no servidor). */
+    kind: text("kind").notNull(),
+    mimeType: text("mime_type"),
+    sizeBytes: integer("size_bytes").notNull().default(0),
+    extractedText: text("extracted_text").notNull(),
+    extractedChars: integer("extracted_chars").notNull().default(0),
+    /** true quando o texto extraído foi cortado no teto de armazenamento. */
+    truncated: boolean("truncated").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("bot_files_bot_created_idx").on(t.botId, t.createdAt),
+    index("bot_files_user_id_idx").on(t.userId),
+  ]
+);
+
+/**
+ * 0055 — Skills ligadas por bot (Fatia C).
+ * O catálogo de skills mora no código (lib/bots/skills.ts, formato próprio
+ * inspirado em Anthropic Skills: slug/nome/descrição/instruções), versionado
+ * com o repo e sem intermediário. O banco guarda só o estado por bot:
+ * qual slug está ligado/desligado para qual dono.
+ */
+export const botSkills = pgTable(
+  "bot_skills",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    botId: uuid("bot_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    skillSlug: text("skill_slug").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("bot_skills_bot_slug_uidx").on(t.botId, t.skillSlug),
+    index("bot_skills_user_id_idx").on(t.userId),
+  ]
+);
+
+/**
  * Núcleo agêntico — registro de experiências operacionais
  * (obstáculos, métodos que funcionaram/falharam, conhecimento operacional).
  * Migration: 0032_agent_experiences (aplicação manual no Neon pelo mantenedor).

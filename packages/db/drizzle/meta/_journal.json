@@ -351,6 +351,13 @@
       "when": 1797142000000,
       "tag": "0054_email_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797146000000,
+      "tag": "0055_bot_files_skills",
+      "breakpoints": true
     }
   ]
 }

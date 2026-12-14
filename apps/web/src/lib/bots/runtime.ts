@@ -1,5 +1,7 @@
 import type { BotRecord } from "./context";
 import { normalizeBotToolIds } from "./constants";
+import { buildBotFilesBlock, type BotFileContextEntry } from "./botFiles";
+import { buildBotSkillsBlock, normalizeBotSkillSlugs, type EnabledBotSkill } from "./skills";
 import type { ToolName } from "@/lib/runtime/tools/types";
 
 const OPEN = "\n<plutao-bot-runtime:v1>";
@@ -42,6 +44,10 @@ export type DurableBotProfile = {
   memoryEnabled: boolean;
   /** 0037 — memória durável ativa (recall limitado), injetada no contexto. */
   memories?: Array<{ content: string; kind: string }>;
+  /** 0055 — arquivos do bot (texto extraído, dado não confiável rotulado). */
+  files?: BotFileContextEntry[];
+  /** 0055 — skills ligadas neste bot. */
+  skills?: EnabledBotSkill[];
 };
 
 export type DurableBotContext = { missionContext: string | null; bot: DurableBotProfile | null };
@@ -72,7 +78,11 @@ export type SerializedBotMemory = { content: string; kind: string };
 export function serializeBotMissionContext(
   userContext: string | null,
   bot: Pick<BotRecord, "id" | "name" | "description" | "instructions" | "model" | "tools" | "knowledge" | "memoryEnabled">,
-  opts: { memories?: readonly SerializedBotMemory[] } = {}
+  opts: {
+    memories?: readonly SerializedBotMemory[];
+    files?: readonly BotFileContextEntry[];
+    skills?: readonly EnabledBotSkill[];
+  } = {}
 ): string {
   let knowledgeBudget = 6000;
   const knowledge: DurableBotProfile["knowledge"] = [];
@@ -102,6 +112,35 @@ export function serializeBotMissionContext(
             kind: memory.kind === "inferred" ? "inferred" : "confirmed",
           }))
         : [],
+    // Arquivos/skills entram já limitados pelos tetos de bloco na montagem
+    // do prompt; aqui só saneamos forma e quantidade (fail-closed).
+    files: (() => {
+      // Teto cumulativo igual ao orçamento do bloco no prompt: a missão não
+      // carrega texto que o prompt nunca usaria.
+      let budget = 8_000;
+      const out: BotFileContextEntry[] = [];
+      for (const file of (opts.files ?? []).slice(0, 10)) {
+        if (budget <= 0) break;
+        if (typeof file?.extractedText !== "string" || !file.extractedText.trim()) continue;
+        const text = file.extractedText.slice(0, budget);
+        budget -= text.length;
+        out.push({
+          fileName: String(file.fileName ?? "arquivo").slice(0, 180),
+          kind: String(file.kind ?? "text").slice(0, 20),
+          extractedText: text,
+          truncated: file.truncated === true || text.length < file.extractedText.length,
+        });
+      }
+      return out;
+    })(),
+    skills: (opts.skills ?? [])
+      .filter((skill) => normalizeBotSkillSlugs([skill?.slug]).length === 1)
+      .slice(0, 6)
+      .map((skill) => ({
+        slug: skill.slug,
+        name: String(skill.name ?? skill.slug).slice(0, 80),
+        instructions: String(skill.instructions ?? "").slice(0, 4000),
+      })),
   };
   const human = userContext?.trim() ?? "";
   return `${human}${OPEN}${JSON.stringify(profile)}${CLOSE}`;
@@ -124,6 +163,27 @@ export function parseBotMissionContext(raw: unknown): DurableBotContext {
           !!entry && typeof entry.title === "string" && typeof entry.content === "string"
         ).slice(0, 20)
       : [];
+    const files = Array.isArray(value.files)
+      ? value.files
+          .filter(
+            (entry): entry is BotFileContextEntry =>
+              !!entry &&
+              typeof (entry as BotFileContextEntry).fileName === "string" &&
+              typeof (entry as BotFileContextEntry).extractedText === "string"
+          )
+          .slice(0, 10)
+      : [];
+    const skills = Array.isArray(value.skills)
+      ? value.skills
+          .filter(
+            (entry): entry is EnabledBotSkill =>
+              !!entry &&
+              typeof (entry as EnabledBotSkill).slug === "string" &&
+              normalizeBotSkillSlugs([(entry as EnabledBotSkill).slug]).length === 1 &&
+              typeof (entry as EnabledBotSkill).instructions === "string"
+          )
+          .slice(0, 6)
+      : [];
     const memories = Array.isArray(value.memories)
       ? value.memories
           .filter(
@@ -144,6 +204,8 @@ export function parseBotMissionContext(raw: unknown): DurableBotContext {
         knowledge,
         memoryEnabled: value.memoryEnabled !== false,
         memories,
+        files,
+        skills,
       },
     };
   } catch {
@@ -165,7 +227,11 @@ export function buildDurableBotPrompt(bot: DurableBotProfile): string {
           ...bot.memories.map((memory, index) => `- [${memory.kind}] ${memory.content}`),
         ].join("\n")
       : "",
+    buildBotSkillsBlock(bot.skills ?? []),
+    buildBotFilesBlock(bot.files ?? []),
     ...bot.knowledge.map((item) => `BASE DE CONHECIMENTO — ${item.title}:\n${item.content}`),
   ];
-  return blocks.filter(Boolean).join("\n\n").slice(0, 16_000);
+  // Teto total maior que o histórico (16k) porque skills (≤6k) e arquivos
+  // (≤8k) têm orçamentos próprios já aplicados nos blocos acima.
+  return blocks.filter(Boolean).join("\n\n").slice(0, 30_000);
 }

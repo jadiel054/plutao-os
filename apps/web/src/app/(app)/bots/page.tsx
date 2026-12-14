@@ -428,7 +428,8 @@ function BotsPageInner() {
             <div>
               <h2 className="text-sm font-bold text-[var(--text-primary)]">Novo bot</h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Começa com notas, arquivos e exportação habilitados. Você ajusta tudo no editor.
+                Começa com notas, arquivos e exportação habilitados. Depois de criar, no editor você
+                envia arquivos de contexto (PDF, planilha, texto) e liga skills prontas do Plutão.
               </p>
             </div>
             <label className="block space-y-1">
