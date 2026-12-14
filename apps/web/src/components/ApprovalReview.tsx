@@ -14,6 +14,7 @@
  * (plutao-sheet-up já respeita), cores só por tokens da paleta.
  */
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { WriteGateCard } from "@/components/WriteGateCard";
 import type { WriteGateDetail } from "@/lib/connectors/gateDetailView";
 
@@ -98,7 +99,9 @@ export function ApprovalReviewSheet({
   }, [gate, onClose]);
 
   if (!gate) return null;
-  return (
+  // Portal: ancestral com transform (transição de página) viraria bloco
+  // contentor do fixed e a folha grudaria no documento, não na tela.
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -146,6 +149,7 @@ export function ApprovalReviewSheet({
           Fechar sem decidir mantém a pendência na barra acima do campo.
         </p>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

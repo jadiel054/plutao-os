@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
 /**
  * Toast único da fundação visual: confirmação/erro com barra que esvazia
@@ -27,12 +28,20 @@ export interface ToastContainerProps {
 export const TOAST_DEFAULT_MS = 4000;
 
 export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
-  return (
+  // Portal para o body: a transição de página (.plutao-page-in) anima
+  // transform no ancestral e vira bloco contentor dos position:fixed —
+  // sem portal, o toast "fixed" grudava no fim do documento (fora da
+  // tela em página longa) e parecia que não aparecia.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  if (!mounted) return null;
+  return createPortal(
     <div className="pointer-events-none fixed inset-x-4 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-[9999] flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-full md:max-w-sm">
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onDismiss={onDismiss} />
       ))}
-    </div>
+    </div>,
+    document.body,
   );
 }
 

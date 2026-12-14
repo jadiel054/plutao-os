@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 /**
  * Primitivos da fundação visual (UX fatia 0): confirmação única antes de
@@ -45,7 +46,9 @@ export function ConfirmDialog({
   onCancel: () => void;
 }) {
   if (!open) return null;
-  return (
+  // Portal: ancestral com transform (transição de página) viraria bloco
+  // contentor do fixed e o diálogo grudaria no documento, não na tela.
+  return createPortal(
     <div className="fixed inset-0 z-[100] flex items-end justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center" role="dialog" aria-modal="true" aria-label={title}>
       <button type="button" aria-label="Fechar" className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-5 shadow-2xl">
@@ -102,7 +105,8 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
