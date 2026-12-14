@@ -124,3 +124,24 @@ export function getPack(id: string | undefined): VoicePackMeta | undefined {
 export const DEFAULT_VOICE_ID = "af_heart";
 export const DEFAULT_PACK_ID: VoicePackId = "kokoro-en";
 export const DEFAULT_PT_PACK_ID: VoicePackId = "supertonic-pt-br";
+
+/**
+ * Pack on-device em carga fria (sessão em memória ainda não existe —
+ * acontece a cada recarregamento da página, mesmo com o pack baixado):
+ * - "speak": sessão pronta, fala pelo pack;
+ * - "await-load": pack já baixado, espera a sessão carregar do cache
+ *   em vez de cair na voz do aparelho (que pode sair muda/sem pt-BR —
+ *   foi assim que a resposta do Live não saiu falada);
+ * - "native-background": pack não baixado, voz do aparelho agora e
+ *   download em segundo plano, sem travar a fala num download longo.
+ */
+export type ColdLoadDecision = "speak" | "await-load" | "native-background";
+
+export function coldLoadDecision(input: {
+  sessionReady: boolean;
+  markedReady: boolean;
+}): ColdLoadDecision {
+  if (input.sessionReady) return "speak";
+  return input.markedReady ? "await-load" : "native-background";
+}
+

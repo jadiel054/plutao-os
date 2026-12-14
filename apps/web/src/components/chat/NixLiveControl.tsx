@@ -8,6 +8,7 @@ import {
   stopVoiceBackgroundService,
 } from "@/lib/voice/voiceSessionService";
 import { setLiveState } from "@/lib/voice/liveStore";
+import { unlockVoiceOutput } from "@/lib/voice/engine";
 import { FreeLiveEngine, detectFreeLiveEar } from "./freeLiveEngine";
 import { earLabel, phaseLabel, type FreeLivePhase } from "@/lib/voice/freeLive";
 import type { LiveMode } from "@/lib/voice/liveStatus";
@@ -296,6 +297,9 @@ export function NixLiveControl({
   }, []);
 
   const startLive = useCallback(async () => {
+    // Ainda no gesto do toque, antes de qualquer await: destrava a
+    // saída de áudio para a resposta falada não sair muda depois.
+    unlockVoiceOutput();
     setStatus("connecting");
     setError(null);
     setExpanded(true);

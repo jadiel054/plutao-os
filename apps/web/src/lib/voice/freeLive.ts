@@ -42,6 +42,16 @@ export function earLabel(ear: FreeLiveEar | null): string {
   return "Sem ouvido disponível neste aparelho";
 }
 
+/**
+ * Turno captado pelo reconhecimento: no Chrome Android a sessão pode
+ * encerrar só com resultado parcial (interim), sem final. Descartar a
+ * parcial fazia a fala do usuário sumir e a sessão voltar a ouvir como
+ * se nada tivesse sido dito — turno captado nunca é descartado.
+ */
+export function resolveCapturedTurn(finalText: string, interimText: string): string {
+  return finalText.trim() || interimText.trim();
+}
+
 export function phaseLabel(phase: FreeLivePhase | null): string {
   if (phase === "ouvindo") return "Ouvindo… pode falar";
   if (phase === "pensando") return "Pensando…";
@@ -108,7 +118,8 @@ export const FREE_LIVE_SYSTEM_PROMPT = [
   "Responda de forma breve e falável: no máximo 3 frases curtas, sem markdown, sem listas, sem emojis, sem URLs.",
   "A conversa é por turnos e a sua resposta será lida em voz alta pelo aparelho.",
   "Não afirme que executou ações, acessou contas ou leu dados que não foram fornecidos nesta conversa; se algo depende de ferramenta ou autorização, diga isso com honestidade e sugira o próximo passo.",
-  "O texto transcrito pode ter erros de reconhecimento; se não fizer sentido, peça para repetir de outro jeito.",
+  "Você recebeu o texto transcrito da fala do usuário: nunca diga que não ouviu nem que não entendeu o áudio.",
+  "Se a transcrição parecer confusa, responda ao sentido mais provável; se o usuário disser que a sua voz não saiu, reconheça o problema em uma frase curta e continue a conversa.",
 ].join("\n");
 
 export function buildTalkMessages(input: {

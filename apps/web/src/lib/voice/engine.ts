@@ -9,6 +9,7 @@ import {
   PIPER_VOICE_ID,
   DEFAULT_PACK_ID,
   DEFAULT_VOICE_ID,
+  coldLoadDecision,
   getPack,
   type VoicePackId,
 } from "./packs";
@@ -55,6 +56,42 @@ let piperLoadPromise: Promise<void> | null = null;
 
 let currentAudio: HTMLAudioElement | null = null;
 let _currentUtterance: SpeechSynthesisUtterance | null = null;
+let sharedAudioContext: AudioContext | null = null;
+let currentSource: AudioBufferSourceNode | null = null;
+
+/**
+ * Destrava a saída de áudio no gesto do usuário (toque em iniciar).
+ * Sem isso, a fala que acontece segundos depois — após reconhecer,
+ * pensar e sintetizar — pode ser bloqueada pela política de autoplay
+ * e sair muda sem erro visível. Contexto retomado no gesto continua
+ * rodando e reproduz depois; speechSynthesis idem com resume().
+ */
+export function unlockVoiceOutput(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.speechSynthesis?.resume();
+  } catch {
+    /* sem TTS */
+  }
+  try {
+    if (!sharedAudioContext) {
+      const Ctor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!Ctor) return;
+      sharedAudioContext = new Ctor();
+    }
+    void sharedAudioContext.resume().catch(() => undefined);
+    const silent = sharedAudioContext.createBuffer(1, 1, sharedAudioContext.sampleRate);
+    const source = sharedAudioContext.createBufferSource();
+    source.buffer = silent;
+    source.connect(sharedAudioContext.destination);
+    source.start();
+  } catch {
+    /* áudio segue pelo caminho HTMLAudio/voz do aparelho */
+  }
+}
 
 export { sanitizeForSpeech } from "./sanitizeForSpeech";
 
@@ -121,6 +158,14 @@ export function stopSpeaking() {
     window.speechSynthesis.cancel();
   }
   _currentUtterance = null;
+  if (currentSource) {
+    try {
+      currentSource.stop();
+    } catch {
+      /* já parado */
+    }
+    currentSource = null;
+  }
   if (currentAudio) {
     currentAudio.pause();
     currentAudio.src = "";
@@ -129,7 +174,47 @@ export function stopSpeaking() {
   stopActiveFloat32Playback();
 }
 
+async function playBlobViaContext(
+  blob: Blob,
+  volume: number,
+  onTick?: PlaybackTick
+): Promise<boolean> {
+  if (!sharedAudioContext) return false;
+  try {
+    await sharedAudioContext.resume();
+    if (sharedAudioContext.state !== "running") return false;
+    const buffer = await sharedAudioContext.decodeAudioData(await blob.arrayBuffer());
+    await new Promise<void>((resolve) => {
+      const source = sharedAudioContext!.createBufferSource();
+      source.buffer = buffer;
+      const gain = sharedAudioContext!.createGain();
+      gain.gain.value = Math.min(1, Math.max(0, volume));
+      source.connect(gain);
+      gain.connect(sharedAudioContext!.destination);
+      currentSource = source;
+      const totalMs = buffer.duration * 1000;
+      onTick?.(0, totalMs);
+      source.onended = () => {
+        if (currentSource === source) currentSource = null;
+        onTick?.(totalMs, totalMs);
+        resolve();
+      };
+      source.start();
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function playBlob(blob: Blob, volume: number, onTick?: PlaybackTick): Promise<void> {
+  return playBlobViaContext(blob, volume, onTick).then((played) => {
+    if (played) return;
+    return playBlobViaElement(blob, volume, onTick);
+  });
+}
+
+function playBlobViaElement(blob: Blob, volume: number, onTick?: PlaybackTick): Promise<void> {
   return new Promise((resolve, reject) => {
     try {
       const url = URL.createObjectURL(blob);
@@ -335,10 +420,43 @@ export async function downloadPack(
   throw new Error(`Pack não suportado: ${packId}`);
 }
 
-function speakNative(text: string, prefs: VoiceRuntimePrefs): Promise<void> {
+/**
+ * Pré-carrega a sessão do pack ativo já baixado (ex.: ao abrir a
+ * conversa por voz), para a primeira resposta falar pelo pack em vez
+ * de cair na voz do aparelho enquanto a sessão ainda carrega.
+ * Nunca baixa pack novo nem bloqueia quem chama.
+ */
+export function warmUpVoicePack(prefs: VoiceRuntimePrefs): void {
+  const pack = getPack(prefs.packId);
+  if (!prefs.enabled || !pack || !isPackMarkedReady(pack.id)) return;
+  if (pack.engine === "piper") void ensurePiper().catch(() => undefined);
+  if (pack.engine === "kokoro") void ensureKokoro().catch(() => undefined);
+}
+
+/** Espera a carga fria até o teto; estourado, quem chama degrada. */
+async function awaitColdLoad(load: Promise<void>, timeoutMs = 20_000): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      load.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Voz do aparelho. Resolve true só se a fala terminou de verdade;
+ * sem speechSynthesis ou com erro, false — quem chama avisa na tela
+ * em vez de fingir que falou (erro era engolido e a resposta saía muda).
+ */
+function speakNative(text: string, prefs: VoiceRuntimePrefs): Promise<boolean> {
   return new Promise((resolve) => {
     if (typeof window === "undefined" || !window.speechSynthesis) {
-      resolve();
+      resolve(false);
       return;
     }
     stopSpeaking();
@@ -351,11 +469,12 @@ function speakNative(text: string, prefs: VoiceRuntimePrefs): Promise<void> {
     if (pt) u.voice = pt;
     u.onend = () => {
       _currentUtterance = null;
-      resolve();
+      resolve(true);
     };
-    u.onerror = () => {
+    u.onerror = (event) => {
       _currentUtterance = null;
-      resolve();
+      // Interrupção intencional (stopSpeaking) não é falha de voz.
+      resolve(event.error === "interrupted" || event.error === "canceled");
     };
     _currentUtterance = u;
     // Chrome Android: a fila pode nascer pausada e a fala sai muda sem
@@ -379,9 +498,13 @@ export async function speakText(
   text: string,
   prefs: VoiceRuntimePrefs,
   opts?: SpeakOptions
-): Promise<{ engine: "kokoro" | "piper" | "supertonic" | "native" }> {
+): Promise<{
+  engine: "kokoro" | "piper" | "supertonic" | "native";
+  /** false quando nada saiu falado (sem voz/erro) — UI avisa, não finge. */
+  spoken: boolean;
+}> {
   const clean = sanitizeForSpeech(text);
-  if (!clean) return { engine: "native" };
+  if (!clean) return { engine: "native", spoken: false };
 
   stopSpeaking();
 
@@ -389,18 +512,26 @@ export async function speakText(
   const useOnDevice = prefs.enabled && !opts?.preferNative && Boolean(pack);
 
   if (!useOnDevice || !pack) {
-    await speakNative(clean, prefs);
-    return { engine: "native" };
+    return { engine: "native", spoken: await speakNative(clean, prefs) };
   }
 
   try {
     if (pack.engine === "kokoro") {
-      if (!kokoroInstance) {
+      const decision = coldLoadDecision({
+        sessionReady: Boolean(kokoroInstance),
+        markedReady: isPackMarkedReady(pack.id),
+      });
+      if (decision === "native-background") {
         opts?.onProgress?.(0, "downloading", "Kokoro · baixando voz on-device…");
         const nativePromise = speakNative(clean, prefs);
         void ensureKokoro(opts?.onProgress).catch(() => undefined);
-        await nativePromise;
-        return { engine: "native" };
+        return { engine: "native", spoken: await nativePromise };
+      }
+      if (decision === "await-load") {
+        const loaded = await awaitColdLoad(ensureKokoro(opts?.onProgress));
+        if (!loaded || !kokoroInstance) {
+          return { engine: "native", spoken: await speakNative(clean, prefs) };
+        }
       }
       await ensureKokoro(opts?.onProgress);
       const result = await kokoroInstance!.generate(clean.slice(0, 2000), {
@@ -412,21 +543,33 @@ export async function speakText(
           onTick: opts?.onPlaybackTick,
         });
       }
-      return { engine: "kokoro" };
+      return { engine: "kokoro", spoken: Boolean(result.audio) };
     }
 
     if (pack.engine === "piper") {
-      if (!piperSession?.ready) {
+      const decision = coldLoadDecision({
+        sessionReady: Boolean(piperSession?.ready),
+        markedReady: isPackMarkedReady(pack.id),
+      });
+      if (decision === "native-background") {
         opts?.onProgress?.(0, "downloading", formatPiperProgressDetail(0, PIPER_VOICE_ID));
         const nativePromise = speakNative(clean, prefs);
         void ensurePiper(opts?.onProgress).catch(() => undefined);
-        await nativePromise;
-        return { engine: "native" };
+        return { engine: "native", spoken: await nativePromise };
+      }
+      if (decision === "await-load") {
+        // Pack já baixado, sessão fria (página recarregada): espera a
+        // sessão carregar do cache. Antes caía direto na voz do
+        // aparelho, que sem pt-BR sai muda — a voz não saía.
+        const loaded = await awaitColdLoad(ensurePiper(opts?.onProgress));
+        if (!loaded || !piperSession?.ready) {
+          return { engine: "native", spoken: await speakNative(clean, prefs) };
+        }
       }
       await ensurePiper(opts?.onProgress);
       const blob = await piperSession!.predict(clean.slice(0, 2000));
       await playBlob(blob, prefs.volume, opts?.onPlaybackTick);
-      return { engine: "piper" };
+      return { engine: "piper", spoken: true };
     }
 
     if (pack.engine === "supertonic") {
@@ -443,8 +586,7 @@ export async function speakText(
         opts?.onProgress?.(0, "downloading", "Baixando Supertonic…");
         const nativePromise = speakNative(clean, prefs);
         void ensureSupertonic(opts?.onProgress).catch(() => undefined);
-        await nativePromise;
-        return { engine: "native" };
+        return { engine: "native", spoken: await nativePromise };
       }
 
       await speakSupertonic(clean, prefs.voiceId || "F1", {
@@ -453,11 +595,10 @@ export async function speakText(
         onProgress: (pct, detail) => opts?.onProgress?.(pct, "downloading", detail),
         onPlaybackTick: opts?.onPlaybackTick,
       });
-      return { engine: "supertonic" };
+      return { engine: "supertonic", spoken: true };
     }
 
-    await speakNative(clean, prefs);
-    return { engine: "native" };
+    return { engine: "native", spoken: await speakNative(clean, prefs) };
   } catch (e) {
     const detail =
       e instanceof PackDownloadError
@@ -469,8 +610,7 @@ export async function speakText(
             cause: e,
           });
     console.warn("[voice] on-device failed, native fallback", detail, e);
-    await speakNative(clean, prefs);
-    return { engine: "native" };
+    return { engine: "native", spoken: await speakNative(clean, prefs) };
   }
 }
 
