@@ -277,6 +277,7 @@ export function NixLiveControl({
           partial: state.partial,
           lastUserText: state.lastUserText,
           lastReply: state.lastReply,
+          voiceNote: state.voiceNote,
           error: null,
         });
       },
