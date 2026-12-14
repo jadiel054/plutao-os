@@ -7,7 +7,7 @@ export default async function Home() {
   const user = await getSessionUser();
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[var(--base)] text-[var(--text-primary)]">
+    <div className="plutao-auth-art min-h-dvh flex flex-col text-[var(--text-primary)]">
       <header className="border-b border-[var(--border)]/60 bg-[var(--surface)]/70 backdrop-blur-md sticky top-0 z-10">
         <div className="mx-auto max-w-5xl px-4 h-14 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-2.5 hover:opacity-90 transition-opacity">
@@ -87,7 +87,7 @@ export default async function Home() {
               <>
                 <Link
                   href="/register"
-                  className="rounded-2xl bg-[var(--selo)] text-[var(--base)] font-semibold px-6 py-3.5 text-sm hover:bg-[var(--nucleo)] transition-all shadow-lg shadow-[var(--selo)]/10"
+                  className="plutao-press rounded-2xl bg-[var(--selo)] text-[var(--base)] font-semibold px-6 py-3.5 text-base hover:bg-[var(--nucleo)] transition-all shadow-lg shadow-[var(--selo)]/10"
                 >
                   Começar
                 </Link>

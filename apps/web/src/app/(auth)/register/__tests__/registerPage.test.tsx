@@ -18,15 +18,12 @@ vi.mock("@/lib/auth/mobileOAuth", () => ({
 
 import RegisterPage from "../page";
 
-function fillForm(password: string, confirmPassword: string) {
-  fireEvent.change(screen.getByPlaceholderText("seu@email.com"), {
+function fillForm() {
+  fireEvent.change(screen.getByLabelText("E-mail"), {
     target: { value: "cadastro@test.plutao.app" },
   });
-  fireEvent.change(screen.getByLabelText("Senha (mín. 8)"), {
-    target: { value: password },
-  });
-  fireEvent.change(screen.getByLabelText("Confirmar senha"), {
-    target: { value: confirmPassword },
+  fireEvent.change(screen.getByLabelText("Senha"), {
+    target: { value: "senha-segura-123" },
   });
   fireEvent.click(screen.getByRole("checkbox"));
 }
@@ -40,38 +37,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("página /register", () => {
-  it("exibe erro acessível e não envia quando as senhas divergem", () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
+describe("página /register — nova home/login", () => {
+  it("mostra Google em destaque e força da senha ao digitar", () => {
     render(<RegisterPage />);
-
-    fillForm("senha-segura-123", "outra-senha-123");
-    fireEvent.click(screen.getByRole("button", { name: "Criar conta com e-mail" }));
-
-    const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("As senhas não conferem.");
-    expect(screen.getByLabelText("Confirmar senha").getAttribute("aria-invalid")).toBe(
-      "true"
-    );
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.getByText("Continuar com Google")).toBeTruthy();
+    fillForm();
+    expect(screen.getByLabelText(/Força da senha/)).toBeTruthy();
   });
 
-  it("envia confirmPassword quando as senhas coincidem", async () => {
+  it("cadastro pede confirmação por código de 6 dígitos", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: true,
-      json: async () => ({ user: { email: "cadastro@test.plutao.app" } }),
+      json: async () => ({ needsConfirmation: true, email: "cadastro@test.plutao.app" }),
     } as unknown as Response);
 
     render(<RegisterPage />);
-    fillForm("senha-segura-123", "senha-segura-123");
-    fireEvent.click(screen.getByRole("button", { name: "Criar conta com e-mail" }));
+    fillForm();
+    fireEvent.click(screen.getByRole("button", { name: "Criar conta" }));
 
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
-    const [, init] = fetchSpy.mock.calls[0];
-    expect(JSON.parse(String(init?.body))).toMatchObject({
-      email: "cadastro@test.plutao.app",
-      password: "senha-segura-123",
-      confirmPassword: "senha-segura-123",
-    });
+    expect(await screen.findByText("Confirme seu e-mail")).toBeTruthy();
+    expect(screen.getByLabelText("Dígito 1 do código")).toBeTruthy();
+    expect(screen.getByLabelText("Dígito 6 do código")).toBeTruthy();
   });
 });
