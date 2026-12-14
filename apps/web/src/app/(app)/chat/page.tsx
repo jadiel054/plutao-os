@@ -44,6 +44,7 @@ import { SendMessageButton } from "@/components/SendMessageButton";
 import {
   ComposerLiveButton,
   ComposerLiveError,
+  ComposerLivePanel,
   ComposerMicButton,
 } from "@/components/chat/ComposerVoiceButtons";
 import { createMissionIntake } from "@/lib/missions/intakeClient";
@@ -2403,6 +2404,7 @@ function ChatPageInner() {
               )}
             </div>
           )}
+          <ComposerLivePanel />
           <ComposerLiveError />
           <div className="chat-composer flex items-end gap-2 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-2.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
             <input

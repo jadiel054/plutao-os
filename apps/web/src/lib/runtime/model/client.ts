@@ -18,14 +18,17 @@ export function isGptOssModel(model: string): boolean {
 }
 
 /** Parâmetros de conclusão por modelo (só o teto/raciocínio mudam). */
-export function completionParamsForModel(model: string): Record<string, unknown> {
+export function completionParamsForModel(
+  model: string,
+  maxCompletionTokens: number = GPT_OSS_MAX_COMPLETION_TOKENS
+): Record<string, unknown> {
   if (isGptOssModel(model)) {
     return {
-      max_completion_tokens: GPT_OSS_MAX_COMPLETION_TOKENS,
+      max_completion_tokens: maxCompletionTokens,
       reasoning_effort: "low",
     };
   }
-  return { max_tokens: 1024 };
+  return { max_tokens: Math.min(1024, maxCompletionTokens) };
 }
 
 /**
@@ -52,11 +55,13 @@ export function sanitizeMessagesForProvider(messages: unknown[]): Record<string,
  */
 export async function* streamChatCompletion(
   config: ModelConfig,
-  messages: ModelMessage[]
+  messages: ModelMessage[],
+  options?: { maxCompletionTokens?: number; signal?: AbortSignal }
 ): AsyncGenerator<string, { provider: ModelProviderId; model: string; fullContent: string; latencyMs: number }, void> {
   const start = Date.now();
   const res = await fetch(`${config.baseUrl}/chat/completions`, {
     method: "POST",
+    signal: options?.signal,
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${config.apiKey}`,
@@ -65,7 +70,7 @@ export async function* streamChatCompletion(
       model: config.model,
       messages: sanitizeMessagesForProvider(messages),
       temperature: 0.2,
-      ...completionParamsForModel(config.model),
+      ...completionParamsForModel(config.model, options?.maxCompletionTokens),
       stream: true,
     }),
   });

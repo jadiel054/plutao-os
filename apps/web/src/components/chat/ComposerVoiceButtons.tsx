@@ -14,10 +14,12 @@ import {
   subscribeLiveState,
   type LiveStoreState,
 } from "@/lib/voice/liveStore";
+import { earLabel, phaseLabel } from "@/lib/voice/freeLive";
+import type { LiveMode } from "@/lib/voice/liveStatus";
 
-type Availability = { available: boolean; message?: string } | null;
+type Availability = { available: boolean; mode?: LiveMode | null; message?: string } | null;
 
-function request(action: "live-toggle" | "assist-toggle"): void {
+function request(action: "live-toggle" | "assist-toggle" | "live-interrupt"): void {
   window.dispatchEvent(
     new CustomEvent("plutao:nix-voice-orb-request", { detail: { action } })
   );
@@ -73,8 +75,9 @@ export function ComposerLiveButton({ disabled = false }: { disabled?: boolean })
           setAvailability({ available: false, message: "Não foi possível verificar a voz em tempo real." });
           return;
         }
-        const data = (await res.json()) as { available?: boolean; message?: string };
-        if (!cancelled) setAvailability({ available: Boolean(data.available), message: data.message });
+        const data = (await res.json()) as { available?: boolean; mode?: LiveMode | null; message?: string };
+        if (!cancelled)
+          setAvailability({ available: Boolean(data.available), mode: data.mode ?? null, message: data.message });
       })
       .catch(() => {
         if (!cancelled) setAvailability({ available: false, message: "Não foi possível verificar a voz em tempo real." });
@@ -91,8 +94,10 @@ export function ComposerLiveButton({ disabled = false }: { disabled?: boolean })
       : live.status === "connecting"
         ? "Conectando conversa por voz…"
         : unavailable
-          ? `Voz ao vivo indisponível: ${availability?.message ?? ""}`
-          : "Conversar por voz ao vivo";
+          ? `Conversa por voz indisponível: ${availability?.message ?? ""}`
+          : availability?.mode === "free"
+            ? "Conversar por voz grátis, por turnos"
+            : "Conversar por voz ao vivo";
 
   return (
     <button
@@ -101,7 +106,13 @@ export function ComposerLiveButton({ disabled = false }: { disabled?: boolean })
       onClick={() => request("live-toggle")}
       aria-label={label}
       aria-pressed={live.status === "live"}
-      title={unavailable ? availability?.message : "Voz ao vivo"}
+      title={
+        unavailable
+          ? availability?.message
+          : availability?.mode === "free"
+            ? "Voz grátis, por turnos"
+            : "Voz ao vivo"
+      }
       className={`${buttonBase} ${
         live.status === "live"
           ? "border-[var(--selo)] bg-[var(--selo)] text-[var(--base)]"
@@ -138,6 +149,61 @@ export function ComposerLiveError() {
       >
         Tentar novamente
       </button>
+    </div>
+  );
+}
+
+/**
+ * Painel da conversa por voz acima do compositor: fase real, qual
+ * ouvido está em uso, transcrição parcial e última troca. No modo
+ * grátis nomeia "por turnos" — nunca finge tempo real.
+ */
+export function ComposerLivePanel() {
+  const live = useLiveState();
+  if (live.status !== "live" && live.status !== "connecting") return null;
+  const free = live.mode === "free";
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="mb-2 rounded-xl border border-[var(--selo)]/40 bg-[var(--selo)]/10 px-3 py-2 text-xs text-[var(--text-primary)]"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <span className="min-w-0 font-semibold">
+          {live.status === "connecting"
+            ? "Conectando conversa por voz…"
+            : free
+              ? phaseLabel(live.phase)
+              : "Voz em tempo real ativa"}
+        </span>
+        <span className="flex shrink-0 gap-2">
+          {free && live.phase !== "ouvindo" ? (
+            <button
+              type="button"
+              onClick={() => request("live-interrupt")}
+              className="min-h-11 rounded-lg border border-[var(--border)] px-3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)]"
+            >
+              Interromper
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => request("live-toggle")}
+            className="min-h-11 rounded-lg border border-[var(--border)] px-3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)]"
+          >
+            Encerrar
+          </button>
+        </span>
+      </div>
+      {free ? <p className="mt-1 text-[var(--text-secondary)]">{earLabel(live.ear)}</p> : null}
+      {live.partial ? (
+        <p className="mt-1 break-words text-[var(--text-secondary)]">Você: {live.partial}</p>
+      ) : live.lastUserText ? (
+        <p className="mt-1 break-words text-[var(--text-secondary)]">Você: {live.lastUserText}</p>
+      ) : null}
+      {live.lastReply ? (
+        <p className="mt-1 break-words">Nix: {live.lastReply}</p>
+      ) : null}
     </div>
   );
 }

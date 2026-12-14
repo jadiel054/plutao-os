@@ -7,7 +7,7 @@ describe("liveStore", () => {
 
   it("quem monta depois lê o estado corrente", () => {
     setLiveState({ status: "live", screenSharing: true });
-    expect(getLiveState()).toEqual({ status: "live", screenSharing: true, error: null });
+    expect(getLiveState()).toMatchObject({ status: "live", screenSharing: true, error: null });
   });
 
   it("assinante recebe mudanças e pode sair", () => {
@@ -26,6 +26,24 @@ describe("liveStore", () => {
     setLiveState({ status: "idle" });
     expect(calls).toBe(0);
   });
+
+  it("modo grátis publica fase, ouvido e parcial", () => {
+    const phases: Array<string | null> = [];
+    subscribeLiveState((s) => phases.push(s.phase));
+    setLiveState({ status: "live", mode: "free", phase: "ouvindo", ear: "navegador" });
+    setLiveState({ partial: "oi nix" });
+    setLiveState({ phase: "pensando", partial: "", lastUserText: "oi nix" });
+    setLiveState({ phase: "falando", lastReply: "Oi! Pode falar." });
+    expect(getLiveState()).toMatchObject({
+      mode: "free",
+      phase: "falando",
+      ear: "navegador",
+      lastUserText: "oi nix",
+      lastReply: "Oi! Pode falar.",
+    });
+    expect(phases).toContain("ouvindo");
+    expect(phases).toContain("falando");
+  });
 });
 
 describe("liveAvailability", () => {
@@ -33,14 +51,36 @@ describe("liveAvailability", () => {
     const result = liveAvailability({});
     expect(result.available).toBe(false);
     if (!result.available) {
+      expect(result.mode).toBeNull();
       expect(result.message).not.toContain("API_KEY");
       expect(result.message).not.toContain("NIX_REALTIME");
+      expect(result.message).not.toContain("GROQ");
     }
   });
 
-  it("com qualquer uma das chaves: disponível", () => {
-    expect(liveAvailability({ NIX_REALTIME_API_KEY: "x" }).available).toBe(true);
+  it("chave realtime: modo realtime", () => {
+    expect(liveAvailability({ NIX_REALTIME_API_KEY: "x" })).toMatchObject({
+      available: true,
+      mode: "realtime",
+    });
     expect(liveAvailability({ OPENAI_API_KEY: "x" }).available).toBe(true);
     expect(liveAvailability({ OPENAI_API_KEY: "  " }).available).toBe(false);
+  });
+
+  it("sem realtime mas com modelo gratuito: modo free, nomeado por turnos", () => {
+    const result = liveAvailability({ GROQ_API_KEY: "x" });
+    expect(result).toMatchObject({ available: true, mode: "free" });
+    if (result.available) {
+      expect(result.message).toContain("grátis");
+      expect(result.message).toContain("turnos");
+      expect(result.message).not.toContain("tempo real");
+    }
+    expect(liveAvailability({ MODEL_API_KEY: "x" })).toMatchObject({ mode: "free" });
+  });
+
+  it("realtime tem prioridade sobre o grátis", () => {
+    expect(
+      liveAvailability({ NIX_REALTIME_API_KEY: "x", GROQ_API_KEY: "y" })
+    ).toMatchObject({ mode: "realtime" });
   });
 });
