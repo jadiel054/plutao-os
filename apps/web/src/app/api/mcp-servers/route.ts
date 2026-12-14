@@ -1,19 +1,23 @@
 import { AuthError, requireUser } from "@/lib/auth/session";
 import {
   listCustomMcpServers,
-  registerCustomMcpServer,
+  registerAndConnectCustomMcpServer,
 } from "@/lib/mcp/customServers";
 import { validateCustomMcpServerInput } from "@/lib/mcp/customServersView";
 import { newRuntimeErrorReference, safeJsonResponse } from "@/lib/runtime/runtimeJobErrors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Sondagem de endpoint + descoberta OAuth podem levar alguns segundos.
+export const maxDuration = 60;
 
 /**
- * Servidores MCP personalizados (fatia 6): registro real.
- * GET lista (DTO sem segredo); POST registra nome + URL https validada
- * contra SSRF + credencial opcional cifrada. Sem a tabela (migration
- * 0053), GET devolve `tableExists: false` e POST recusa sem salvar.
+ * Servidores MCP personalizados (fatia 6 + correção do fluxo):
+ * GET lista (DTO sem segredo); POST registra com autocompletar —
+ * aceita só o domínio, descobre o endpoint, testa na hora e, se a
+ * plataforma pede OAuth, devolve `authorizationUrl` para a tela
+ * redirecionar sozinha. Erro de validação carrega `field` para a
+ * tela mostrar inline, nunca silêncio.
  */
 export async function GET() {
   const reference = newRuntimeErrorReference();
@@ -43,18 +47,41 @@ export async function POST(req: Request) {
     const validated = validateCustomMcpServerInput(body);
     if (!validated.ok) {
       return safeJsonResponse(
-        { ok: false, code: "INVALID_INPUT", message: validated.message, reference },
+        {
+          ok: false,
+          code: "INVALID_INPUT",
+          message: validated.message,
+          field: validated.field,
+          reference,
+        },
         400
       );
     }
-    const result = await registerCustomMcpServer(user.id, validated.input);
+    const result = await registerAndConnectCustomMcpServer(user.id, validated.input);
     if (!result.ok) {
       return safeJsonResponse(
-        { ok: false, code: result.code, message: result.message, reference },
-        result.code === "TABLE_MISSING" ? 503 : 409
+        {
+          ok: false,
+          code: result.code,
+          message: result.message,
+          field: result.field,
+          reference,
+        },
+        result.code === "TABLE_MISSING" ? 503 : result.code === "ENDPOINT_NOT_FOUND" ? 422 : 409
       );
     }
-    return safeJsonResponse({ ok: true, reference, server: result.server }, 201);
+    return safeJsonResponse(
+      {
+        ok: true,
+        reference,
+        outcome: result.outcome,
+        server: result.server,
+        completed: result.completed,
+        message: result.message,
+        authorizationUrl: result.authorizationUrl,
+      },
+      201
+    );
   } catch (error) {
     if (error instanceof AuthError) {
       return safeJsonResponse(

@@ -72,13 +72,103 @@ export type CustomMcpServerInput = {
 };
 
 export type ValidateResult =
-  | { ok: true; input: { name: string; url: string; secret: string | null } }
+  | {
+      ok: true;
+      input: {
+        name: string;
+        url: string;
+        secret: string | null;
+        /** O que o sistema completou sozinho (feedback ao usuário). */
+        completed: string[];
+        /** true quando só veio o domínio: descobrir o endpoint MCP. */
+        needsPathDiscovery: boolean;
+      };
+    }
+  | { ok: false; message: string; field: "name" | "url" | "secret" };
+
+export type NormalizeMcpUrlResult =
+  | { ok: true; url: string; completed: string[]; needsPathDiscovery: boolean }
   | { ok: false; message: string };
 
 /**
- * Valida nome + URL do registro. URL: https pública obrigatória, sem
- * credencial embutida, sem endereço interno/privado (egress guard
- * existente — mesma trava da navegação do Computador).
+ * Autocompletar profissional (correção 2026-12-13): o usuário pode
+ * digitar só o domínio ("mcp.csx.app") que o sistema completa o
+ * esquema https e depois descobre o endpoint — sem erro. http:// é
+ * promovido para https://. Esquema estranho, credencial embutida e
+ * endereço interno/privado seguem recusados pelo egress guard.
+ */
+export function normalizeMcpUrlInput(rawUrl: string): NormalizeMcpUrlResult {
+  const completed: string[] = [];
+  let value = rawUrl.trim().replace(/\s+/g, "");
+  if (!value) {
+    return { ok: false, message: "Informe o domínio ou a URL do servidor MCP (ex.: mcp.csx.app)." };
+  }
+  if (value.length > MAX_URL) return { ok: false, message: "URL muito longa." };
+
+  if (value.startsWith("//")) {
+    value = `https:${value}`;
+    completed.push("completei o esquema https://");
+  } else if (/^http:\/\//i.test(value)) {
+    value = `https://${value.slice("http://".length)}`;
+    completed.push("troquei http:// por https:// (conexão segura)");
+  } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    // Só domínio (com ou sem caminho): completa o esquema.
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+      return {
+        ok: false,
+        message: "Esquema não aceito. Digite só o domínio (ex.: mcp.csx.app) ou a URL https completa.",
+      };
+    }
+    value = `https://${value}`;
+    completed.push("completei o esquema https://");
+  } else if (!/^https:\/\//i.test(value)) {
+    return {
+      ok: false,
+      message: "Esquema não aceito. Digite só o domínio (ex.: mcp.csx.app) ou a URL https completa.",
+    };
+  }
+
+  const guarded = assertPublicHttpUrl(value);
+  if (!guarded.ok) {
+    return {
+      ok: false,
+      message: `Endereço recusado: ${guarded.reason}. Use um domínio público (ex.: mcp.csx.app).`,
+    };
+  }
+  let pathname = "/";
+  try {
+    pathname = new URL(guarded.url).pathname;
+  } catch {
+    return { ok: false, message: "Não reconheci esse endereço. Confira o domínio e tente de novo." };
+  }
+  return {
+    ok: true,
+    url: guarded.url,
+    completed,
+    needsPathDiscovery: pathname === "/" || pathname === "",
+  };
+}
+
+/**
+ * Caminhos candidatos quando só veio o domínio, na ordem de sondagem.
+ * Cada candidato passa pelo egress guard antes de qualquer chamada.
+ */
+export function mcpEndpointCandidates(url: string): string[] {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return [url];
+  }
+  if (parsed.pathname !== "/" && parsed.pathname !== "") return [url];
+  const paths = ["/mcp", "/datasus/mcp", "/sse", "/mcp/sse", "/"];
+  return paths.map((path) => `${parsed.origin}${path}`);
+}
+
+/**
+ * Valida nome + endereço do registro. O endereço pode ser só o
+ * domínio: normaliza/autocompleta e marca se precisa descobrir o
+ * endpoint. Erro carrega o campo para a tela mostrar inline.
  */
 export function validateCustomMcpServerInput(raw: unknown): ValidateResult {
   const body = (raw ?? {}) as Record<string, unknown>;
@@ -87,27 +177,58 @@ export function validateCustomMcpServerInput(raw: unknown): ValidateResult {
   const secret =
     typeof body.secret === "string" && body.secret.trim() ? body.secret.trim() : null;
 
-  if (!name) return { ok: false, message: "Dê um nome ao servidor (ex.: Tabsus)." };
-  if (name.length > MAX_NAME) return { ok: false, message: `Nome muito longo (máx. ${MAX_NAME}).` };
-  if (!urlRaw) return { ok: false, message: "Informe a URL do servidor MCP." };
-  if (urlRaw.length > MAX_URL) return { ok: false, message: "URL muito longa." };
+  if (!name) return { ok: false, message: "Dê um nome ao servidor (ex.: Tabsus).", field: "name" };
+  if (name.length > MAX_NAME) {
+    return { ok: false, message: `Nome muito longo (máx. ${MAX_NAME}).`, field: "name" };
+  }
   if (secret && secret.length > MAX_SECRET) {
-    return { ok: false, message: "Credencial muito longa." };
+    return { ok: false, message: "Credencial muito longa.", field: "secret" };
   }
-  if (!/^https:\/\//i.test(urlRaw)) {
-    return {
-      ok: false,
-      message: "A URL precisa ser https:// — servidor MCP sem TLS não é aceito.",
-    };
-  }
-  const guarded = assertPublicHttpUrl(urlRaw);
-  if (!guarded.ok) {
-    return {
-      ok: false,
-      message: `URL recusada: ${guarded.reason}. Use um endereço público https.`,
-    };
-  }
-  return { ok: true, input: { name, url: guarded.url, secret } };
+  const normalized = normalizeMcpUrlInput(urlRaw);
+  if (!normalized.ok) return { ok: false, message: normalized.message, field: "url" };
+  return {
+    ok: true,
+    input: {
+      name,
+      url: normalized.url,
+      secret,
+      completed: normalized.completed,
+      needsPathDiscovery: normalized.needsPathDiscovery,
+    },
+  };
+}
+
+/** Próximo passo do fluxo após sondar o endpoint (decisão pura). */
+export type McpProbeKind = "connected" | "auth_required" | "not_mcp" | "unreachable";
+export type McpNextStep =
+  | "test_and_show_connected"
+  | "oauth_redirect"
+  | "needs_credential"
+  | "registered_with_error";
+
+export function nextStepAfterProbe(kind: McpProbeKind, hasSecret: boolean): McpNextStep {
+  if (kind === "connected") return "test_and_show_connected";
+  if (kind === "auth_required") return hasSecret ? "needs_credential" : "oauth_redirect";
+  return "registered_with_error";
+}
+
+/** Modelo puro do card "Conectado ao Plutão" (retorno do fluxo). */
+export function connectedCardModel(server: CustomMcpServerRecord): {
+  title: string;
+  subtitle: string;
+  toolNames: string[];
+  experimenteHref: string;
+} {
+  const count = server.tools.length;
+  return {
+    title: "Conectado ao Plutão",
+    subtitle:
+      count > 0
+        ? `${server.name} reconhecido · ${count} ferramenta(s) disponível(is)`
+        : `${server.name} reconhecido e autorizado`,
+    toolNames: server.tools.slice(0, 6).map((t) => t.name),
+    experimenteHref: "/chat?new=1",
+  };
 }
 
 /** Ferramenta crua do servidor → forma segura e limitada. */

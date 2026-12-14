@@ -18,9 +18,8 @@ describe("registro MCP personalizado — validação e SSRF", () => {
     if (r.ok) expect(r.input.url).toContain("mcp.csx.app");
   });
 
-  it("recusa http, localhost, IP privado, metadata e credencial na URL", () => {
+  it("recusa localhost, IP privado, metadata e credencial na URL", () => {
     for (const url of [
-      "http://mcp.exemplo.com/mcp",
       "https://localhost/mcp",
       "https://127.0.0.1/mcp",
       "https://192.168.0.10/mcp",

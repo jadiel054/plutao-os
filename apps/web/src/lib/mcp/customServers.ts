@@ -19,7 +19,12 @@ import { getDb } from "@/lib/db";
 import { canEncryptTokens, decryptToken, encryptToken } from "@/lib/connectors/crypto";
 import { guardWrite } from "@/lib/connectors/writeGateGuard";
 import { extractSqlState } from "@/lib/runtime/runtimeJobErrors";
-import { callCustomMcpToolRaw, listCustomMcpTools } from "./customClient";
+import {
+  callCustomMcpToolRaw,
+  listCustomMcpTools,
+  probeCustomMcpEndpoint,
+  resolveCustomMcpEndpoint,
+} from "./customClient";
 import {
   buildMcpAuthorizationUrl,
   createPkceAndState,
@@ -38,6 +43,7 @@ import { getMcpIssuer } from "./tokens";
 import {
   capabilityForMcpTool,
   formatMcpToolResult,
+  nextStepAfterProbe,
   sanitizeMcpTools,
   MCP_TOOL_CALL_READ,
   MCP_TOOL_CALL_WRITE,
@@ -188,6 +194,155 @@ export async function registerCustomMcpServer(
     }
     throw error;
   }
+}
+
+export type RegisterAndConnectResult =
+  | {
+      ok: true;
+      outcome: "connected" | "oauth_redirect" | "needs_credential" | "registered_with_error";
+      server: CustomMcpServerRecord;
+      completed: string[];
+      message: string;
+      authorizationUrl?: string;
+    }
+  | { ok: false; code: string; message: string; field?: "url" };
+
+/**
+ * Fluxo completo do registro (correção 2026-12-13, referência Grok):
+ * autocompleta o endereço, descobre o endpoint quando só veio o
+ * domínio, registra, testa na hora e — se o servidor pede
+ * autenticação OAuth — já devolve a URL de autorização para a tela
+ * redirecionar sozinha, sem clique em "autenticar".
+ */
+export async function registerAndConnectCustomMcpServer(
+  userId: string,
+  input: {
+    name: string;
+    url: string;
+    secret: string | null;
+    completed: string[];
+    needsPathDiscovery: boolean;
+  },
+  fetchFn: typeof fetch = fetch
+): Promise<RegisterAndConnectResult> {
+  const completed = [...input.completed];
+  let finalUrl = input.url;
+  let probeKind: "connected" | "auth_required" | "not_mcp" | "unreachable";
+
+  if (input.needsPathDiscovery) {
+    const resolved = await resolveCustomMcpEndpoint(input.url, input.secret, fetchFn);
+    if (!resolved.ok) {
+      const paths = resolved.tried
+        .map((u) => {
+          try {
+            return new URL(u).pathname;
+          } catch {
+            return u;
+          }
+        })
+        .join(", ");
+      return {
+        ok: false,
+        code: "ENDPOINT_NOT_FOUND",
+        field: "url",
+        message: `Não achei um endpoint MCP nesse domínio (tentei ${paths}). Confira se o domínio é o do servidor MCP ou cole a URL completa que a plataforma te deu. (${resolved.lastMessage})`,
+      };
+    }
+    finalUrl = resolved.url;
+    probeKind = resolved.probe.kind;
+    const path = new URL(finalUrl).pathname;
+    if (path !== "/") completed.push(`achei o endpoint MCP em ${path}`);
+  } else {
+    const probe = await probeCustomMcpEndpoint(input.url, input.secret, fetchFn);
+    probeKind = probe.kind;
+  }
+
+  // Registra (ou reaproveita o registro existente da mesma URL para
+  // seguir o fluxo em vez de travar num "já registrado").
+  let server: CustomMcpServerRecord;
+  const registered = await registerCustomMcpServer(userId, {
+    name: input.name,
+    url: finalUrl,
+    secret: input.secret,
+  });
+  if (registered.ok) {
+    server = registered.server;
+  } else if (registered.code === "ALREADY_REGISTERED") {
+    const rows = await getDb()
+      .select()
+      .from(customMcpServers)
+      .where(and(eq(customMcpServers.userId, userId), eq(customMcpServers.url, finalUrl)))
+      .limit(1)
+      .catch(() => []);
+    if (!rows[0]) return { ok: false, code: registered.code, message: registered.message };
+    server = toCustomMcpServerRecord(rows[0]);
+    completed.push("esse servidor já estava registrado; segui o fluxo dele");
+  } else {
+    return { ok: false, code: registered.code, message: registered.message };
+  }
+
+  const step = nextStepAfterProbe(probeKind, Boolean(input.secret) || server.hasSecret);
+  if (step === "test_and_show_connected") {
+    const tested = await testCustomMcpServer(userId, server.id, fetchFn);
+    if (tested.ok) {
+      return {
+        ok: true,
+        outcome: "connected",
+        server: tested.server,
+        completed,
+        message: `${server.name} conectado: ${tested.server.tools.length} ferramenta(s) listada(s).`,
+      };
+    }
+    return {
+      ok: true,
+      outcome: "registered_with_error",
+      server: tested.server ?? server,
+      completed,
+      message: `Registrado, mas o teste falhou: ${tested.message}`,
+    };
+  }
+  if (step === "oauth_redirect") {
+    const started = await startCustomMcpOAuth(userId, server.id, {}, fetchFn);
+    if (started.ok) {
+      return {
+        ok: true,
+        outcome: "oauth_redirect",
+        server,
+        completed,
+        message: `${server.name} pede autorização na plataforma. Indo para lá…`,
+        authorizationUrl: started.authorizationUrl,
+      };
+    }
+    return {
+      ok: true,
+      outcome: "needs_credential",
+      server,
+      completed,
+      message: `Registrado, mas não consegui iniciar a autorização automática: ${started.message}`,
+    };
+  }
+  if (step === "needs_credential") {
+    const tested = await testCustomMcpServer(userId, server.id, fetchFn);
+    return {
+      ok: true,
+      outcome: tested.ok ? "connected" : "needs_credential",
+      server: tested.ok ? tested.server : (tested.server ?? server),
+      completed,
+      message: tested.ok
+        ? `${server.name} conectado: ${tested.server.tools.length} ferramenta(s) listada(s).`
+        : `Registrado, mas a plataforma recusou a credencial. Confira a credencial deste servidor ou autorize pela plataforma no card dele.`,
+    };
+  }
+  const tested = await testCustomMcpServer(userId, server.id, fetchFn);
+  return {
+    ok: true,
+    outcome: tested.ok ? "connected" : "registered_with_error",
+    server: tested.ok ? tested.server : (tested.server ?? server),
+    completed,
+    message: tested.ok
+      ? `${server.name} conectado: ${tested.server.tools.length} ferramenta(s) listada(s).`
+      : `Registrado em ${finalUrl}, mas ele não respondeu como MCP agora: ${tested.message}`,
+  };
 }
 
 export async function deleteCustomMcpServer(
@@ -571,7 +726,7 @@ export async function startCustomMcpOAuth(
 }
 
 export type OAuthCallbackResult =
-  | { ok: true; serverName: string }
+  | { ok: true; serverName: string; serverId: string }
   | { ok: false; code: string; message: string };
 
 /**
@@ -641,14 +796,6 @@ export async function completeCustomMcpOAuth(
       message: "O retorno veio de um emissor diferente do descoberto. Nada foi conectado.",
     };
   }
-  // RFC 9207: se a plataforma mandou `iss`, precisa ser o emissor descoberto.
-  if (input.iss && row.oauthIssuer && input.iss.replace(/\/$/, "") !== row.oauthIssuer.replace(/\/$/, "")) {
-    return {
-      ok: false,
-      code: "OAUTH_ISS_MISMATCH",
-      message: "O retorno veio de um emissor diferente do descoberto. Nada foi conectado.",
-    };
-  }
   const pendingUntil = row.oauthPendingExpiresAt
     ? new Date(row.oauthPendingExpiresAt).getTime()
     : 0;
@@ -691,7 +838,7 @@ export async function completeCustomMcpOAuth(
     oauthScope: exchanged.tokens.scope ?? row.oauthScope,
     lastError: null,
   });
-  return { ok: true, serverName: row.name };
+  return { ok: true, serverName: row.name, serverId: row.id };
 }
 
 /**
