@@ -9,10 +9,10 @@ import {
 } from "../customServersView";
 import {
   describeMcpFetchFailure,
-  listCustomMcpTools,
   probeCustomMcpEndpoint,
   resolveCustomMcpEndpoint,
 } from "../customClient";
+import { listCustomMcpTools } from "../customClient";
 import { discoverMcpOAuth } from "../customOAuth";
 
 /**
