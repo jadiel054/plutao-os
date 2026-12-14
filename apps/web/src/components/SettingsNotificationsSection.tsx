@@ -2,7 +2,12 @@
 
 import { useState, useEffect } from "react";
 import { SOUND_LIBRARY, playSoundSample, stopSoundSample } from "@/lib/notifications/soundPlayer";
-import { ensureNotificationPermissionWithStatus } from "@/lib/notifications/capacitorNotifications";
+import {
+  notificationPermissionHelp,
+  readNotificationPermissionStatus,
+  requestNotificationPermissionWithStatus,
+  type NotificationPermissionStatus,
+} from "@/lib/notifications/capacitorNotifications";
 import { Capacitor } from "@capacitor/core";
 
 type Props = {
@@ -70,18 +75,18 @@ export function SettingsNotificationsSection({
   setSoundAlerts,
 }: Props) {
   const [playingId, setPlayingId] = useState<string | null>(null);
-  const [permissionStatus, setPermissionStatus] = useState<"granted" | "denied" | "prompt">("granted");
+  const [permissionStatus, setPermissionStatus] = useState<NotificationPermissionStatus>("prompt");
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      void ensureNotificationPermissionWithStatus().then((status) => {
+      void readNotificationPermissionStatus().then((status) => {
         setPermissionStatus(status);
       });
     }
   }, []);
 
   const triggerPermissionCheck = async () => {
-    const status = await ensureNotificationPermissionWithStatus();
+    const status = await requestNotificationPermissionWithStatus();
     setPermissionStatus(status);
   };
 
@@ -106,14 +111,14 @@ export function SettingsNotificationsSection({
         </p>
       </div>
 
-      {permissionStatus === "denied" && (
+      {(permissionStatus === "denied" || permissionStatus === "unsupported") && (
         <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs flex items-start gap-3">
           <svg className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
           </svg>
           <div>
             <span className="font-semibold block mb-0.5 text-amber-300">
-              Notificações bloqueadas pelo sistema
+              {permissionStatus === "denied" ? "Notificações bloqueadas pelo sistema" : "Notificações indisponíveis neste navegador"}
             </span>
             {Capacitor.isNativePlatform() ? (
               <p className="text-xs text-amber-200/80 leading-relaxed">
@@ -121,7 +126,7 @@ export function SettingsNotificationsSection({
               </p>
             ) : (
               <p className="text-xs text-amber-200/80 leading-relaxed">
-                As notificações do navegador estão bloqueadas. Para receber avisos em tempo real, permita as notificações nas configurações de permissões do site na barra de endereço.
+                {notificationPermissionHelp(permissionStatus, false)}
               </p>
             )}
           </div>

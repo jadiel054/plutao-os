@@ -99,18 +99,69 @@ export async function syncNativeNotificationChannels(sounds: {
   ]);
 }
 
+export type NotificationPermissionStatus =
+  | "granted"
+  | "denied"
+  | "prompt"
+  | "unsupported";
+
+function webNotification(): typeof Notification | null {
+  if (typeof window === "undefined") return null;
+  // Notification API exige contexto seguro (https/localhost); em WebView
+  // sem suporte ela simplesmente não existe — estado honesto, não "granted".
+  if (window.isSecureContext === false) return null;
+  return "Notification" in window ? window.Notification : null;
+}
+
+function mapWebPermission(
+  permission: NotificationPermission
+): NotificationPermissionStatus {
+  if (permission === "granted") return "granted";
+  if (permission === "denied") return "denied";
+  return "prompt";
+}
+
 /**
- * Checa ou solicita permissão de notificação no Android 13+ apenas em contexto.
- * Retorna 'granted', 'denied' ou 'prompt'.
+ * Lê o estado da permissão de notificações SEM pedir nada.
+ * Web: só lê `Notification.permission`. Nativo: só `checkPermissions`.
  */
-export async function ensureNotificationPermissionWithStatus(): Promise<"granted" | "denied" | "prompt"> {
+export async function readNotificationPermissionStatus(): Promise<NotificationPermissionStatus> {
   if (!Capacitor.isNativePlatform()) {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      if (Notification.permission === "granted") return "granted";
-      if (Notification.permission === "denied") return "denied";
-      return "prompt";
+    const notification = webNotification();
+    if (!notification) return "unsupported";
+    return mapWebPermission(notification.permission);
+  }
+  try {
+    const status = await LocalNotifications.checkPermissions();
+    if (status.display === "granted") return "granted";
+    if (status.display === "denied") return "denied";
+    return "prompt";
+  } catch (e) {
+    console.error("[CapacitorNotifications] Erro ao checar permissão:", e);
+    return "unsupported";
+  }
+}
+
+/**
+ * Pede a permissão de notificações de verdade (diálogo do navegador/SO).
+ *
+ * Web: `Notification.requestPermission()` só mostra diálogo quando o estado
+ * é "default" (prompt). Se já está "denied", nenhum site consegue reabrir o
+ * diálogo — retorna "denied" sem fingir pedido, e a UI explica o caminho
+ * manual nas configurações. Sem Notification API: "unsupported".
+ */
+export async function requestNotificationPermissionWithStatus(): Promise<NotificationPermissionStatus> {
+  if (!Capacitor.isNativePlatform()) {
+    const notification = webNotification();
+    if (!notification) return "unsupported";
+    const current = mapWebPermission(notification.permission);
+    if (current !== "prompt") return current;
+    try {
+      return mapWebPermission(await notification.requestPermission());
+    } catch (e) {
+      console.error("[CapacitorNotifications] Erro ao pedir permissão web:", e);
+      return mapWebPermission(notification.permission);
     }
-    return "granted";
   }
 
   try {
@@ -123,8 +174,36 @@ export async function ensureNotificationPermissionWithStatus(): Promise<"granted
     return request.display === "granted" ? "granted" : "denied";
   } catch (e) {
     console.error("[CapacitorNotifications] Erro ao checar/solicitar permissão:", e);
-    return "denied";
+    return "unsupported";
   }
+}
+
+/**
+ * Orientação honesta quando o diálogo não pode mais ser aberto pelo site
+ * ("denied") ou a API não existe ("unsupported"). Null quando não precisa.
+ */
+export function notificationPermissionHelp(
+  status: NotificationPermissionStatus,
+  native: boolean
+): string | null {
+  if (status === "unsupported") {
+    return native
+      ? "Este aparelho não expõe permissão de notificações para o app."
+      : "Este navegador não oferece notificações para sites (comum em WebView dentro de outro app). Abra o Plutão no Chrome ou no app para receber avisos.";
+  }
+  if (status !== "denied") return null;
+  if (native) {
+    return "O Android não reabre esse diálogo pelo app. Libere em Configurações do aparelho > Aplicativos > Plutão > Notificações, depois toque em “Verificar de novo”.";
+  }
+  return "O navegador não reabre esse diálogo pelo site, e a opção pode nem aparecer nas permissões da página. No Chrome Android: menu ⋮ > Configurações > Configurações do site > Notificações — ative e tire plutao-os.vercel.app da lista de bloqueados. Depois toque em “Verificar de novo”.";
+}
+
+/**
+ * Compatibilidade: pede a permissão (diálogo quando possível).
+ * Para apenas ler o estado, use readNotificationPermissionStatus.
+ */
+export async function ensureNotificationPermissionWithStatus(): Promise<NotificationPermissionStatus> {
+  return requestNotificationPermissionWithStatus();
 }
 
 /**

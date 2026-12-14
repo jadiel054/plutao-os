@@ -11,7 +11,9 @@
  */
 
 import {
-  ensureNotificationPermissionWithStatus,
+  readNotificationPermissionStatus,
+  requestNotificationPermissionWithStatus,
+  type NotificationPermissionStatus,
 } from "@/lib/notifications/capacitorNotifications";
 import { detectPlatform } from "@/lib/platform/platform";
 
@@ -30,9 +32,9 @@ export type VoicePermissionDeps = {
   getUserMedia?: (constraints: { audio: boolean }) => Promise<MediaStream>;
   queryMicrophonePermission?: () => Promise<PermissionState>;
   /** Lê o estado de notificações sem pedir. */
-  notifications?: () => Promise<"granted" | "denied" | "prompt">;
+  notifications?: () => Promise<NotificationPermissionStatus>;
   /** Pede notificações nativamente (diálogo). */
-  requestNotifications?: () => Promise<"granted" | "denied" | "prompt">;
+  requestNotifications?: () => Promise<NotificationPermissionStatus>;
   storage?: {
     getItem: (key: string) => string | null;
     setItem: (key: string, value: string) => void;
@@ -105,7 +107,7 @@ export async function readVoicePermissionState(
   }
 
   const notifications = await (deps.notifications ??
-    ensureNotificationPermissionWithStatus)();
+    readNotificationPermissionStatus)();
   return {
     microphone,
     notifications: notifications as VoicePermissionStatus,
@@ -142,8 +144,7 @@ export async function requestNotificationAccess(
   deps: VoicePermissionDeps = {}
 ): Promise<VoicePermissionStatus> {
   const notifications = await (deps.requestNotifications ??
-    deps.notifications ??
-    ensureNotificationPermissionWithStatus)();
+    requestNotificationPermissionWithStatus)();
   return notifications as VoicePermissionStatus;
 }
 
