@@ -6,16 +6,45 @@
  * estava ativo. Este store guarda o estado real publicado por quem
  * executa a sessão (NixLiveControl embedded) e qualquer componente lê
  * o valor corrente ao montar e assina mudanças.
+ *
+ * No modo grátis por turnos, publica também a fase (ouvindo/pensando/
+ * falando), qual ouvido está em uso e as transcrições parciais — a UI
+ * mostra isso em vez de fingir tempo real.
  */
+import type { FreeLiveEar, FreeLivePhase } from "./freeLive";
+import type { LiveMode } from "./liveStatus";
+
 export type LiveSessionStatus = "idle" | "connecting" | "live" | "error";
 
 export type LiveStoreState = {
   status: LiveSessionStatus;
   screenSharing: boolean;
   error: string | null;
+  /** Modo da sessão corrente; null fora de sessão. */
+  mode: LiveMode | null;
+  /** Fase do modo grátis; null no realtime ou fora de sessão. */
+  phase: FreeLivePhase | null;
+  /** Ouvido em uso no modo grátis. */
+  ear: FreeLiveEar | null;
+  /** Transcrição parcial do turno corrente (modo grátis). */
+  partial: string;
+  /** Última fala do usuário já fechada (modo grátis). */
+  lastUserText: string;
+  /** Última resposta da Nix, mesmo se a voz do aparelho falhar. */
+  lastReply: string;
 };
 
-const initial: LiveStoreState = { status: "idle", screenSharing: false, error: null };
+const initial: LiveStoreState = {
+  status: "idle",
+  screenSharing: false,
+  error: null,
+  mode: null,
+  phase: null,
+  ear: null,
+  partial: "",
+  lastUserText: "",
+  lastReply: "",
+};
 
 let state: LiveStoreState = initial;
 const listeners = new Set<(s: LiveStoreState) => void>();
@@ -29,7 +58,13 @@ export function setLiveState(patch: Partial<LiveStoreState>): void {
   if (
     next.status === state.status &&
     next.screenSharing === state.screenSharing &&
-    next.error === state.error
+    next.error === state.error &&
+    next.mode === state.mode &&
+    next.phase === state.phase &&
+    next.ear === state.ear &&
+    next.partial === state.partial &&
+    next.lastUserText === state.lastUserText &&
+    next.lastReply === state.lastReply
   ) {
     return;
   }

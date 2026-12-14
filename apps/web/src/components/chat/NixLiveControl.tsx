@@ -8,6 +8,9 @@ import {
   stopVoiceBackgroundService,
 } from "@/lib/voice/voiceSessionService";
 import { setLiveState } from "@/lib/voice/liveStore";
+import { FreeLiveEngine, detectFreeLiveEar } from "./freeLiveEngine";
+import { earLabel, phaseLabel, type FreeLivePhase } from "@/lib/voice/freeLive";
+import type { LiveMode } from "@/lib/voice/liveStatus";
 
 type LiveStatus = "idle" | "connecting" | "live" | "error";
 type RealtimeEvent = {
@@ -40,6 +43,9 @@ export function NixLiveControl({
   const [screenSharing, setScreenSharing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastStatus, setLastStatus] = useState<string | null>(null);
+  const [mode, setMode] = useState<LiveMode | null>(null);
+  const [freePhase, setFreePhase] = useState<FreeLivePhase | null>(null);
+  const freeEngineRef = useRef<FreeLiveEngine | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const channelRef = useRef<RTCDataChannel | null>(null);
   const microphoneRef = useRef<MediaStream | null>(null);
@@ -71,6 +77,11 @@ export function NixLiveControl({
   }, []);
 
   const stopLive = useCallback(async () => {
+    freeEngineRef.current?.stop();
+    freeEngineRef.current = null;
+    setMode(null);
+    setFreePhase(null);
+    setLiveState({ mode: null, phase: null, ear: null, partial: "" });
     await stopScreen();
     microphoneRef.current?.getTracks().forEach((track) => track.stop());
     microphoneRef.current = null;
@@ -152,7 +163,7 @@ export function NixLiveControl({
     }
   }, [executeRealtimeFunction]);
 
-  const startLive = useCallback(async () => {
+  const startRealtime = useCallback(async () => {
     setStatus("connecting");
     setError(null);
     setLastStatus(null);
@@ -238,6 +249,82 @@ export function NixLiveControl({
     }
   }, [handleRealtimeEvent, stopLive]);
 
+  const startFree = useCallback(() => {
+    const ear = detectFreeLiveEar();
+    if (!ear) {
+      setStatus("error");
+      setError(
+        "Este aparelho não tem reconhecimento de voz nem gravação de áudio no navegador. Abra o Plutão no Chrome para conversar por voz."
+      );
+      return;
+    }
+    setMode("free");
+    setStatus("live");
+    setError(null);
+    setLastStatus(
+      `Conversa por voz grátis, por turnos. ${earLabel(ear)}. Toque em Interromper para cortar a fala dela.`
+    );
+    window.dispatchEvent(new CustomEvent("plutao:nix-live-state", { detail: { active: true } }));
+    const engine = new FreeLiveEngine(
+      ear,
+      (state) => {
+        setFreePhase(state.phase);
+        setLiveState({
+          status: "live",
+          mode: "free",
+          phase: state.phase,
+          ear: state.ear,
+          partial: state.partial,
+          lastUserText: state.lastUserText,
+          lastReply: state.lastReply,
+          error: null,
+        });
+      },
+      (message) => {
+        freeEngineRef.current = null;
+        setMode(null);
+        setFreePhase(null);
+        setStatus("error");
+        setError(message);
+        setLiveState({ status: "error", mode: null, phase: null, ear: null, partial: "", error: message });
+        window.dispatchEvent(new CustomEvent("plutao:nix-live-state", { detail: { active: false } }));
+      }
+    );
+    freeEngineRef.current = engine;
+    engine.start();
+  }, []);
+
+  const startLive = useCallback(async () => {
+    setStatus("connecting");
+    setError(null);
+    setExpanded(true);
+    try {
+      const response = await fetch("/api/nix/live/status", {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        available?: boolean;
+        mode?: LiveMode | null;
+        message?: string;
+      };
+      if (!response.ok || !data.available || !data.mode) {
+        setStatus("error");
+        setError(data.message || "A conversa por voz não está disponível agora.");
+        return;
+      }
+      if (data.mode === "free") {
+        startFree();
+        return;
+      }
+      setMode("realtime");
+      await startRealtime();
+    } catch {
+      setStatus("error");
+      setError("Não foi possível verificar a conversa por voz. Confira a internet e tente de novo.");
+    }
+  }, [startFree, startRealtime]);
+
   const sendFrame = useCallback((dataUrl: string) => {
     sendEvent(channelRef.current, {
       type: "conversation.item.create",
@@ -309,6 +396,8 @@ export function NixLiveControl({
   }, [sendAssistantContext]);
 
   useEffect(() => () => {
+    freeEngineRef.current?.stop();
+    freeEngineRef.current = null;
     void stopScreen();
     void stopVoiceBackgroundService();
     microphoneRef.current?.getTracks().forEach((track) => track.stop());
@@ -321,13 +410,17 @@ export function NixLiveControl({
   useEffect(() => {
     if (!embedded) return;
     // Store compartilhado: quem montar depois lê o estado real corrente.
-    setLiveState({ status, screenSharing, error });
+    setLiveState(
+      mode === "free"
+        ? { status, screenSharing, error, mode }
+        : { status, screenSharing, error, mode, phase: null, ear: null, partial: "" }
+    );
     window.dispatchEvent(
       new CustomEvent("plutao:nix-live-control-state", {
         detail: { status, screenSharing, error },
       })
     );
-  }, [embedded, status, screenSharing, error]);
+  }, [embedded, status, screenSharing, error, mode]);
 
   useEffect(() => {
     if (!embedded) return;
@@ -336,13 +429,19 @@ export function NixLiveControl({
       if (action === "live-toggle") {
         if (status === "idle" || status === "error") void startLive();
         else if (status === "live" || status === "connecting") void stopLive();
+      } else if (action === "live-interrupt" && status === "live") {
+        freeEngineRef.current?.interrupt();
       } else if (action === "screen-toggle" && status === "live") {
-        void (screenSharing ? stopScreen() : shareScreen());
+        if (mode === "free") {
+          setLastStatus("Compartilhar tela só existe na voz em tempo real; no modo grátis ela conversa por turnos, sem ver a tela.");
+        } else {
+          void (screenSharing ? stopScreen() : shareScreen());
+        }
       }
     };
     window.addEventListener("plutao:nix-voice-orb-request", onRequest);
     return () => window.removeEventListener("plutao:nix-voice-orb-request", onRequest);
-  }, [embedded, status, screenSharing, startLive, stopLive, shareScreen, stopScreen]);
+  }, [embedded, status, screenSharing, mode, startLive, stopLive, shareScreen, stopScreen]);
 
   if (embedded) {
     return <audio ref={audioRef} autoPlay className="hidden" aria-hidden="true" />;
@@ -357,7 +456,13 @@ export function NixLiveControl({
             <div>
               <p className="text-xs font-semibold text-[var(--text-primary)]">Nix Live</p>
               <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                {status === "connecting" ? "Conectando microfone e sessão…" : status === "live" ? "Escuta contínua · interrupção por voz ativada" : "Sessão indisponível"}
+                {status === "connecting"
+                  ? "Conectando microfone e sessão…"
+                  : status === "live" && mode === "free"
+                    ? `Grátis, por turnos · ${phaseLabel(freePhase)}`
+                    : status === "live"
+                      ? "Escuta contínua · interrupção por voz ativada"
+                      : "Sessão indisponível"}
               </p>
             </div>
             <span className={`mt-1 h-2.5 w-2.5 rounded-full ${status === "live" ? "animate-pulse bg-emerald-400" : status === "error" ? "bg-rose-400" : "bg-amber-300"}`} aria-hidden="true" />
@@ -365,7 +470,12 @@ export function NixLiveControl({
           {lastStatus ? <p role="status" className="mt-3 rounded-xl bg-[var(--base)]/70 p-2 text-[11px] text-[var(--text-secondary)]">{lastStatus}</p> : null}
           {error ? <p role="alert" className="mt-2 text-[11px] text-rose-300">{error}</p> : null}
           <div className="mt-3 flex flex-wrap gap-2">
-            {status === "live" ? (
+            {status === "live" && mode === "free" && freePhase !== "ouvindo" ? (
+              <button type="button" onClick={() => freeEngineRef.current?.interrupt()} className="min-h-11 rounded-lg border border-[var(--border)] px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
+                Interromper
+              </button>
+            ) : null}
+            {status === "live" && mode !== "free" ? (
               <button type="button" onClick={() => void (screenSharing ? stopScreen() : shareScreen())} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
                 {screenSharing ? "Parar de compartilhar" : "Compartilhar tela"}
               </button>

@@ -17,6 +17,8 @@ export async function GET() {
     liveAvailability({
       NIX_REALTIME_API_KEY: process.env.NIX_REALTIME_API_KEY,
       OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      GROQ_API_KEY: process.env.GROQ_API_KEY,
+      MODEL_API_KEY: process.env.MODEL_API_KEY,
     }),
     { headers: { "Cache-Control": "no-store" } }
   );
