@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { NixVoiceAssist } from "@/components/chat/NixVoiceAssist";
 import { NixLiveControl } from "@/components/chat/NixLiveControl";
+import { LiveVoiceStage } from "@/components/chat/LiveVoiceStage";
 import { NixVoiceOrb } from "@/components/chat/NixVoiceOrb";
 import { AppearanceApplier } from "@/components/AppearanceApplier";
 import { MobileNav } from "@/components/MobileNav";
@@ -25,6 +26,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <AppearanceApplier />
       <NixVoiceAssist variant="embedded" />
       <NixLiveControl variant="embedded" />
+      <LiveVoiceStage />
       <MobileNav />
       <GlobalSearch />
       <NixVoiceOrb />

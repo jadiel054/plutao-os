@@ -46,6 +46,7 @@ export function NixLiveControl({
   const [lastStatus, setLastStatus] = useState<string | null>(null);
   const [mode, setMode] = useState<LiveMode | null>(null);
   const [freePhase, setFreePhase] = useState<FreeLivePhase | null>(null);
+  const [muted, setMuted] = useState(false);
   const freeEngineRef = useRef<FreeLiveEngine | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const channelRef = useRef<RTCDataChannel | null>(null);
@@ -82,7 +83,8 @@ export function NixLiveControl({
     freeEngineRef.current = null;
     setMode(null);
     setFreePhase(null);
-    setLiveState({ mode: null, phase: null, ear: null, partial: "" });
+    setMuted(false);
+    setLiveState({ mode: null, phase: null, ear: null, partial: "", muted: false });
     await stopScreen();
     microphoneRef.current?.getTracks().forEach((track) => track.stop());
     microphoneRef.current = null;
@@ -279,6 +281,7 @@ export function NixLiveControl({
           lastUserText: state.lastUserText,
           lastReply: state.lastReply,
           voiceNote: state.voiceNote,
+          muted: state.muted,
           error: null,
         });
       },
@@ -288,7 +291,7 @@ export function NixLiveControl({
         setFreePhase(null);
         setStatus("error");
         setError(message);
-        setLiveState({ status: "error", mode: null, phase: null, ear: null, partial: "", error: message });
+        setLiveState({ status: "error", mode: null, phase: null, ear: null, partial: "", muted: false, error: message });
         window.dispatchEvent(new CustomEvent("plutao:nix-live-state", { detail: { active: false } }));
       }
     );
@@ -436,6 +439,18 @@ export function NixLiveControl({
         else if (status === "live" || status === "connecting") void stopLive();
       } else if (action === "live-interrupt" && status === "live") {
         freeEngineRef.current?.interrupt();
+      } else if (action === "live-mute-toggle" && status === "live") {
+        const next = !muted;
+        setMuted(next);
+        if (mode === "free") {
+          freeEngineRef.current?.setMuted(next);
+        } else {
+          // Realtime: desliga a trilha do microfone de verdade.
+          microphoneRef.current?.getAudioTracks().forEach((track) => {
+            track.enabled = !next;
+          });
+          setLiveState({ muted: next });
+        }
       } else if (action === "screen-toggle" && status === "live") {
         if (mode === "free") {
           setLastStatus("Compartilhar tela só existe na voz em tempo real; no modo grátis ela conversa por turnos, sem ver a tela.");
@@ -446,7 +461,7 @@ export function NixLiveControl({
     };
     window.addEventListener("plutao:nix-voice-orb-request", onRequest);
     return () => window.removeEventListener("plutao:nix-voice-orb-request", onRequest);
-  }, [embedded, status, screenSharing, mode, startLive, stopLive, shareScreen, stopScreen]);
+  }, [embedded, status, screenSharing, mode, muted, startLive, stopLive, shareScreen, stopScreen]);
 
   if (embedded) {
     return <audio ref={audioRef} autoPlay className="hidden" aria-hidden="true" />;

@@ -31,6 +31,8 @@ export type FreeLiveEngineState = {
   lastReply: string;
   /** Aviso honesto quando a voz de saída é a do aparelho sem pt-BR. */
   voiceNote: string | null;
+  /** Microfone mutado no palco Live: não ouve até desmutar. */
+  muted: boolean;
 };
 
 type RecognitionLike = {
@@ -92,6 +94,7 @@ export class FreeLiveEngine {
   private lastUserText = "";
   private lastReply = "";
   private voiceNote: string | null = null;
+  private muted = false;
   private speakGeneration = 0;
 
   constructor(
@@ -110,6 +113,7 @@ export class FreeLiveEngine {
       lastUserText: this.lastUserText,
       lastReply: this.lastReply,
       voiceNote: this.voiceNote,
+      muted: this.muted,
     });
   }
 
@@ -163,8 +167,26 @@ export class FreeLiveEngine {
     void this.listen();
   }
 
+  /** Mutar de verdade: para de ouvir agora; desmutar volta a ouvir. */
+  setMuted(muted: boolean): void {
+    if (this.muted === muted) return;
+    this.muted = muted;
+    if (muted) {
+      if (this.restartTimer) clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+      this.recognition?.abort();
+      this.recognition = null;
+      this.stopRecording();
+      this.partial = "";
+      this.publish();
+      return;
+    }
+    this.publish();
+    if (this.active && this.phase === "ouvindo") void this.listen();
+  }
+
   private async listen(): Promise<void> {
-    if (!this.active || this.phase !== "ouvindo") return;
+    if (!this.active || this.muted || this.phase !== "ouvindo") return;
     if (this.ear === "navegador") this.listenWithRecognition();
     else await this.listenWithRecorder();
   }
@@ -220,7 +242,7 @@ export class FreeLiveEngine {
       }
     };
     rec.onend = () => {
-      if (!this.active) return;
+      if (!this.active || this.muted) return;
       // Chrome Android pode encerrar só com parcial, sem final: a fala
       // captada vira turno do mesmo jeito, nunca é descartada.
       const text = resolveCapturedTurn(finalText, interimText);
@@ -282,7 +304,7 @@ export class FreeLiveEngine {
       if (event.data.size > 0) chunks.push(event.data);
     };
     recorder.onstop = () => {
-      if (!this.active || this.phase !== "ouvindo") return;
+      if (!this.active || this.muted || this.phase !== "ouvindo") return;
       const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
       if (blob.size < 1_200) {
         // Silêncio/ruído curto: volta a ouvir sem gastar transcrição.

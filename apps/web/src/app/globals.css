@@ -898,3 +898,51 @@ html[data-palette="areia-clara"] {
     animation: none;
   }
 }
+
+/* Palco Live: orbe central reagindo ao estado (noite índigo + âmbar).
+   Ouvindo respira, pensando gira o brilho, falando pulsa mais forte,
+   mutado apaga, erro fica contido. Reduced-motion desliga tudo. */
+.plutao-orb {
+  position: relative;
+  width: min(11rem, 52vw);
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(38% 38% at 34% 30%, color-mix(in srgb, var(--selo) 85%, white), transparent 70%),
+    radial-gradient(75% 75% at 50% 55%, color-mix(in srgb, var(--selo) 45%, var(--base)), var(--base) 78%);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--selo) 45%, transparent),
+    0 24px 70px color-mix(in srgb, var(--selo) 35%, transparent);
+}
+.plutao-orb__core {
+  width: 34%;
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 38% 32%, #fff8, transparent 60%), var(--selo);
+  opacity: 0.9;
+}
+@keyframes plutao-orb-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.045); }
+}
+@keyframes plutao-orb-speak {
+  0%, 100% { transform: scale(1); }
+  30% { transform: scale(1.09); }
+  60% { transform: scale(1.03); }
+}
+@keyframes plutao-orb-spin-glow {
+  from { filter: hue-rotate(0deg) brightness(1); }
+  50% { filter: hue-rotate(-14deg) brightness(1.18); }
+  to { filter: hue-rotate(0deg) brightness(1); }
+}
+.plutao-orb--ouvindo { animation: plutao-orb-breathe 2.6s ease-in-out infinite; }
+.plutao-orb--falando { animation: plutao-orb-speak 0.9s ease-in-out infinite; }
+.plutao-orb--pensando { animation: plutao-orb-breathe 1.6s ease-in-out infinite, plutao-orb-spin-glow 1.6s ease-in-out infinite; }
+.plutao-orb--conectando { animation: plutao-orb-breathe 1.2s ease-in-out infinite; opacity: 0.75; }
+.plutao-orb--mutado { opacity: 0.45; filter: grayscale(0.6); }
+.plutao-orb--erro { opacity: 0.6; filter: grayscale(0.4); }
+@media (prefers-reduced-motion: reduce) {
+  .plutao-orb { animation: none; }
+}
