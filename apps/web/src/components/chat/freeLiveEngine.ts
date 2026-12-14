@@ -19,6 +19,8 @@ import {
   type TalkTurn,
 } from "@/lib/voice/freeLive";
 import { sanitizeForSpeech } from "@/lib/voice/sanitizeForSpeech";
+import { speakText, stopSpeaking } from "@/lib/voice/engine";
+import { loadVoicePrefs, nativeVoiceNote } from "@/lib/voice/prefs";
 
 export type FreeLiveEngineState = {
   phase: FreeLivePhase;
@@ -26,6 +28,8 @@ export type FreeLiveEngineState = {
   partial: string;
   lastUserText: string;
   lastReply: string;
+  /** Aviso honesto quando a voz de saída é a do aparelho sem pt-BR. */
+  voiceNote: string | null;
 };
 
 type RecognitionLike = {
@@ -86,6 +90,8 @@ export class FreeLiveEngine {
   private partial = "";
   private lastUserText = "";
   private lastReply = "";
+  private voiceNote: string | null = null;
+  private speakGeneration = 0;
 
   constructor(
     ear: FreeLiveEar,
@@ -102,6 +108,7 @@ export class FreeLiveEngine {
       partial: this.partial,
       lastUserText: this.lastUserText,
       lastReply: this.lastReply,
+      voiceNote: this.voiceNote,
     });
   }
 
@@ -129,11 +136,8 @@ export class FreeLiveEngine {
     this.talkAbort = null;
     this.speakQueue = [];
     this.speaking = false;
-    try {
-      window.speechSynthesis?.cancel();
-    } catch {
-      /* sem TTS neste aparelho */
-    }
+    this.speakGeneration += 1;
+    stopSpeaking();
   }
 
   /** Interrupção por toque: corta a fala/pensamento e volta a ouvir. */
@@ -144,11 +148,8 @@ export class FreeLiveEngine {
     this.speakQueue = [];
     this.speaking = false;
     this.streamDone = true;
-    try {
-      window.speechSynthesis?.cancel();
-    } catch {
-      /* sem TTS neste aparelho */
-    }
+    this.speakGeneration += 1;
+    stopSpeaking();
     this.partial = "";
     this.setPhase("ouvindo");
     void this.listen();
@@ -408,11 +409,8 @@ export class FreeLiveEngine {
       if (!this.active || abort.signal.aborted) return;
       this.streamDone = true;
       this.active = false;
-      try {
-        window.speechSynthesis?.cancel();
-      } catch {
-        /* sem TTS */
-      }
+      this.speakGeneration += 1;
+      stopSpeaking();
       this.onError(cause instanceof Error ? cause.message : "A conversa por voz falhou agora.");
       return;
     }
@@ -440,33 +438,43 @@ export class FreeLiveEngine {
 
   private pumpSpeech(): void {
     if (this.speaking || !this.active) return;
-    const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
-    if (!synth) {
-      // Sem voz no aparelho: a resposta fica em texto no painel.
-      this.speakQueue = [];
-      this.maybeFinishSpeaking();
-      return;
-    }
     const next = this.speakQueue.shift();
     if (!next) {
       this.maybeFinishSpeaking();
       return;
     }
     this.speaking = true;
-    const utterance = new SpeechSynthesisUtterance(next);
-    utterance.lang = "pt-BR";
-    const voice = synth
-      .getVoices()
-      .find((candidate) => candidate.lang.toLowerCase().startsWith("pt"));
-    if (voice) utterance.voice = voice;
-    const done = () => {
-      this.speaking = false;
-      if (!this.active) return;
-      this.pumpSpeech();
-    };
-    utterance.onend = done;
-    utterance.onerror = done;
-    synth.speak(utterance);
+    const generation = this.speakGeneration;
+    // Fala pelo engine de voz do sistema: pack on-device ativo (Piper
+    // pt-BR baixado) fala de verdade; sem pack, voz do aparelho. Antes
+    // o Live ignorava o pack e dependia só do speechSynthesis, que sem
+    // voz pt-BR instalada sai mudo/em inglês sem avisar ninguém.
+    void (async () => {
+      try {
+        const prefs = await loadVoicePrefs();
+        if (!this.active || generation !== this.speakGeneration) return;
+        const { engine } = await speakText(next, prefs);
+        const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
+        const note = nativeVoiceNote({
+          engineUsed: engine,
+          hasSpeechSynthesis: Boolean(synth),
+          hasPtVoice: Boolean(
+            synth?.getVoices().some((v) => v.lang.toLowerCase().startsWith("pt"))
+          ),
+        });
+        if (note !== this.voiceNote) {
+          this.voiceNote = note;
+          this.publish();
+        }
+      } catch {
+        /* speakText já degrada para a voz do aparelho; texto fica no painel */
+      } finally {
+        if (generation === this.speakGeneration) {
+          this.speaking = false;
+          if (this.active) this.pumpSpeech();
+        }
+      }
+    })();
   }
 
   private maybeFinishSpeaking(): void {

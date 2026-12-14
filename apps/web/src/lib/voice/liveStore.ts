@@ -32,6 +32,8 @@ export type LiveStoreState = {
   lastUserText: string;
   /** Última resposta da Nix, mesmo se a voz do aparelho falhar. */
   lastReply: string;
+  /** Aviso quando a voz de saída é a do aparelho sem pt-BR. */
+  voiceNote: string | null;
 };
 
 const initial: LiveStoreState = {
@@ -44,6 +46,7 @@ const initial: LiveStoreState = {
   partial: "",
   lastUserText: "",
   lastReply: "",
+  voiceNote: null,
 };
 
 let state: LiveStoreState = initial;
@@ -64,7 +67,8 @@ export function setLiveState(patch: Partial<LiveStoreState>): void {
     next.ear === state.ear &&
     next.partial === state.partial &&
     next.lastUserText === state.lastUserText &&
-    next.lastReply === state.lastReply
+    next.lastReply === state.lastReply &&
+    next.voiceNote === state.voiceNote
   ) {
     return;
   }

@@ -358,6 +358,9 @@ function speakNative(text: string, prefs: VoiceRuntimePrefs): Promise<void> {
       resolve();
     };
     _currentUtterance = u;
+    // Chrome Android: a fila pode nascer pausada e a fala sai muda sem
+    // resume(); a referência guardada evita o GC matar a utterance.
+    try { window.speechSynthesis.resume(); } catch { /* sem TTS */ }
     window.speechSynthesis.speak(u);
   });
 }

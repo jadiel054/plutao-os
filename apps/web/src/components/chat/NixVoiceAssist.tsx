@@ -18,6 +18,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { classifyPostActionVerification, findControl, verifyInteractionExpectations, type InteractionStep, type StateExpectation } from "@/lib/agentic/ui-perception";
 import { pageIdForRoute } from "@/lib/agentic/voice-assist";
+import { speakText } from "@/lib/voice/engine";
+import { loadVoicePrefs } from "@/lib/voice/prefs";
 
 type AssistResponse = {
   command?: { intent: string };
@@ -98,16 +100,11 @@ export function NixVoiceAssist({
       window.dispatchEvent(new CustomEvent("plutao:nix-live-feedback", { detail: { text } }));
       return;
     }
-    try {
-      const synth = window.speechSynthesis;
-      if (!synth) return;
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = "pt-BR";
-      synth.cancel();
-      synth.speak(u);
-    } catch {
-      /* speechSynthesis indisponível */
-    }
+    // Mesmo engine de voz do sistema: pack on-device ativo (Piper
+    // pt-BR) fala; sem pack, voz do aparelho com resume() anti-mudo.
+    void loadVoicePrefs()
+      .then((prefs) => speakText(text, prefs))
+      .catch(() => undefined);
   }, []);
 
   const executeSteps = useCallback(

@@ -313,7 +313,7 @@ export async function registerMcpOAuthClient(
       return {
         ok: false,
         code: "OAUTH_REGISTRATION_REFUSED",
-        message: `A plataforma recusou o registro dinâmico do Plutão (${detail}). Informe um client_id manual criado nela.`,
+        message: `A plataforma recusou o registro dinâmico do Plutão (${detail}). Isso é regra dela, não erro da sua conta: ela não aceita o endereço de retorno ${redirectUri}. Crie um app/cliente nela liberando esse endereço e informe o client_id manual aqui, ou teste com outro servidor MCP.`,
       };
     }
     return {
