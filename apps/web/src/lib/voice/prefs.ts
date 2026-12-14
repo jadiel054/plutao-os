@@ -10,6 +10,8 @@ import {
   type VoiceRuntimePrefs,
 } from "./engine";
 
+export { coldLoadDecision, type ColdLoadDecision } from "./packs";
+
 export function parseVoicePrefs(raw: unknown): VoiceRuntimePrefs {
   const defaults = defaultVoicePrefs();
   if (!raw || typeof raw !== "object") return defaults;

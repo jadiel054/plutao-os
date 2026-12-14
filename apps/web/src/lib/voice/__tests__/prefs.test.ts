@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nativeVoiceNote, parseVoicePrefs } from "../prefs";
+import { coldLoadDecision, nativeVoiceNote, parseVoicePrefs } from "../prefs";
 import { defaultVoicePrefs } from "../engine";
 
 describe("parseVoicePrefs", () => {
@@ -53,5 +53,22 @@ describe("nativeVoiceNote", () => {
     expect(
       nativeVoiceNote({ engineUsed: "native", hasSpeechSynthesis: true, hasPtVoice: true })
     ).toBeNull();
+  });
+});
+
+describe("coldLoadDecision (pack baixado, sessão fria)", () => {
+  it("sessão pronta fala pelo pack", () => {
+    expect(coldLoadDecision({ sessionReady: true, markedReady: true })).toBe("speak");
+    expect(coldLoadDecision({ sessionReady: true, markedReady: false })).toBe("speak");
+  });
+
+  it("pack baixado espera a sessão carregar em vez de cair na voz muda do aparelho", () => {
+    expect(coldLoadDecision({ sessionReady: false, markedReady: true })).toBe("await-load");
+  });
+
+  it("pack não baixado: voz do aparelho agora, download em segundo plano", () => {
+    expect(coldLoadDecision({ sessionReady: false, markedReady: false })).toBe(
+      "native-background"
+    );
   });
 });

@@ -5,6 +5,7 @@ import {
   earLabel,
   extractCompleteSentences,
   phaseLabel,
+  resolveCapturedTurn,
   sanitizeTalkHistory,
   splitSentences,
   FREE_LIVE_MAX_HISTORY_TURNS,
@@ -104,5 +105,22 @@ describe("rótulos honestos de fase", () => {
     expect(phaseLabel("pensando")).toContain("Pensando");
     expect(phaseLabel("falando")).toContain("Interromper");
     expect(phaseLabel(null)).toContain("por turnos");
+  });
+});
+
+describe("turno captado nunca é descartado", () => {
+  it("final presente vence a parcial", () => {
+    expect(resolveCapturedTurn("sua voz não saiu", "sua voz")).toBe("sua voz não saiu");
+  });
+
+  it("sessão que encerra só com parcial vira turno (Chrome Android)", () => {
+    expect(resolveCapturedTurn("", "  sua voz não saiu  ")).toBe("sua voz não saiu");
+    expect(resolveCapturedTurn("  ", "")).toBe("");
+  });
+
+  it("prompt nunca manda dizer que não ouviu", () => {
+    const messages = buildTalkMessages({ text: "sua voz não saiu", history: [] });
+    expect(messages[0].content).toContain("nunca diga que não ouviu");
+    expect(messages[0].content).not.toContain("peça para repetir");
   });
 });

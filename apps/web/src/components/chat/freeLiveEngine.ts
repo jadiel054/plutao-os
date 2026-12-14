@@ -14,12 +14,13 @@
 import {
   chooseEar,
   extractCompleteSentences,
+  resolveCapturedTurn,
   type FreeLiveEar,
   type FreeLivePhase,
   type TalkTurn,
 } from "@/lib/voice/freeLive";
 import { sanitizeForSpeech } from "@/lib/voice/sanitizeForSpeech";
-import { speakText, stopSpeaking } from "@/lib/voice/engine";
+import { speakText, stopSpeaking, unlockVoiceOutput, warmUpVoicePack } from "@/lib/voice/engine";
 import { loadVoicePrefs, nativeVoiceNote } from "@/lib/voice/prefs";
 
 export type FreeLiveEngineState = {
@@ -119,6 +120,13 @@ export class FreeLiveEngine {
 
   start(): void {
     this.active = true;
+    // No gesto de iniciar: destrava a saída de áudio e pré-carrega o
+    // pack já baixado, para a primeira resposta sair falada pelo Piper
+    // em vez de cair muda na voz do aparelho.
+    unlockVoiceOutput();
+    void loadVoicePrefs()
+      .then((prefs) => warmUpVoicePack(prefs))
+      .catch(() => undefined);
     this.setPhase("ouvindo");
     void this.listen();
   }
@@ -174,6 +182,7 @@ export class FreeLiveEngine {
     rec.continuous = false;
     rec.maxAlternatives = 1;
     let finalText = "";
+    let interimText = "";
     rec.onresult = (event) => {
       this.consecutiveErrors = 0;
       let interim = "";
@@ -183,6 +192,7 @@ export class FreeLiveEngine {
         if (result.isFinal) finalText += transcript;
         else interim += transcript;
       }
+      interimText = interim;
       this.partial = (finalText + interim).trim();
       this.publish();
     };
@@ -211,7 +221,9 @@ export class FreeLiveEngine {
     };
     rec.onend = () => {
       if (!this.active) return;
-      const text = finalText.trim();
+      // Chrome Android pode encerrar só com parcial, sem final: a fala
+      // captada vira turno do mesmo jeito, nunca é descartada.
+      const text = resolveCapturedTurn(finalText, interimText);
       this.partial = "";
       if (this.phase === "ouvindo" && text) {
         void this.runTurn(text);
@@ -453,21 +465,27 @@ export class FreeLiveEngine {
       try {
         const prefs = await loadVoicePrefs();
         if (!this.active || generation !== this.speakGeneration) return;
-        const { engine } = await speakText(next, prefs);
+        const { engine, spoken } = await speakText(next, prefs);
         const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
-        const note = nativeVoiceNote({
-          engineUsed: engine,
-          hasSpeechSynthesis: Boolean(synth),
-          hasPtVoice: Boolean(
-            synth?.getVoices().some((v) => v.lang.toLowerCase().startsWith("pt"))
-          ),
-        });
+        const note = !spoken
+          ? "A voz de saída não saiu neste aparelho agora; a resposta fica em texto no painel. Confira o volume e o pack de voz em Configurações."
+          : nativeVoiceNote({
+              engineUsed: engine,
+              hasSpeechSynthesis: Boolean(synth),
+              hasPtVoice: Boolean(
+                synth?.getVoices().some((v) => v.lang.toLowerCase().startsWith("pt"))
+              ),
+            });
         if (note !== this.voiceNote) {
           this.voiceNote = note;
           this.publish();
         }
       } catch {
-        /* speakText já degrada para a voz do aparelho; texto fica no painel */
+        if (generation === this.speakGeneration && this.active) {
+          this.voiceNote =
+            "A voz de saída falhou agora; a resposta fica em texto no painel. Confira o volume e o pack de voz em Configurações.";
+          this.publish();
+        }
       } finally {
         if (generation === this.speakGeneration) {
           this.speaking = false;
