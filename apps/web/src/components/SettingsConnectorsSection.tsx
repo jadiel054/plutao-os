@@ -18,7 +18,7 @@ export function SettingsConnectorsSection({
     <section className="space-y-6">
       <div className="min-w-0">
         <h2 className="text-sm font-semibold text-[var(--text-primary)]">Conectores</h2>
-        <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+        <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
           Estado real de cada conector, igual ao da página Conectores. O agente só opera o que
           estiver conectado e executável — casca é nomeada como casca.
         </p>

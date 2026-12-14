@@ -181,7 +181,7 @@ export function SettingsModelsSection({ onNotify }: Props) {
                 setFailureLogs([]);
                 onNotify("Log de falhas limpo", "info");
               }}
-              className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-[10px] font-mono text-[var(--text-muted)] hover:text-red-400 hover:border-red-500/30 cursor-pointer shrink-0"
+              className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-xs font-mono text-[var(--text-muted)] hover:text-red-400 hover:border-red-500/30 cursor-pointer shrink-0"
             >
               Limpar histórico
             </button>
@@ -196,13 +196,13 @@ export function SettingsModelsSection({ onNotify }: Props) {
               <div key={i} className="flex items-center justify-between text-xs font-mono p-2 rounded-lg bg-[var(--base)] border border-[var(--border)] gap-2">
                 <div className="space-y-0.5 min-w-0 flex-1">
                   <span className="font-bold text-[var(--text-primary)] block truncate">{log.modelName || log.modelId}</span>
-                  <span className="block text-[10px] text-red-400 truncate max-w-sm">{log.error}</span>
+                  <span className="block text-xs text-red-400 truncate max-w-sm">{log.error}</span>
                 </div>
                 <div className="text-right shrink-0">
-                  <span className="inline-block px-1.5 py-0.5 rounded bg-red-950/40 border border-red-500/30 text-red-300 font-bold text-[10px]">
+                  <span className="inline-block px-1.5 py-0.5 rounded bg-red-950/40 border border-red-500/30 text-red-300 font-bold text-xs">
                     {log.count} {log.count === 1 ? "falha" : "falhas"}
                   </span>
-                  <span className="block text-[10px] text-[var(--text-muted)]">{log.timestamp}</span>
+                  <span className="block text-xs text-[var(--text-muted)]">{log.timestamp}</span>
                 </div>
               </div>
             ))}
@@ -223,17 +223,17 @@ export function SettingsModelsSection({ onNotify }: Props) {
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div className="p-3 rounded-lg border border-[var(--border)] bg-[var(--base)]">
-            <span className="text-[var(--text-muted)] block text-[10px] font-mono">MODO</span>
+            <span className="text-[var(--text-muted)] block text-xs font-mono">MODO</span>
             <span className="font-semibold text-[var(--selo)] uppercase">{mode}</span>
           </div>
           <div className="p-3 rounded-lg border border-[var(--border)] bg-[var(--base)]">
-            <span className="text-[var(--text-muted)] block text-[10px] font-mono">REDE</span>
+            <span className="text-[var(--text-muted)] block text-xs font-mono">REDE</span>
             <span className={`font-semibold ${isOnline ? "text-emerald-400" : "text-amber-400"}`}>
               {isOnline ? "Online" : "Offline"}
             </span>
           </div>
           <div className="p-3 rounded-lg border border-[var(--border)] bg-[var(--base)]">
-            <span className="text-[var(--text-muted)] block text-[10px] font-mono">HW</span>
+            <span className="text-[var(--text-muted)] block text-xs font-mono">HW</span>
             <span className={`font-semibold ${webGPUSupported ? "text-emerald-400" : "text-amber-400"}`}>
               {webGPUSupported ? "WebGPU" : "CPU"}
             </span>
@@ -283,7 +283,7 @@ export function SettingsModelsSection({ onNotify }: Props) {
             Offline
           </button>
         </div>
-        <p className="text-[11px] font-mono text-[var(--text-muted)]">
+        <p className="text-xs font-mono text-[var(--text-muted)]">
           Ativo: <strong className="text-[var(--selo)]">{activeModelId}</strong>
         </p>
       </div>

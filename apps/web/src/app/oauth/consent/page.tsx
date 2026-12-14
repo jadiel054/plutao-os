@@ -101,9 +101,15 @@ export default async function OAuthConsentPage({ searchParams }: Props) {
             </li>
           </ul>
         </div>
+      </div>
+
+      <form action="/api/oauth/consent" method="post" className="flex flex-col gap-3">
+        <input type="hidden" name="consent_ticket" value={consentTicket} />
+        {/* Fatia 7: o checkbox mcp:write vive DENTRO do form — fora dele o
+            grant saía sempre só leitura (auditoria 2026-12-13). */}
         {requestsWrite && (
-          <label className="flex items-start gap-3 rounded-xl border border-[var(--border)] p-3">
-            <input className="mt-1" type="checkbox" name="allow_write" value="mcp:write" />
+          <label className="flex min-h-11 items-start gap-3 rounded-xl border border-[var(--border)] p-3">
+            <input className="mt-1 h-5 w-5 shrink-0" type="checkbox" name="allow_write" value="mcp:write" />
             <span>
               <span className="font-mono text-xs">mcp:write</span>
               <span className="block text-sm font-medium">Permitir criação de missões e envio de mensagens</span>
@@ -114,10 +120,6 @@ export default async function OAuthConsentPage({ searchParams }: Props) {
             </span>
           </label>
         )}
-      </div>
-
-      <form action="/api/oauth/consent" method="post" className="flex flex-col gap-3">
-        <input type="hidden" name="consent_ticket" value={consentTicket} />
         <button
           type="submit"
           name="decision"

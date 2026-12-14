@@ -12,6 +12,7 @@ import {
 } from "@/lib/missions/lifecycle";
 import { getOwnedMission, getOwnedProject, parseEvidence } from "@/lib/missions/ownership";
 import { verifyDefinitionOfDone } from "@/lib/missions/dod";
+import { getPrivacyPreferences } from "@/lib/preferences/privacyServer";
 
 export const runtime = "nodejs";
 
@@ -109,6 +110,15 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
 
     if (action === "share") {
       const enable = body.enable !== false;
+      if (enable) {
+        const privacy = await getPrivacyPreferences(user.id);
+        if (!privacy.shareLinks) {
+          return NextResponse.json(
+            { error: "Compartilhamento por link está desligado em Configurações → Privacidade." },
+            { status: 403 }
+          );
+        }
+      }
       let shareToken: string | null = null;
       if (enable) {
         shareToken = existing[0].shareToken || crypto.randomUUID();

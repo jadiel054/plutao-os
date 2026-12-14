@@ -116,11 +116,11 @@ export function SettingsNotificationsSection({
               Notificações bloqueadas pelo sistema
             </span>
             {Capacitor.isNativePlatform() ? (
-              <p className="text-[11px] text-amber-200/80 leading-relaxed">
+              <p className="text-xs text-amber-200/80 leading-relaxed">
                 As permissões do Android para o Plutão OS estão desativadas. Para receber alertas com sons de missão e tarefas, acesse as <strong className="font-medium text-amber-200">Configurações do dispositivo &gt; Aplicativos &gt; Plutão &gt; Notificações</strong> e ative a permissão.
               </p>
             ) : (
-              <p className="text-[11px] text-amber-200/80 leading-relaxed">
+              <p className="text-xs text-amber-200/80 leading-relaxed">
                 As notificações do navegador estão bloqueadas. Para receber avisos em tempo real, permita as notificações nas configurações de permissões do site na barra de endereço.
               </p>
             )}
@@ -258,12 +258,12 @@ export function SettingsNotificationsSection({
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-medium text-[var(--text-primary)]">{sound.label}</span>
                         {isSelected && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--selo)] text-[var(--base)] font-bold">
+                          <span className="px-1.5 py-0.5 rounded text-xs bg-[var(--selo)] text-[var(--base)] font-bold">
                             Ativo
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">{sound.description}</p>
+                      <p className="text-xs text-[var(--text-muted)] truncate mt-0.5">{sound.description}</p>
                     </div>
 
                     <button

@@ -134,7 +134,7 @@ export function SettingsAutonomySection({ onNotify }: Props) {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-[var(--text-primary)]">{m.title}</span>
                 {active && (
-                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg bg-[var(--selo)]/20 text-[var(--selo)]">
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-lg bg-[var(--selo)]/20 text-[var(--selo)]">
                     ATIVO
                   </span>
                 )}
@@ -146,7 +146,7 @@ export function SettingsAutonomySection({ onNotify }: Props) {
       </div>
 
       {mode === "full" && (
-        <p className="text-[11px] font-mono text-amber-400/90 border border-amber-500/30 rounded-lg px-3 py-2">
+        <p className="text-xs font-mono text-amber-400/90 border border-amber-500/30 rounded-lg px-3 py-2">
           Modo total: o agente executa escritas sem card de aprovação. Operações na denylist
           (delete, SQL livre, deploys) ainda pedem confirmação.
         </p>
