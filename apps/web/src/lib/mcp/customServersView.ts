@@ -212,22 +212,46 @@ export function nextStepAfterProbe(kind: McpProbeKind, hasSecret: boolean): McpN
   return "registered_with_error";
 }
 
-/** Modelo puro do card "Conectado ao Plutão" (retorno do fluxo). */
+/**
+ * Modelo puro do card de conectado (retorno do fluxo), no padrão que
+ * o Jadiel aprovou na referência do Grok (2026-12-13): ícone do
+ * serviço, "{Nome} está conectado", "Agora você pode usá-lo no chat
+ * com o Plutão", botão principal para conversar e secundário para
+ * conectar mais aplicativos.
+ */
 export function connectedCardModel(server: CustomMcpServerRecord): {
   title: string;
   subtitle: string;
+  detail: string;
+  iconInitial: string;
+  faviconUrl: string | null;
   toolNames: string[];
-  experimenteHref: string;
+  toolCount: number;
+  primaryLabel: string;
+  primaryHref: string;
+  secondaryLabel: string;
 } {
   const count = server.tools.length;
+  let faviconUrl: string | null = null;
+  try {
+    faviconUrl = `${new URL(server.url).origin}/favicon.ico`;
+  } catch {
+    faviconUrl = null;
+  }
   return {
-    title: "Conectado ao Plutão",
-    subtitle:
+    title: `${server.name} está conectado`,
+    subtitle: "Agora você pode usá-lo no chat com o Plutão",
+    detail:
       count > 0
-        ? `${server.name} reconhecido · ${count} ferramenta(s) disponível(is)`
-        : `${server.name} reconhecido e autorizado`,
+        ? `${count} ferramenta(s) reconhecida(s) neste servidor`
+        : "Servidor reconhecido e autorizado",
+    iconInitial: (server.name.trim()[0] ?? "M").toUpperCase(),
+    faviconUrl,
     toolNames: server.tools.slice(0, 6).map((t) => t.name),
-    experimenteHref: "/chat?new=1",
+    toolCount: count,
+    primaryLabel: "Converse com o Plutão",
+    primaryHref: "/chat?new=1",
+    secondaryLabel: "Conecte mais aplicativos",
   };
 }
 

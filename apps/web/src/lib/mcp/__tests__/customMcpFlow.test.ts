@@ -7,7 +7,13 @@ import {
   validateCustomMcpServerInput,
   type CustomMcpServerRecord,
 } from "../customServersView";
-import { probeCustomMcpEndpoint, resolveCustomMcpEndpoint } from "../customClient";
+import {
+  describeMcpFetchFailure,
+  listCustomMcpTools,
+  probeCustomMcpEndpoint,
+  resolveCustomMcpEndpoint,
+} from "../customClient";
+import { discoverMcpOAuth } from "../customOAuth";
 
 /**
  * Correção do fluxo MCP (2026-12-13): autocompletar domínio,
@@ -122,10 +128,52 @@ describe("descoberta de endpoint MCP", () => {
     expect(nextStepAfterProbe("unreachable", false)).toBe("registered_with_error");
     expect(nextStepAfterProbe("not_mcp", false)).toBe("registered_with_error");
   });
+
+  // Caso real 2026-12-13: "mcp.csx.app" não existe no DNS (o host
+  // real do Tabsus é mcp.c8x.app); o undici resume em "fetch failed"
+  // e a causa ENOTFOUND ficava escondida em error.cause.
+  it("domínio inexistente nomeia o DNS e para na primeira sondagem", async () => {
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls++;
+      const cause = Object.assign(new Error("getaddrinfo ENOTFOUND mcp.csx.app"), {
+        code: "ENOTFOUND",
+      });
+      throw Object.assign(new TypeError("fetch failed"), { cause });
+    }) as typeof fetch;
+    const r = await resolveCustomMcpEndpoint("https://mcp.csx.app/", null, fetchFn);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toBe("dns");
+      expect(r.lastMessage).toContain("não existe no DNS");
+      expect(r.lastMessage).toContain("mcp.csx.app");
+      expect(r.lastMessage).not.toContain("fetch failed");
+      expect(r.tried.length).toBe(1);
+    }
+    expect(calls).toBe(1);
+  });
+
+  it("causas de rede têm nome próprio, nunca fetch failed cru", () => {
+    const wrap = (code: string) =>
+      Object.assign(new TypeError("fetch failed"), {
+        cause: Object.assign(new Error(code), { code }),
+      });
+    expect(describeMcpFetchFailure(wrap("ECONNREFUSED"), "mcp.exemplo.com").reason).toBe("refused");
+    expect(describeMcpFetchFailure(wrap("UND_ERR_CONNECT_TIMEOUT"), "mcp.exemplo.com").reason).toBe(
+      "connect_timeout"
+    );
+    expect(describeMcpFetchFailure(wrap("CERT_HAS_EXPIRED"), "mcp.exemplo.com").reason).toBe("tls");
+    expect(describeMcpFetchFailure(wrap("ECONNRESET"), "mcp.exemplo.com").reason).toBe("reset");
+    for (const code of ["ECONNREFUSED", "CERT_HAS_EXPIRED", "ECONNRESET"]) {
+      expect(describeMcpFetchFailure(wrap(code), "mcp.exemplo.com").message).not.toContain(
+        "fetch failed"
+      );
+    }
+  });
 });
 
-describe("card Conectado ao Plutão", () => {
-  it("nome, ferramentas e Experimente para conversa nova", () => {
+describe("card de conectado (padrão Grok)", () => {
+  it("ícone, título, subtítulo e os dois botões", () => {
     const server: CustomMcpServerRecord = {
       id: "1",
       name: "Tabsus",
@@ -146,10 +194,44 @@ describe("card Conectado ao Plutão", () => {
       updatedAt: "",
     };
     const model = connectedCardModel(server);
-    expect(model.title).toBe("Conectado ao Plutão");
-    expect(model.subtitle).toContain("Tabsus");
-    expect(model.subtitle).toContain("2 ferramenta");
+    expect(model.title).toBe("Tabsus está conectado");
+    expect(model.subtitle).toBe("Agora você pode usá-lo no chat com o Plutão");
+    expect(model.detail).toContain("2 ferramenta");
+    expect(model.iconInitial).toBe("T");
+    expect(model.faviconUrl).toBe("https://mcp.csx.app/favicon.ico");
     expect(model.toolNames).toEqual(["consultar", "buscar"]);
-    expect(model.experimenteHref).toBe("/chat?new=1");
+    expect(model.primaryLabel).toBe("Converse com o Plutão");
+    expect(model.primaryHref).toBe("/chat?new=1");
+    expect(model.secondaryLabel).toBe("Conecte mais aplicativos");
+  });
+});
+
+describe("causa nomeada em toda superfície MCP", () => {
+  const dnsFetch = (async () => {
+    const cause = Object.assign(new Error("getaddrinfo ENOTFOUND mcp.csx.app"), {
+      code: "ENOTFOUND",
+    });
+    throw Object.assign(new TypeError("fetch failed"), { cause });
+  }) as typeof fetch;
+
+  // Caso real 2026-12-13: URL completa registrada, botão Testar deu
+  // "fetch failed" cru. A causa tem nome e host em toda superfície.
+  it("Testar (listar ferramentas) nomeia DNS e host, nunca fetch failed", async () => {
+    const r = await listCustomMcpTools("https://mcp.csx.app/datasus/mcp", null, dnsFetch);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.message).toContain("não existe no DNS");
+      expect(r.message).toContain("mcp.csx.app");
+      expect(r.message).not.toContain("fetch failed");
+    }
+  });
+
+  it("descoberta OAuth com domínio inexistente nomeia o DNS na hora", async () => {
+    const r = await discoverMcpOAuth("https://mcp.csx.app/datasus/mcp", dnsFetch);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.message).toContain("não existe no DNS");
+      expect(r.message).toContain("mcp.csx.app");
+    }
   });
 });

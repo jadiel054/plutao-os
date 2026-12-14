@@ -276,12 +276,107 @@ async function withSession<T>(
   }
 }
 
-function toClientError(error: unknown): McpClientError {
+export type McpFetchFailureReason =
+  | "dns"
+  | "connect_timeout"
+  | "refused"
+  | "reset"
+  | "tls"
+  | "redirect"
+  | "timeout"
+  | "unknown";
+
+/**
+ * Nomeia a causa real de um fetch que falhou. O Node/undici resume
+ * tudo em "fetch failed" e esconde o código em `error.cause` — foi
+ * assim que um domínio inexistente (NXDOMAIN, caso mcp.csx.app em
+ * 2026-12-13: o host real é mcp.c8x.app) virou erro genérico que
+ * culpava o caminho. DNS/timeout/recusa/TLS são diagnósticos
+ * diferentes e a mensagem precisa dizer qual foi.
+ */
+export function describeMcpFetchFailure(
+  error: unknown,
+  host: string
+): { reason: McpFetchFailureReason; message: string } {
+  const codes: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string") codes.push(code);
+    current = (current as { cause?: unknown }).cause;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const has = (...wanted: string[]) => codes.some((c) => wanted.includes(c));
+  if (has("ENOTFOUND", "EAI_AGAIN")) {
+    return {
+      reason: "dns",
+      message: `O domínio ${host} não existe no DNS (não resolveu). Confira a grafia — uma letra trocada já causa isso — ou cole a URL completa que a plataforma te deu.`,
+    };
+  }
+  if (has("UND_ERR_CONNECT_TIMEOUT", "ETIMEDOUT")) {
+    return {
+      reason: "connect_timeout",
+      message: `Tempo esgotado conectando em ${host}. O servidor pode estar fora do ar ou bloqueando a conexão.`,
+    };
+  }
+  if (has("ECONNREFUSED")) {
+    return {
+      reason: "refused",
+      message: `${host} recusou a conexão. O servidor pode estar fora do ar.`,
+    };
+  }
+  if (has("ECONNRESET", "UND_ERR_SOCKET", "EPIPE")) {
+    return {
+      reason: "reset",
+      message: `${host} encerrou a conexão no meio. O servidor pode estar instável ou bloqueando clientes automatizados.`,
+    };
+  }
+  if (
+    codes.some((c) => /CERT|TLS|SSL/.test(c)) ||
+    /certificate|self.signed|unable to verify/i.test(message)
+  ) {
+    return {
+      reason: "tls",
+      message: `O certificado TLS de ${host} não foi aceito. Confira se o endereço é o oficial da plataforma.`,
+    };
+  }
+  if (/redirect/i.test(message)) {
+    return {
+      reason: "redirect",
+      message: `${host} respondeu com redirecionamento, que não seguimos por segurança. Cole a URL final que a plataforma te deu.`,
+    };
+  }
+  if (/abort|timeout|tempo esgotado/i.test(message) || has("ABORT_ERR")) {
+    return {
+      reason: "timeout",
+      message: `Tempo esgotado falando com ${host}. Ele está no ar?`,
+    };
+  }
+  const detail = codes[0] ? ` (${codes[0]})` : "";
+  return {
+    reason: "unknown",
+    message: `Não consegui falar com ${host}${detail}. Tente de novo ou cole a URL completa que a plataforma te deu.`,
+  };
+}
+
+function toClientError(error: unknown, url?: string): McpClientError {
   const message =
     error instanceof Error ? error.message : "falha ao falar com o servidor MCP";
-  const friendly = /abort|timeout|tempo esgotado/i.test(message)
-    ? "Tempo esgotado falando com o servidor MCP. Ele está no ar?"
-    : message.slice(0, 400);
+  let host = "o servidor MCP";
+  try {
+    if (url) host = new URL(url).host;
+  } catch {
+    /* mantém o genérico */
+  }
+  // "fetch failed" cru não diz nada: nomeia a causa (DNS, TLS, …) com
+  // o host real — vale para Testar, registro com URL explícita e
+  // chamada de ferramenta, não só para a sondagem do autocompletar.
+  const friendly =
+    message === "fetch failed"
+      ? describeMcpFetchFailure(error, host).message
+      : /abort|timeout|tempo esgotado/i.test(message)
+        ? `Tempo esgotado falando com ${host}. Ele está no ar?`
+        : message.slice(0, 400);
   return { ok: false, code: "MCP_UNREACHABLE", message: friendly };
 }
 
@@ -298,7 +393,7 @@ export async function listCustomMcpTools(
     });
     return { ok: true, transport, tools: value };
   } catch (error) {
-    return toClientError(error);
+    return toClientError(error, url);
   }
 }
 
@@ -308,6 +403,8 @@ export type McpProbeResult = {
   kind: McpProbeKind;
   status: number | null;
   message: string;
+  /** Causa nomeada quando kind=unreachable (dns, tls, …). */
+  reason?: McpFetchFailureReason;
 };
 
 /**
@@ -382,20 +479,28 @@ export async function probeCustomMcpEndpoint(
       message: `HTTP ${res.status} neste caminho.`,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const failure = describeMcpFetchFailure(
+      error,
+      (() => {
+        try {
+          return new URL(guarded.url).hostname;
+        } catch {
+          return guarded.url;
+        }
+      })()
+    );
     return {
       kind: "unreachable",
       status: null,
-      message: /abort|timeout/i.test(message)
-        ? "Tempo esgotado sondando o servidor."
-        : message.slice(0, 200),
+      reason: failure.reason,
+      message: failure.message,
     };
   }
 }
 
 export type McpResolveResult =
   | { ok: true; url: string; probe: McpProbeResult; tried: string[] }
-  | { ok: false; tried: string[]; lastMessage: string };
+  | { ok: false; tried: string[]; lastMessage: string; reason?: McpFetchFailureReason };
 
 /**
  * Descobre o endpoint a partir do domínio: sonda os caminhos comuns
@@ -411,6 +516,7 @@ export async function resolveCustomMcpEndpoint(
   const candidates = mcpEndpointCandidates(url);
   const tried: string[] = [];
   let lastMessage = "Nenhum caminho respondeu como MCP.";
+  let reason: McpFetchFailureReason | undefined;
   for (const candidate of candidates) {
     tried.push(candidate);
     const probe = await probeCustomMcpEndpoint(candidate, secret, fetchFn);
@@ -418,8 +524,20 @@ export async function resolveCustomMcpEndpoint(
       return { ok: true, url: candidate, probe, tried };
     }
     lastMessage = probe.message;
+    reason = probe.reason;
+    // Falha de host (DNS, recusa, TLS, timeout de conexão) não
+    // melhora trocando o caminho: parar e nomear a causa, em vez de
+    // sondar 5 vezes e culpar o último caminho tentado.
+    if (
+      probe.kind === "unreachable" &&
+      probe.reason &&
+      probe.reason !== "unknown" &&
+      probe.reason !== "redirect"
+    ) {
+      break;
+    }
   }
-  return { ok: false, tried, lastMessage };
+  return { ok: false, tried, lastMessage, reason };
 }
 
 /** Chama uma ferramenta. Gate de escrita é responsabilidade do serviço. */
@@ -436,6 +554,6 @@ export async function callCustomMcpToolRaw(
     );
     return { ok: true, transport, result: value };
   } catch (error) {
-    return toClientError(error);
+    return toClientError(error, url);
   }
 }
