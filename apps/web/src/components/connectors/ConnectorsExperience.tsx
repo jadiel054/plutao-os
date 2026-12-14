@@ -93,13 +93,16 @@ function authModeLabel(mode: ConnectorManifest["authMode"]): string {
   return "Interno";
 }
 
+/**
+ * A única superfície de Conectores (página `/conectores`).
+ * Configurações e a folha do chat apenas apontam para cá — ver
+ * `lib/connectors/surface.ts`. Não embutir esta lista em outra tela:
+ * uma lista, um estado, uma verdade.
+ */
 export function ConnectorsExperience({
   onNotify,
-  embedded = false,
 }: {
   onNotify?: (message: string, type?: "success" | "error" | "info" | "warning") => void;
-  /** true quando dentro de Configurações: sem cabeçalho/rodapé duplicados. */
-  embedded?: boolean;
 }) {
   const onNotifyRef = useRef(onNotify);
   useEffect(() => {
@@ -365,8 +368,7 @@ export function ConnectorsExperience({
   }, [manifests]);
 
   return (
-    <section className="space-y-6">
-      {embedded ? null : (
+    <section className="min-w-0 space-y-6">
       <header className="space-y-2">
         <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">
           Catálogo oficial · estado real
@@ -380,7 +382,7 @@ export function ConnectorsExperience({
               não executam — nada é simulado.
             </p>
           </div>
-          <div className="flex flex-col items-end gap-1 text-[11px] font-mono text-[var(--text-muted)]">
+          <div className="flex min-w-0 flex-col gap-1 text-[11px] font-mono break-words text-[var(--text-muted)] sm:items-end sm:text-right">
             <span>
               {connectedCount}
               {planMax !== null ? ` de ${planMax}` : ""} conectado{connectedCount === 1 ? "" : "s"}
@@ -392,7 +394,6 @@ export function ConnectorsExperience({
           </div>
         </div>
       </header>
-      )}
 
       {inlineError ? (
         <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200 space-y-1">
@@ -401,7 +402,7 @@ export function ConnectorsExperience({
           <button
             type="button"
             onClick={() => void load()}
-            className="mt-1 rounded-lg border border-rose-400/40 px-2.5 py-1 text-[11px] font-semibold hover:bg-rose-500/10"
+            className="mt-1 min-h-11 rounded-lg border border-rose-400/40 px-3 text-[11px] font-semibold hover:bg-rose-500/10 motion-reduce:transition-none"
           >
             Tentar de novo
           </button>
@@ -423,7 +424,7 @@ export function ConnectorsExperience({
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="shrink-0 opacity-70 hover:opacity-100"
+            className="-my-2 -mr-2 flex min-h-11 min-w-11 shrink-0 items-center justify-center opacity-70 hover:opacity-100 motion-reduce:transition-none"
             aria-label="Fechar mensagem"
           >
             ✕
@@ -449,7 +450,7 @@ export function ConnectorsExperience({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Buscar por provedor, ferramenta ou escopo…"
-            className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--selo)]"
+            className="min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--selo)]"
           />
           <label className="sr-only" htmlFor="connector-category">
             Filtrar por categoria
@@ -458,7 +459,7 @@ export function ConnectorsExperience({
             id="connector-category"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
+            className="min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)] sm:w-auto"
           >
             <option value="todas">Todas as categorias</option>
             {categories.map((cat) => (
@@ -474,7 +475,7 @@ export function ConnectorsExperience({
             type="button"
             onClick={() => setStateFilter("todos")}
             aria-pressed={stateFilter === "todos"}
-            className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors ${
+            className={`min-h-11 rounded-full border px-3 text-[11px] font-semibold transition-colors motion-reduce:transition-none ${
               stateFilter === "todos"
                 ? "border-[var(--selo)] bg-[var(--selo)]/10 text-[var(--selo)]"
                 : "border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
@@ -488,7 +489,7 @@ export function ConnectorsExperience({
               type="button"
               onClick={() => setStateFilter((prev) => (prev === state ? "todos" : state))}
               aria-pressed={stateFilter === state}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors ${
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-[11px] font-semibold transition-colors motion-reduce:transition-none ${
                 stateFilter === state
                   ? STATE_STYLE[state].badge
                   : "border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
@@ -506,7 +507,7 @@ export function ConnectorsExperience({
                 setCategory("todas");
                 setStateFilter("todos");
               }}
-              className="rounded-full border border-[var(--border)] px-3 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)]"
+              className="min-h-11 rounded-full border border-[var(--border)] px-3 text-[11px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] motion-reduce:transition-none"
             >
               Limpar filtros
             </button>
@@ -605,7 +606,7 @@ export function ConnectorsExperience({
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                      <h2 className="min-w-0 text-sm font-semibold break-words text-[var(--text-primary)]">
                         {entry.displayName}
                       </h2>
                       <span className="rounded-md border border-[var(--border)] bg-[var(--base)]/60 px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-muted)]">
@@ -829,7 +830,7 @@ export function ConnectorsExperience({
                       value={inputToken}
                       onChange={(e) => setInputToken(e.target.value)}
                       placeholder={manifest.tokenConfig?.placeholder ?? "Cole o token…"}
-                      className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
+                      className="min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
                     />
                     {entry.provider === "supabase" ? (
                       <div className="space-y-2 border-t border-[var(--border)]/50 pt-2">
@@ -839,7 +840,7 @@ export function ConnectorsExperience({
                           value={inputProjectUrl}
                           onChange={(e) => setInputProjectUrl(e.target.value)}
                           placeholder="Project URL (opcional, ex: https://xyz.supabase.co)"
-                          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
+                          className="min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
                         />
                         <input
                           type="password"
@@ -847,7 +848,7 @@ export function ConnectorsExperience({
                           value={inputServiceRoleKey}
                           onChange={(e) => setInputServiceRoleKey(e.target.value)}
                           placeholder="Service Role Key (opcional)"
-                          className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
+                          className="min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
                         />
                       </div>
                     ) : null}
@@ -858,7 +859,7 @@ export function ConnectorsExperience({
                         value={inputChatId}
                         onChange={(e) => setInputChatId(e.target.value)}
                         placeholder="Chat ID padrão (opcional, ex: 123456789)"
-                        className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
+                        className="min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--selo)]"
                       />
                     ) : null}
                     <div className="flex flex-wrap gap-2">
@@ -866,14 +867,14 @@ export function ConnectorsExperience({
                         type="button"
                         disabled={busy !== null}
                         onClick={() => void connectToken(entry.provider)}
-                        className="rounded-xl bg-[var(--selo)] px-3 py-1.5 text-xs font-semibold text-[var(--base)] hover:opacity-90 disabled:opacity-40"
+                        className="min-h-11 rounded-xl bg-[var(--selo)] px-3 text-xs font-semibold text-[var(--base)] hover:opacity-90 disabled:opacity-40 motion-reduce:transition-none"
                       >
                         {busy === `${entry.provider}-token` ? "Validando…" : "Validar e conectar"}
                       </button>
                       <button
                         type="button"
                         onClick={() => setTokenProvider(null)}
-                        className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs hover:bg-[var(--surface-hover)]"
+                        className="min-h-11 rounded-xl border border-[var(--border)] px-3 text-xs hover:bg-[var(--surface-hover)] motion-reduce:transition-none"
                       >
                         Cancelar
                       </button>
@@ -976,18 +977,7 @@ export function ConnectorsExperience({
         </div>
       )}
 
-      {embedded ? null : (
-        <>
-          <CustomMcpServers onNotify={onNotify} />
-          <footer className="text-[11px] text-[var(--text-muted)]">
-          A mesma lista, com o mesmo estado, aparece em{" "}
-          <Link href="/configuracoes?tab=conectores" className="underline hover:text-[var(--text-secondary)]">
-            Configurações → Conectores
-          </Link>
-          .
-          </footer>
-        </>
-      )}
+      <CustomMcpServers onNotify={onNotify} />
 
       <ConfirmDialog
         open={disconnectTarget !== null}

@@ -337,7 +337,7 @@ export async function runTelegram(
       ok: false,
       tool: "telegram",
       input: inputJson,
-      error: "Conector Telegram não conectado ou token ausente. Configure em Configurações → Conectores.",
+      error: "Conector Telegram não conectado ou token ausente. Configure na página Conectores (/conectores).",
       durationMs: Date.now() - t0,
     };
   }

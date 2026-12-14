@@ -66,7 +66,7 @@ export function ConnectorActionCard({
   if (items.length === 0) return null;
 
   return (
-    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-3 max-w-[85%]">
+    <div className="min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-3 max-w-[85%]">
       <div className="text-[11px] font-medium text-[var(--text-primary)]">
         Ação sugerida
       </div>
@@ -106,7 +106,7 @@ export function ConnectorActionCard({
                 type="button"
                 disabled={busy !== null}
                 onClick={() => void connect(c.provider)}
-                className="w-full py-2.5 rounded-xl bg-[var(--papel)] text-[var(--base)] text-sm font-semibold disabled:opacity-40 hover:opacity-95 transition-opacity"
+                className="min-h-11 w-full rounded-xl bg-[var(--papel)] text-[var(--base)] text-sm font-semibold disabled:opacity-40 hover:opacity-95 transition-opacity motion-reduce:transition-none"
               >
                 {busy === c.provider ? "Abrindo autorização…" : "Conectar"}
               </button>
@@ -114,7 +114,7 @@ export function ConnectorActionCard({
                 type="button"
                 disabled={busy !== null}
                 onClick={onDismiss}
-                className="w-full py-2 rounded-xl bg-[var(--base)] border border-[var(--border)] text-sm text-[var(--text-secondary)] disabled:opacity-40"
+                className="min-h-11 w-full rounded-xl bg-[var(--base)] border border-[var(--border)] text-sm text-[var(--text-secondary)] disabled:opacity-40"
               >
                 Pular
               </button>
@@ -125,7 +125,7 @@ export function ConnectorActionCard({
       <button
         type="button"
         onClick={onOpenManage}
-        className="text-[10px] text-[var(--text-muted)] hover:text-[var(--selo)] transition-colors"
+        className="flex min-h-11 items-center text-left text-xs text-[var(--text-muted)] hover:text-[var(--selo)] transition-colors motion-reduce:transition-none"
       >
         Preferir outra integração? Ver todos os conectores
       </button>

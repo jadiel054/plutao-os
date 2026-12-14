@@ -26,8 +26,8 @@ const OBJECTIVE_KEYWORDS: Array<{ match: RegExp; build: (surfaces: AppSurface[])
   {
     match: /conector|integrac|integração|api externa/i,
     build: () => [
-      { pageId: "configuracoes", instruction: "Abra Configurações e localize a seção de Conectores." },
-      { pageId: "configuracoes", instruction: "Autorize o conector desejado (autenticação é sua, nunca repassada ao chat)." },
+      { pageId: "conectores", instruction: "Abra a página Conectores (menu Mais → Conectores)." },
+      { pageId: "conectores", instruction: "Autorize o conector desejado (autenticação é sua, nunca repassada ao chat)." },
       { pageId: "chat", instruction: "Volte ao Chat e peça a tarefa: o conector autorizado entra na visão de capacidades." },
     ],
   },

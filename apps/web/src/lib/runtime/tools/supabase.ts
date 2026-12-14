@@ -103,7 +103,7 @@ export async function runSupabase(input: string, userId: string, executionId?: s
       ok: false,
       tool: "supabase",
       input,
-      error: "Supabase não conectado ou token indisponível. Conecte em Configurações → Conectores.",
+      error: "Supabase não conectado ou token indisponível. Conecte na página Conectores (/conectores).",
       durationMs: Date.now() - started,
     };
   }

@@ -217,7 +217,7 @@ export async function runGithub(input: string, userId: string, executionId?: str
       ok: false,
       tool: "github",
       input,
-      error: "GitHub não conectado ou token indisponível. Conecte em Configurações → Conectores.",
+      error: "GitHub não conectado ou token indisponível. Conecte na página Conectores (/conectores).",
       durationMs: Date.now() - started,
     };
   }

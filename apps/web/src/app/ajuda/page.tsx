@@ -70,8 +70,8 @@ export default function AjudaPage() {
         </li>
         <li>
           Em{" "}
-          <Link href="/configuracoes?tab=conectores" className="text-[var(--selo)] hover:underline">
-            Configurações → Conectores
+          <Link href="/conectores" className="text-[var(--selo)] hover:underline">
+            Conectores
           </Link>
           , ligue GitHub quando precisar de repositórios, issues ou actions na missão.
         </li>

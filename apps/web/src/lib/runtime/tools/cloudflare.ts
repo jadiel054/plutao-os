@@ -169,7 +169,7 @@ export async function runCloudflare(input: string, userId: string, executionId?:
       ok: false,
       tool: "cloudflare",
       input,
-      error: "Cloudflare não conectado ou token indisponível. Conecte em Configurações → Conectores.",
+      error: "Cloudflare não conectado ou token indisponível. Conecte na página Conectores (/conectores).",
       durationMs: Date.now() - started,
     };
   }

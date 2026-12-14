@@ -52,11 +52,17 @@ export const APP_SURFACES: AppSurface[] = [
   {
     pageId: "configuracoes",
     route: "/configuracoes",
-    purpose: "Configurações do usuário: preferências, conectores, autonomia do agente.",
+    purpose: "Configurações do usuário: preferências e autonomia do agente. Conectores moram na página própria (/conectores).",
     controls: [
       { id: "config.autonomy", label: "Modo de autonomia do agente", kind: "select", stateKey: "users.preferences.autonomyMode", sensitive: true, description: "standard/elevated/full — controla atrito de aprovação de escritas." },
       { id: "config.notifications", label: "Notificações push", kind: "toggle", testId: "notifications-toggle", stateKey: "users.preferences.pushNotifications" },
     ],
+  },
+  {
+    pageId: "conectores",
+    route: "/conectores",
+    purpose: "Superfície única de conectores: contas, permissões, teste de conexão e MCP personalizado, com estado real.",
+    controls: [],
   },
   {
     pageId: "modelos",

@@ -429,7 +429,7 @@ export default function SettingsPage() {
         <div key={activeTab} className="plutao-stagger-in space-y-6">
           {activeTab === "ia" && <SettingsModelsSection onNotify={addToast} />}
           {activeTab === "aparencia" && <SettingsAppearanceSection fontScale={fontScale} setFontScale={setFontScale} palette={palette} setPalette={setPalette} />}
-          {activeTab === "conectores" && <SettingsConnectorsSection onNotify={addToast} />}
+          {activeTab === "conectores" && <SettingsConnectorsSection />}
           {activeTab === "voz" && <SettingsVoiceSection onNotify={addToast} />}
           {activeTab === "perfil" && (
             <>

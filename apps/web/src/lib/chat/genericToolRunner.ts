@@ -125,7 +125,7 @@ export async function detectAndExecuteGenericTool(opts: {
       executed: false,
       contextText: `[CONECTOR ${manifest.displayName.toUpperCase()} DESCONECTADO]
 O usuário solicitou uma ação no ${manifest.displayName}, mas o conector não está ativo.
-Oriente o usuário a conectar em Configurações → Conectores.`,
+Oriente o usuário a conectar na página Conectores (/conectores).`,
     };
   }
 
