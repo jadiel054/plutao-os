@@ -39,6 +39,8 @@
 
 | 0054 | `0054_email_codes.sql` | **NOVA, NÃO aplicada** — tabela `email_codes` (código de 6 dígitos por e-mail: confirmar cadastro, entrar, recuperar; só hash persistido — nova home/login). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem ela as rotas de código respondem "ainda não ativado" e o cadastro volta ao comportamento anterior, sem quebrar os demais métodos. |
 
+| 0055 | `0055_bot_files_skills.sql` | **NOVA, NÃO aplicada** — tabelas `bot_files` (texto extraído de arquivos do bot, ownership duplo) e `bot_skills` (liga/desliga de skills por bot; catálogo em código) — Fatia C. Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem elas as telas de arquivos/skills respondem "ainda não ativado" e chat/missões seguem sem esses blocos, sem quebrar o resto. |
+
 ## Como conferir (somente leitura, sem aplicar nada)
 
 ```bash

@@ -19,6 +19,8 @@ import {
   normalizeBotToolIds,
 } from "./constants";
 import type { BotKnowledgeEntry } from "./validation";
+import { buildBotFilesBlock, type BotFileContextEntry } from "./botFiles";
+import { buildBotSkillsBlock, type EnabledBotSkill } from "./skills";
 
 export type BotRecord = {
   id: string;
@@ -194,7 +196,14 @@ function truncateBlock(text: string, max: number): string {
  * Bloco de identidade + instruções do bot para o system prompt.
  * Retorna "" para "sem bot" — o prompt do Nix permanece idêntico.
  */
-export function buildBotContextBlock(bot: BotRecord): string {
+export type BotPromptExtras = {
+  /** Arquivos do bot (texto extraído) — dado não confiável, rotulado no bloco. */
+  files?: readonly BotFileContextEntry[];
+  /** Skills ligadas neste bot (catálogo em skills.ts). */
+  skills?: readonly EnabledBotSkill[];
+};
+
+export function buildBotContextBlock(bot: BotRecord, extras: BotPromptExtras = {}): string {
   const tools = parseBotTools(bot.tools);
   const disabled = botDisabledTools(bot);
   const knowledge = parseBotKnowledge(bot.knowledge);
@@ -248,6 +257,12 @@ export function buildBotContextBlock(bot: BotRecord): string {
       )}`
     );
   }
+
+  const skillsBlock = buildBotSkillsBlock(extras.skills ?? []);
+  if (skillsBlock) parts.push(skillsBlock);
+
+  const filesBlock = buildBotFilesBlock(extras.files ?? []);
+  if (filesBlock) parts.push(filesBlock);
 
   if (bot.welcomeMessage) {
     parts.push(

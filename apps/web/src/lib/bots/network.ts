@@ -20,6 +20,7 @@ import { BOT_KIND, PRIMARY_AGENT_KIND } from "./constants";
 import { loadOwnedBot } from "./context";
 import { serializeBotMissionContext, type SerializedBotMemory } from "./runtime";
 import { recallBotMemories } from "./memories";
+import { loadBotPromptExtras } from "./botExtrasStore";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
 import { resolveUserBotCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
@@ -385,7 +386,8 @@ export async function delegateTaskToBot(
   }
 
   const userContext = typeof input.context === "string" ? input.context.trim().slice(0, 6000) : "";
-  const context = serializeBotMissionContext(userContext || null, bot, { memories });
+  const extras = await loadBotPromptExtras(bot.id, input.userId);
+  const context = serializeBotMissionContext(userContext || null, bot, { memories, ...extras });
   const depth = parentDepth + 1;
   const contextWithDepth = withDelegationDepth(context, depth);
 
@@ -736,7 +738,10 @@ export async function enqueueBotInboxProcessing(input: {
       .filter(Boolean)
       .join("\n");
     const contextWithDepth = withDelegationDepth(
-      serializeBotMissionContext(inboxContext.slice(0, 6000), bot, { memories }),
+      serializeBotMissionContext(inboxContext.slice(0, 6000), bot, {
+        memories,
+        ...(await loadBotPromptExtras(bot.id, input.userId)),
+      }),
       parentDepth + 1
     );
 

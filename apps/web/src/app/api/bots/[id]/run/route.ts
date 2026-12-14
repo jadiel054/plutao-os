@@ -4,6 +4,7 @@ import { getSessionUser } from "@/lib/auth/session";
 import { loadOwnedBot } from "@/lib/bots/context";
 import { serializeBotMissionContext, type SerializedBotMemory } from "@/lib/bots/runtime";
 import { recallBotMemories } from "@/lib/bots/memories";
+import { loadBotPromptExtras } from "@/lib/bots/botExtrasStore";
 import { createMissionRecord } from "@/lib/missions/createMissionRecord";
 import { enqueueMissionExecutionJob } from "@/lib/runtime/durableJobs";
 import { resolveUserBotCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
@@ -57,7 +58,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       : [];
     const created = await createMissionRecord(user.id, {
       objective,
-      context: serializeBotMissionContext(context || null, bot, { memories }),
+      context: serializeBotMissionContext(context || null, bot, {
+        memories,
+        ...(await loadBotPromptExtras(bot.id, user.id)),
+      }),
       constraints: "O bot só pode usar as ferramentas habilitadas em seu perfil. Escritas externas continuam sujeitas às permissões do usuário e ao Write Gate.",
       definitionOfDone: "Concluir o objetivo com resultados e evidências verificáveis; se bloqueado, registrar exatamente o impedimento e o próximo passo seguro.",
       creationSource: "cockpit",

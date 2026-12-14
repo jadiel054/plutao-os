@@ -13,6 +13,8 @@ import { BotAvatar } from "@/components/bots/BotAvatar";
 import { isBotAvatarId } from "@/lib/bots/avatars";
 import { BotAvatarLibraryGrid } from "@/components/bots/robotAvatars";
 import { BotEnvironment } from "@/components/bots/BotEnvironment";
+import { BotFilesSection } from "@/components/bots/BotFilesSection";
+import { BotSkillsSection } from "@/components/bots/BotSkillsSection";
 import { BOT_LIMITS, BOT_TOOL_CATALOG } from "@/lib/bots/constants";
 import {
   cloudModelOptions,
@@ -643,6 +645,20 @@ export default function BotEditorPage() {
               + Adicionar entrada
             </button>
           </div>
+        </Section>
+
+        <Section
+          title="Arquivos do bot"
+          hint="PDF, Markdown, Excel, CSV e texto como contexto e regras de referência do bot."
+        >
+          <BotFilesSection botId={bot.id} botName={bot.name} archived={bot.isArchived} notify={notify} />
+        </Section>
+
+        <Section
+          title="Skills"
+          hint="Catálogo de skills do Plutão: ligue só as que este bot deve seguir."
+        >
+          <BotSkillsSection botId={bot.id} botName={bot.name} archived={bot.isArchived} notify={notify} />
         </Section>
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
