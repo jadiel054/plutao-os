@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { AutonomyMode } from "@/lib/agente/autonomy";
+import { HelpTip } from "@/components/ui/micro";
 
 type Props = {
   onNotify: (message: string, type?: "success" | "info" | "warning" | "error", title?: string) => void;
@@ -103,7 +104,16 @@ export function SettingsAutonomySection({ onNotify }: Props) {
   return (
     <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-5 animate-in fade-in duration-200">
       <div className="pb-3 border-b border-[var(--border)]">
-        <h2 className="text-base font-semibold">Autonomia do agente</h2>
+        <h2 className="text-base font-semibold">
+          Autonomia do agente
+          <HelpTip label="autonomia do agente">
+            Decide quanto o Nix faz sozinho antes de te pedir aprovação. No
+            padrão, toda escrita externa espera seu sim no card. Nos modos
+            elevados, escritas comuns são auto-aprovadas — mas o que está na
+            lista de risco (apagar, SQL livre, deploy) sempre pede confirmação,
+            em qualquer modo.
+          </HelpTip>
+        </h2>
         <p className="text-xs text-[var(--text-muted)] mt-1">
           Controla se o Nix precisa de aprovação humana (Write Gate) antes de cada escrita. Gates
           continuam sendo registrados para auditoria mesmo quando auto-aprovados.
@@ -125,7 +135,7 @@ export function SettingsAutonomySection({ onNotify }: Props) {
               type="button"
               disabled={saving}
               onClick={() => void save(m.id)}
-              className={`text-left rounded-xl border p-4 transition-all cursor-pointer disabled:opacity-50 ${
+              className={`plutao-press text-left rounded-xl border p-4 transition-all cursor-pointer disabled:opacity-50 ${
                 active
                   ? `${riskColor} ring-1 ring-[var(--selo)]`
                   : "border-[var(--border)] bg-[var(--base)] hover:border-[var(--selo)]/40"

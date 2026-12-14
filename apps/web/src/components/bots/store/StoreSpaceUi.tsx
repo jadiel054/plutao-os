@@ -137,7 +137,9 @@ export function StoreTabBar({
             }`}
             style={{ transitionDelay: `${index * 20}ms` }}
           >
-            <TabIcon tab={tab.id} active={active} />
+            <span key={active ? "ativa" : "inativa"} className={active ? "plutao-tab-icon-in inline-flex" : "inline-flex"}>
+              <TabIcon tab={tab.id} active={active} />
+            </span>
             <span className="max-w-full truncate leading-tight">{tab.label}</span>
           </button>
         );

@@ -760,3 +760,95 @@ html[data-palette="areia-clara"] {
     animation: none;
   }
 }
+
+/* Micro-interações (referências @gfx.om/@jorgedaweb): resposta ao
+   toque, campo com erro balançando, visto se desenhando, popover do
+   "?", texto de estado trocando com desfoque. Sutil e com propósito;
+   reduced-motion desliga tudo. */
+.plutao-press {
+  transition: transform 120ms ease, opacity 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.plutao-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@keyframes plutao-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+.plutao-shake {
+  animation: plutao-shake 320ms ease;
+  border-color: var(--danger) !important;
+}
+
+@keyframes plutao-pop-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.plutao-pop-in {
+  animation: plutao-pop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top left;
+}
+
+@keyframes plutao-check-circle-draw {
+  from { stroke-dashoffset: 63; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes plutao-check-mark-draw {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+.plutao-check-circle {
+  stroke-dasharray: 63;
+  animation: plutao-check-circle-draw 450ms ease both;
+}
+.plutao-check-mark {
+  stroke-dasharray: 24;
+  animation: plutao-check-mark-draw 300ms ease 250ms both;
+}
+
+@keyframes plutao-blur-swap-in {
+  from { opacity: 0; filter: blur(4px); transform: translateY(2px); }
+  to { opacity: 1; filter: blur(0); transform: translateY(0); }
+}
+.plutao-blur-swap {
+  animation: plutao-blur-swap-in 260ms ease both;
+}
+
+@keyframes plutao-spin-turn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.plutao-spin {
+  animation: plutao-spin-turn 700ms linear infinite;
+}
+
+/* Ícone da aba ativa troca com zoom/desfoque suave. */
+@keyframes plutao-tab-icon-in {
+  from { opacity: 0.4; filter: blur(3px); transform: scale(0.8); }
+  to { opacity: 1; filter: blur(0); transform: scale(1); }
+}
+.plutao-tab-icon-in {
+  animation: plutao-tab-icon-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plutao-press,
+  .plutao-press:active:not(:disabled) {
+    transition: none;
+    transform: none;
+  }
+  .plutao-shake,
+  .plutao-pop-in,
+  .plutao-check-circle,
+  .plutao-check-mark,
+  .plutao-blur-swap,
+  .plutao-spin,
+  .plutao-tab-icon-in {
+    animation: none;
+  }
+}

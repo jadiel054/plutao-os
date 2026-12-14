@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, SkeletonList } from "@/components/ui/foundation";
+import { BlurSwapText, HelpTip, SuccessCheck } from "@/components/ui/micro";
 import {
   connectedCardModel,
   parseCustomMcpServersPayload,
@@ -47,8 +48,8 @@ function ConnectedServiceIcon({ faviconUrl, initial, name }: {
           onError={() => setFailed(true)}
         />
       ) : null}
-      <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--success)] text-[11px] font-bold text-white ring-2 ring-[var(--surface)]">
-        ✓
+      <span className="absolute -bottom-1 -right-1 flex items-center justify-center rounded-full bg-[var(--surface)] ring-2 ring-[var(--surface)]">
+        <SuccessCheck size={22} />
       </span>
       <span className="sr-only">{name} conectado</span>
     </span>
@@ -463,7 +464,7 @@ export function CustomMcpServers({
                 <div className="space-y-2">
                   <a
                     href={model.primaryHref}
-                    className="flex min-h-12 items-center justify-center rounded-2xl bg-[var(--selo)] px-4 text-sm font-semibold text-[var(--base)]"
+                    className="plutao-press flex min-h-12 items-center justify-center rounded-2xl bg-[var(--selo)] px-4 text-sm font-semibold text-[var(--base)]"
                   >
                     {model.primaryLabel}
                   </a>
@@ -509,7 +510,8 @@ export function CustomMcpServers({
               }}
               placeholder="Nome (ex: Tabsus)"
               aria-invalid={formError?.field === "name"}
-              className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)]"
+              key={formError?.field === "name" ? formError.message : "name-ok"}
+              className={`min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)] ${formError?.field === "name" ? "plutao-shake" : ""}`}
             />
             {formError?.field === "name" ? (
               <p role="alert" className="text-xs leading-relaxed text-[var(--danger,#e5484d)]">
@@ -529,7 +531,8 @@ export function CustomMcpServers({
               autoCapitalize="none"
               autoCorrect="off"
               aria-invalid={formError?.field === "url"}
-              className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 font-mono text-base text-[var(--text-primary)]"
+              key={formError?.field === "url" ? formError.message : "url-ok"}
+              className={`min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 font-mono text-base text-[var(--text-primary)] ${formError?.field === "url" ? "plutao-shake" : ""}`}
             />
             {formError?.field === "url" ? (
               <p role="alert" className="text-xs leading-relaxed text-[var(--danger,#e5484d)]">
@@ -548,11 +551,19 @@ export function CustomMcpServers({
               type="password"
               autoComplete="off"
               aria-invalid={formError?.field === "secret"}
-              className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)]"
+              key={formError?.field === "secret" ? formError.message : "secret-ok"}
+              className={`min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-base text-[var(--text-primary)] ${formError?.field === "secret" ? "plutao-shake" : ""}`}
             />
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-              Só se a plataforma te deu um token para este servidor. Se ela usa
-              login/autorização, deixe vazio que eu te levo para autorizar lá.
+              Credencial deste servidor
+              <HelpTip label="credencial por servidor MCP">
+                Cada servidor registrado guarda a própria credencial, cifrada no
+                servidor — não existe um token genérico do MCP. Só cole aqui se a
+                plataforma te deu um token para este servidor; se ela usa
+                login/autorização, deixe vazio que eu te levo para autorizar lá.
+              </HelpTip>{" "}
+              — só se a plataforma te deu um token para ele. Se ela usa
+              login/autorização, deixe vazio.
             </p>
             {formError?.field === "secret" ? (
               <p role="alert" className="text-xs leading-relaxed text-[var(--danger,#e5484d)]">
@@ -564,7 +575,7 @@ export function CustomMcpServers({
             <button
               type="button"
               disabled={busy === "register"}
-              className="min-h-11 rounded-xl bg-[var(--selo)] px-4 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
+              className="plutao-press min-h-11 rounded-xl bg-[var(--selo)] px-4 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
               onClick={() => void register()}
             >
               {busy === "register" ? "Reconhecendo o servidor…" : "Registrar e conectar"}
@@ -617,7 +628,7 @@ export function CustomMcpServers({
                       {server.name}
                     </span>
                     <span className="block truncate text-xs text-[var(--text-muted)]">
-                      {stateLabel(server)}
+                      <BlurSwapText text={stateLabel(server)} />
                       {server.hasSecret ? " · credencial guardada" : ""}
                       {oauthLabel(server) ? ` · ${oauthLabel(server)}` : ""}
                     </span>
@@ -714,7 +725,7 @@ export function CustomMcpServers({
                         type="button"
                         disabled={busy === `test-${server.id}`}
                         onClick={() => void test(server)}
-                        className="min-h-11 rounded-xl bg-[var(--selo)] px-4 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
+                        className="plutao-press min-h-11 rounded-xl bg-[var(--selo)] px-4 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
                       >
                         {busy === `test-${server.id}` ? "Testando…" : "Testar"}
                       </button>

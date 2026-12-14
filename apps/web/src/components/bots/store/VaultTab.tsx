@@ -20,6 +20,7 @@ import {
   type ConfirmDetail,
 } from "@/components/ui/foundation";
 import { RollingNumber } from "@/components/bots/store/StoreSpaceUi";
+import { DrawCheckbox, HelpTip, Stepper } from "@/components/ui/micro";
 import type { ToastType } from "@/components/Toast";
 import {
   BOT_CREDENTIAL_PURPOSE_LABELS,
@@ -554,6 +555,12 @@ export function VaultTab({
       <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
         <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           MANDATO DE PUBLICAÇÃO (INSTAGRAM)
+          <HelpTip label="mandato de publicação">
+            É a sua autorização prévia e limitada para o bot publicar sozinho:
+            só item aprovado com link e vídeo aprovado, até o teto por dia e só
+            na conta declarada. Sem mandato, cada publicação espera você. Revogar
+            para tudo na hora.
+          </HelpTip>
         </p>
         <p className="text-xs text-[var(--text-muted)]">
           Sua autorização prévia e limitada: o bot publica só item aprovado com link e vídeo
@@ -562,14 +569,13 @@ export function VaultTab({
         </p>
         <div>
           <label className={labelClass} htmlFor="mandate-cap">TETO POR DIA (1–{MAX_INSTAGRAM_DAILY_CAP})</label>
-          <input
+          <Stepper
             id="mandate-cap"
-            type="number"
+            label="teto de Reels por dia"
+            value={maxPerDay}
             min={1}
             max={MAX_INSTAGRAM_DAILY_CAP}
-            value={maxPerDay}
-            onChange={(event) => setMaxPerDay(Number(event.target.value))}
-            className={inputClass}
+            onChange={setMaxPerDay}
           />
         </div>
         <div>
@@ -583,25 +589,17 @@ export function VaultTab({
             placeholder="@sua_conta_profissional"
           />
         </div>
-        <label className="flex items-start gap-2 text-xs cursor-pointer">
-          <input
-            type="checkbox"
-            checked={declared}
-            onChange={(event) => setDeclared(event.target.checked)}
-            className="mt-0.5"
-          />
-          <span>
-            Declarei esta conta/mídia no cadastro de afiliado do Mercado Livre. Sem essa
-            declaração, venda gerada pela mídia não paga comissão — por isso nada publica sem
-            ela marcada.
-          </span>
-        </label>
+        <DrawCheckbox checked={declared} onChange={setDeclared}>
+          Declarei esta conta/mídia no cadastro de afiliado do Mercado Livre. Sem essa
+          declaração, venda gerada pela mídia não paga comissão — por isso nada publica sem
+          ela marcada.
+        </DrawCheckbox>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             disabled={busy === "save-mandate-instagram" || tableMissing}
             onClick={() => void saveMandate("instagram")}
-            className="min-h-11 px-3 py-2 rounded-lg border border-[var(--success)] bg-[var(--surface)] text-xs font-semibold text-[var(--success)] cursor-pointer disabled:opacity-40"
+            className="plutao-press min-h-11 px-3 py-2 rounded-lg border border-[var(--success)] bg-[var(--surface)] text-xs font-semibold text-[var(--success)] cursor-pointer disabled:opacity-40"
           >
             {mandateActive ? "Atualizar mandato" : "Conceder mandato"}
           </button>
@@ -636,6 +634,11 @@ export function VaultTab({
       <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
         <p className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           MANDATO DE PUBLICAÇÃO (YOUTUBE)
+          <HelpTip label="mandato de publicação">
+            Mesma regra do Instagram, mandato separado por canal: só Short de
+            item aprovado com link e vídeo aprovado, até o teto por dia e só no
+            canal declarado. Revogar para o YouTube sem mexer no Instagram.
+          </HelpTip>
         </p>
         <p className="text-xs text-[var(--text-muted)]">
           Mesma regra do Instagram, mandato separado: o bot publica Short só de item
@@ -645,14 +648,13 @@ export function VaultTab({
         </p>
         <div>
           <label className={labelClass} htmlFor="yt-mandate-cap">TETO POR DIA (1–{MAX_YOUTUBE_DAILY_CAP})</label>
-          <input
+          <Stepper
             id="yt-mandate-cap"
-            type="number"
+            label="teto de Shorts por dia"
+            value={ytMaxPerDay}
             min={1}
             max={MAX_YOUTUBE_DAILY_CAP}
-            value={ytMaxPerDay}
-            onChange={(event) => setYtMaxPerDay(Number(event.target.value))}
-            className={inputClass}
+            onChange={setYtMaxPerDay}
           />
         </div>
         <div>
@@ -666,25 +668,17 @@ export function VaultTab({
             placeholder="@seu_canal"
           />
         </div>
-        <label className="flex items-start gap-2 text-xs cursor-pointer">
-          <input
-            type="checkbox"
-            checked={ytDeclared}
-            onChange={(event) => setYtDeclared(event.target.checked)}
-            className="mt-0.5"
-          />
-          <span>
-            Declarei este canal/mídia no cadastro de afiliado do Mercado Livre. Sem
-            essa declaração, venda gerada pela mídia não paga comissão — por isso
-            nada publica sem ela marcada.
-          </span>
-        </label>
+        <DrawCheckbox checked={ytDeclared} onChange={setYtDeclared}>
+          Declarei este canal/mídia no cadastro de afiliado do Mercado Livre. Sem
+          essa declaração, venda gerada pela mídia não paga comissão — por isso
+          nada publica sem ela marcada.
+        </DrawCheckbox>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             disabled={busy === "save-mandate-youtube" || tableMissing}
             onClick={() => void saveMandate("youtube")}
-            className="min-h-11 px-3 py-2 rounded-lg border border-[var(--success)] bg-[var(--surface)] text-xs font-semibold text-[var(--success)] cursor-pointer disabled:opacity-40"
+            className="plutao-press min-h-11 px-3 py-2 rounded-lg border border-[var(--success)] bg-[var(--surface)] text-xs font-semibold text-[var(--success)] cursor-pointer disabled:opacity-40"
           >
             {youtubeMandateActive ? "Atualizar mandato" : "Conceder mandato"}
           </button>
