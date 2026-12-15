@@ -43,7 +43,11 @@ import {
   loadChatScrollPosition,
 } from "@/lib/chat/chatScroll";
 import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
-import { parseAvatarCommand } from "@/lib/chat/avatarCommand";
+import {
+  buildAvatarOptionsReply,
+  detectAvatarRequestWithoutChoice,
+  parseAvatarCommand,
+} from "@/lib/chat/avatarCommand";
 import { pickAgentReaction } from "@/lib/chat/agentReaction";
 import { PERSONA_AVATARS, resolvePersonaAvatarId, type PersonaAvatarId } from "@/lib/preferences/personalization";
 import { announceAgentAvatar } from "@/lib/preferences/useAgentAvatar";
@@ -1142,6 +1146,25 @@ function ChatPageInner() {
         setAgentAvatar(avatarCommand);
         announceAgentAvatar({ avatar: avatarCommand, name: agentName, personaId: agentPersonaId });
       }
+      setMessages([...newMessages, reply]);
+      return;
+    }
+
+    // Pedido de avatar SEM escolha ("troquei meu avatar"): apresenta o
+    // catálogo real e pergunta. Nunca confirma troca que não aconteceu —
+    // era a simulação que o modelo fazia quando isto caía nele.
+    if (
+      !overrideMessages &&
+      !selectedBotIdRef.current &&
+      !isGuest &&
+      detectAvatarRequestWithoutChoice(text)
+    ) {
+      const reply: Message = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: buildAvatarOptionsReply(PERSONA_AVATARS[agentAvatar]?.label ?? null),
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
       setMessages([...newMessages, reply]);
       return;
     }

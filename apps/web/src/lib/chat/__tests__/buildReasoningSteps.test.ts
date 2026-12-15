@@ -73,8 +73,9 @@ describe("buildReasoningSteps", () => {
     expect(steps[1].text).toBe("▸ Intenção: dúvida técnica / esclarecimento");
     expect(steps[2].text).toContain("1 arquivo(s) anexado(s)");
     expect(steps[2].text).toContain("missão ativa vinculada");
-    expect(steps[3].text).toBe("▸ Caminho: resposta direta via modelo de linguagem, sem chamadas a ferramentas");
-    expect(steps[4].text).toBe("▸ Decisão: responder direto: resposta clara e objetiva.");
+    expect(steps[3].text).toContain("sem ferramenta de conector");
+    expect(steps[3].text).toContain("sem simular ação");
+    expect(steps[4].text).toContain("manifesto");
   });
 });
 
