@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useModelMode, getStatusColor } from "@/hooks/useModelMode";
 import { UserMenu } from "@/components/UserMenu";
 import { ModeControlModal } from "@/components/ModeControlModal";
@@ -25,6 +25,26 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
   const pathname = usePathname();
   const { mode, isOnline } = useModelMode();
   const [isModeModalOpen, setIsModeModalOpen] = useState(false);
+  // Identidade real (nome/foto) de uma fonte só: /api/auth/me. A prop
+  // userEmail das páginas continua valendo como e-mail quando informada.
+  const [identity, setIdentity] = useState<{ name: string | null; email: string; avatarUrl: string | null } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/auth/me", { cache: "no-store" })
+      .then(async (res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.user) return;
+        setIdentity({
+          name: data.user.name ?? null,
+          email: data.user.email ?? "",
+          avatarUrl: data.user.avatarUrl ?? null,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const isChat = variant === "chat" || pathname === "/chat";
 
   const statusColor = getStatusColor(mode, isOnline);
@@ -116,7 +136,9 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
             {!isChat ? <ViewModeToggle /> : null}
 
             <UserMenu
-              userEmail={userEmail}
+              userEmail={userEmail || identity?.email}
+              userName={identity?.name}
+              avatarUrl={identity?.avatarUrl}
               onOpenModeModal={() => setIsModeModalOpen(true)}
             />
           </div>

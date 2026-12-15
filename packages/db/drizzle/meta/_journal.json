@@ -358,6 +358,13 @@
       "when": 1797146000000,
       "tag": "0055_bot_files_skills",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797150000000,
+      "tag": "0056_user_avatar",
+      "breakpoints": true
     }
   ]
 }

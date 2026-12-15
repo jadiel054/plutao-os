@@ -36,45 +36,28 @@ describe("greetingPeriod", () => {
 
 describe("greetingFor", () => {
   it("usa o nome do agente em cada periodo", () => {
-    expect(greetingFor(8, "Nix")).toBe("Bom dia. Eu sou Nix.");
-    expect(greetingFor(2, "Nix")).toBe("Boa madrugada. Eu sou Nix.");
-    expect(greetingFor(13, "Nix")).toBe("Boa tarde. Eu sou Nix.");
-    expect(greetingFor(21, "Nix")).toBe("Boa noite. Eu sou Nix.");
+    expect(greetingFor(8, "Nix")).toBe("Bom dia! Eu sou Nix.");
+    expect(greetingFor(2, "Nix")).toBe("Boa madrugada! Eu sou Nix.");
+    expect(greetingFor(13, "Nix")).toBe("Boa tarde! Eu sou Nix.");
+    expect(greetingFor(21, "Nix")).toBe("Boa noite! Eu sou Nix.");
   });
 });
 
 describe("buildQuickActions", () => {
-  it("deriva acoes do contexto real, missao primeiro", () => {
+  it("sempre os quatro cards da referencia, funcionais", () => {
     const actions = buildQuickActions(baseCtx);
-    expect(actions[0].kind).toBe("mission");
-    expect(actions[0].missionId).toBe("m1");
-    expect(actions.some((a) => a.kind === "conversation")).toBe(true);
-    expect(actions.find((a) => a.kind === "project")?.projectId).toBe("p1");
-    expect(actions.some((a) => a.kind === "tasks")).toBe(true);
-    expect(actions.length).toBeLessThanOrEqual(4);
-  });
-
-  it("usa a conversa mais recente como referencia", () => {
-    const actions = buildQuickActions(baseCtx);
-    const conv = actions.find((a) => a.kind === "conversation");
-    expect(conv?.conversationId).toBe("c2");
-    expect(conv?.description).toContain("Planejamento trimestral");
-  });
-
-  it("acao de retomada carrega conversationId e acao de projeto carrega projectId", () => {
-    const actions = buildQuickActions(baseCtx);
-    const conv = actions.find((a) => a.kind === "conversation");
-    expect(conv?.conversationId).toBe("c2");
-    const proj = actions.find((a) => a.kind === "project");
-    expect(proj?.projectId).toBe("p1");
-    const mission = actions.find((a) => a.kind === "mission");
-    expect(mission?.missionId).toBe("m1");
-  });
-
-  it("sem contexto real oferece apenas acoes genericas funcionais", () => {
-    const actions = buildQuickActions({ missions: [], conversations: [], projects: [] });
-    expect(actions.map((a) => a.kind)).toEqual(["tasks", "overview"]);
+    expect(actions.map((a) => a.label)).toEqual([
+      "Explorar arquivos",
+      "Ver tarefas",
+      "Analisar dados",
+      "O que podemos fazer?",
+    ]);
     expect(actions.every((a) => a.prompt.length > 0)).toBe(true);
+  });
+
+  it("sem contexto real os mesmos quatro cards (nada inventado)", () => {
+    const actions = buildQuickActions({ missions: [], conversations: [], projects: [] });
+    expect(actions.map((a) => a.kind)).toEqual(["files", "tasks", "data", "what"]);
   });
 
   it("respeita o limite e evita duplicatas de id", () => {

@@ -50,6 +50,8 @@ function resolveInitialTab(): TabType {
 export default function SettingsPage() {
   const router = useRouter();
   const [userEmail, setUserEmail] = useState("");
+  const [userName, setUserName] = useState<string | null>(null);
+  const [userAvatarUrl, setUserAvatarUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [activeTab, setActiveTab] = useState<TabType>(resolveInitialTab);
@@ -123,6 +125,8 @@ export default function SettingsPage() {
       }
       const meData = await me.json();
       setUserEmail(meData.user?.email ?? "");
+      setUserName(meData.user?.name ?? null);
+      setUserAvatarUrl(meData.user?.avatarUrl ?? null);
 
       const a = await fetch("/api/agent", { cache: "no-store" });
       if (a.ok) {
@@ -372,7 +376,7 @@ export default function SettingsPage() {
     { id: "aparencia", label: "Aparência" },
     { id: "conectores", label: "Conectores" },
     { id: "voz", label: "Voz" },
-    { id: "perfil", label: "Conta" },
+    { id: "perfil", label: "Perfil" },
     { id: "notificacoes", label: "Notificações" },
     { id: "seguranca", label: "Privacidade" },
     { id: "sobre", label: "Sobre" },
@@ -435,6 +439,13 @@ export default function SettingsPage() {
             <>
               <SettingsProfileSection
                 userEmail={userEmail}
+                userName={userName}
+                avatarUrl={userAvatarUrl}
+                onIdentityChange={({ name, avatarUrl }) => {
+                  setUserName(name);
+                  setUserAvatarUrl(avatarUrl);
+                }}
+                onNotify={addToast}
                 agentName={agentName}
                 agentIdentity={agentIdentity}
                 agentPersonality={agentPersonality}

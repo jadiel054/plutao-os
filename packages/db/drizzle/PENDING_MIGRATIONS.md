@@ -41,6 +41,8 @@
 
 | 0055 | `0055_bot_files_skills.sql` | **NOVA, NÃO aplicada** — tabelas `bot_files` (texto extraído de arquivos do bot, ownership duplo) e `bot_skills` (liga/desliga de skills por bot; catálogo em código) — Fatia C. Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem elas as telas de arquivos/skills respondem "ainda não ativado" e chat/missões seguem sem esses blocos, sem quebrar o resto. |
 
+| 0056 | `0056_user_avatar.sql` | **NOVA, NÃO aplicada** — colunas `users.avatar_url`/`users.avatar_source` (foto de perfil do Google/GitHub ou upload; upload nunca sobrescrito pelo login social). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem elas a sessão lê sem foto e o upload de perfil responde "ainda não ativado", sem quebrar login nem identidade por nome/email. |
+
 ## Como conferir (somente leitura, sem aplicar nada)
 
 ```bash
