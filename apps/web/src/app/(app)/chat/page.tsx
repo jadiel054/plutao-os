@@ -47,6 +47,7 @@ import { parseAvatarCommand } from "@/lib/chat/avatarCommand";
 import { pickAgentReaction } from "@/lib/chat/agentReaction";
 import { PERSONA_AVATARS, resolvePersonaAvatarId, type PersonaAvatarId } from "@/lib/preferences/personalization";
 import { announceAgentAvatar } from "@/lib/preferences/useAgentAvatar";
+import { USER_IDENTITY_EVENT, type UserIdentityChange } from "@/lib/auth/identity";
 import { fetchPreferences, patchPreferences } from "@/lib/preferences/client";
 import { WelcomeHero } from "@/components/chat/WelcomeHero";
 import { SendMessageButton } from "@/components/SendMessageButton";
@@ -179,6 +180,17 @@ function ChatPageInner() {
   const [agentName, setAgentName] = useState("Nix");
   const [agentAvatar, setAgentAvatar] = useState<PersonaAvatarId>("nix");
   const [agentPersonaId, setAgentPersonaId] = useState<string | null>(null);
+  // Foto/nome trocados no perfil refletem no chat sem recarregar.
+  useEffect(() => {
+    const onIdentity = (event: Event) => {
+      const detail = (event as CustomEvent<UserIdentityChange>).detail;
+      if (!detail) return;
+      setUserName(detail.name);
+      setUserAvatarUrl(detail.avatarUrl);
+    };
+    window.addEventListener(USER_IDENTITY_EVENT, onIdentity);
+    return () => window.removeEventListener(USER_IDENTITY_EVENT, onIdentity);
+  }, []);
   const [agentIdentity, setAgentIdentity] = useState("operador do Plutão OS, assistente pessoal do usuário");
   // Bots personalizados (independentes do Nix). selectedBotId null = Nix.
   const [bots, setBots] = useState<BotListItem[]>([]);

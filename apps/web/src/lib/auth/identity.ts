@@ -29,3 +29,21 @@ export function userInitial(identity: UserIdentity): string {
   const letter = display.replace(/^[^A-Za-zÀ-ÖØ-öø-ÿ0-9]+/, "").charAt(0);
   return (letter || "P").toUpperCase();
 }
+
+/**
+ * Evento de identidade atualizada (foto/nome trocados no perfil).
+ * Topo, menu e gaveta escutam e atualizam na hora, sem recarregar a
+ * página — antes cada um buscava /api/auth/me uma vez e ficava com a
+ * foto velha até o próximo carregamento.
+ */
+export const USER_IDENTITY_EVENT = "plutao:user-identity";
+
+export type UserIdentityChange = {
+  name: string | null;
+  avatarUrl: string | null;
+};
+
+export function announceUserIdentity(change: UserIdentityChange): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(USER_IDENTITY_EVENT, { detail: change }));
+}

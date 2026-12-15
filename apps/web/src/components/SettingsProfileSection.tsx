@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { UserAvatar } from "@/components/UserAvatar";
-import { userDisplayName } from "@/lib/auth/identity";
+import { announceUserIdentity, userDisplayName } from "@/lib/auth/identity";
+import { prepareProfilePhoto } from "@/lib/auth/profilePhoto";
 
 type Props = {
   userEmail: string;
@@ -38,14 +39,28 @@ export function SettingsProfileSection({
   const [ownAvatarUrl, setOwnAvatarUrl] = useState<string | null>(avatarUrl ?? null);
   const [nameDraft, setNameDraft] = useState(userName ?? "");
   const [busy, setBusy] = useState(false);
-  const effectiveName = userName !== undefined ? userName : ownName;
-  const effectiveAvatarUrl = avatarUrl !== undefined ? avatarUrl : ownAvatarUrl;
-  const identity = { name: effectiveName, email: userEmail, avatarUrl: effectiveAvatarUrl };
+  // Depois de salvar aqui, o valor local vence a prop (a página pode não
+  // ter atualizado ainda) — senão a foto nova não aparecia na tela.
+  const [ownDirty, setOwnDirty] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const lastFileRef = useRef<File | null>(null);
+  const effectiveName = ownDirty || userName === undefined ? ownName : userName;
+  const effectiveAvatarUrl =
+    ownDirty || avatarUrl === undefined ? ownAvatarUrl : avatarUrl;
+  const identity = {
+    name: effectiveName,
+    email: userEmail,
+    avatarUrl: previewUrl ?? effectiveAvatarUrl,
+  };
   const notify = onNotify ?? (() => undefined);
   const applyIdentity = (next: { name: string | null; avatarUrl: string | null }) => {
     setOwnName(next.name);
     setOwnAvatarUrl(next.avatarUrl);
+    setOwnDirty(true);
     onIdentityChange?.(next);
+    // Topo, menu e gaveta atualizam na hora, sem recarregar.
+    announceUserIdentity(next);
   };
 
   useEffect(() => {
@@ -88,17 +103,32 @@ export function SettingsProfileSection({
   }
 
   async function uploadPhoto(file: File) {
+    lastFileRef.current = file;
+    setPhotoError(null);
+    // Prévia imediata: a pessoa vê a foto escolhida enquanto envia.
+    const objectUrl = URL.createObjectURL(file);
+    setPreviewUrl(objectUrl);
     setBusy(true);
     try {
+      // Foto de galeria costuma passar de 2 MB: reduz no aparelho antes
+      // de enviar (o servidor continua validando tipo e teto).
+      const prepared = await prepareProfilePhoto(file);
       const form = new FormData();
-      form.append("file", file);
+      form.append("file", prepared);
       const res = await fetch("/api/auth/profile/avatar", { method: "POST", body: form });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || "Não foi possível salvar a foto.");
       applyIdentity({ name: effectiveName, avatarUrl: data.avatarUrl ?? null });
+      URL.revokeObjectURL(objectUrl);
+      setPreviewUrl(null);
       notify("Foto de perfil salva.", "success");
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Não foi possível salvar a foto.", "error");
+      // Erro NA TELA, com a prévia mantida e botão de tentar de novo —
+      // nunca só um toast que some (era o "selecionei e não atualizou").
+      const message =
+        err instanceof Error ? err.message : "Não foi possível salvar a foto.";
+      setPhotoError(message);
+      notify(message, "error");
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -112,6 +142,8 @@ export function SettingsProfileSection({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || "Não foi possível remover a foto.");
       applyIdentity({ name: effectiveName, avatarUrl: null });
+      setPreviewUrl(null);
+      setPhotoError(null);
       notify("Foto removida. A letra inicial volta como fallback.", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "Não foi possível remover a foto.", "error");
@@ -121,7 +153,7 @@ export function SettingsProfileSection({
   }
 
   return (
-    <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-6 animate-in fade-in duration-200">
+    <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-6 animate-in fade-in duration-200 sm:p-6">
       <div className="pb-3 border-b border-[var(--border)]">
         <h2 className="text-base font-semibold">Seu perfil</h2>
         <p className="text-xs text-[var(--text-muted)] mt-1">
@@ -129,24 +161,28 @@ export function SettingsProfileSection({
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-4">
-        <UserAvatar identity={identity} size={72} />
-        <div className="min-w-0 flex-1 space-y-1">
-          <p className="truncate text-base font-semibold text-[var(--text-primary)]">
-            {userDisplayName(identity)}
-          </p>
-          <p className="truncate text-xs text-[var(--text-muted)]">{userEmail}</p>
-          <p className="text-xs text-[var(--text-muted)]">
-            {effectiveAvatarUrl
-              ? "Foto reconhecida da sua conta ou enviada por você. Trocar aqui vale para todo o sistema."
-              : "Sem foto ainda: entrar com Google reconhece a foto da conta, ou envie uma imagem."}
-          </p>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+        <div className="flex min-w-0 items-center gap-4">
+          <UserAvatar identity={identity} size={72} />
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="truncate text-base font-semibold text-[var(--text-primary)]">
+              {userDisplayName(identity)}
+            </p>
+            <p className="truncate text-xs text-[var(--text-muted)]">{userEmail}</p>
+            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+              {busy && previewUrl
+                ? "Enviando a foto escolhida…"
+                : effectiveAvatarUrl
+                  ? "Foto reconhecida da sua conta ou enviada por você. Trocar aqui vale para todo o sistema."
+                  : "Sem foto ainda: entrar com Google reconhece a foto da conta, ou envie uma imagem."}
+            </p>
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex w-full gap-2 sm:w-auto sm:shrink-0">
           <input
             ref={fileRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/*"
             className="hidden"
             aria-label="Enviar foto de perfil"
             onChange={(e) => {
@@ -158,23 +194,44 @@ export function SettingsProfileSection({
             type="button"
             disabled={busy}
             onClick={() => fileRef.current?.click()}
-            className="min-h-11 rounded-xl bg-[var(--selo)] px-4 text-sm font-semibold text-[var(--base)] disabled:opacity-50 cursor-pointer"
+            className="min-h-11 flex-1 rounded-xl bg-[var(--selo)] px-4 text-sm font-semibold text-[var(--base)] disabled:opacity-50 cursor-pointer sm:flex-none"
           >
-            {effectiveAvatarUrl ? "Trocar foto" : "Enviar foto"}
+            {busy ? "Enviando…" : effectiveAvatarUrl ? "Trocar foto" : "Enviar foto"}
           </button>
           {effectiveAvatarUrl ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => void removePhoto()}
-              className="min-h-11 rounded-xl border border-[var(--border)] px-4 text-sm text-[var(--text-secondary)] disabled:opacity-50 cursor-pointer"
+              className="min-h-11 flex-1 rounded-xl border border-[var(--border)] px-4 text-sm text-[var(--text-secondary)] disabled:opacity-50 cursor-pointer sm:flex-none"
             >
               Remover
             </button>
           ) : null}
         </div>
       </div>
-      <p className="-mt-3 text-[11px] text-[var(--text-muted)]">PNG, JPEG ou WebP, até 2 MB.</p>
+      {photoError ? (
+        <div
+          role="alert"
+          className="flex flex-col gap-2 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 text-sm sm:flex-row sm:items-center"
+        >
+          <p className="min-w-0 flex-1">{photoError}</p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              const file = lastFileRef.current;
+              if (file) void uploadPhoto(file);
+            }}
+            className="min-h-11 shrink-0 rounded-xl border border-[var(--border)] px-4 text-sm font-medium disabled:opacity-50 cursor-pointer"
+          >
+            Tentar de novo
+          </button>
+        </div>
+      ) : null}
+      <p className="-mt-3 text-[11px] text-[var(--text-muted)]">
+        Qualquer foto da galeria: ela é reduzida no aparelho antes do envio.
+      </p>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">

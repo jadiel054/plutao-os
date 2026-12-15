@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { userInitial, type UserIdentity } from "@/lib/auth/identity";
 
 /**
@@ -18,6 +18,11 @@ export function UserAvatar({
   className?: string;
 }) {
   const [failed, setFailed] = useState(false);
+  // Foto nova não herda a falha da anterior (senão trocar a foto não
+  // atualizava a tela quando a URL antiga tinha falhado).
+  useEffect(() => {
+    setFailed(false);
+  }, [identity.avatarUrl]);
   const showPhoto = Boolean(identity.avatarUrl) && !failed;
   return (
     <span
