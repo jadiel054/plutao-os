@@ -208,6 +208,35 @@ describe("Computador do Plutão — gerenciador de sessões (fase 3+4)", () => {
     });
   });
 
+  describe("A2. quadro entre instâncias (regressão 2026-12-15)", () => {
+    it("consulta de estado NÃO renova o lease do canal: outra instância assume e o quadro flui", async () => {
+      let now = NOW;
+      const store = new MemorySessionStore({ now: () => now });
+      const mk = (instance: string) =>
+        new ComputerSessionManager({
+          now: () => now,
+          providerFactory: fakeProviderFactory(COUNTERS_FREE, "browserless"),
+          store,
+          channelInstance: instance,
+        });
+      const a = mk("inst-A");
+      const b = mk("inst-B");
+      const res = await a.reserve({ conversationId: "conv-1", userId: "user-1" });
+      expect(res.ok).toBe(true);
+      // Polling de estado na instância dona, perto do fim do lease: era
+      // isto que mantinha o canal zumbi vivo e o stream em CHANNEL_BUSY
+      // para sempre — o quadro nunca chegava.
+      now += 11_000;
+      await a.durableView("conv-1", "user-1");
+      await a.durableView("conv-1", "user-1");
+      // Lease original (12s) expira: a instância do stream assume.
+      now += 2_000;
+      const assumed = await b.ensureSession("conv-1", "user-1");
+      expect(assumed).not.toBeNull();
+      expect(b.activeFor("conv-1", "user-1")?.id).toBe(assumed?.id);
+    });
+  });
+
   describe("B. bloquear uma segunda sessão simultânea", () => {
     it("recusa reserva enquanto a primeira está ativa", async () => {
       const mgr = makeManager(COUNTERS_FREE);

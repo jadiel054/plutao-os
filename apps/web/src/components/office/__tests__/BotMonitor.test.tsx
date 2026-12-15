@@ -116,6 +116,7 @@ describe("BotMonitor — estado único do computador", () => {
     // A sessão expirou no servidor entre a leitura e o clique.
     monitorStatus = "offline";
     fireEvent.click(screen.getByTestId("monitor-session-stop"));
+    fireEvent.click(screen.getByTestId("monitor-session-stop-confirm"));
     await waitFor(() => expect(screen.getByText(/já estava desligado/)).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId("monitor-session-status").textContent).toBe("desligado"));
     expect(screen.queryByTestId("real-view-stub")).toBeNull();

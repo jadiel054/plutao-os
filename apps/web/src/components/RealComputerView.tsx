@@ -55,7 +55,14 @@ export function RealComputerView({ conversationId, controller }: Props) {
   const [channelBusy, setChannelBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [frameTimedOut, setFrameTimedOut] = useState(false);
+  const [confirmingClose, setConfirmingClose] = useState(false);
   const esRef = useRef<EventSource | null>(null);
+  const statusRef = useRef<ComputerViewStatus>("offline");
+  const retryTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
 
   const stopStream = useCallback(() => {
     esRef.current?.close();
@@ -75,6 +82,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
           if (data?.data) {
             setFrameSrc(`data:image/jpeg;base64,${data.data}`);
             setFrameTimedOut(false);
+            setChannelBusy(false);
           }
         } catch {
           /* ignore frame corrompido */
@@ -101,18 +109,19 @@ export function RealComputerView({ conversationId, controller }: Props) {
       es.addEventListener("error", () => {
         es.close();
         if (esRef.current === es) esRef.current = null;
-        // 404 = sessão inexistente/expirada; 409 = canal vivo em outra
-        // instância — consulta o estado e explica ao usuário.
-        void (async () => {
-          try {
-            const res = await fetch(`/api/computer/${encodeURIComponent(id)}/session`, { cache: "no-store" });
-            if (!res.ok) return;
-            const data = (await res.json()) as { session?: { channelOwner?: string | null } };
-            if (data.session?.channelOwner === "elsewhere") setChannelBusy(true);
-          } catch {
-            /* rede: o polling periódico de loadStatus recupera */
-          }
-        })();
+        // 409 = canal ainda na instância que ligou o computador: ela não
+        // tem espectador e o lease dela expira em segundos — tentar de
+        // novo sozinho, sem o usuário precisar clicar. Era aqui que o
+        // quadro morria: um erro e nunca mais tentava.
+        if (statusRef.current === "ready" || statusRef.current === "creating") {
+          setChannelBusy(true);
+          if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = window.setTimeout(() => {
+            if (statusRef.current === "ready" || statusRef.current === "creating") {
+              startStream(id);
+            }
+          }, 3_000);
+        }
       });
     },
     [stopStream]
@@ -140,7 +149,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
       if (data.session?.leaseExpiresAt !== undefined) setLeaseExpiresAt(data.session.leaseExpiresAt ?? null);
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
       setChannelBusy(data.session?.channelOwner === "elsewhere");
-      if (data.session?.status === "ready" && !esRef.current && data.session?.channelOwner !== "elsewhere") startStream(id);
+      if (data.session?.status === "ready" && !esRef.current) startStream(id);
     } catch {
       /* ignore */
     }
@@ -174,7 +183,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
   }, [conversationId, startStream]);
 
   const closeSession = useCallback(async () => {
-    if (!window.confirm("Encerrar a sessão do navegador real? O Chromium será fechado agora.")) return;
+    setConfirmingClose(false);
     setBusy(true);
     try {
       stopStream();
@@ -216,6 +225,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
     return () => {
       window.clearInterval(interval);
       window.clearInterval(tick);
+      if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
       stopStream();
     };
   }, [conversationId, loadStatus, stopStream]);
@@ -385,14 +395,35 @@ export function RealComputerView({ conversationId, controller }: Props) {
           </button>
         ) : null}
         {active || status === "creating" || status === "reconnecting" ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void closeSession()}
-            className="min-h-11 px-4 py-2 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
-          >
-            Encerrar sessão
-          </button>
+          confirmingClose ? (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void closeSession()}
+                className="min-h-11 px-4 py-2 rounded-lg border border-red-500/60 text-red-400 text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                Confirmar encerramento
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmingClose(false)}
+                className="min-h-11 px-4 py-2 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmingClose(true)}
+              className="min-h-11 px-4 py-2 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              Encerrar sessão
+            </button>
+          )
         ) : null}
         {humanControlled && active ? (
           <span className="text-[11px] text-[var(--text-muted)]">

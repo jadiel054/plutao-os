@@ -39,8 +39,16 @@ export const UNIT_MS = 30_000;
 export const EXPIRE_TOLERANCE_MS = 5_000;
 /** TTL da ação humana em andamento (auto-libera em crash da request). */
 export const HUMAN_ACTION_TTL_MS = 5_000;
-/** Lease do canal entre instâncias (renovado por heartbeat SSE/input). */
-export const CHANNEL_LEASE_MS = 30_000;
+/**
+ * Lease do canal entre instâncias (renovado SÓ por uso real do canal:
+ * heartbeat do stream SSE a cada 2s, input, ação do agente).
+ * Curto de propósito: a sessão nasce numa instância serverless e o
+ * stream quase sempre cai em outra — o espectador só assume o canal
+ * quando este lease expira. Com 30s + consulta de estado renovando, o
+ * dono sem espectador segurava o canal para sempre e o quadro nunca
+ * chegava (reteste 2026-12-15). Consulta de estado NÃO renova.
+ */
+export const CHANNEL_LEASE_MS = 12_000;
 
 export type SessionRecord = {
   id: string;
