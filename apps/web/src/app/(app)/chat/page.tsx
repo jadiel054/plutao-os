@@ -165,6 +165,8 @@ function ChatPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [userEmail, setUserEmail] = useState("");
+  const [userName, setUserName] = useState<string | null>(null);
+  const [userAvatarUrl, setUserAvatarUrl] = useState<string | null>(null);
   const [isGuest, setIsGuest] = useState(false);
   const [guestMessagesRemaining, setGuestMessagesRemaining] = useState<number | null>(null);
   const [guestSecondsRemaining, setGuestSecondsRemaining] = useState<number | null>(null);
@@ -741,6 +743,8 @@ function ChatPageInner() {
       const meData = await me.json();
       const email = meData.user?.email ?? "";
       setUserEmail(email);
+      setUserName(meData.user?.name ?? null);
+      setUserAvatarUrl(meData.user?.avatarUrl ?? null);
       setIsGuest(Boolean(meData.user?.isGuest));
       if (meData.user?.isGuest && meData.user?.guestSession) {
         const gs = meData.user.guestSession;
@@ -1849,7 +1853,8 @@ function ChatPageInner() {
           open={isChatMenuOpen}
           onClose={() => setIsChatMenuOpen(false)}
           userEmail={userEmail}
-          userInitial={(userEmail?.[0] || "P").toUpperCase()}
+          userName={userName}
+          avatarUrl={userAvatarUrl}
           history={serverConversations.map((c) => ({
             id: c.id,
             title: c.title || "Nova conversa",
@@ -2225,37 +2230,6 @@ function ChatPageInner() {
         )}
 
         <div className="space-y-2 mb-2">
-          {messages.length === 0 && recentMissions.length > 0 ? (
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">Missão</span>
-              <button
-                type="button"
-                onClick={() => selectMission(null)}
-                className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] transition-colors ${
-                  !activeMissionId
-                    ? "bg-[var(--selo)]/15 text-[var(--selo)]"
-                    : "bg-[var(--surface)] text-[var(--text-muted)]"
-                  }`}
-              >
-                Só chat
-              </button>
-              {recentMissions.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => selectMission(m.id)}
-                  title={m.objective}
-                  className={`shrink-0 max-w-[140px] truncate px-2.5 py-1 rounded-lg text-[10px] transition-colors ${
-                    activeMissionId === m.id
-                      ? "bg-[var(--selo)]/15 text-[var(--selo)]"
-                      : "bg-[var(--surface)] text-[var(--text-muted)]"
-                  }`}
-                >
-                  {m.objective.slice(0, 28)}
-                </button>
-              ))}
-            </div>
-          ) : null}
           <MissionWorkspaceBar
             key={workspaceKey}
             missionId={activeMissionId}

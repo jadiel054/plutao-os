@@ -3,13 +3,17 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { UserAvatar } from "@/components/UserAvatar";
+import { userDisplayName } from "@/lib/auth/identity";
 
 export interface UserMenuProps {
   userEmail?: string;
+  userName?: string | null;
+  avatarUrl?: string | null;
   onOpenModeModal?: () => void;
 }
 
-export function UserMenu({ userEmail, onOpenModeModal }: UserMenuProps) {
+export function UserMenu({ userEmail, userName, avatarUrl, onOpenModeModal }: UserMenuProps) {
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -37,7 +41,8 @@ export function UserMenu({ userEmail, onOpenModeModal }: UserMenuProps) {
     }
   };
 
-  const initial = userEmail ? userEmail.charAt(0).toUpperCase() : "U";
+  const identity = { name: userName, email: userEmail, avatarUrl };
+  const displayName = userDisplayName(identity);
 
   return (
     <div className="relative" ref={menuRef}>
@@ -47,11 +52,9 @@ export function UserMenu({ userEmail, onOpenModeModal }: UserMenuProps) {
         className="flex items-center gap-2 p-1.5 rounded-xl hover:bg-[var(--surface)] transition-colors border border-transparent hover:border-[var(--border)] cursor-pointer"
         aria-label="Menu do usuário"
       >
-        <div className="w-7 h-7 rounded-full bg-[var(--selo)] text-[var(--base)] font-bold text-xs flex items-center justify-center shrink-0">
-          {initial}
-        </div>
-        <span className="text-xs font-mono text-[var(--text-secondary)] hidden sm:inline max-w-[120px] truncate">
-          {userEmail || "Usuário"}
+        <UserAvatar identity={identity} size={28} />
+        <span className="text-xs font-medium text-[var(--text-secondary)] hidden sm:inline max-w-[140px] truncate">
+          {displayName}
         </span>
         <span className="text-[10px] text-[var(--text-muted)]">▼</span>
       </button>
@@ -68,7 +71,10 @@ export function UserMenu({ userEmail, onOpenModeModal }: UserMenuProps) {
           <div className="absolute right-0 mt-2 w-56 bg-[var(--surface-elevated)]/95 border border-[var(--border)] rounded-2xl shadow-2xl py-2 z-50 backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150">
             <div className="px-4 py-2 border-b border-[var(--border)]">
               <p className="text-[10px] uppercase font-mono text-[var(--text-muted)]">Conectado como</p>
-              <p className="text-xs font-medium text-[var(--text-primary)] truncate">{userEmail || "Sessão Ativa"}</p>
+              <p className="text-xs font-medium text-[var(--text-primary)] truncate">{displayName}</p>
+              {userEmail && userEmail !== displayName ? (
+                <p className="text-[11px] text-[var(--text-muted)] truncate">{userEmail}</p>
+              ) : null}
             </div>
 
             <div className="py-1">

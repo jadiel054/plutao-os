@@ -67,7 +67,7 @@ export async function GET(req: NextRequest) {
     }
 
     // 3. Link or create user, ensure waitlist inclusion
-    const user = await getOrCreateUserByEmail(email, name);
+    const user = await getOrCreateUserByEmail(email, name, { url: profile.picture, source: "google" });
     await handleGuestMigrationOnAuth(req, user.id);
 
     // 4. Create session and set cookie

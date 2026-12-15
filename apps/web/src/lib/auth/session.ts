@@ -44,19 +44,20 @@ export async function getSessionUser(): Promise<{
   id: string;
   email: string;
   name: string | null;
+  avatarUrl: string | null;
 } | null> {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (!token) return null;
 
   if (process.env.NODE_ENV !== "production" && token === "dev-session-token") {
-    return { id: "dev-user-1", email: "dev@plutao.ai", name: "Dev User" };
+    return { id: "dev-user-1", email: "dev@plutao.ai", name: "Dev User", avatarUrl: null };
   }
 
-  try {
-    const db = getDb();
-    const now = new Date();
-    const rows = await db
+  const db = getDb();
+  const now = new Date();
+  const baseQuery = () =>
+    db
       .select({
         userId: users.id,
         email: users.email,
@@ -67,10 +68,32 @@ export async function getSessionUser(): Promise<{
       .innerJoin(users, eq(sessions.userId, users.id))
       .where(and(eq(sessions.token, token), gt(sessions.expiresAt, now)))
       .limit(1);
-
-    const row = rows[0];
-    if (!row) return null;
-    return { id: row.userId, email: row.email, name: row.name };
+  try {
+    // Foto de perfil (0056). Antes da migration a coluna não existe: a
+    // leitura com foto falha e caímos para a leitura sem foto — a sessão
+    // nunca quebra por causa da foto.
+    try {
+      const rows = await db
+        .select({
+          userId: users.id,
+          email: users.email,
+          name: users.name,
+          avatarUrl: users.avatarUrl,
+          expiresAt: sessions.expiresAt,
+        })
+        .from(sessions)
+        .innerJoin(users, eq(sessions.userId, users.id))
+        .where(and(eq(sessions.token, token), gt(sessions.expiresAt, now)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return null;
+      return { id: row.userId, email: row.email, name: row.name, avatarUrl: row.avatarUrl ?? null };
+    } catch {
+      const rows = await baseQuery();
+      const row = rows[0];
+      if (!row) return null;
+      return { id: row.userId, email: row.email, name: row.name, avatarUrl: null };
+    }
   } catch {
     return null;
   }
@@ -80,6 +103,7 @@ export async function getAuthOrGuestUser(): Promise<{
   id: string;
   email: string;
   name: string | null;
+  avatarUrl: string | null;
   isGuest: boolean;
   guestSession?: GuestSessionInfo | null;
 } | null> {
@@ -100,6 +124,7 @@ export async function getAuthOrGuestUser(): Promise<{
     id: guest.userId,
     email: "guest@plutao.ai",
     name: "Convidado",
+    avatarUrl: null,
     isGuest: true,
     guestSession: guest,
   };

@@ -5,6 +5,8 @@ import { useEffect, useState, useRef } from "react";
 import { BrandMark } from "@/components/BrandMark";
 import { filterHistory } from "@/lib/chat/historySearch";
 import { ConfirmDialog, EmptyState } from "@/components/ui/foundation";
+import { UserAvatar } from "@/components/UserAvatar";
+import { userDisplayName } from "@/lib/auth/identity";
 
 export type ChatHistoryItem = {
   id: string;
@@ -32,7 +34,8 @@ type Props = {
   open: boolean;
   onClose: () => void;
   userEmail?: string;
-  userInitial?: string;
+  userName?: string | null;
+  avatarUrl?: string | null;
   history: ChatHistoryItem[];
   onNewChat: () => void;
   onSelectHistory?: (id: string) => void;
@@ -51,7 +54,8 @@ export function ChatHistoryDrawer({
   open,
   onClose,
   userEmail,
-  userInitial = "P",
+  userName,
+  avatarUrl,
   history,
   onNewChat,
   onSelectHistory,
@@ -287,8 +291,10 @@ export function ChatHistoryDrawer({
               e.stopPropagation();
               setActiveMenuId(activeMenuId === h.id ? null : h.id);
             }}
-            className="h-11 w-11 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface)] opacity-70 focus:opacity-100 sm:h-8 sm:w-8 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
-            aria-label="Opções da conversa"
+            className="h-11 w-11 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface)] opacity-80 hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+            aria-label={`Opções da conversa ${h.title}`}
+            aria-haspopup="menu"
+            aria-expanded={activeMenuId === h.id}
           >
             •••
           </button>
@@ -528,14 +534,16 @@ export function ChatHistoryDrawer({
         </div>
 
         <div className="border-t border-[var(--border)] p-3 flex items-center gap-2">
-          <div className="w-9 h-9 rounded-full bg-[var(--selo)]/15 border border-[var(--selo)]/30 flex items-center justify-center text-sm font-semibold text-[var(--selo)] shrink-0">
-            {userInitial}
-          </div>
+          <UserAvatar identity={{ name: userName, email: userEmail, avatarUrl }} size={36} />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-[var(--text-primary)] truncate">
-              {userEmail || "Conta Plutão"}
+              {userDisplayName({ name: userName, email: userEmail })}
             </p>
-            <p className="text-[10px] text-[var(--text-muted)]">Operador</p>
+            <p className="text-[10px] text-[var(--text-muted)] truncate">
+              {userEmail && userEmail !== userDisplayName({ name: userName, email: userEmail })
+                ? userEmail
+                : "Operador"}
+            </p>
           </div>
           <Link
             href="/configuracoes"

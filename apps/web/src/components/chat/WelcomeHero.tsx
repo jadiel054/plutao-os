@@ -43,6 +43,23 @@ const KIND_ICONS: Record<QuickActionKind, ReactNode> = {
       <path d="M8 12.5l2.5 2.5L16 9.5" />
     </svg>
   ),
+  files: (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <path d="M3 12h18" />
+    </svg>
+  ),
+  data: (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M4 20V10" /><path d="M10 20V4" /><path d="M16 20v-7" /><path d="M22 20H2" />
+    </svg>
+  ),
+  what: (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M12 3l1.9 4.6L18.5 9l-4.6 1.4L12 15l-1.9-4.6L5.5 9l4.6-1.4z" />
+      <path d="M19 15l.8 2 2 .8-2 .8L19 20.6l-.8-2-2-.8 2-.8z" />
+    </svg>
+  ),
   overview: (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <circle cx="12" cy="12" r="9" />
@@ -59,7 +76,7 @@ const KIND_ICONS: Record<QuickActionKind, ReactNode> = {
 export function WelcomeHero({ agentName, agentIdentity, context, localMode = false, onSelectAction }: WelcomeHeroProps) {
   // Saudação calculada no cliente (horário local) após a montagem para
   // evitar divergência de hidratação.
-  const [greeting, setGreeting] = useState("Olá. Eu sou " + agentName + ".");
+  const [greeting, setGreeting] = useState("Olá! Eu sou " + agentName + ".");
   useEffect(() => {
     setGreeting(greetingFor(new Date().getHours(), agentName));
   }, [agentName]);
@@ -68,36 +85,51 @@ export function WelcomeHero({ agentName, agentIdentity, context, localMode = fal
   const continuity = continuityLine(context);
 
   return (
-    <div className="flex min-h-full flex-col items-center justify-center px-1 py-8 text-center sm:py-12">
+    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden rounded-[2rem] px-4 py-10 text-center sm:py-14">
+      {/* Clima noite índigo + âmbar (tokens da paleta, sem cor fixa) */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            "radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--selo) 16%, transparent) 0%, transparent 70%), radial-gradient(80% 60% at 50% 110%, color-mix(in srgb, var(--nucleo) 22%, transparent) 0%, transparent 70%)",
+        }}
+      />
       <div className="relative flex items-center justify-center">
-        <div className="nix-hero-glow absolute inset-0 rounded-full blur-2xl" aria-hidden
-          style={{ background: "radial-gradient(circle, rgba(79,240,212,0.28) 0%, transparent 70%)" }} />
-        <NixAvatar size={64} className="relative" />
+        <div
+          className="nix-hero-glow absolute inset-0 rounded-full blur-2xl"
+          aria-hidden
+          style={{
+            background:
+              "radial-gradient(circle, color-mix(in srgb, var(--selo) 32%, transparent) 0%, transparent 70%)",
+          }}
+        />
+        <NixAvatar size={80} className="relative" />
       </div>
 
-      <h2 className="mt-5 max-w-md text-xl font-semibold leading-snug text-[var(--text-primary)] sm:text-2xl">
+      <h2 className="relative mt-5 max-w-md text-2xl font-semibold leading-snug text-[var(--text-primary)] sm:text-3xl">
         {greeting}
       </h2>
 
       {continuity ? (
-        <p className="mt-2 max-w-md text-xs text-[var(--selo)]">{continuity}</p>
+        <p className="relative mt-3 max-w-md rounded-full border border-[var(--selo)]/30 bg-[var(--surface)]/70 px-4 py-1.5 text-xs text-[var(--selo)]">{continuity}</p>
       ) : null}
 
-      <p className="mt-2 max-w-md text-xs text-[var(--text-secondary)]">{agentIdentity}</p>
-      <p className="mt-1 max-w-md text-[11px] text-[var(--text-muted)]">
+      <p className="relative mt-3 max-w-md text-sm text-[var(--text-secondary)]">{agentIdentity}</p>
+      <p className="relative mt-1 max-w-md text-xs text-[var(--text-muted)]">
         {localMode
           ? "Modo Local Ativo: as respostas serão geradas diretamente no seu dispositivo."
           : "Conversa livre ou projeto: descubro a intenção, alinho o caminho e só então executo."}
       </p>
 
       {actions.length > 0 ? (
-        <div className="mt-7 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Ações rápidas">
+        <div className="relative mt-8 grid w-full max-w-xl grid-cols-1 gap-2.5 min-[420px]:grid-cols-2" aria-label="Ações rápidas">
           {actions.map((a) => (
             <button
               key={a.id}
               type="button"
               onClick={() => onSelectAction(a)}
-              className="group flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--surface)] px-4 py-3 text-left transition-colors hover:bg-[var(--surface-elevated)]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)]/50"
+              className="group flex min-h-11 cursor-pointer items-start gap-3 rounded-2xl border border-[var(--border)]/60 bg-[var(--surface)]/85 px-4 py-3.5 text-left backdrop-blur-sm transition-colors hover:border-[var(--selo)]/40 hover:bg-[var(--surface-elevated)]/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)]/50"
             >
               <span className="mt-0.5 shrink-0 text-[var(--selo)] transition-transform group-hover:scale-110" aria-hidden>
                 {KIND_ICONS[a.kind]}

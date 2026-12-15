@@ -29,6 +29,10 @@ export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
   email: text("email").notNull().unique(),
     name: text("name"),
+    /** Foto de perfil (0056): URL do Google/GitHub ou upload no Blob. null = letra inicial. */
+    avatarUrl: text("avatar_url"),
+    /** Origem da foto: "google" | "github" | "upload". Upload nunca é sobrescrito pelo login social. */
+    avatarSource: text("avatar_source"),
     passwordHash: text("password_hash"),
     plan: text("plan").notNull().default("free"),
     /** Concessão administrativa: webhooks Stripe atualizam IDs, nunca substituem o plano. */

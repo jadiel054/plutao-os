@@ -20,17 +20,17 @@ export function greetingPeriod(hour: number): GreetingPeriod {
 export function greetingFor(hour: number, agentName: string): string {
   switch (greetingPeriod(hour)) {
     case "madrugada":
-      return "Boa madrugada. Eu sou " + agentName + ".";
+      return "Boa madrugada! Eu sou " + agentName + ".";
     case "manha":
-      return "Bom dia. Eu sou " + agentName + ".";
+      return "Bom dia! Eu sou " + agentName + ".";
     case "tarde":
-      return "Boa tarde. Eu sou " + agentName + ".";
+      return "Boa tarde! Eu sou " + agentName + ".";
     default:
-      return "Boa noite. Eu sou " + agentName + ".";
+      return "Boa noite! Eu sou " + agentName + ".";
   }
 }
 
-export type QuickActionKind = "mission" | "conversation" | "project" | "tasks" | "overview";
+export type QuickActionKind = "mission" | "conversation" | "project" | "tasks" | "overview" | "files" | "data" | "what";
 
 export type QuickAction = {
   id: string;
@@ -84,66 +84,43 @@ export function continuityLine(ctx: WelcomeContext): string | null {
 }
 
 export function buildQuickActions(ctx: WelcomeContext, max = 4): QuickAction[] {
-  const actions: QuickAction[] = [];
-
-  const mission = ctx.missions[0];
-  if (mission?.objective) {
-    actions.push({
-      id: "mission-" + mission.id,
-      kind: "mission",
-      missionId: mission.id,
-      label: truncate(mission.objective, 42),
-      description: "Retomar a missão mais recente e ver o que falta.",
+  // Cards da referência aprovada pelo Jadiel — sempre os mesmos quatro, todos
+  // funcionais (prompt real para o agente resolver com dados do servidor).
+  // O contexto real entra na linha de continuidade, não em card duplicado.
+  void ctx;
+  const actions: QuickAction[] = [
+    {
+      id: "files",
+      kind: "files",
+      label: "Explorar arquivos",
+      description: "Ver o que já existe e onde está.",
       prompt:
-        "Qual o status atual da missão “" + truncate(mission.objective, 80) +
-        "”? Liste o que já foi feito e o que falta para concluir.",
-    });
-  }
-
-  const conv = latestConversation(ctx.conversations);
-  if (conv?.title) {
-    actions.push({
-      id: "conversation-" + conv.id,
-      kind: "conversation",
-      conversationId: conv.id,
-      label: "Retomar conversa",
-      description: truncate(conv.title, 48),
+        "Explore meus arquivos e projetos no Plutão: liste o que existe, onde está e o que parece mais importante agora. Se não houver arquivos, diga isso claramente.",
+    },
+    {
+      id: "tasks",
+      kind: "tasks",
+      label: "Ver tarefas",
+      description: "Pendências, missões e bloqueios.",
       prompt:
-        "Quero retomar a conversa “" + truncate(conv.title, 60) +
-        "”. Resuma onde paramos e sugira os próximos passos.",
-    });
-  }
-
-  const project = ctx.projects[0];
-  if (project?.name) {
-    actions.push({
-      id: "project-" + project.id,
-      kind: "project",
-      projectId: project.id,
-      label: "Projeto " + truncate(project.name, 30),
-      description: "Continuar o trabalho deste projeto.",
-      prompt: "Vamos trabalhar no projeto “" + project.name + "”. Por onde começamos hoje?",
-    });
-  }
-
-  actions.push({
-    id: "tasks",
-    kind: "tasks",
-    label: "Consultar tarefas",
-    description: "Pendências e bloqueios do momento.",
-    prompt: "Liste minhas tarefas pendentes e o que está bloqueado no momento.",
-  });
-
-  if (actions.length < max) {
-    actions.push({
-      id: "overview",
-      kind: "overview",
-      label: "Panorama atual",
-      description: "O que está em andamento agora.",
+        "Liste minhas tarefas e missões pendentes, o que está bloqueado e qual é o próximo passo mais importante.",
+    },
+    {
+      id: "data",
+      kind: "data",
+      label: "Analisar dados",
+      description: "Olhar números e tirar conclusão.",
       prompt:
-        "Faça um panorama do que está em andamento nos meus projetos e missões, e sugira o próximo passo.",
-    });
-  }
-
+        "Quero analisar dados. Pergunte quais dados eu quero olhar (ou use os que já estão no Plutão) e me mostre o que eles dizem, sem inventar número.",
+    },
+    {
+      id: "what",
+      kind: "what",
+      label: "O que podemos fazer?",
+      description: "Ideias a partir do que você já tem.",
+      prompt:
+        "Com base no que você sabe de mim, dos meus projetos e missões, o que podemos fazer agora? Sugira caminhos concretos e por onde começar.",
+    },
+  ];
   return actions.slice(0, max);
 }
