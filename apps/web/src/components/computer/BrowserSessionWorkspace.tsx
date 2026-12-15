@@ -53,7 +53,14 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [frameTimedOut, setFrameTimedOut] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [confirmingClose, setConfirmingClose] = useState(false);
   const esRef = useRef<EventSource | null>(null);
+  const statusRef = useRef<Status>("offline");
+  const retryTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
   const lastFrameRef = useRef<string>("");
 
   const stopStream = useCallback(() => {
@@ -98,6 +105,16 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
     es.addEventListener("error", () => {
       es.close();
       if (esRef.current === es) esRef.current = null;
+      // Canal ainda na instância que ligou: lease expira em segundos e
+      // esta tela assume — tentar de novo sozinho, sem perder a sessão.
+      if (statusRef.current === "ready" || statusRef.current === "creating") {
+        if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = window.setTimeout(() => {
+          if (statusRef.current === "ready" || statusRef.current === "creating") {
+            startStream();
+          }
+        }, 3_000);
+      }
     });
   }, [conversationId, stopStream]);
 
@@ -126,7 +143,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       setChannelOwner(data.session?.channelOwner ?? null);
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
       if (data.controller) setController(data.controller);
-      if (data.session?.status === "ready" && data.session.channelOwner !== "elsewhere" && !esRef.current) {
+      if (data.session?.status === "ready" && !esRef.current) {
         startStream();
       }
     } catch {
@@ -144,6 +161,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
     return () => {
       window.clearInterval(poll);
       window.clearInterval(tick);
+      if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
       stopStream();
     };
   }, [conversationId, loadStatus, stopStream]);
@@ -231,9 +249,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
   }, [onNotify]);
 
   const closeSession = useCallback(async () => {
-    if (typeof window !== "undefined" && !window.confirm("Encerrar a sessão do navegador? O Chromium será fechado.")) {
-      return;
-    }
+    setConfirmingClose(false);
     setBusy(true);
     try {
       stopStream();
@@ -296,14 +312,35 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
             )
           ) : null}
           {sessionId && status !== "closed" && status !== "offline" ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void closeSession()}
-              className="min-h-11 rounded-lg border border-red-500/40 px-4 py-2 text-xs font-medium text-red-400 disabled:opacity-40 cursor-pointer"
-            >
-              Encerrar sessão
-            </button>
+            confirmingClose ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void closeSession()}
+                  className="min-h-11 rounded-lg border border-red-500/60 px-4 py-2 text-xs font-semibold text-red-400 disabled:opacity-40 cursor-pointer"
+                >
+                  Confirmar encerramento
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmingClose(false)}
+                  className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmingClose(true)}
+                className="min-h-11 rounded-lg border border-red-500/40 px-4 py-2 text-xs font-medium text-red-400 disabled:opacity-40 cursor-pointer"
+              >
+                Encerrar sessão
+              </button>
+            )
           ) : null}
         </div>
       </div>

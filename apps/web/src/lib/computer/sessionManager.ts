@@ -528,16 +528,29 @@ export class ComputerSessionManager {
     return session;
   }
 
-  /** Heartbeat do canal + contabilidade durável (chamado por SSE/input). */
-  async heartbeat(session: ComputerSession): Promise<void> {
+  /**
+   * Heartbeat do canal + contabilidade durável (chamado por SSE/input).
+   * `renewChannel: false` = reconciliação de LEITURA (views de estado):
+   * confere se o registro segue vivo e contabiliza, mas NÃO renova o
+   * lease do canal. Renovar na consulta era o bug do quadro que nunca
+   * chega: o polling de estado (3–5s) caía na instância dona de vez em
+   * quando e mantinha vivo um canal sem espectador, enquanto o stream
+   * em outra instância recebia CHANNEL_BUSY para sempre.
+   */
+  async heartbeat(
+    session: ComputerSession,
+    opts?: { renewChannel?: boolean }
+  ): Promise<void> {
     const snap = session.snapshot();
     const record = await this.store.get(snap.sessionId);
     if (!isLiveRecord(record) || snap.status === "closed" || snap.status === "expired") {
       await this.closeLocal(session, snap.status === "closed" ? "closed" : "expired");
       return;
     }
-    const renewed = await this.store.renewChannel(snap.sessionId, this.channelInstance, this.channelLeaseMs);
-    if (!renewed) return;
+    if (opts?.renewChannel !== false) {
+      const renewed = await this.store.renewChannel(snap.sessionId, this.channelInstance, this.channelLeaseMs);
+      if (!renewed) return;
+    }
     await this.store.renew(snap.sessionId, {
       status: snap.status,
       lastSeenAt: Math.max(snap.lastSeenAt, this.now()),
@@ -690,7 +703,7 @@ export class ComputerSessionManager {
     const unconfigured = !provider.isConfigured() ? computeUnconfiguredMessage() : null;
     const local = this.localForBot(userId, botId);
     if (local) {
-      await this.heartbeat(local.session).catch((error) => {
+      await this.heartbeat(local.session, { renewChannel: false }).catch((error) => {
         console.error("[computer/sessionManager] heartbeat da sala do bot falhou (view segue; próximo acesso reconcilia):", error);
       });
       const snap = local.session.snapshot();
@@ -1100,7 +1113,7 @@ export class ComputerSessionManager {
     const unconfigured = !provider.isConfigured() ? computeUnconfiguredMessage() : null;
     const local = this.activeFor(conversationId, userId);
     if (local) {
-      await this.heartbeat(local).catch((error) => {
+      await this.heartbeat(local, { renewChannel: false }).catch((error) => {
         console.error("[computer/sessionManager] heartbeat da view durável falhou (view segue; próximo acesso reconcilia):", error);
       });
       const snap = local.snapshot();

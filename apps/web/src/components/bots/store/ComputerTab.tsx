@@ -13,6 +13,7 @@
  * são, sem dado inventado.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { EmptyState, SkeletonList } from "@/components/ui/foundation";
 import { RollingNumber } from "@/components/bots/store/StoreSpaceUi";
 
@@ -294,6 +295,21 @@ export function ComputerTab() {
             · {formatNextSlot(payload.nextSlot.atIso)}
           </p>
         )}
+
+        {/* Honestidade de superfície: esta aba é a atividade das rodadas
+            agendadas (coleta sem navegador). O computador ao vivo do bot,
+            com ligar/desligar e tela em tempo real, fica na sala dele. */}
+        <p className="text-xs text-[var(--text-muted)]">
+          Esta aba mostra a atividade das rodadas agendadas. O computador ao vivo do
+          bot — ligar, ver a tela e encerrar — fica na{" "}
+          <Link
+            href="/escritorio"
+            className="font-semibold text-[var(--selo)] underline underline-offset-2"
+          >
+            sala do bot no Escritório
+          </Link>
+          .
+        </p>
 
         {loadError && (
           <div className="rounded-xl border border-[var(--danger)] bg-[var(--surface)] p-3 space-y-2">

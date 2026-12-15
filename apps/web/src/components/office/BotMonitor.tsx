@@ -83,6 +83,7 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [confirmingStop, setConfirmingStop] = useState(false);
   /** Recarrega o monitor depois de ações na sessão. */
   const [refreshTick, setRefreshTick] = useState(0);
 
@@ -177,7 +178,7 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
   }
 
   async function stopSession() {
-    if (!window.confirm("Encerrar a sessão de computador deste bot?")) return;
+    setConfirmingStop(false);
     setBusy(true);
     setNotice(null);
     try {
@@ -254,15 +255,37 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
               </button>
             ) : null}
             {phase.canStop ? (
-              <button
-                type="button"
-                onClick={stopSession}
-                disabled={busy}
-                data-testid="monitor-session-stop"
-                className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-              >
-                {busy ? "Encerrando…" : "Encerrar sessão"}
-              </button>
+              confirmingStop ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={stopSession}
+                    disabled={busy}
+                    data-testid="monitor-session-stop-confirm"
+                    className="min-h-11 rounded-lg border border-red-500/60 px-4 py-2 text-xs font-semibold text-red-400 transition-opacity disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Confirmar encerramento
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingStop(false)}
+                    disabled={busy}
+                    className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Cancelar
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingStop(true)}
+                  disabled={busy}
+                  data-testid="monitor-session-stop"
+                  className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {busy ? "Encerrando…" : "Encerrar sessão"}
+                </button>
+              )
             ) : null}
           </div>
         ) : null}
