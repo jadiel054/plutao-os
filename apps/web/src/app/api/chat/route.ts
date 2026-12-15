@@ -37,6 +37,13 @@ import {
   type ExecutedTool,
 } from "@/lib/chat/evidenceGuard";
 import {
+  buildManifestSystemBlock,
+  diffManifest,
+  getCapabilityManifest,
+  manifestSeenRecord,
+  readManifestSeen,
+} from "@/lib/capabilities/manifest";
+import {
   buildIdentityBlock,
   loadEffectiveAgentIdentity,
 } from "@/lib/agente/identity";
@@ -416,6 +423,33 @@ export async function POST(req: NextRequest) {
     const autoFallbackEnabled =
       (userRecord?.preferences as { model?: { autoFallback?: boolean } } | null)?.model?.autoFallback !== false;
 
+    // Manifesto de capacidades gerado do código (Fatia 1): a cada conversa,
+    // compara com a última versão que o agente viu para este usuário;
+    // mudou, sincroniza a memória na hora (sem agendamento) e injeta as
+    // novidades no contexto desta resposta.
+    const storedPrefs = (userRecord?.preferences ?? {}) as Record<string, unknown>;
+    const capabilityManifest = getCapabilityManifest();
+    const manifestDiff = diffManifest(
+      capabilityManifest,
+      readManifestSeen(storedPrefs.capabilityManifestSeen)
+    );
+    if (!user.isGuest && manifestDiff.changed) {
+      try {
+        await db
+          .update(users)
+          .set({
+            preferences: {
+              ...storedPrefs,
+              capabilityManifestSeen: manifestSeenRecord(capabilityManifest),
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, user.id));
+      } catch (err) {
+        console.error("[chat manifest memory sync]", err);
+      }
+    }
+
     // 2. Query today's usage_counters
     const todayStr = new Date().toISOString().split("T")[0];
     const usageRows = await db
@@ -750,7 +784,9 @@ Não incentive pular erros.
 
 ${OPERATOR_GOLDEN_RULE}
 
-${buildEvidenceSystemBlock(connectorSnap.connectors)}${autoMissionNotice}${buildNotice}
+${buildEvidenceSystemBlock(connectorSnap.connectors)}
+
+${buildManifestSystemBlock(capabilityManifest, manifestDiff)}${autoMissionNotice}${buildNotice}
 
 Após listar projetos/repositórios com tool de conector: em 1–2 frases, destaque o item mais relevante (ex.: plutao-os ou o mais recente) e convide o usuário a ir a fundo — sem listas genéricas de 'próximos passos'.
 
@@ -840,6 +876,8 @@ ${
       snapshot: connectorSnap,
       artifactsCount: validatedArtifacts.length,
       hasActiveMission: Boolean(missionId),
+      manifestVersion: capabilityManifest.version,
+      manifestNovelties: manifestDiff.added.length + manifestDiff.removedIds.length,
     });
 
     const isStreamRequested =

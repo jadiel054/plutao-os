@@ -14,6 +14,10 @@ export type BuildReasoningStepsOptions = {
   snapshot?: ConnectorRuntimeSnapshot;
   artifactsCount?: number;
   hasActiveMission?: boolean;
+  /** Versão do manifesto de capacidades conferida nesta conversa. */
+  manifestVersion?: string;
+  /** Quantas novidades do manifesto entraram desde a última conversa. */
+  manifestNovelties?: number;
 };
 
 export function buildReasoningSteps(opts: BuildReasoningStepsOptions): ReasoningStep[] {
@@ -30,6 +34,16 @@ export function buildReasoningSteps(opts: BuildReasoningStepsOptions): Reasoning
 
   // a. Leitura da mensagem
   steps.push(`▸ Lendo sua mensagem: "${truncatedMsg}"`);
+  // b. Manifesto conferido: trabalho real executado antes de responder.
+  if (opts.manifestVersion) {
+    steps.push(
+      `▸ Manifesto de capacidades v${opts.manifestVersion} conferido${
+        opts.manifestNovelties
+          ? ` — ${opts.manifestNovelties} novidade(s) desde a última conversa, memória atualizada`
+          : " — sem novidades desde a última conversa"
+      }`
+    );
+  }
 
   // Detect GitHub intent
   const githubPlan = detectGitHubToolAction(rawMsg, githubLogin);
@@ -103,8 +117,10 @@ export function buildReasoningSteps(opts: BuildReasoningStepsOptions): Reasoning
     if (hasActiveMission) ctxParts.push("missão ativa vinculada");
     steps.push(`▸ Contexto: ${ctxParts.join(", ")}`);
 
-    steps.push(`▸ Caminho: resposta direta via modelo de linguagem, sem chamadas a ferramentas`);
-    steps.push(`▸ Decisão: responder direto: resposta clara e objetiva.`);
+    steps.push(
+      `▸ Caminho: sem ferramenta de conector para este pedido — responder com o inventário real conferido, sem simular ação`
+    );
+    steps.push(`▸ Decisão: responder a partir do contexto e do manifesto; o que não existe, declarar.`);
   }
 
   return steps.map((text, idx) => ({
