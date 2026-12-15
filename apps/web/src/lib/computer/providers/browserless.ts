@@ -185,6 +185,15 @@ class BrowserlessSession implements ComputerSession {
         maxHeight: 720,
         everyNthFrame: 1,
       });
+      // PRIMEIRO QUADRO garantido: o screencast só emite em repintura e a
+      // página inicial em branco pode nunca repintar — sem isto a tela
+      // ficava "conectado" sem quadro nenhum (reteste 2026-12-15). A
+      // captura inicial vira o frame de replay do stream.
+      const shot = await this.cdp
+        .send("Page.captureScreenshot", { format: "jpeg", quality: 60 })
+        .catch(() => null);
+      const shotData = (shot as { data?: string } | null)?.data;
+      if (shotData) this.onScreencastFrame({ data: shotData });
       this.browser.on("disconnected", () => this.onDisconnected("conexão CDP perdida"));
       this.status = "ready";
       this.createdAt = Date.now();
@@ -212,10 +221,13 @@ class BrowserlessSession implements ComputerSession {
   private renewLease(): void {
     const now = Date.now();
     this.lastSeenAt = now;
-    this.leaseExpiresAt = Math.min(
-      this.createdAt + this.config.maxSessionMs,
-      now + 30_000
-    );
+    // Prazo da sessão = teto duro desde a criação. Antes era
+    // min(teto, agora+30s) e NADA renovava esse prazo no heartbeat/
+    // stream/quadro: toda sessão "expirava" 30s depois de abrir e o
+    // heartbeat a encerrava — estados contraditórios na tela e nenhum
+    // quadro após a espera (reteste 2026-12-15). Inatividade do browser
+    // remoto é do provedor (timeout dele); o canal tem lease próprio.
+    this.leaseExpiresAt = sessionLeaseExpiresAt(this.createdAt, this.config.maxSessionMs);
     // Cota estimada: uma unidade por 30s de navegador real.
     this.unitsUsed = Math.ceil((now - this.createdAt) / UNIT_MS);
   }
@@ -551,6 +563,11 @@ class BrowserlessSession implements ComputerSession {
     this.screenListeners.clear();
     await this.teardownBrowser();
   }
+}
+
+/** Prazo duro da sessão: criação + duração máxima do provedor. */
+export function sessionLeaseExpiresAt(createdAt: number, maxSessionMs: number): number {
+  return createdAt + Math.max(10_000, maxSessionMs);
 }
 
 export function createBrowserlessProvider(config: BrowserlessConfig): ComputerProvider {
