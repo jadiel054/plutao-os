@@ -71,10 +71,9 @@ export function decideSimulation(opts: {
     blocked: true,
     claims,
     correction:
-      `Não vou fingir: eu **não executei** ${claims.join(" nem ")} neste turno — ` +
-      "nenhuma ferramenta com esse efeito rodou, então qualquer confirmação seria simulação. " +
-      "Me peça de novo nomeando exatamente o que quer (ex.: o nome do avatar, a conta, o arquivo) " +
-      "ou use a tela correspondente no sistema; aí a ação acontece de verdade e aparece registrada aqui.",
+      "Percebi a tempo: eu ia confirmar algo que não executei de verdade neste turno, " +
+      "e não vou fingir que fiz. Me diz o que você quer ajustar — se faltar alguma escolha, " +
+      "eu te mostro as opções reais e a gente faz pelo caminho certo, com a ação acontecendo de verdade.",
   };
 }
 
@@ -99,7 +98,10 @@ export function buildTurnTrace(opts: {
   };
 }
 
-/** Passo visível quando a trava bloqueia (auditoria na própria conversa). */
-export function simulationBlockedStep(claims: string[]): string {
-  return `▸ Trava anti-simulação: afirmação de ${claims.join(", ")} sem ferramenta executada — resposta corrigida`;
+/**
+ * Passo visível quando a trava bloqueia: narrativa honesta, sem nome
+ * interno de código. O detalhe técnico fica no trace/evento interno.
+ */
+export function simulationBlockedStep(_claims: string[]): string {
+  return "Percebi que eu ia afirmar algo que não executei — corrigi antes de responder, sem fingir que fiz.";
 }

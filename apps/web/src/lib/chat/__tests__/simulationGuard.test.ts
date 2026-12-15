@@ -3,6 +3,7 @@ import {
   buildTurnTrace,
   decideSimulation,
   detectClaimedActions,
+  simulationBlockedStep,
 } from "@/lib/chat/simulationGuard";
 
 describe("trava de evidência de execução (anti-simulação)", () => {
@@ -13,8 +14,9 @@ describe("trava de evidência de execução (anti-simulação)", () => {
     });
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
-      expect(decision.correction).toContain("não executei");
-      expect(decision.correction).toContain("simulação");
+      expect(decision.correction).toContain("não vou fingir");
+      expect(decision.correction).not.toContain("nomeando exatamente");
+      expect(decision.correction).not.toMatch(/simulation_guard|manifesto/i);
     }
   });
 
@@ -45,5 +47,13 @@ describe("trava de evidência de execução (anti-simulação)", () => {
     expect(trace.simulationBlocked).toBe(true);
     expect(trace.toolsExecuted).toEqual([]);
     expect(trace.claimedActions.length).toBeGreaterThan(0);
+  });
+});
+
+describe("passo visível do bloqueio", () => {
+  it("narra sem nome interno de código", () => {
+    const step = simulationBlockedStep(["atualização de perfil/avatar"]);
+    expect(step).not.toMatch(/simulation_guard|trava anti-simulação/i);
+    expect(step).toContain("corrigi antes de responder");
   });
 });

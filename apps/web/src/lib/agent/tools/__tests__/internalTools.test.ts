@@ -185,3 +185,64 @@ describe("tema, perfil, navegação e declaração honesta", () => {
     expect(result?.reply).toBe("resumo do manifesto");
   });
 });
+
+describe("aceite 2026-12-15 — saudação + avatar + memória", () => {
+  it("'Troque meu avatar por favor' com saudação lista os 24 reais e responde à parte social", async () => {
+    const result = await runInternalToolTurn(
+      "Olá pluto, boa madrugada meu querido.. como você está? Troque meu avatar por favor.",
+      deps()
+    );
+    expect(result?.tool).toBe("system.avatar.list");
+    expect(result?.reply).toContain("Boa madrugada!");
+    expect(result?.reply).toContain("Estou bem");
+    expect(result?.reply).toContain("24 avatares");
+    expect(result?.reply).toContain("Serafim");
+    expect(result?.reply).not.toMatch(/simulation_guard|manifesto|nomeando exatamente/i);
+    expect(result?.narration).toContain("não disse para qual");
+  });
+
+  it("'troque para o serafim' troca de verdade com evidência", async () => {
+    const patch = vi.fn(async () => ({ ok: true as const }));
+    const result = await runInternalToolTurn("troque para o serafim", deps({ patchPreferences: patch }));
+    expect(result?.tool).toBe("system.avatar.set");
+    expect(patch).toHaveBeenCalledWith(expect.objectContaining({ agentAvatar: "serafim" }));
+    expect(result?.evidence).toContain("executada");
+    const decision = decideSimulation({
+      assistantText: result?.reply ?? "",
+      executedEvidence: [result?.evidence ?? ""],
+    });
+    expect(decision.blocked).toBe(false);
+  });
+
+  it("'registre na memória que…' grava e confirma com resumo", async () => {
+    const patch = vi.fn(async () => ({ ok: true as const }));
+    const result = await runInternalToolTurn(
+      "Registre na memória que o projeto Plutão é prioridade máxima",
+      deps({ patchPreferences: patch })
+    );
+    expect(result?.tool).toBe("memory.save");
+    expect(patch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentMemory: [
+          expect.objectContaining({ text: "o projeto Plutão é prioridade máxima" }),
+        ],
+      })
+    );
+    expect(result?.reply).toContain("Registrado na memória");
+    expect(getAgentTool("memory.save")?.state).toBe("existe");
+    expect(getAgentTool("memory.save")?.executor).toBe("interno");
+  });
+
+  it("'o que você lembra de mim?' lista o que está gravado", async () => {
+    const result = await runInternalToolTurn(
+      "o que você lembra de mim?",
+      deps({
+        preferences: {
+          agentMemory: [{ text: "prefere respostas diretas", savedAt: "2026-12-15T04:00:00.000Z" }],
+        },
+      })
+    );
+    expect(result?.tool).toBe("memory.search");
+    expect(result?.reply).toContain("prefere respostas diretas");
+  });
+});

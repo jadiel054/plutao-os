@@ -81,9 +81,12 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
                 </svg>
               </button>
             ) : null}
-            <Link href="/" className="flex items-center gap-2 group min-w-0">
-              <BrandMark size={isChat ? 24 : 28} />
-              {!isChat ? (
+            {/* Chat limpo: sem logo ocupando tela — só o essencial
+                (menu, nova conversa, busca, perfil). Logo fica nas
+                demais telas e dentro do menu. */}
+            {!isChat ? (
+              <Link href="/" className="flex items-center gap-2 group min-w-0">
+                <BrandMark size={28} />
                 <div className="hidden sm:flex flex-col">
                   <span className="font-semibold text-sm tracking-tight text-[var(--text-primary)]">
                     Plut<span className="text-[var(--selo)]">ão</span>
@@ -92,12 +95,8 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
                     Missões · Evidência
                   </span>
                 </div>
-              ) : (
-                <span className="text-sm font-medium text-[var(--text-primary)] hidden sm:inline truncate">
-                  Chat
-                </span>
-              )}
-            </Link>
+              </Link>
+            ) : null}
 
             {!isChat ? <DesktopNav /> : null}
           </div>

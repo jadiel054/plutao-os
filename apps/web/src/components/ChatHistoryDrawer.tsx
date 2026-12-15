@@ -358,7 +358,7 @@ export function ChatHistoryDrawer({
       />
 
       <aside
-        className={`fixed top-0 left-0 z-[70] h-dvh w-[min(20rem,88vw)] flex flex-col pt-[env(safe-area-inset-top)]
+        className={`fixed top-0 left-0 z-[70] h-dvh max-h-dvh overflow-hidden w-[min(20rem,88vw)] flex flex-col pt-[env(safe-area-inset-top)]
           bg-[var(--surface)] border-r border-[var(--border)] shadow-2xl
           transition-transform duration-300 ease-out
           ${open ? "translate-x-0" : "-translate-x-full"}`}
@@ -366,7 +366,7 @@ export function ChatHistoryDrawer({
         aria-modal="true"
         aria-label="Menu do chat"
       >
-        <div className="flex items-center justify-between gap-2 px-4 h-14 border-b border-[var(--border)]">
+        <div className="flex shrink-0 items-center justify-between gap-2 px-4 h-14 border-b border-[var(--border)]">
           <div className="flex items-center gap-2 min-w-0">
             <BrandMark size={22} />
             <span className="text-sm font-semibold tracking-tight truncate">
@@ -385,6 +385,7 @@ export function ChatHistoryDrawer({
           </button>
         </div>
 
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom)]">
         <div className="p-3">
           <button
             type="button"
@@ -467,27 +468,57 @@ export function ChatHistoryDrawer({
             </div>
           </div>
         )}
-        <nav className="px-2 space-y-0.5">
+        {/* Seções rápidas no padrão Kimi: ferramentas, tarefas, espaços. */}
+        <nav className="px-2 space-y-3" aria-label="Atalhos do Plutão">
           {[
-            { href: "/bots", label: "Bots", hint: "Assistentes personalizados" },
-            { href: "/cockpit", label: "Missões", hint: "Planos e evidência" },
-            { href: "/planos", label: "Planos", hint: "Órbita e cota de uso" },
-            { href: "/conectores", label: "Conectores", hint: "Integrações oficiais" },
-            { href: "/ajuda", label: "Ajuda", hint: "Central Plutão" },
-          ].map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={onClose}
-              className="flex min-h-11 flex-col justify-center px-3 py-2 rounded-xl text-left hover:bg-[var(--base)]/80 transition-colors motion-reduce:transition-none"
-            >
-              <span className="text-sm font-medium text-[var(--text-primary)]">{item.label}</span>
-              <span className="text-[11px] text-[var(--text-muted)]">{item.hint}</span>
-            </Link>
+            {
+              title: "Ferramentas",
+              items: [
+                { href: "/conectores", label: "Conectores", hint: "Plugins e integrações oficiais" },
+              ],
+            },
+            {
+              title: "Central de tarefas",
+              items: [
+                { href: "/cockpit", label: "Missões", hint: "Planos, execução e evidência" },
+              ],
+            },
+            {
+              title: "Projetos e espaços",
+              items: [
+                { href: "/bots", label: "Bots", hint: "Espaço de cada assistente" },
+              ],
+            },
+            {
+              title: "Mais",
+              items: [
+                { href: "/planos", label: "Planos", hint: "Órbita e cota de uso" },
+                { href: "/ajuda", label: "Ajuda", hint: "Central Plutão" },
+              ],
+            },
+          ].map((section) => (
+            <div key={section.title}>
+              <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)] px-3 mb-1">
+                {section.title}
+              </p>
+              <div className="space-y-0.5">
+                {section.items.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={onClose}
+                    className="flex min-h-11 flex-col justify-center px-3 py-2 rounded-xl text-left hover:bg-[var(--base)]/80 transition-colors motion-reduce:transition-none"
+                  >
+                    <span className="text-sm font-medium text-[var(--text-primary)]">{item.label}</span>
+                    <span className="text-[11px] text-[var(--text-muted)]">{item.hint}</span>
+                  </Link>
+                ))}
+              </div>
+            </div>
           ))}
         </nav>
 
-        <div className="flex-1 overflow-y-auto px-2 pb-4 space-y-3 mt-2">
+        <div className="px-2 pb-4 space-y-3 mt-2">
           {filtered.length === 0 ? (
             history.length === 0 ? (
               <EmptyState
@@ -533,7 +564,9 @@ export function ChatHistoryDrawer({
           )}
         </div>
 
-        <div className="border-t border-[var(--border)] p-3 flex items-center gap-2">
+        </div>
+
+        <div className="shrink-0 border-t border-[var(--border)] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] flex items-center gap-2">
           <UserAvatar identity={{ name: userName, email: userEmail, avatarUrl }} size={36} />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-[var(--text-primary)] truncate">
