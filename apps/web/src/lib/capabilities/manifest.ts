@@ -19,6 +19,8 @@
  *   catálogo) não aparece — por isso a regra do projeto é declarar
  *   capacidade nova na fonte, não só desenhar na tela.
  */
+import { AGENT_TOOL_REGISTRY, resolveAgentToolAvailability } from "@plutao/domain";
+import { detectToolEnvironment } from "@/lib/agent/tools/environment";
 import { SEARCHABLE_PAGES } from "@/lib/navigation/navModel";
 import { PERSONA_AVATARS, PERSONA_AVATAR_IDS } from "@/lib/preferences/personalization";
 import { getEnabledCapabilities, INTERNAL_TOOL_CONTROLS } from "@/lib/capabilities/registry";
@@ -73,6 +75,23 @@ function buildEntries(): CapabilityManifestEntry[] {
   }
   for (const tool of Object.keys(INTERNAL_TOOL_CONTROLS)) {
     entries.push({ id: `tool:${tool}`, label: tool, detail: "ferramenta interna" });
+  }
+  // Registro declarativo de ferramentas (estudo 2026-12-15): ferramenta
+  // nova registrada aparece sozinha aqui, com o estado real — ligada
+  // executa; sem executor, o agente declara em vez de simular.
+  const toolEnvironment = detectToolEnvironment();
+  for (const tool of AGENT_TOOL_REGISTRY) {
+    const availability = resolveAgentToolAvailability(tool, toolEnvironment);
+    entries.push({
+      id: `ferramenta:${tool.name}`,
+      label: tool.name,
+      detail:
+        `${tool.description} · estado: ${tool.state}` +
+        (tool.environment
+          ? ` · ambiente ${tool.environment}: ${toolEnvironment[tool.environment] ? "presente" : "ausente"}`
+          : "") +
+        ` · ${availability.executable ? "executável" : availability.reason}`,
+    });
   }
   // Ordenação estável: a versão só muda quando o conteúdo muda.
   return entries.sort((a, b) => a.id.localeCompare(b.id));
@@ -152,7 +171,31 @@ const CATEGORY_LABEL: Record<string, string> = {
   avatar: "Avatares do agente",
   capacidade: "Capacidades de conectores",
   tool: "Ferramentas internas",
+  ferramenta: "Ferramentas do agente (registro)",
 };
+
+/**
+ * Resumo honesto das ferramentas do registro para o usuário
+ * (system.capabilities.manifest): ligadas executam de verdade; as
+ * demais estão desenhadas e entram por fatia — declarar, não simular.
+ */
+export function buildCapabilitiesReply(): string {
+  const executable = AGENT_TOOL_REGISTRY.filter(
+    (t) => t.state === "existe" && t.executor !== "nenhum"
+  );
+  const pending = AGENT_TOOL_REGISTRY.filter((t) => t.state !== "existe");
+  const future = AGENT_TOOL_REGISTRY.filter((t) => t.state === "futuro-servidor");
+  const environment = detectToolEnvironment();
+  const lines = [
+    `Hoje eu executo de verdade ${executable.length} ferramentas internas do sistema (registro gerado do código):`,
+    ...executable.map((t) => `- \`${t.name}\` — ${t.description}`),
+    "",
+    `Outras ${pending.length} já estão desenhadas no catálogo completo de ${AGENT_TOOL_REGISTRY.length} ferramentas e entram por fatia — quando você pedir uma dessas, eu declaro o estado real em vez de fingir que fiz.`,
+    `Dessas, ${future.length} são de futuro com servidor: já registradas com condição de ambiente, acendem sozinhas quando o Plutão migrar para VPS (ambiente detectado hoje: servidor persistente ${environment["servidor-persistente"] ? "presente" : "ausente"}).`,
+    "Além disso, uso os conectores que você ligar (GitHub, Vercel, MCP…) com aprovação nas escritas.",
+  ];
+  return lines.join("\n");
+}
 
 /**
  * Bloco de sistema com o inventário real do manifesto + novidades desde a
@@ -180,9 +223,15 @@ export function buildManifestSystemBlock(
     })
     .join("\n");
 
+  const executableTools = AGENT_TOOL_REGISTRY.filter(
+    (t) => t.state === "existe" && t.executor !== "nenhum"
+  )
+    .map((t) => t.name)
+    .join(", ");
   const lines = [
     `MANIFESTO DE CAPACIDADES (versão ${manifest.version}, gerado do código deste deploy — fonte da verdade do que existe):`,
     inventory,
+    `- Ferramentas internas executáveis pelo chat (o runtime executa e registra evidência): ${executableTools}. As demais do registro ainda não têm executor: declare o estado em vez de simular.`,
     "- Se o usuário perguntar o que você pode fazer, o que existe no sistema ou pedir algo fora deste manifesto e do inventário de conectores, responda a partir daqui e declare o que NÃO existe em vez de simular que fez.",
     "- Nunca confirme uma ação (trocar avatar, mudar configuração, executar ferramenta) que o runtime não executou de verdade nesta conversa.",
   ];
