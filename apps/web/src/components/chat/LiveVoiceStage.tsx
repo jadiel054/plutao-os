@@ -17,6 +17,8 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLiveState } from "./ComposerVoiceButtons";
 import { earLabel } from "@/lib/voice/freeLive";
+import { PersonaAvatar, type PersonaAvatarState } from "@/components/personalization/PersonaAvatar";
+import { useAgentAvatar } from "@/lib/preferences/useAgentAvatar";
 import {
   liveStageControls,
   orbMood,
@@ -40,11 +42,21 @@ const ORB_CLASS: Record<OrbMood, string> = {
   erro: "plutao-orb plutao-orb--erro",
 };
 
+const ORB_AVATAR_STATE: Record<OrbMood, PersonaAvatarState> = {
+  conectando: "thinking",
+  ouvindo: "listening",
+  pensando: "thinking",
+  falando: "speaking",
+  mutado: "muted",
+  erro: "muted",
+};
+
 const controlBase =
   "flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-4 text-sm font-semibold text-[var(--text-primary)] backdrop-blur transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)]";
 
 export function LiveVoiceStage() {
   const live = useLiveState();
+  const agent = useAgentAvatar();
   const [minimized, setMinimized] = useState(false);
   const [mounted, setMounted] = useState(false);
 
@@ -75,7 +87,7 @@ export function LiveVoiceStage() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Conversa por voz com a Nix"
+      aria-label={`Conversa por voz com ${agent.name}`}
       className="fixed inset-0 z-[90] flex flex-col bg-[var(--base)] text-[var(--text-primary)]"
       style={{
         backgroundImage:
@@ -86,7 +98,7 @@ export function LiveVoiceStage() {
     >
       <header className="flex items-center justify-between px-4 py-3 sm:px-6">
         <div className="min-w-0">
-          <p className="text-sm font-semibold">Nix</p>
+          <p className="text-sm font-semibold">{agent.name}</p>
           <p className="truncate text-xs text-[var(--text-muted)]">
             {free ? "Conversa por voz grátis, por turnos" : "Conversa por voz em tempo real"}
             {free && live.ear ? ` · ${earLabel(live.ear)}` : ""}
@@ -104,7 +116,14 @@ export function LiveVoiceStage() {
 
       <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-y-auto px-4 py-4 sm:px-6">
         <div className={ORB_CLASS[mood]} aria-hidden="true">
-          <span className="plutao-orb__core" />
+          {/* O orbe segue o avatar selecionado: imagem no centro,
+              anel/brilho do palco por cima, estado animado por código. */}
+          <PersonaAvatar
+            avatar={agent.avatar}
+            size={132}
+            state={ORB_AVATAR_STATE[mood]}
+            fallbackLabel={agent.name}
+          />
         </div>
         <p role="status" aria-live="polite" className="text-center text-base font-medium">
           {orbMoodLabel(mood, live.mode)}
@@ -120,7 +139,7 @@ export function LiveVoiceStage() {
           ) : null}
           {live.lastReply ? (
             <p className="break-words text-sm">
-              <span className="font-semibold text-[var(--selo)]">Nix: </span>
+              <span className="font-semibold text-[var(--selo)]">{agent.name}: </span>
               {live.lastReply}
             </p>
           ) : null}
@@ -153,7 +172,7 @@ export function LiveVoiceStage() {
           <button
             type="button"
             onClick={() => request("live-interrupt")}
-            aria-label="Interromper a fala da Nix"
+            aria-label={`Interromper a fala de ${agent.name}`}
             className={controlBase}
           >
             Interromper

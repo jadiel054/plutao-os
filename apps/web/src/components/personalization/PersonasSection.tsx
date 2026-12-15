@@ -2,9 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
+import { AvatarPicker } from "@/components/personalization/AvatarPicker";
 import {
-  PERSONA_AVATARS,
-  PERSONA_AVATAR_IDS,
   PERSONALIZATION_LIMITS,
   type AgentPersona,
   type PersonaAvatarId,
@@ -284,24 +283,7 @@ export function PersonasSection({ onNotify, onChanged }: Props) {
           </label>
           <div className="space-y-1.5">
             <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Avatar</span>
-            <div className="flex flex-wrap gap-2">
-              {PERSONA_AVATAR_IDS.map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={draft.avatar === id}
-                  onClick={() => setDraft({ ...draft, avatar: id })}
-                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
-                    draft.avatar === id
-                      ? "border-[var(--selo)] bg-[var(--selo)]/10"
-                      : "border-[var(--border)]"
-                  }`}
-                >
-                  <PersonaAvatar avatar={id} size={20} />
-                  {PERSONA_AVATARS[id].label}
-                </button>
-              ))}
-            </div>
+            <AvatarPicker compact value={draft.avatar} onChange={(id) => setDraft({ ...draft, avatar: id })} />
           </div>
           <div className="flex flex-wrap gap-2">
             <button

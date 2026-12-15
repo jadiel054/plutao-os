@@ -165,7 +165,7 @@ describe("API /api/user/preferences — personalização (personas/chat/aparênc
     const ok = await PATCH(patchReq({ agentAvatar: "lumen" }));
     expect(ok.status).toBe(200);
     const data = await ok.json();
-    expect(data.preferences.agentAvatar).toBe("lumen");
+    expect(data.preferences.agentAvatar).toBe("aurora"); // legado migra
   });
 
   it("GET normaliza personas inválidas gravadas sem derrubar outras chaves", async () => {
