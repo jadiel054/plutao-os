@@ -1,7 +1,7 @@
 # MAPA MENTAL — Plutão OS
 
 **Documento-mestre para novos chats e onboarding de agentes.**  
-**Atualizado:** 2026-09-28  
+**Atualizado:** 2026-12-15 (main `65ab991`, PRs até #292)  
 **Repo:** `jadiel054/plutao-os` · **Prod:** `https://plutao-os.vercel.app`  
 **Estado operacional detalhado:** `docs/CURRENT_STATE.md` · **MCP:** `docs/MCP_SERVER.md`
 
@@ -186,29 +186,27 @@ Bot de ajuda + FAQ qualificado  PENDENTE
 
 ## 5. Banco (Neon)
 
-**Migrations repo:** 0000–0012 + 0015 preferences + 0016 conversations/messages.  
-**Neon prod:** 0000–0010 VERIFICADO; 0016 operacional (chat/MCP). Confirmar 0011/0012/0015 se SQL manual ainda pendente.
+**Migrations repo:** 0000–0056 em `packages/db/drizzle/`.  
+**Neon prod:** aplicadas e verificadas até a **0056** (matriz e método de conferência em `packages/db/drizzle/PENDING_MIGRATIONS.md`). Não rodar `drizzle-kit migrate` neste banco — sem tabela de bookkeeping, schema aplicado por push/manual.
 
 ---
 
 ## 6. Roadmap mental
 
 ```
-Ciclo A–F (voz + MCP read-only + polish)  FECHADO 2026-09-28
-
-Próximas prioridades (recalcular com operador)
-├── Feedback execução no chat do write-gate
-├── Retry/resume Kokoro/Piper (partials generalizados)
-├── Stripe LIVE
-├── Neon conector smoke
-├── Missão formal smoke
-└── Central ajuda + bot
-
-Fora de escopo imediato
-├── Inngest / durable execution
-├── APK / lojas
-└── Modelo próprio
+Ciclo A–F (voz + MCP read-only + polish)  FECHADO 2026-09-28 (histórico)
+Hardening H1–H9/X1/X2                    IMPLEMENTED 2026-10-07 (depois do ciclo — sequência, não divergência)
+Bot Loja executor F1–F6                   IMPLEMENTED 2026-12-13 (teste completo ponta a ponta NÃO VERIFICADO)
+Fundação visual/UX fatias 0–7 + MCP real  IMPLEMENTED 2026-12-13/14
+Inteligência: manifesto + trava evidência IMPLEMENTED 2026-12-15 (PRs #288/#289)
+Registro de 320 ferramentas (Fatia 1)     IMPLEMENTED 2026-12-15 (PR #291; fatias 2–7 pendentes)
+Autoevolução da Nix                       NÃO VERIFICADO (sem produtor de evidência CI)
 ```
+
+Frentes atuais (detalhe e status em `docs/CURRENT_STATE.md`): ferramentas
+do agente fatias 2–7, inteligência fatias 3–6 (changelog, esforço, loop,
+memória tipada), ARTEMIS E3+, teste completo F1–F6 (pende de contas do
+dono), provas no aparelho do dono das entregas de 2026-12-14/15.
 
 ---
 
@@ -232,7 +230,8 @@ Fora de escopo imediato
 | `docs/MCP_SERVER.md` | OAuth MCP, env, tools, segurança |
 | `docs/CONECTORES_M5.md` | Guia conectores |
 | `packages/db/drizzle/*` | Migrations |
-| `packages/domain` | Catálogo de conectores |
+| `packages/domain` | Catálogo de conectores + registro de ferramentas (`src/tools/`) |
+| `packages/db/drizzle/PENDING_MIGRATIONS.md` | Matriz de migrations aplicadas/verificadas |
 
 ---
 

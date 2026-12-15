@@ -37,11 +37,11 @@
 | 0052 | `0052_store_conversion_entries.sql` | **APLICADA em produção em 2026-12-13** (autorização do Jadiel; tabela `store_conversion_entries` verificada vazia no Neon — livro de conversão da F6 ativado). |
 | 0053 | `0053_custom_mcp_servers.sql` | **APLICADA em produção em 2026-12-13** (autorização do Jadiel; tabela `custom_mcp_servers` verificada no Neon, 28 colunas) — tabela `custom_mcp_servers` (servidores MCP personalizados registrados pelo usuário + colunas OAuth de cliente MCP — descoberta, DCR/CIMD, PKCE, tokens cifrados — fatia 6 da frente de UX/F7).  |
 
-| 0054 | `0054_email_codes.sql` | **NOVA, NÃO aplicada** — tabela `email_codes` (código de 6 dígitos por e-mail: confirmar cadastro, entrar, recuperar; só hash persistido — nova home/login). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem ela as rotas de código respondem "ainda não ativado" e o cadastro volta ao comportamento anterior, sem quebrar os demais métodos. |
+| 0054 | `0054_email_codes.sql` | **APLICADA em produção em 2026-12-14** (autorização do Jadiel; tabela `email_codes` verificada no Neon) — código de 6 dígitos por e-mail: confirmar cadastro, entrar, recuperar; só hash persistido (nova home/login, PR #272). |
 
-| 0055 | `0055_bot_files_skills.sql` | **NOVA, NÃO aplicada** — tabelas `bot_files` (texto extraído de arquivos do bot, ownership duplo) e `bot_skills` (liga/desliga de skills por bot; catálogo em código) — Fatia C. Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem elas as telas de arquivos/skills respondem "ainda não ativado" e chat/missões seguem sem esses blocos, sem quebrar o resto. |
+| 0055 | `0055_bot_files_skills.sql` | **APLICADA em produção em 2026-12-14** (autorização do Jadiel; tabelas `bot_files`/`bot_skills` verificadas vazias no Neon) — arquivos e skills por bot (PR #283). |
 
-| 0056 | `0056_user_avatar.sql` | **NOVA, NÃO aplicada** — colunas `users.avatar_url`/`users.avatar_source` (foto de perfil do Google/GitHub ou upload; upload nunca sobrescrito pelo login social). Aplicar manualmente no Neon (SQL Editor) **aguardando autorização**; sem elas a sessão lê sem foto e o upload de perfil responde "ainda não ativado", sem quebrar login nem identidade por nome/email. |
+| 0056 | `0056_user_avatar.sql` | **APLICADA em produção em 2026-12-15** (autorização do Jadiel; colunas `users.avatar_url`/`users.avatar_source` verificadas no Neon) — foto de perfil do Google/GitHub ou upload (PR #286). |
 
 ## Como conferir (somente leitura, sem aplicar nada)
 

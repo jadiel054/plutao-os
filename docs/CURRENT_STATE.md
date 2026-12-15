@@ -1,19 +1,52 @@
 # CURRENT_STATE.md — Plutão
 
-**Última atualização:** Autoevolução da Nix (PR #222, micro-rodada): **validação de missões do ciclo é fail-closed e NÃO VERIFICADA** — `evaluateEvidence` exige evidência estruturada com ≥1 item `tests/ci/build` passed, mas (1) não há ainda produtor de evidência de CI e (2) o formato legado de evidência na mesma coluna jsonb força `unverified`; workflow `self_evolution.yml` trata payload `{disabled:true}` como execução pulada (exit 0, nunca falha por flag desligada)
+**Última atualização:** 2026-12-15 — estado real conferido contra a `main`
+`65ab991` (merge da PR #292) e o código. PRs até **#292 mergeadas**;
+migrations aplicadas e verificadas em produção **até a 0056**
+(fonte da matriz: `packages/db/drizzle/PENDING_MIGRATIONS.md`).
 
-**Atualização anterior (rodada 9):** Escritório Digital — rodada 9 (verificação de concorrência na ativação local): **janela entre a confirmação da reserva e o registro local FECHADA** — a confirmação é leitura pontual; entre ela e o `localSessions.set` o arquivamento podia comitar e o strict close fechar o registro, e a sessão era ativada localmente com registro persistente já encerrado (REPRODUZIDO com barreira determinística em `reserve()` e `ensureSession`); correção: **revalidação pós-registro** (`store.get`: registro vivo e do dono DEPOIS de registrar — fechado → unset + discard + `RESERVATION_CANCELLED`/`null`; falha de consulta → fail-closed); **`ensureSession` local fail-closed**: heartbeat falho não reanexa (converge no próximo acesso) e registro que o heartbeat acabou de fechar não é devolvido como ativo; **fencing do MemorySessionStore** tornado realmente atômico (guard síncrona: gate + escrita na mesma seção síncrona, sem yield; guard assíncrona: fechamento concorrente durante a leitura → `already_closed`, nunca re-close com rótulo trocado; leitura STALE — valor capturado antes do yield — NUNCA decide: re-leitura pós-await decide, fail-safe sem fechar com geração obsoleta)
+> **Correções a registros antigos deste documento** (o histórico abaixo é
+> mantido como registro da época, não como estado atual):
+> - Migrations **0042/0043**: citadas como "pendentes" nas rodadas 7–8 —
+>   **já aplicadas**, verificadas objeto a objeto em produção em
+>   2026-12-06. Idem **0054** (2026-12-14), **0055** (2026-12-14) e
+>   **0056** (2026-12-15), aplicadas e verificadas no Neon.
+> - **Ciclo A–F "fechado" (2026-09-28) × hardening H1–H9**: não é
+>   divergência, é sequência — o ciclo fechou em setembro; o hardening
+>   H1–H9/X1/X2 veio depois (2026-10-07) e consta na matriz abaixo.
+> - **Autoevolução da Nix**: continua **NÃO VERIFICADA** (sem produtor de
+>   evidência `tests/ci/build`; ver linha própria na matriz).
 
-**Atualização anterior (rodada 8):** Escritório Digital — rodada 8 (fechamento do protocolo 0042 + migration 0043): **fencing de fechamento realmente atômico** (o `UPDATE...FROM agents` simples NÃO bloqueia nem reavalia a linha do bot — provado em teste pg com barreira; corrigido com **CTE `SELECT...FOR UPDATE` + EvalPlanQual**: transição concorrente não-commitada bloqueia o fechamento e, ao commitar com geração divergente, o fence aplica 0 linhas), **vínculo durável reserva↔geração** (`computer_sessions.authorized_generation`, migration 0043, gravado NO MESMO statement do gate; `confirmReservation` exige IGUALDADE com a geração atual — `archived=false` sozinho não autoriza; NULL pré-protocolo é recusado fail-closed) e **defeito SQL corrigido no gate** (`RETURNING a.lifecycle_generation` é inválido no PostgreSQL — RETURNING não referencia a tabela-fonte de `INSERT...SELECT`; corrigido para `RETURNING id, authorized_generation` e provado contra PostgreSQL real); migrations **0042 e 0043 PENDENTES de aplicação no Neon pelo dono** (nunca aplicar automaticamente; não reaplicar 0040/0041, já aplicadas)
+## Estado atual (2026-12-15)
 
-**Atualização anterior (rodada 7):** Escritório Digital — protocolo de concorrência 0042: exclusão mútua reserva × ciclo de vida decidida no PostgreSQL com **`FOR UPDATE` + EvalPlanQual** (o `INSERT...SELECT` de reserva bloqueia no lock do arquivamento e REAVALIA a linha mais recente — leitura antiga do estado do bot impossível), **geração monotônica de ciclo de vida** (`agents.lifecycle_generation`, migration 0042 — incrementada no mesmo UPDATE do commit CAS; alimenta revert CAS, fencing da strict close e idempotência), **confirmação de reserva pós-`createSession`** (`confirmReservation` — navegador criado durante arquivamento é fechado, nada fica ativo, zero escritas duráveis) e **fencing duplo (geração + id)** na strict close — uma operação antiga NÃO fecha a sessão de um bot recém-restaurado; migration **0042 PENDENTE de aplicação no Neon pelo dono** (nunca aplicar automaticamente; não reaplicar 0040/0041); cadeia 0000→0042 + exclusão mútua com barreiras reais em 2 clients validadas contra PostgreSQL real (`officeMigrations.pg.integration.test.ts`, job `integration` do CI)
+| Área | Status | Evidência / observação |
+|------|--------|------------------------|
+| Bot Loja executor F1–F6 | **IMPLEMENTED** (PRs #250, #252–#256) | Fila/aprovação/links em lote, espaço do bot (Fila/Computador/Chat), vídeo template, cofre + publicação Instagram via API oficial, YouTube Shorts, livro de conversão. Coleta 3×/dia provada em produção (2026-12-12). **NÃO VERIFICADO:** teste completo F1–F6 ponta a ponta (pende de contas/tokens do dono). |
+| Navegador do bot (Kernel) | **IMPLEMENTED** (PRs #258, #259) | Provedor detectado automaticamente pelo que está configurado e bem-formado no servidor; sem campo falso de chave. Roteiro: `docs/NAVEGADOR_KERNEL_ROTEIRO.md`. |
+| Fundação visual/UX fatias 0–7 | **IMPLEMENTED** (PRs #260–#267) | Identidade noite índigo + âmbar, navegação + busca global, chat, espaço do bot, Cockpit, conectores honestos, MCP personalizado real com OAuth (migration 0053), Configurações/privacidade. |
+| MCP personalizado | **IMPLEMENTED** (PRs #266, #268–#270, #278) | Runtime real + OAuth completo; erro nomeia a causa; card "conectado". **NÃO VERIFICADO:** registro de servidor público de teste pelo dono no aparelho; agente ainda não chama ferramentas MCP a partir do chat. |
+| Home/login + código por email | **IMPLEMENTED** (PR #272, migration 0054 aplicada) | Fluxo único, Google primeiro, código de 6 dígitos (só hash, 10 min, 5 tentativas). Envio real depende de provedor de email configurado no servidor — **NÃO VERIFICADO** neste documento. |
+| Trava anti-invenção | **IMPLEMENTED** (PR #273) | Inventário real de ferramentas/conectores antes de afirmar; recusa honesta sem ferramenta. |
+| Voz grátis por turnos + palco Live | **IMPLEMENTED** (PRs #274–#276, #278, #284, #285) | Botão de voz no compositor, seletor de vozes limpo, palco em tela cheia com orbe por estado, mutar real. **NÃO VERIFICADO:** resposta falada no aparelho do dono após as correções (prova pendente). |
+| Barra de aprovação única | **IMPLEMENTED** (PR #277) | Card detalhado só após "Analisar", um gate por vez. |
+| ARTEMIS/Executores E1+E2 | **IMPLEMENTED** (PR #279) | Aba sem travar, resultado visível, health/configuração na tela, criar execução com aprovação. E3+ não implementado. |
+| Conectores unificados | **IMPLEMENTED** (PR #282) | `/conectores` é a superfície única; Configurações e chat apontam para ela. |
+| Bots com arquivos + skills | **IMPLEMENTED** (PR #283, migration 0055 aplicada) | Upload com extração de texto no servidor (original não guardado; PDF escaneado sem OCR), catálogo de skills em código ligável por bot. |
+| Chat/perfil UX + foto de perfil | **IMPLEMENTED** (PRs #286, #290; migration 0056 aplicada) | Novo chat com saudação e ações rápidas, identidade consistente, perfil com foto do Google/GitHub ou upload (reduzida no aparelho). |
+| Catálogo de 24 avatares | **IMPLEMENTED** (PR #287) | Substitui os presets; animação por estado em código; Live segue o avatar; troca pedindo no chat; reações contextuais. |
+| Manifesto de capacidades | **IMPLEMENTED** (PR #288) | Gerado do código (`apps/web/src/lib/capabilities/manifest.ts`), injetado a cada turno; novidades desde a última versão vista entram no contexto. |
+| Trava de evidência + tracing | **IMPLEMENTED** (PR #289) | Afirmar ação sem ferramenta executada no turno é bloqueado/corrigido (`apps/web/src/lib/chat/simulationGuard.ts`); trace do turno persistido. Guardrail por padrões pt-BR — afirmação disfarçada pode passar. |
+| Registro de 320 ferramentas | **IMPLEMENTED — Fatia 1** (PR #291) | Registro declarativo em `packages/domain/src/tools/` (13 categorias, incl. 15 de futuro com servidor com condição de ambiente detectada automaticamente). Executores reais das internas (avatar/tema/perfil/navegação/memória). Demais fatias não implementadas; ferramenta sem executor é declarada honestamente. |
+| Raciocínio narrado + menu | **IMPLEMENTED** (PR #292) | Pensamento exibido em narrativa natural, sem termo interno; ferramenta interna roteada antes de conector/trava; menu hambúrguer rolável até o fim no mobile. **NÃO VERIFICADO:** prova no aparelho do dono. |
+| Autoevolução da Nix | **NÃO VERIFICADO** | Sem produtor de evidência `tests/ci/build`; validação fail-closed (PR #222). Não afirmar que funciona. |
 
-**Atualização anterior:** bots-operadores (0037+0038+0039) — ambiente operacional individual, workspace persistente em banco acessível durante missões, rede interna com inbox durável e **máquina de estados completa de recuperação** (nenhuma mensagem presa sem job ou mecanismo de reparo), memória injetada no contexto das missões, relatório final garantido pelo worker (fora do limite de mensagens, truncado por campo, deduplicado pelo banco) e delegação com autoria correta; testes locais verdes (1 417 passando), **aguardando revisão e aplicação das migrations 0037/0038/0039 no Neon antes de qualquer declaração de produção**
-
-Este documento registra o estado observado no repositório e em produção.
-Capacidade só é **VERIFICADA** com evidência de uso real (não só código no `main`).
+**Regra deste documento:** capacidade só é **VERIFICADA** com evidência de
+uso real; código na `main` = **IMPLEMENTED**. O que não tem prova fica
+**NÃO VERIFICADO**, mesmo com PR mergeada e CI verde.
 
 ---
+
+## Histórico (registros da época — não é o estado atual)
 
 ## Matriz
 
@@ -93,7 +126,7 @@ Capacidade só é **VERIFICADA** com evidência de uso real (não só código no
 
 **Bateria executada:** `npm test` → 1 536 passando / 54 skipped (Browserless/credenciais — não executados, não aprovados); pg local (PostgreSQL real, `localhost:55432`) → 52 passando / 1 skipped nos arquivos pg; `tsc --noEmit` apps/web e packages/db → 0 erros; `eslint` → 0 erros (warnings pré-existentes); `npm run build` → OK.
 
-**Migrations:** **0043 (`packages/db/drizzle/0043_session_authorized_generation.sql`) NOVA — PENDENTE de aplicação no Neon pelo dono**, na ordem 0042 → 0043; aditiva (coluna NULLABLE, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`), preflight de sessões vivas documentado no header, rollback documentado (só seguro com rollback do código junto). **0042 também segue pendente; não reaplicar 0040/0041.**
+**Migrations:** **0043 (`packages/db/drizzle/0043_session_authorized_generation.sql`) NOVA — PENDENTE de aplicação no Neon pelo dono**, na ordem 0042 → 0043; aditiva (coluna NULLABLE, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`), preflight de sessões vivas documentado no header, rollback documentado (só seguro com rollback do código junto). **0042 também segue pendente; não reaplicar 0040/0041.** *(Registro da época — 0042/0043 aplicadas e verificadas depois; ver correção no topo.)*
 
 ---
 
@@ -217,7 +250,7 @@ Documentação nova: `docs/WORKER_RUNTIME.md`, `docs/BOTS.md`, `docs/PERSONALIZA
 
 Fechamento das lacunas de integração identificadas na revisão da PR #217: a rede interna agora entrega e processa mensagens de verdade, a memória e o workspace estão ligados ao runtime durável e o relatório final é garantido pelo worker — sem segunda fila, sem worker paralelo, sem "entregue" quando só foi armazenado.
 
-**Entregue (código + testes locais; migrations 0037/0038 ainda NÃO aplicadas no Neon):**
+**Entregue (código + testes locais; migrations 0037/0038 ainda NÃO aplicadas no Neon *(registro da época — aplicadas e verificadas depois)*):**
 
 - **Migration `0038_bot_inbox_processing.sql`** (aditiva/idempotente, aplicação manual): `bot_messages.status` (`pending|queued|processed|failed|dropped`), `processing_mission_id` (FK missions, ON DELETE SET NULL), `processed_at` e índices de inbox. `schema.ts`, journal e README do drizzle atualizados.
 - **Inbox durável**: `enqueueBotInboxProcessing` transforma mensagem destinada a bot em missão durável idempotente (`inbox:<message_id>`, claim com guarda `IS NULL`), enfileira no runtime existente (`enqueueMissionExecutionJob` + wake) com profundidade anti-loop herdada; acima do limite a mensagem é `dropped` e não processada. `POST /api/bots/[id]/messages` e a tool `bots.message` devolvem o estado real de entrega (`delivery.queued/missionId/status`) — nunca "entregue" por ter apenas persistido. O worker fecha o ciclo (`settleInboxForMission`: `processed`/`failed`).
@@ -252,7 +285,7 @@ Fechamento das lacunas de integração identificadas na revisão da PR #217: a r
 
 Fechamento dos pontos de confiabilidade da revisão do commit `702d0b2`, sem reescrever o que já funciona. Mesma branch (`vibe/bot-operadores-f12199`), mesma PR draft.
 
-**Entregue (código + testes locais; migrations 0037/0038/0039 ainda NÃO aplicadas no Neon):**
+**Entregue (código + testes locais; migrations 0037/0038/0039 ainda NÃO aplicadas no Neon *(registro da época — aplicadas e verificadas depois)*):**
 
 - **Recuperação da inbox após falha de enqueue**: novo helper `ensureInboxJob` em `lib/bots/network.ts` garante que uma mensagem reivindicada nunca fica presa — job existente é reusado (e `failed` defasado é restaurado para `queued`); sem job, a re-chamada re-enfileira de forma idempotente (`repaired: true`); falha definitiva marca a mensagem `failed` e retorna `ENQUEUE_FAILED`. Perdedor da corrida do claim relê o estado real e reconcilia a missão do vencedor; mensagem `processed`/`dropped` responde `ALREADY_PROCESSED`. Nenhuma mensagem é reportada `queued` sem job durável ou mecanismo de recuperação.
 - **Relatório independente do limite de mensagens**: `sendNetworkMessage` ganhou `skipMissionLimit` (uso exclusivo do relatório do worker); uma missão que já consumiu o teto de 30 mensagens de comunicação ainda persiste seu relatório final garantido.
