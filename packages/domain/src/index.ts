@@ -279,3 +279,24 @@ export {
   getPlanDefinition,
   getFounderTierForPosition,
 } from "./plans/plans";
+
+export type {
+  AgentToolAvailability,
+  AgentToolCost,
+  AgentToolEnvironment,
+  AgentToolEnvironmentCondition,
+  AgentToolDefinition,
+  AgentToolExecutorKind,
+  AgentToolRisk,
+  AgentToolState,
+} from "./tools";
+export {
+  AGENT_TOOL_REGISTRY,
+  CATALOG_TOOLS,
+  SYSTEM_TOOLS,
+  resolveAgentToolAvailability,
+  getAgentTool,
+  listAgentToolsByState,
+  listExecutableAgentTools,
+  validateAgentToolRegistry,
+} from "./tools";

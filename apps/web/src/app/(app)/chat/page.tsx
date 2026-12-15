@@ -43,16 +43,11 @@ import {
   loadChatScrollPosition,
 } from "@/lib/chat/chatScroll";
 import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
-import {
-  buildAvatarOptionsReply,
-  detectAvatarRequestWithoutChoice,
-  parseAvatarCommand,
-} from "@/lib/chat/avatarCommand";
 import { pickAgentReaction } from "@/lib/chat/agentReaction";
-import { PERSONA_AVATARS, resolvePersonaAvatarId, type PersonaAvatarId } from "@/lib/preferences/personalization";
+import { resolvePersonaAvatarId, type PersonaAvatarId } from "@/lib/preferences/personalization";
 import { announceAgentAvatar } from "@/lib/preferences/useAgentAvatar";
 import { USER_IDENTITY_EVENT, type UserIdentityChange } from "@/lib/auth/identity";
-import { fetchPreferences, patchPreferences } from "@/lib/preferences/client";
+import { writeAppearancePrefs } from "@/lib/appearance";
 import { WelcomeHero } from "@/components/chat/WelcomeHero";
 import { SendMessageButton } from "@/components/SendMessageButton";
 import {
@@ -1115,59 +1110,9 @@ function ChatPageInner() {
     setInputMessage("");
     setPendingArtifacts([]);
 
-    // Troca de avatar pedindo no chat ("troca seu avatar para Vega"):
-    // persiste globalmente e confirma na hora, sem gastar modelo.
-    const avatarCommand = !overrideMessages && !selectedBotIdRef.current && !isGuest
-      ? parseAvatarCommand(text)
-      : null;
-    if (avatarCommand) {
-      const preset = PERSONA_AVATARS[avatarCommand];
-      const patch: Record<string, unknown> = { agentAvatar: avatarCommand };
-      if (agentPersonaId) {
-        // Persona ativa prevalece: troca o avatar dela também.
-        const prefs = await fetchPreferences();
-        const personas = Array.isArray(prefs?.personas) ? prefs.personas : [];
-        if (personas.some((persona) => persona.id === agentPersonaId)) {
-          patch.personas = personas.map((persona) =>
-            persona.id === agentPersonaId ? { ...persona, avatar: avatarCommand } : persona
-          );
-        }
-      }
-      const saved = await patchPreferences(patch);
-      const reply: Message = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: saved.ok
-          ? `Pronto! Agora meu avatar é **${preset.label}** — ${preset.description}. Ele fica assim no chat e no Live até você trocar de novo.`
-          : `Não consegui salvar a troca de avatar: ${saved.error}`,
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      };
-      if (saved.ok) {
-        setAgentAvatar(avatarCommand);
-        announceAgentAvatar({ avatar: avatarCommand, name: agentName, personaId: agentPersonaId });
-      }
-      setMessages([...newMessages, reply]);
-      return;
-    }
-
-    // Pedido de avatar SEM escolha ("troquei meu avatar"): apresenta o
-    // catálogo real e pergunta. Nunca confirma troca que não aconteceu —
-    // era a simulação que o modelo fazia quando isto caía nele.
-    if (
-      !overrideMessages &&
-      !selectedBotIdRef.current &&
-      !isGuest &&
-      detectAvatarRequestWithoutChoice(text)
-    ) {
-      const reply: Message = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: buildAvatarOptionsReply(PERSONA_AVATARS[agentAvatar]?.label ?? null),
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      };
-      setMessages([...newMessages, reply]);
-      return;
-    }
+    // Ferramentas internas (avatar, tema, navegação…) executam no
+    // servidor com evidência (Fatia 1 do estudo de ferramentas); o
+    // cliente só aplica o efeito de UI devolvido na resposta.
 
     // Check if local model execution is selected
     if (selectedLocalModel && selectedLocalModel !== "cloud") {
@@ -1642,6 +1587,23 @@ function ChatPageInner() {
               trace: data.trace ?? undefined,
             },
           ]);
+          // Ferramenta interna executada no servidor: aplica o efeito de
+          // UI (avatar/paleta/navegação) só com a evidência na resposta.
+          const uiEffect = data.internalTool?.uiEffect as
+            | { type?: string; avatar?: string; palette?: string; route?: string }
+            | null
+            | undefined;
+          if (uiEffect?.type === "avatar" && uiEffect.avatar) {
+            const avatarId = resolvePersonaAvatarId(uiEffect.avatar);
+            if (avatarId) {
+              setAgentAvatar(avatarId);
+              announceAgentAvatar({ avatar: avatarId, name: agentName, personaId: agentPersonaId });
+            }
+          } else if (uiEffect?.type === "palette" && uiEffect.palette) {
+            writeAppearancePrefs({ palette: uiEffect.palette as never });
+          } else if (uiEffect?.type === "navigate" && uiEffect.route?.startsWith("/")) {
+            router.push(uiEffect.route);
+          }
           // Chat v2: avisa só se a aba estiver oculta (som + título da aba).
           notifyResponseReady(reply.slice(0, 80) + (reply.length > 80 ? "…" : ""));
         } else {

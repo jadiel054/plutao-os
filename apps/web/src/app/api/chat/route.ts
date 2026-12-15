@@ -37,12 +37,15 @@ import {
   type ExecutedTool,
 } from "@/lib/chat/evidenceGuard";
 import {
+  buildCapabilitiesReply,
   buildManifestSystemBlock,
   diffManifest,
   getCapabilityManifest,
   manifestSeenRecord,
   readManifestSeen,
 } from "@/lib/capabilities/manifest";
+import { runInternalToolTurn } from "@/lib/agent/tools/internalTools";
+import { mergePreferencePatch } from "@/lib/preferences/personalization";
 import {
   buildAvatarOptionsReply,
   detectAvatarRequestWithoutChoice,
@@ -475,6 +478,68 @@ export async function POST(req: NextRequest) {
           .where(eq(users.id, user.id));
       } catch (err) {
         console.error("[chat manifest memory sync]", err);
+      }
+    }
+
+    // Ferramentas internas do sistema (Fatia 1 do estudo de ferramentas):
+    // pedido determinístico ("troque para o serafim", "quais avatares
+    // tem?", "abre o cockpit") executa de verdade no servidor, com
+    // evidência, sem gastar modelo — e a confirmação só sai depois da
+    // execução, sob a trava anti-simulação (#289).
+    if (!user.isGuest && !activeBot && !missionId) {
+      const internalTool = await runInternalToolTurn(lastUserText, {
+        preferences: storedPrefs,
+        patchPreferences: async (patch) => {
+          try {
+            const merged = mergePreferencePatch(storedPrefs, patch);
+            await db
+              .update(users)
+              .set({ preferences: merged, updatedAt: new Date() })
+              .where(eq(users.id, user.id));
+            return { ok: true as const };
+          } catch (err) {
+            return {
+              ok: false as const,
+              error: sanitizeError(err, "erro ao salvar preferências"),
+            };
+          }
+        },
+        profile: {
+          name: user.name ?? null,
+          email: user.email,
+          hasPhoto: Boolean(user.avatarUrl),
+        },
+        agentName: "Nix",
+        manifestSummary: buildCapabilitiesReply(),
+      });
+      if (internalTool) {
+        const decision = decideSimulation({
+          assistantText: internalTool.reply,
+          executedEvidence: [internalTool.evidence],
+        });
+        const replyContent = decision.blocked ? decision.correction : internalTool.reply;
+        const trace = buildTurnTrace({
+          manifestVersion: capabilityManifest.version,
+          executedEvidence: [internalTool.evidence],
+          decision,
+        });
+        await persistMessagePairLib(db, activeConversationId, lastUserText, replyContent, {
+          internalTool: internalTool.tool,
+          trace,
+        });
+        return NextResponse.json({
+          message: { role: "assistant", content: replyContent },
+          internalTool: {
+            name: internalTool.tool,
+            evidence: internalTool.evidence,
+            uiEffect: internalTool.uiEffect ?? null,
+          },
+          steps: [`▸ Ferramenta interna executada: ${internalTool.tool}`],
+          trace,
+          conversationId: activeConversationId,
+          missionId,
+          bot: null,
+        });
       }
     }
 
