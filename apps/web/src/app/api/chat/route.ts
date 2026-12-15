@@ -44,6 +44,15 @@ import {
   readManifestSeen,
 } from "@/lib/capabilities/manifest";
 import {
+  buildAvatarOptionsReply,
+  detectAvatarRequestWithoutChoice,
+} from "@/lib/chat/avatarCommand";
+import {
+  buildTurnTrace,
+  decideSimulation,
+  simulationBlockedStep,
+} from "@/lib/chat/simulationGuard";
+import {
   buildIdentityBlock,
   loadEffectiveAgentIdentity,
 } from "@/lib/agente/identity";
@@ -100,6 +109,25 @@ function safeTraceInput(input: unknown): unknown {
 
 function safeTraceOutput(output: string): string {
   return sanitizeText(output);
+}
+
+/** Rótulos do que realmente executou no turno (evidência p/ anti-simulação). */
+function executedEvidenceLabels(opts: {
+  github: { executed: boolean; capability?: string };
+  vercel: { executed: boolean; capability?: string };
+  generic?: { executed: boolean; provider?: string; capability?: string } | null;
+  buildExecuted?: boolean;
+  autoMission?: boolean;
+}): string[] {
+  const labels: string[] = [];
+  if (opts.github.executed) labels.push(`github:${opts.github.capability ?? "tool"}`);
+  if (opts.vercel.executed) labels.push(`vercel:${opts.vercel.capability ?? "tool"}`);
+  if (opts.generic?.executed) {
+    labels.push(`${opts.generic.provider ?? "conector"}:${opts.generic.capability ?? "tool"}`);
+  }
+  if (opts.buildExecuted) labels.push("chat_build");
+  if (opts.autoMission) labels.push("missao_criada_runtime");
+  return labels;
 }
 
 /**
@@ -1158,6 +1186,12 @@ ${
             // ==========================================
             let assistantContent = "";
 
+            // Anti-simulação: pedido de avatar sem escolha nunca vira
+            // "avatar atualizado" do modelo — catálogo real + pergunta.
+            if (detectAvatarRequestWithoutChoice(lastUserText)) {
+              assistantContent = buildAvatarOptionsReply();
+            }
+
             // Trava anti-invenção: auditoria sem leitura real executada
             // vira recusa honesta determinística, nunca texto do modelo.
             const evidenceDecision = decideEvidence({
@@ -1173,11 +1207,8 @@ ${
               artifactsCount: validatedArtifacts.length,
               githubConnected: connectorSnap.githubConnected,
             });
-            if (!evidenceDecision.allowed) {
+            if (!assistantContent && !evidenceDecision.allowed) {
               assistantContent = evidenceDecision.refusal;
-              for (const word of assistantContent.split(" ")) {
-                if (word) emit("content_delta", { text: `${word} ` });
-              }
             }
 
             if (!assistantContent && toolRunRes.contextBlocks.length > 0) {
@@ -1222,11 +1253,6 @@ ${
               assistantContent = sanitizeText(
                 stripInventedToolCalls(cleaned.replace(/<\/?resposta>/g, "").trim())
               );
-              if (assistantContent) {
-                for (const word of assistantContent.split(" ")) {
-                  if (word) emit("content_delta", { text: `${word} ` });
-                }
-              }
             }
 
             if (!assistantContent) {
@@ -1240,9 +1266,55 @@ ${
               if (!cleanedAnswer) {
                 cleanedAnswer = queuedBuildStateMessage || "Não consegui gerar uma resposta agora. Tente novamente.";
               }
-              cleanedAnswer = sanitizeText(cleanedAnswer);
+              assistantContent = sanitizeText(cleanedAnswer);
+            }
 
-              const words = cleanedAnswer.split(" ");
+            assistantContent = sanitizeText(assistantContent);
+
+            // Trava de evidência de execução (Fatia 2): afirmar ação sem
+            // ferramenta executada neste turno é simulação — bloqueia
+            // ANTES de emitir e registra no trace do turno.
+            const executedEvidence = executedEvidenceLabels({
+              github: toolRunRes.github,
+              vercel: toolRunRes.vercel,
+              generic: toolRunRes.generic,
+              buildExecuted: Boolean(buildResult?.executed || queuedBuildStateMessage),
+              autoMission: Boolean(autoMissionNotice),
+            });
+            const simulationDecision = decideSimulation({
+              assistantText: assistantContent,
+              executedEvidence,
+            });
+            if (simulationDecision.blocked) {
+              assistantContent = simulationDecision.correction;
+              emit("reasoning_step", {
+                id: "step-simulation-guard",
+                index: 99,
+                text: sanitizeText(simulationBlockedStep(simulationDecision.claims)),
+              });
+              if (activeConversationId) {
+                try {
+                  await emitObservation({
+                    conversationId: activeConversationId,
+                    tool: "simulation_guard",
+                    ok: false,
+                    outputOrError: `Afirmação bloqueada (${simulationDecision.claims.join(", ")}) sem ferramenta executada no turno.`,
+                    source: "chat_guardrail",
+                  });
+                } catch {
+                  /* eventos são best-effort */
+                }
+              }
+            }
+            const turnTrace = buildTurnTrace({
+              manifestVersion: capabilityManifest.version,
+              executedEvidence,
+              decision: simulationDecision,
+            });
+
+            // Emissão única, depois das travas: o que sai é o que vale.
+            {
+              const words = assistantContent.split(" ");
               let chunk = "";
               for (let i = 0; i < words.length; i++) {
                 chunk += (i === 0 ? "" : " ") + words[i];
@@ -1251,10 +1323,7 @@ ${
                   chunk = "";
                 }
               }
-              assistantContent = cleanedAnswer;
             }
-
-            assistantContent = sanitizeText(assistantContent);
 
             const suggestedPlan = isExplicitMissionRequest(lastUserText)
               ? extractSuggestedPlan(assistantContent)
@@ -1304,14 +1373,16 @@ ${
             if (toolRunRes.vercel.trace) toolTraces.push(toolRunRes.vercel.trace);
 
             // H3 — sanitização central do trace antes de sair no SSE.
-            const trace =
-              toolTraces.length > 0
+            const trace = {
+              ...(toolTraces.length > 0
                 ? {
                     toolCalls: sanitizeValue(toolTraces, {
                       extraSensitiveKeys: ["value"],
                     }),
                   }
-                : undefined;
+                : {}),
+              turn: turnTrace,
+            };
 
             const steps: Array<
               | { type: "reasoning"; reasoning: { id: string; index: number; text: string } }
@@ -1551,6 +1622,42 @@ ${
       githubConnected: connectorSnap.githubConnected,
     });
     if (!evidenceDecision.allowed) assistantContent = evidenceDecision.refusal;
+    // Anti-simulação (mesma guarda do caminho stream).
+    if (detectAvatarRequestWithoutChoice(lastUserText)) {
+      assistantContent = buildAvatarOptionsReply();
+    }
+    const executedEvidence = executedEvidenceLabels({
+      github: toolRunRes.github,
+      vercel: toolRunRes.vercel,
+      generic: toolRunRes.generic,
+      buildExecuted: Boolean(buildResult?.executed || queuedBuildStateMessage),
+      autoMission: Boolean(autoMissionNotice),
+    });
+    const simulationDecision = decideSimulation({
+      assistantText: assistantContent,
+      executedEvidence,
+    });
+    if (simulationDecision.blocked) {
+      assistantContent = simulationDecision.correction;
+      if (activeConversationId) {
+        try {
+          await emitObservation({
+            conversationId: activeConversationId,
+            tool: "simulation_guard",
+            ok: false,
+            outputOrError: `Afirmação bloqueada (${simulationDecision.claims.join(", ")}) sem ferramenta executada no turno.`,
+            source: "chat_guardrail",
+          });
+        } catch {
+          /* eventos são best-effort */
+        }
+      }
+    }
+    const turnTrace = buildTurnTrace({
+      manifestVersion: capabilityManifest.version,
+      executedEvidence,
+      decision: simulationDecision,
+    });
 
     const suggestedPlan = isExplicitMissionRequest(lastUserText)
       ? extractSuggestedPlan(assistantContent)
@@ -1600,18 +1707,27 @@ ${
     if (toolRunRes.vercel.trace) toolTraces.push(toolRunRes.vercel.trace);
 
     // H3 — sanitização central do trace antes de sair no SSE.
-            const trace =
-              toolTraces.length > 0
-                ? {
-                    toolCalls: sanitizeValue(toolTraces, {
-                      extraSensitiveKeys: ["value"],
-                    }),
-                  }
-                : undefined;
+    const trace = {
+      ...(toolTraces.length > 0
+        ? {
+            toolCalls: sanitizeValue(toolTraces, {
+              extraSensitiveKeys: ["value"],
+            }),
+          }
+        : {}),
+      turn: turnTrace,
+    };
 
     const activeReasoningSteps = (
       extractedReasoningSteps.length > 0 ? extractedReasoningSteps : reasoningSteps
     ).map((step) => ({ ...step, text: sanitizeText(step.text) }));
+    if (simulationDecision.blocked) {
+      activeReasoningSteps.push({
+        id: "step-simulation-guard",
+        index: activeReasoningSteps.length + 1,
+        text: sanitizeText(simulationBlockedStep(simulationDecision.claims)),
+      });
+    }
 
     const steps: Array<
       | { type: "reasoning"; reasoning: { id: string; index: number; text: string } }
