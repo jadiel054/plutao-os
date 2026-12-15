@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { NixAvatar } from "./nix/NixAvatar";
+import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
+import type { PersonaAvatarId } from "@/lib/preferences/personalization";
 import {
   buildQuickActions,
   continuityLine,
@@ -13,6 +14,7 @@ import {
 
 type WelcomeHeroProps = {
   agentName: string;
+  agentAvatar?: PersonaAvatarId;
   agentIdentity: string;
   context: WelcomeContext;
   localMode?: boolean;
@@ -73,7 +75,7 @@ const KIND_ICONS: Record<QuickActionKind, ReactNode> = {
  * ações rápidas) com a caixa de mensagem como foco principal logo abaixo.
  * Cards sem bordas visíveis, superfícies discretas, responsivo.
  */
-export function WelcomeHero({ agentName, agentIdentity, context, localMode = false, onSelectAction }: WelcomeHeroProps) {
+export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, localMode = false, onSelectAction }: WelcomeHeroProps) {
   // Saudação calculada no cliente (horário local) após a montagem para
   // evitar divergência de hidratação.
   const [greeting, setGreeting] = useState("Olá! Eu sou " + agentName + ".");
@@ -104,7 +106,7 @@ export function WelcomeHero({ agentName, agentIdentity, context, localMode = fal
               "radial-gradient(circle, color-mix(in srgb, var(--selo) 32%, transparent) 0%, transparent 70%)",
           }}
         />
-        <NixAvatar size={80} className="relative" />
+        <PersonaAvatar avatar={agentAvatar} size={88} state="wave" fallbackLabel={agentName} className="relative" />
       </div>
 
       <h2 className="relative mt-5 max-w-md text-2xl font-semibold leading-snug text-[var(--text-primary)] sm:text-3xl">

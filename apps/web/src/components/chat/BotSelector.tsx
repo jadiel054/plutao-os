@@ -10,7 +10,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BotAvatar } from "@/components/bots/BotAvatar";
-import { NixAvatar } from "@/components/chat/nix/NixAvatar";
+import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
+import { useAgentAvatar } from "@/lib/preferences/useAgentAvatar";
 
 export type BotOption = {
   id: string;
@@ -28,6 +29,7 @@ type Props = {
 };
 
 export function BotSelector({ bots, selectedBotId, onSelect, conversationHasBot = false }: Props) {
+  const agent = useAgentAvatar();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const selected = bots.find((bot) => bot.id === selectedBotId) ?? null;
@@ -66,13 +68,11 @@ export function BotSelector({ bots, selectedBotId, onSelect, conversationHasBot 
           {selected ? (
             <BotAvatar name={selected.name} avatar={selected.avatar} size={22} />
           ) : (
-            <span className="flex h-[22px] w-[22px] items-center justify-center rounded-xl bg-[var(--surface)]">
-              <NixAvatar size={16} />
-            </span>
+            <PersonaAvatar avatar={agent.avatar} size={26} state="idle" fallbackLabel={agent.name} />
           )}
           <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Bot</span>
           <span className="truncate font-semibold text-[var(--text-primary)]">
-            {selected ? selected.name : "Nix"}
+            {selected ? selected.name : agent.name}
           </span>
           {!selected && (
             <span className="hidden rounded-md border border-[var(--border)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)] sm:inline">
@@ -104,11 +104,9 @@ export function BotSelector({ bots, selectedBotId, onSelect, conversationHasBot 
               !selected ? "bg-[var(--surface)]" : ""
             }`}
           >
-            <span className="mt-0.5 flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--surface)]">
-              <NixAvatar size={16} />
-            </span>
+            <PersonaAvatar avatar={agent.avatar} size={26} fallbackLabel={agent.name} />
             <span className="min-w-0">
-              <span className="block text-xs font-semibold text-[var(--text-primary)]">Nix</span>
+              <span className="block text-xs font-semibold text-[var(--text-primary)]">{agent.name}</span>
               <span className="block truncate text-[11px] text-[var(--text-muted)]">
                 Agente principal — conversa livre com todas as capacidades da conta.
               </span>

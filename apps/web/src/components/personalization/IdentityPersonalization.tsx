@@ -3,11 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { SettingsProfileSection } from "@/components/SettingsProfileSection";
 import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
+import { AvatarPicker } from "@/components/personalization/AvatarPicker";
+import { announceAgentAvatar } from "@/lib/preferences/useAgentAvatar";
 import {
-  PERSONA_AVATARS,
-  PERSONA_AVATAR_IDS,
   PERSONALIZATION_LIMITS,
-  isPersonaAvatar,
+  resolvePersonaAvatarId,
   type AgentPersona,
   type PersonaAvatarId,
 } from "@/lib/preferences/personalization";
@@ -60,7 +60,8 @@ export function IdentityPersonalization({ userEmail, onNotify }: Props) {
         if (data.effective) setEffective(data.effective);
       }
       if (prefs) {
-        if (isPersonaAvatar(prefs.agentAvatar)) setAvatar(prefs.agentAvatar);
+        const savedAvatar = resolvePersonaAvatarId(prefs.agentAvatar);
+        if (savedAvatar) setAvatar(savedAvatar);
         if (Array.isArray(prefs.personas)) setPersonas(prefs.personas);
         setActivePersonaId(typeof prefs.activePersonaId === "string" ? prefs.activePersonaId : null);
       }
@@ -91,6 +92,7 @@ export function IdentityPersonalization({ userEmail, onNotify }: Props) {
         onNotify(avatarRes.error, "error", "Identidade");
         return;
       }
+      announceAgentAvatar({ avatar, name });
       onNotify("Identidade salva", "success", "Identidade");
       await load();
     } catch {
@@ -119,27 +121,10 @@ export function IdentityPersonalization({ userEmail, onNotify }: Props) {
         <div className="border-b border-[var(--border)] pb-3">
           <h2 className="text-base font-semibold">Avatar do agente</h2>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            Apenas presets locais (sem URL externa). Com uma persona ativa, o avatar dela prevalece.
+            Catálogo local do Plutão. O selecionado vale no chat e no Live até você trocar — aqui ou pedindo no chat (&ldquo;troca seu avatar para Vega&rdquo;). Com uma persona ativa, o avatar dela prevalece.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {PERSONA_AVATAR_IDS.map((id) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={avatar === id}
-              onClick={() => setAvatar(id)}
-              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs transition ${
-                avatar === id
-                  ? "border-[var(--selo)] bg-[var(--selo)]/10"
-                  : "border-[var(--border)] hover:border-[var(--border-strong)]"
-              }`}
-            >
-              <PersonaAvatar avatar={id} size={22} />
-              {PERSONA_AVATARS[id].label}
-            </button>
-          ))}
-        </div>
+        <AvatarPicker value={avatar} onChange={setAvatar} />
       </section>
 
       <SettingsProfileSection
@@ -170,7 +155,7 @@ export function IdentityPersonalization({ userEmail, onNotify }: Props) {
           </button>
         </div>
         <div className="flex items-start gap-3">
-          <PersonaAvatar avatar={effectiveAvatar} size={44} fallbackLabel={effectiveName} />
+          <PersonaAvatar avatar={effectiveAvatar} size={56} state="idle" fallbackLabel={effectiveName} />
           <div className="min-w-0 space-y-1">
             <p className="text-sm font-semibold text-[var(--text-primary)]">{effectiveName}</p>
             <p className="text-xs text-[var(--text-secondary)]">{effectiveIdentity}</p>

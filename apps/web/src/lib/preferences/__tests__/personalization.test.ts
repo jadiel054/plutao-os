@@ -119,7 +119,7 @@ describe("personas — sanitização", () => {
   });
 
   it("avatar do agente só aceita presets", () => {
-    expect(sanitizeAgentAvatar("lumen")).toEqual({ ok: true, value: "lumen" });
+    expect(sanitizeAgentAvatar("lumen")).toEqual({ ok: true, value: "aurora" }); // legado migra
     expect(sanitizeAgentAvatar("http://x/y.png").ok).toBe(false);
     expect(sanitizeAgentAvatar(null)).toEqual({ ok: true, value: null });
   });
@@ -283,7 +283,7 @@ describe("identidade efetiva", () => {
     expect(resolveEffectiveAgentIdentity(base, [sanitizePersona(persona())!], null)).toEqual({
       ...base,
       personaId: null,
-      avatar: null,
+      avatar: "nix", // padrão do catálogo sem seleção
     });
   });
 
@@ -297,7 +297,7 @@ describe("identidade efetiva", () => {
     expect(effective.identity).toBe("operador");
     expect(effective.personality).toBe("prestativo");
     expect(effective.personaId).toBe("trabalho");
-    expect(effective.avatar).toBe("orbita");
+    expect(effective.avatar).toBe("orbito"); // legado migra
   });
 
   it("persona inexistente cai no perfil base", () => {

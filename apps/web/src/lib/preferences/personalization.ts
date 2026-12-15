@@ -35,19 +35,90 @@ export const THEMES: ThemePreference[] = ["dark", "light", "system"];
 export const FONT_SCALES: FontScalePreference[] = ["small", "default", "large", "xlarge"];
 export const ACCENTS: AccentPreference[] = Object.keys(ACCENT_PRESETS) as AccentPreference[];
 
-/** Avatares do agente/persona: ids de presets, nunca URLs externas. */
-export type PersonaAvatarId = "nix" | "orbita" | "chama" | "lumen" | "floresta" | "mono";
+/**
+ * Avatares do agente/persona: catálogo local aprovado pelo Jadiel
+ * (2026-12-15), nunca URLs externas. As imagens (512px, ~25 KB cada)
+ * são servidas por `/avatars/<id>.webp` — celular fraco baixa só a
+ * selecionada; o seletor usa lazy loading. A animação é por
+ * código (camada CSS sobre a imagem), nunca GIF.
+ */
+export type PersonaAvatarId =
+  | "nix" | "onix" | "vega" | "orbe-ambar"
+  | "orbito" | "eclipse" | "cosmo" | "orbe"
+  | "aurora" | "bolha" | "halo" | "lina" | "mel"
+  | "neon" | "vesper" | "iris" | "zefiro" | "raposa"
+  | "regia" | "lume" | "serafim" | "violeta" | "sabio" | "plutinho";
 
-export const PERSONA_AVATARS: Record<PersonaAvatarId, { label: string; hex: string; glyph: string }> = {
-  nix: { label: "Núcleo", hex: "#4ff0d4", glyph: "◈" },
-  orbita: { label: "Órbita", hex: "#6aa9ff", glyph: "◎" },
-  chama: { label: "Chama", hex: "#f2b857", glyph: "▲" },
-  lumen: { label: "Lumen", hex: "#b39cff", glyph: "✦" },
-  floresta: { label: "Floresta", hex: "#7ee08a", glyph: "❖" },
-  mono: { label: "Mono", hex: "#9aa4b2", glyph: "■" },
+export type PersonaAvatarCategory = "Robôs" | "Androides" | "Personagens" | "Mascotes";
+
+export type PersonaAvatarPreset = {
+  label: string;
+  /** Descrição curta — também serve de apelido na troca pelo chat. */
+  description: string;
+  category: PersonaAvatarCategory;
+  /** Cor de destaque do anel/brilho animado. */
+  hex: string;
+  src: string;
+};
+
+const avatar = (
+  label: string,
+  description: string,
+  category: PersonaAvatarCategory,
+  hex: string,
+  id: PersonaAvatarId
+): PersonaAvatarPreset => ({ label, description, category, hex, src: `/avatars/${id}.webp` });
+
+export const PERSONA_AVATARS: Record<PersonaAvatarId, PersonaAvatarPreset> = {
+  nix: avatar("Nix", "robô branco com anel orbital", "Robôs", "#f2b857", "nix"),
+  onix: avatar("Ônix", "robô escuro premium", "Robôs", "#6aa9ff", "onix"),
+  vega: avatar("Vega", "robô astronauta", "Robôs", "#f2b857", "vega"),
+  "orbe-ambar": avatar("Orbe Âmbar", "orbe flutuante de núcleo âmbar", "Mascotes", "#f2b857", "orbe-ambar"),
+  orbito: avatar("Órbito", "robô branco chibi com anel", "Robôs", "#f2b857", "orbito"),
+  eclipse: avatar("Eclipse", "capacete escuro com anel dourado", "Robôs", "#b39cff", "eclipse"),
+  cosmo: avatar("Cosmo", "astronauta chibi de visor âmbar", "Robôs", "#f2b857", "cosmo"),
+  orbe: avatar("Orbe", "esfera orbital âmbar e índigo", "Mascotes", "#b39cff", "orbe"),
+  aurora: avatar("Aurora", "androide branca de fones", "Androides", "#e8ecf4", "aurora"),
+  bolha: avatar("Bolha", "personagem azul de capacete bolha", "Mascotes", "#6aa9ff", "bolha"),
+  halo: avatar("Halo", "rosto androide em anel âmbar", "Androides", "#f2b857", "halo"),
+  lina: avatar("Lina", "garota de headset, animação 3D", "Personagens", "#6aa9ff", "lina"),
+  mel: avatar("Mel", "garota cacheada de fones, 3D", "Personagens", "#f2b857", "mel"),
+  neon: avatar("Neon", "máscara neon rosa e azul", "Personagens", "#ff8fc0", "neon"),
+  vesper: avatar("Vésper", "máscara índigo e âmbar", "Personagens", "#f2b857", "vesper"),
+  iris: avatar("Íris", "garota anime de cabelo índigo", "Personagens", "#b39cff", "iris"),
+  zefiro: avatar("Zéfiro", "garoto anime de cabelo prateado", "Personagens", "#9aa4b2", "zefiro"),
+  raposa: avatar("Raposa", "robô raposa chibi", "Mascotes", "#f2b857", "raposa"),
+  regia: avatar("Régia", "androide rainha cósmica", "Androides", "#f2b857", "regia"),
+  lume: avatar("Lume", "robô preto de coração âmbar", "Mascotes", "#f2b857", "lume"),
+  serafim: avatar("Serafim", "robô anjo de auréola", "Mascotes", "#f2b857", "serafim"),
+  violeta: avatar("Violeta", "garota cyberpunk de cabelo roxo", "Personagens", "#b39cff", "violeta"),
+  sabio: avatar("Sábio", "robô mago de barba azul", "Personagens", "#6aa9ff", "sabio"),
+  plutinho: avatar("Plutinho", "mascote segurando um planeta", "Mascotes", "#6aa9ff", "plutinho"),
 };
 
 export const PERSONA_AVATAR_IDS = Object.keys(PERSONA_AVATARS) as PersonaAvatarId[];
+
+/** Avatar padrão quando nada foi selecionado. */
+export const DEFAULT_PERSONA_AVATAR: PersonaAvatarId = "nix";
+
+/**
+ * Presets antigos (glifos) → avatar novo equivalente. Preferência gravada
+ * com id antigo continua válida e migra na leitura, sem quebrar nada.
+ */
+export const LEGACY_PERSONA_AVATARS: Record<string, PersonaAvatarId> = {
+  orbita: "orbito",
+  chama: "orbe-ambar",
+  lumen: "aurora",
+  floresta: "mel",
+  mono: "eclipse",
+};
+
+/** Resolve id atual ou legado; `null` quando desconhecido. */
+export function resolvePersonaAvatarId(value: unknown): PersonaAvatarId | null {
+  if (typeof value !== "string") return null;
+  if ((PERSONA_AVATAR_IDS as string[]).includes(value)) return value as PersonaAvatarId;
+  return LEGACY_PERSONA_AVATARS[value] ?? null;
+}
 
 export const PERSONALIZATION_LIMITS = {
   maxPersonas: 12,
@@ -144,7 +215,7 @@ export function isPersonaId(value: unknown): value is string {
 }
 
 export function isPersonaAvatar(value: unknown): value is PersonaAvatarId {
-  return typeof value === "string" && (PERSONA_AVATAR_IDS as string[]).includes(value);
+  return resolvePersonaAvatarId(value) !== null;
 }
 
 export function isAccent(value: unknown): value is AccentPreference {
@@ -176,7 +247,7 @@ export function sanitizePersona(input: unknown): AgentPersona | null {
     multiline: true,
     maxLines: 12,
   });
-  const avatar = isPersonaAvatar(p.avatar) ? p.avatar : "nix";
+  const avatar = resolvePersonaAvatarId(p.avatar) ?? DEFAULT_PERSONA_AVATAR;
   const createdAt =
     typeof p.createdAt === "number" && Number.isFinite(p.createdAt) && p.createdAt > 0
       ? Math.trunc(p.createdAt)
@@ -223,8 +294,9 @@ export function sanitizeAgentAvatar(
 ): SanitizeResult<PersonaAvatarId | null | undefined> {
   if (input === undefined) return { ok: true, value: undefined };
   if (input === null) return { ok: true, value: null };
-  if (!isPersonaAvatar(input)) return { ok: false, error: "agentAvatar inválido" };
-  return { ok: true, value: input };
+  const resolved = resolvePersonaAvatarId(input);
+  if (!resolved) return { ok: false, error: "agentAvatar inválido" };
+  return { ok: true, value: resolved };
 }
 
 /** Só devolve o id quando ele existe na lista; caso contrário `null`. */
@@ -487,13 +559,20 @@ export type EffectiveAgentIdentity = BaseAgentIdentity & {
 export function resolveEffectiveAgentIdentity(
   base: BaseAgentIdentity,
   personas: AgentPersona[] | undefined,
-  activePersonaId: string | null | undefined
+  activePersonaId: string | null | undefined,
+  agentAvatar?: PersonaAvatarId | null
 ): EffectiveAgentIdentity {
   const persona = Array.isArray(personas)
     ? personas.find((p) => p.id === activePersonaId) ?? null
     : null;
   if (!persona) {
-    return { ...base, personaId: null, avatar: null };
+    // Sem persona: o avatar selecionado vale globalmente (chat, Live,
+    // topo) até o usuário trocar; sem seleção, o padrão do catálogo.
+    return {
+      ...base,
+      personaId: null,
+      avatar: resolvePersonaAvatarId(agentAvatar) ?? DEFAULT_PERSONA_AVATAR,
+    };
   }
   return {
     name: persona.name || base.name,

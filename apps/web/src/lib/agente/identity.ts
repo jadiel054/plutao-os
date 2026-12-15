@@ -18,6 +18,7 @@ import { PRIMARY_AGENT_KIND } from "@/lib/bots/constants";
 import {
   readPersonaSelection,
   resolveEffectiveAgentIdentity,
+  resolvePersonaAvatarId,
   type PersonaAvatarId,
 } from "@/lib/preferences/personalization";
 
@@ -107,7 +108,11 @@ export async function loadEffectiveAgentIdentity(
     stored = null;
   }
   const { personas, activePersonaId } = readPersonaSelection(stored);
-  const effective = resolveEffectiveAgentIdentity(base, personas, activePersonaId);
+  const agentAvatar =
+    stored && typeof stored === "object" && !Array.isArray(stored)
+      ? resolvePersonaAvatarId((stored as Record<string, unknown>).agentAvatar)
+      : null;
+  const effective = resolveEffectiveAgentIdentity(base, personas, activePersonaId, agentAvatar);
   return {
     name: effective.name,
     identity: effective.identity,

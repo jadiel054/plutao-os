@@ -42,7 +42,12 @@ import {
   saveChatScrollPosition,
   loadChatScrollPosition,
 } from "@/lib/chat/chatScroll";
-import { NixAvatar } from "@/components/chat/nix/NixAvatar";
+import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
+import { parseAvatarCommand } from "@/lib/chat/avatarCommand";
+import { pickAgentReaction } from "@/lib/chat/agentReaction";
+import { PERSONA_AVATARS, resolvePersonaAvatarId, type PersonaAvatarId } from "@/lib/preferences/personalization";
+import { announceAgentAvatar } from "@/lib/preferences/useAgentAvatar";
+import { fetchPreferences, patchPreferences } from "@/lib/preferences/client";
 import { WelcomeHero } from "@/components/chat/WelcomeHero";
 import { SendMessageButton } from "@/components/SendMessageButton";
 import {
@@ -172,6 +177,8 @@ function ChatPageInner() {
   const [guestSecondsRemaining, setGuestSecondsRemaining] = useState<number | null>(null);
   const [guestLimitReached, setGuestLimitReached] = useState(false);
   const [agentName, setAgentName] = useState("Nix");
+  const [agentAvatar, setAgentAvatar] = useState<PersonaAvatarId>("nix");
+  const [agentPersonaId, setAgentPersonaId] = useState<string | null>(null);
   const [agentIdentity, setAgentIdentity] = useState("operador do Plutão OS, assistente pessoal do usuário");
   // Bots personalizados (independentes do Nix). selectedBotId null = Nix.
   const [bots, setBots] = useState<BotListItem[]>([]);
@@ -762,6 +769,16 @@ function ChatPageInner() {
         const shown = d.effective ?? d.agent;
         if (shown?.name) setAgentName(shown.name);
         if (shown?.identity) setAgentIdentity(shown.identity);
+        const shownAvatar = resolvePersonaAvatarId(shown?.avatar);
+        if (shownAvatar) setAgentAvatar(shownAvatar);
+        setAgentPersonaId(typeof shown?.personaId === "string" ? shown.personaId : null);
+        if (shownAvatar) {
+          announceAgentAvatar({
+            avatar: shownAvatar,
+            name: shown?.name ?? "Nix",
+            personaId: typeof shown?.personaId === "string" ? shown.personaId : null,
+          });
+        }
       }
       // Bots: convidados não têm bots (as rotas exigem sessão autenticada).
       if (!meData.user?.isGuest) {
@@ -1081,6 +1098,41 @@ function ChatPageInner() {
 
     setInputMessage("");
     setPendingArtifacts([]);
+
+    // Troca de avatar pedindo no chat ("troca seu avatar para Vega"):
+    // persiste globalmente e confirma na hora, sem gastar modelo.
+    const avatarCommand = !overrideMessages && !selectedBotIdRef.current && !isGuest
+      ? parseAvatarCommand(text)
+      : null;
+    if (avatarCommand) {
+      const preset = PERSONA_AVATARS[avatarCommand];
+      const patch: Record<string, unknown> = { agentAvatar: avatarCommand };
+      if (agentPersonaId) {
+        // Persona ativa prevalece: troca o avatar dela também.
+        const prefs = await fetchPreferences();
+        const personas = Array.isArray(prefs?.personas) ? prefs.personas : [];
+        if (personas.some((persona) => persona.id === agentPersonaId)) {
+          patch.personas = personas.map((persona) =>
+            persona.id === agentPersonaId ? { ...persona, avatar: avatarCommand } : persona
+          );
+        }
+      }
+      const saved = await patchPreferences(patch);
+      const reply: Message = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: saved.ok
+          ? `Pronto! Agora meu avatar é **${preset.label}** — ${preset.description}. Ele fica assim no chat e no Live até você trocar de novo.`
+          : `Não consegui salvar a troca de avatar: ${saved.error}`,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      if (saved.ok) {
+        setAgentAvatar(avatarCommand);
+        announceAgentAvatar({ avatar: avatarCommand, name: agentName, personaId: agentPersonaId });
+      }
+      setMessages([...newMessages, reply]);
+      return;
+    }
 
     // Check if local model execution is selected
     if (selectedLocalModel && selectedLocalModel !== "cloud") {
@@ -1927,6 +1979,7 @@ function ChatPageInner() {
           <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <WelcomeHero
             agentName={activeBot?.name ?? agentName}
+            agentAvatar={activeBot ? undefined : agentAvatar}
             agentIdentity={activeBot?.description ?? agentIdentity}
             localMode={Boolean(selectedLocalModel && selectedLocalModel !== "cloud")}
             context={{
@@ -2022,6 +2075,15 @@ function ChatPageInner() {
                         artifacts={m.artifacts}
                         onOpenAnnotator={setAnnotatorArtifact}
                       />
+                      {!activeBot && pickAgentReaction(m.content) ? (
+                        <span
+                          className="plutao-reaction absolute -bottom-2.5 left-2 flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[13px] shadow"
+                          role="img"
+                          aria-label={`Reação de ${agentName}: ${pickAgentReaction(m.content)}`}
+                        >
+                          {pickAgentReaction(m.content)}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -2048,11 +2110,16 @@ function ChatPageInner() {
 
               return (
                 <div key={m.id} className="group chat-bubble flex gap-2.5 justify-start" style={{ "--chat-enter-delay": `${messageEntranceDelayMs(messageIndex)}ms` } as React.CSSProperties}>
-                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)]" aria-hidden>
+                  <div className="mt-0.5 shrink-0" aria-hidden>
                     {activeBot ? (
-                      <BotAvatar name={activeBot.name} avatar={activeBot.avatar} size={20} />
+                      <BotAvatar name={activeBot.name} avatar={activeBot.avatar} size={28} />
                     ) : (
-                      <NixAvatar size={20} />
+                      <PersonaAvatar
+                        avatar={agentAvatar}
+                        size={28}
+                        state={isStreamingMsg ? "thinking" : undefined}
+                        fallbackLabel={agentName}
+                      />
                     )}
                   </div>
                   <div className="min-w-0 max-w-[min(88%,42rem)] sm:max-w-[78%]">
@@ -2439,7 +2506,7 @@ function ChatPageInner() {
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center">
           <div className="plutao-sheet-up max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-6 text-center space-y-5 shadow-2xl">
             <div className="mx-auto flex h-12 w-12 items-center justify-center">
-              <NixAvatar size={48} />
+              <PersonaAvatar avatar={agentAvatar} size={56} state="wave" fallbackLabel={agentName} />
             </div>
             <div className="space-y-2">
               <h3 className="text-lg font-semibold text-[var(--text-primary)]">
