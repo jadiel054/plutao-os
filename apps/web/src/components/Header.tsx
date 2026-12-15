@@ -11,6 +11,7 @@ import { BrandMark } from "@/components/BrandMark";
 import { GuestChatMigrate } from "@/components/GuestChatMigrate";
 import { DesktopNav } from "@/components/DesktopNav";
 import { GLOBAL_SEARCH_EVENT } from "@/components/GlobalSearch";
+import { USER_IDENTITY_EVENT, type UserIdentityChange } from "@/lib/auth/identity";
 
 export interface HeaderProps {
   userEmail?: string;
@@ -41,9 +42,22 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
         });
       })
       .catch(() => undefined);
+    // Foto/nome trocados no perfil atualizam o topo na hora.
+    const onIdentity = (event: Event) => {
+      const detail = (event as CustomEvent<UserIdentityChange>).detail;
+      if (!detail) return;
+      setIdentity((prev) =>
+        prev
+          ? { ...prev, name: detail.name, avatarUrl: detail.avatarUrl }
+          : { name: detail.name, email: userEmail ?? "", avatarUrl: detail.avatarUrl }
+      );
+    };
+    window.addEventListener(USER_IDENTITY_EVENT, onIdentity);
     return () => {
       cancelled = true;
+      window.removeEventListener(USER_IDENTITY_EVENT, onIdentity);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const isChat = variant === "chat" || pathname === "/chat";
 
