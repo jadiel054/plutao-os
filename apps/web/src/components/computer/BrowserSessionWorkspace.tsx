@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { sendComputerInput } from "@/lib/computer/client";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
 import { WORKSPACE_STATUS_LABELS } from "@/lib/computer/workspace";
+import { formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase";
 
 type Props = {
   conversationId: string;
@@ -43,13 +44,14 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
   const [controller, setController] = useState<"agent" | "human">("agent");
   const [error, setError] = useState<string | null>(null);
   const [frameSrc, setFrameSrc] = useState("");
-  const [unitsUsed, setUnitsUsed] = useState<number | null>(null);
   const [leaseExpiresAt, setLeaseExpiresAt] = useState<number | null>(null);
   const [channelOwner, setChannelOwner] = useState<string | null>(null);
   const [persistDegraded, setPersistDegraded] = useState(false);
   const [evidences, setEvidences] = useState<Evidence[]>([]);
   const [url, setUrl] = useState("https://");
   const [busy, setBusy] = useState(false);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [frameTimedOut, setFrameTimedOut] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const esRef = useRef<EventSource | null>(null);
   const lastFrameRef = useRef<string>("");
@@ -70,6 +72,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
         const src = `data:image/jpeg;base64,${data.data}`;
         lastFrameRef.current = src;
         setFrameSrc(src);
+        setFrameTimedOut(false);
       } catch {
         /* frame corrompido é ignorado */
       }
@@ -106,6 +109,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       if (!res.ok) return;
       const data = (await res.json()) as {
         session?: {
+          sessionId?: string | null;
           status?: Status;
           error?: string | null;
           unitsUsed?: number;
@@ -116,8 +120,8 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
         controller?: "agent" | "human";
       };
       if (data.session?.status) setStatus(data.session.status);
+      setSessionId(data.session?.sessionId ?? null);
       setError(data.session?.error ?? null);
-      setUnitsUsed(typeof data.session?.unitsUsed === "number" ? data.session.unitsUsed : null);
       setLeaseExpiresAt(data.session?.leaseExpiresAt ?? null);
       setChannelOwner(data.session?.channelOwner ?? null);
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
@@ -143,6 +147,19 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       stopStream();
     };
   }, [conversationId, loadStatus, stopStream]);
+
+  useEffect(() => {
+    if ((status !== "ready" && status !== "creating") || frameSrc) return;
+    const id = window.setTimeout(() => setFrameTimedOut(true), 20_000);
+    return () => window.clearTimeout(id);
+  }, [status, frameSrc]);
+
+  const retryFrame = useCallback(() => {
+    setFrameTimedOut(false);
+    setError(null);
+    startStream();
+    void loadStatus();
+  }, [loadStatus, startStream]);
 
   const changeControl = useCallback(
     async (action: "takeover" | "release") => {
@@ -201,7 +218,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
   const captureEvidence = useCallback(() => {
     const src = lastFrameRef.current;
     if (!src) {
-      onNotify("Nenhum frame recebido ainda — sem evidência para capturar", "warning", "Evidência");
+      onNotify("Nenhum quadro recebido ainda — sem evidência para capturar", "warning", "Evidência");
       return;
     }
     const evidence: Evidence = {
@@ -210,7 +227,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       at: Date.now(),
     };
     setEvidences((prev) => [evidence, ...prev].slice(0, MAX_EVIDENCES));
-    onNotify("Frame real capturado como evidência", "success", "Evidência");
+    onNotify("Quadro real capturado como evidência", "success", "Evidência");
   }, [onNotify]);
 
   const closeSession = useCallback(async () => {
@@ -221,13 +238,16 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
     try {
       stopStream();
       const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}/session`, { method: "DELETE" });
-      if (!res.ok) {
+      if (!res.ok && res.status !== 404) {
         const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
-        onNotify(data.message ?? data.error ?? "Falha ao encerrar a sessão", "error", "Navegador");
+        onNotify(plainComputerError(data.message) ?? "Falha ao encerrar a sessão", "error", "Navegador");
         return;
       }
+      // 404 = já estava encerrada: limpa o estado do mesmo jeito.
       setStatus("closed");
+      setSessionId(null);
       setFrameSrc("");
+      setFrameTimedOut(false);
       onNotify("Sessão encerrada", "success", "Navegador");
       onClosed?.();
     } catch {
@@ -245,11 +265,12 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-3">
         <div>
           <h2 className="text-base font-semibold">Sessão do navegador</h2>
-          <p className="mt-1 text-[11px] font-mono text-[var(--text-muted)]">
-            status: {WORKSPACE_STATUS_LABELS[status] ?? status} · controle:{" "}
-            {controller === "human" ? "humano (agente pausado)" : "agente"}
-            {unitsUsed !== null ? ` · units: ${unitsUsed}` : ""}
-            {leaseMsLeft !== null && active ? ` · lease: ${Math.ceil(leaseMsLeft / 1000)}s` : ""}
+          <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+            {WORKSPACE_STATUS_LABELS[status] ?? status} · controle:{" "}
+            {controller === "human" ? "você (agente pausado)" : "agente"}
+            {leaseMsLeft !== null && active
+              ? ` · tempo restante: ${formatRemaining(leaseMsLeft)}`
+              : ""}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -259,7 +280,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
                 type="button"
                 disabled={busy}
                 onClick={() => void changeControl("release")}
-                className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40"
+                className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
               >
                 Devolver ao agente
               </button>
@@ -268,18 +289,18 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
                 type="button"
                 disabled={busy}
                 onClick={() => void changeControl("takeover")}
-                className="rounded-lg border border-[var(--selo)]/60 px-3 py-1.5 text-xs font-medium text-[var(--selo)] disabled:opacity-40"
+                className="min-h-11 rounded-lg border border-[var(--selo)]/60 px-4 py-2 text-xs font-medium text-[var(--selo)] disabled:opacity-40 cursor-pointer"
               >
                 Pausar agente e assumir
               </button>
             )
           ) : null}
-          {active || status === "reconnecting" ? (
+          {sessionId && status !== "closed" && status !== "offline" ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => void closeSession()}
-              className="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-medium text-red-400 disabled:opacity-40"
+              className="min-h-11 rounded-lg border border-red-500/40 px-4 py-2 text-xs font-medium text-red-400 disabled:opacity-40 cursor-pointer"
             >
               Encerrar sessão
             </button>
@@ -288,16 +309,16 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       </div>
 
       {persistDegraded ? (
-        <p className="text-[10px] font-mono text-amber-400/90">
-          control plane em modo degradado (tabela computer_sessions ausente) — garantias entre instâncias reduzidas
+        <p className="text-[11px] text-amber-400/90">
+          Sincronização do estado reduzida no momento — a tela pode demorar a refletir mudanças.
         </p>
       ) : null}
       {channelOwner === "elsewhere" ? (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]">
-          canal vivo do Chromium está em outra instância — aguarde o lease expirar (≈30s) para assumir
+        <p className="text-[11px] text-[var(--text-muted)]">
+          A tela está aberta em outra janela — feche lá ou aguarde alguns segundos para assumir aqui.
         </p>
       ) : null}
-      {error ? <p className="text-[11px] font-mono text-red-400">{error}</p> : null}
+      {error ? <p className="text-[11px] text-red-400">{plainComputerError(error) ?? error}</p> : null}
 
       {active && frameSrc ? (
         <img
@@ -307,13 +328,26 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
           style={{ height: 340, objectFit: "contain" }}
         />
       ) : (
-        <p className="rounded-lg border border-dashed border-[var(--border)] px-4 py-10 text-center text-xs text-[var(--text-muted)]">
-          {status === "reconnecting"
-            ? "reconectando ao navegador…"
-            : active
-              ? "Sessão pronta — aguardando o primeiro frame do navegador…"
-              : "Sem tela: nenhuma sessão ativa nesta conversa."}
-        </p>
+        <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-[var(--border)] px-4 py-10 text-center text-xs text-[var(--text-muted)]">
+          <p>
+            {status === "reconnecting"
+              ? "Reconectando ao navegador…"
+              : active || status === "creating"
+                ? frameTimedOut
+                  ? "A tela não chegou. O navegador pode ter travado ao abrir."
+                  : "Aguardando o primeiro quadro de tela…"
+                : "Sem tela: nenhuma sessão ativa nesta conversa."}
+          </p>
+          {frameTimedOut && (active || status === "creating") ? (
+            <button
+              type="button"
+              onClick={retryFrame}
+              className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
+            >
+              Tentar de novo
+            </button>
+          ) : null}
+        </div>
       )}
 
       <div className="flex flex-wrap items-end gap-2">
@@ -331,7 +365,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
           type="button"
           disabled={busy || !active || controller !== "human"}
           onClick={() => void navigate()}
-          className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40"
+          className="min-h-11 rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40 cursor-pointer"
         >
           Abrir URL
         </button>
@@ -339,27 +373,30 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
           type="button"
           disabled={!active}
           onClick={captureEvidence}
-          className="rounded-xl border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40"
+          className="min-h-11 rounded-xl border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
         >
           Capturar evidência
         </button>
       </div>
-      <p className="text-[10px] text-[var(--text-muted)]">
-        Navegação só com controle humano e só http/https público — loopback, rede local e metadata são bloqueados
-        pelo guard do servidor.
+      <p className="text-[11px] text-[var(--text-muted)]">
+        {!active
+          ? "Abra uma sessão para navegar."
+          : controller !== "human"
+            ? "Para abrir uma URL, assuma o controle primeiro (botão acima)."
+            : "Só endereços públicos http/https — endereços internos são bloqueados."}
       </p>
 
       {evidences.length > 0 ? (
         <div className="space-y-2">
           <p className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-            Evidências desta tela (frames reais, em memória)
+            Evidências desta tela (quadros reais)
           </p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {evidences.map((evidence) => (
               <figure key={evidence.id} className="space-y-1">
                 <img
                   src={evidence.dataUrl}
-                  alt={`Frame capturado em ${new Date(evidence.at).toLocaleTimeString()}`}
+                  alt={`Quadro capturado em ${new Date(evidence.at).toLocaleTimeString()}`}
                   className="w-full rounded-lg border border-[var(--border)]"
                   style={{ height: 110, objectFit: "cover" }}
                 />

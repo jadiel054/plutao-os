@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import {
+  computerSessionPhase,
+  formatRemaining,
+  plainComputerError,
+} from "../sessionPhase";
+import { sessionLeaseExpiresAt } from "../providers/browserless";
+
+describe("computerSessionPhase — estado único da tela", () => {
+  it("offline/closed/expired = desligado, pode ligar, não pode encerrar", () => {
+    for (const status of ["offline", "closed", "expired", null, undefined]) {
+      const info = computerSessionPhase({ status });
+      expect(info.phase).toBe("desligado");
+      expect(info.label).toBe("desligado");
+      expect(info.canStart).toBe(true);
+      expect(info.canStop).toBe(false);
+    }
+  });
+
+  it("creating = inicializando e pode encerrar (nunca 'sem sessão ativa')", () => {
+    const info = computerSessionPhase({ status: "creating", sessionId: "s1" });
+    expect(info.phase).toBe("inicializando");
+    expect(info.canStart).toBe(false);
+    expect(info.canStop).toBe(true);
+  });
+
+  it("ready = ao vivo; reconnecting = reconectando", () => {
+    expect(computerSessionPhase({ status: "ready" }).phase).toBe("ao-vivo");
+    expect(computerSessionPhase({ status: "reconnecting" }).phase).toBe("reconectando");
+  });
+
+  it("error = erro com nova tentativa; encerrar só se há sessão", () => {
+    expect(computerSessionPhase({ status: "error" }).canStop).toBe(false);
+    const withSession = computerSessionPhase({ status: "error", sessionId: "s1" });
+    expect(withSession.phase).toBe("erro");
+    expect(withSession.canStart).toBe(true);
+    expect(withSession.canStop).toBe(true);
+  });
+
+  it("falha de consulta vence qualquer status", () => {
+    const info = computerSessionPhase({ status: "ready", sessionError: "SESSION_LOOKUP_FAILED" });
+    expect(info.phase).toBe("erro");
+    expect(info.canStart).toBe(false);
+  });
+});
+
+describe("plainComputerError — sem termo interno na tela", () => {
+  it("esconde nome de variável e infraestrutura", () => {
+    expect(plainComputerError("navegador hospedado exige a chave KERNEL_API_KEY configurada")).toBe(
+      "O navegador hospedado não está configurado no servidor."
+    );
+    expect(plainComputerError("control plane indisponível (tabela computer_sessions ausente ou Neon inacessível)")).not.toMatch(
+      /Neon|computer_sessions|control plane/
+    );
+    expect(plainComputerError("SESSION_NOT_FOUND")).not.toMatch(/SESSION_NOT_FOUND/);
+  });
+
+  it("mantém mensagem já em português simples", () => {
+    expect(plainComputerError("Este bot já tem uma sessão ativa.")).toBe(
+      "Este bot já tem uma sessão ativa."
+    );
+    expect(plainComputerError(null)).toBeNull();
+    expect(plainComputerError("  ")).toBeNull();
+  });
+});
+
+describe("sessionLeaseExpiresAt — prazo duro, sem morte aos 30s", () => {
+  it("é criação + duração máxima (30 min no hospedado)", () => {
+    const created = 1_700_000_000_000;
+    expect(sessionLeaseExpiresAt(created, 30 * 60 * 1000)).toBe(created + 30 * 60 * 1000);
+    // 45s depois de abrir a sessão continua dentro do prazo.
+    expect(created + 45_000).toBeLessThan(sessionLeaseExpiresAt(created, 30 * 60 * 1000));
+  });
+
+  it("respeita piso de 10s", () => {
+    expect(sessionLeaseExpiresAt(1000, 1)).toBe(11_000);
+  });
+});
+
+describe("formatRemaining", () => {
+  it("formata minutos e segundos", () => {
+    expect(formatRemaining(30_000)).toBe("menos de 1 min");
+    expect(formatRemaining(120_000)).toBe("2 min");
+    expect(formatRemaining(125_000)).toBe("2 min 5s");
+  });
+});

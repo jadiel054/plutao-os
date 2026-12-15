@@ -13,6 +13,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sendComputerInput } from "@/lib/computer/client";
+import { formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase";
 
 export type ComputerViewStatus =
   | "offline"
@@ -24,17 +25,17 @@ export type ComputerViewStatus =
   | "error";
 
 const STATUS_LABELS: Record<ComputerViewStatus, string> = {
-  offline: "sem sessão",
-  creating: "conectando…",
+  offline: "desligado",
+  creating: "ligando…",
   ready: "conectado",
   reconnecting: "reconectando…",
-  expired: "expirada (plano Free: 2 min)",
+  expired: "sessão encerrada pelo tempo limite",
   closed: "encerrada",
   error: "erro",
 };
 
-const FREE_LIMIT_HINT =
-  "Plano gratuito do Browserless: sessões de até 2 minutos, 1 navegador por vez e ~8h de uso/mês. Reconectar abre um navegador novo (o estado segue no sandbox da conversa).";
+/** Sem quadro neste prazo, a tela nomeia o problema em vez de esperar calada. */
+const FRAME_TIMEOUT_MS = 20_000;
 
 type Props = {
   conversationId: string;
@@ -45,7 +46,6 @@ export function RealComputerView({ conversationId, controller }: Props) {
   const [status, setStatus] = useState<ComputerViewStatus>("offline");
   const [error, setError] = useState<string | null>(null);
   const [frameSrc, setFrameSrc] = useState<string>("");
-  const [sessionUnits, setSessionUnits] = useState<number | null>(null);
   /** Vida restante do lease da SESSÃO (Free: máx. 2 min por conexão). */
   const [leaseExpiresAt, setLeaseExpiresAt] = useState<number | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
@@ -54,6 +54,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
   /** Canal vivo do Chromium em outra instância (aguardando lease expirar). */
   const [channelBusy, setChannelBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [frameTimedOut, setFrameTimedOut] = useState(false);
   const esRef = useRef<EventSource | null>(null);
 
   const stopStream = useCallback(() => {
@@ -71,7 +72,10 @@ export function RealComputerView({ conversationId, controller }: Props) {
       es.addEventListener("frame", (msg) => {
         try {
           const data = JSON.parse((msg as MessageEvent).data) as { data?: string };
-          if (data?.data) setFrameSrc(`data:image/jpeg;base64,${data.data}`);
+          if (data?.data) {
+            setFrameSrc(`data:image/jpeg;base64,${data.data}`);
+            setFrameTimedOut(false);
+          }
         } catch {
           /* ignore frame corrompido */
         }
@@ -133,7 +137,6 @@ export function RealComputerView({ conversationId, controller }: Props) {
       };
       if (data.session?.status) setStatus(data.session.status);
       setError(data.session?.error ?? null);
-      setSessionUnits(typeof data.session?.unitsUsed === "number" ? data.session.unitsUsed : null);
       if (data.session?.leaseExpiresAt !== undefined) setLeaseExpiresAt(data.session.leaseExpiresAt ?? null);
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
       setChannelBusy(data.session?.channelOwner === "elsewhere");
@@ -175,11 +178,18 @@ export function RealComputerView({ conversationId, controller }: Props) {
     setBusy(true);
     try {
       stopStream();
-      await fetch(`/api/computer/${encodeURIComponent(conversationId)}/session`, {
+      const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}/session`, {
         method: "DELETE",
       });
+      // 404 = já estava encerrada: estado limpo do mesmo jeito.
+      if (!res.ok && res.status !== 404) {
+        const data = (await res.json().catch(() => ({}))) as { message?: string };
+        setError(plainComputerError(data.message) ?? "Não consegui encerrar a sessão. Tente de novo.");
+        return;
+      }
       setStatus("closed");
       setFrameSrc("");
+      setFrameTimedOut(false);
     } catch {
       setError("falha de rede ao encerrar");
     } finally {
@@ -209,6 +219,21 @@ export function RealComputerView({ conversationId, controller }: Props) {
       stopStream();
     };
   }, [conversationId, loadStatus, stopStream]);
+
+  // Quadro que não chega vira erro nomeado com nova tentativa — nunca
+  // espera infinita em silêncio.
+  useEffect(() => {
+    if ((status !== "ready" && status !== "creating") || frameSrc) return;
+    const id = window.setTimeout(() => setFrameTimedOut(true), FRAME_TIMEOUT_MS);
+    return () => window.clearTimeout(id);
+  }, [status, frameSrc]);
+
+  const retryFrame = useCallback(() => {
+    setFrameTimedOut(false);
+    setError(null);
+    startStream(conversationId);
+    void loadStatus(conversationId);
+  }, [conversationId, loadStatus, startStream]);
 
   // Input humano REAL: mapeado para o viewport do Chromium (1280×720).
   const screenRef = useRef<HTMLImageElement | null>(null);
@@ -246,48 +271,49 @@ export function RealComputerView({ conversationId, controller }: Props) {
   const leaseNearLimit = leaseMsLeft !== null && leaseMsLeft < 30_000;
   const browserStateLostHint =
     status === "reconnecting" || status === "expired"
-      ? "Uma reconexão abre um navegador NOVO no plano Free — o estado do navegador NÃO é preservado. O trabalho fica salvo no sandbox da conversa."
+      ? "Reconectar abre um navegador novo — páginas abertas e logins da sessão anterior não são preservados."
       : null;
 
   return (
     <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5 space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[10px] font-mono uppercase text-[var(--text-muted)]">
-          Navegador real · Chromium remoto · {STATUS_LABELS[status]}
+        <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+          Tela do computador · {STATUS_LABELS[status]}
         </p>
-        {sessionUnits !== null && statusUnitsVisible(status) ? (
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">
-            units usadas: {sessionUnits}
+        {leaseMsLeft !== null && active ? (
+          <span className="text-[11px] text-[var(--text-muted)]">
+            tempo restante: {formatRemaining(leaseMsLeft)}
           </span>
         ) : null}
       </div>
 
-      <p className="text-[10px] text-[var(--text-muted)]">
-        Tela ao vivo do Chromium REAL via screencast (não é o preview do app).{" "}
-        {status === "offline" ? FREE_LIMIT_HINT : ""}
+      <p className="text-[11px] text-[var(--text-muted)]">
+        Tela ao vivo do navegador do bot, como ela está agora.
       </p>
 
       {persistDegraded ? (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]">
-          ⚠ control plane em modo degradado (tabela computer_sessions ainda não aplicada no Neon) — garantias entre instâncias reduzidas
+        <p className="text-[11px] text-[var(--text-muted)]">
+          Sincronização do estado reduzida no momento — a tela pode demorar a refletir mudanças.
         </p>
       ) : null}
       {channelBusy ? (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]">
-          ⏳ canal vivo do Chromium em outra instância — aguardando o lease expirar (≈30s) para assumir
+        <p className="text-[11px] text-[var(--text-muted)]">
+          A tela está aberta em outra janela — feche lá ou aguarde alguns segundos para assumir aqui.
         </p>
       ) : null}
       {leaseNearLimit && leaseMsLeft !== null ? (
-        <p className="text-[11px] font-mono text-[var(--danger, #b91c1c)]">
-          ⏱ limite do plano Free em ~{Math.ceil(leaseMsLeft / 1000)}s — a sessão vai encerrar; reconecte se precisar (abre navegador novo)
+        <p className="text-[11px] text-[var(--danger, #b91c1c)]">
+          A sessão encerra em {formatRemaining(leaseMsLeft)} pelo tempo limite.
         </p>
       ) : null}
       {browserStateLostHint ? (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]">{browserStateLostHint}</p>
+        <p className="text-[11px] text-[var(--text-muted)]">{browserStateLostHint}</p>
       ) : null}
 
       {error ? (
-        <p className="text-[11px] text-[var(--danger, #b91c1c)] font-mono">{error}</p>
+        <p className="text-[11px] text-[var(--danger, #b91c1c)]">
+          {plainComputerError(error) ?? error}
+        </p>
       ) : null}
 
       {active && frameSrc ? (
@@ -315,9 +341,26 @@ export function RealComputerView({ conversationId, controller }: Props) {
           />
         )
       ) : status === "reconnecting" ? (
-        <p className="text-[11px] font-mono text-[var(--text-muted)] py-8 text-center">
-          reconectando ao navegador… (no plano Free isso abre um navegador novo)
+        <p className="text-[11px] text-[var(--text-muted)] py-8 text-center">
+          Reconectando ao navegador…
         </p>
+      ) : status === "ready" || status === "creating" ? (
+        <div className="flex flex-col items-center gap-3 py-8 text-center">
+          <p className="text-[11px] text-[var(--text-muted)]">
+            {frameTimedOut
+              ? "A tela não chegou. O computador pode ter travado ao ligar."
+              : "Aguardando o primeiro quadro de tela…"}
+          </p>
+          {frameTimedOut ? (
+            <button
+              type="button"
+              onClick={retryFrame}
+              className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-[11px] font-semibold cursor-pointer"
+            >
+              Tentar de novo
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1.5">
@@ -326,9 +369,9 @@ export function RealComputerView({ conversationId, controller }: Props) {
             type="button"
             disabled={busy}
             onClick={() => void startSession()}
-            className="px-2.5 py-1 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40"
+            className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
           >
-            Iniciar navegador real
+            Ligar computador
           </button>
         ) : null}
         {status === "reconnecting" ? (
@@ -336,24 +379,24 @@ export function RealComputerView({ conversationId, controller }: Props) {
             type="button"
             disabled={busy}
             onClick={() => void reconnectSession()}
-            className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40"
+            className="min-h-11 px-4 py-2 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
           >
             Reconectar
           </button>
         ) : null}
-        {active ? (
+        {active || status === "creating" || status === "reconnecting" ? (
           <button
             type="button"
             disabled={busy}
             onClick={() => void closeSession()}
-            className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40"
+            className="min-h-11 px-4 py-2 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
           >
             Encerrar sessão
           </button>
         ) : null}
         {humanControlled && active ? (
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">
-            clique na tela e digite — mouse/teclado reais vão para o Chromium
+          <span className="text-[11px] text-[var(--text-muted)]">
+            Clique na tela e digite — mouse e teclado vão para o navegador do bot.
           </span>
         ) : null}
       </div>
@@ -361,6 +404,3 @@ export function RealComputerView({ conversationId, controller }: Props) {
   );
 }
 
-function statusUnitsVisible(status: ComputerViewStatus): boolean {
-  return status === "ready" || status === "creating";
-}

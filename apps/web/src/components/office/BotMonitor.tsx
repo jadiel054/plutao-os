@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
+import { computerSessionPhase, plainComputerError } from "@/lib/computer/sessionPhase";
 import { RealComputerView } from "@/components/RealComputerView";
 
 type MonitorData = {
@@ -102,23 +103,74 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
     void load();
   }, [load, refreshTick]);
 
-  // Enquete leve: o monitor reflete o estado real sem recarregar a página.
+  // Enquete: rápida enquanto a sessão muda de estado (inicializando/
+  // ao vivo/reconectando), leve quando desligado.
+  const sessionActive =
+    data?.computer?.status === "creating" ||
+    data?.computer?.status === "ready" ||
+    data?.computer?.status === "reconnecting";
   useEffect(() => {
-    const interval = setInterval(() => void load(), 15_000);
+    const interval = setInterval(() => void load(), sessionActive ? 3_000 : 15_000);
     return () => clearInterval(interval);
-  }, [load]);
+  }, [load, sessionActive]);
 
-  // 0041 — sessão de computador POR BOT (cria a conversa de trabalho se
-  // ainda não existir; exclusividade por usuário+bot no banco).
+  // Aviso de ação é transitório: some sozinho para nunca contradizer o
+  // estado atual mostrado no selo/corpo.
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(null), 6_000);
+    return () => clearTimeout(id);
+  }, [notice]);
+
+  // Ação na sessão preservando código + mensagem do servidor (o
+  // fetchJson genérico só devolve o código, que vazava para a tela).
+  async function sessionAction(method: "POST" | "DELETE") {
+    const res = await fetch(`/api/bots/${bot.id}/computer`, {
+      method,
+      cache: "no-store",
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      computer?: MonitorData["computer"];
+      chat?: MonitorData["chat"];
+      error?: string;
+      message?: string;
+    };
+    if (!res.ok) {
+      const failure = new Error(body.message || "Falha na sessão do computador.") as Error & {
+        code?: string;
+      };
+      failure.code = body.error;
+      throw failure;
+    }
+    // Estado devolvido pela ação entra na hora — sem esperar o polling
+    // (era a janela dos estados contraditórios na tela).
+    if (body.computer) {
+      setData((current) =>
+        current
+          ? { ...current, computer: body.computer ?? current.computer, chat: body.chat ?? current.chat }
+          : current
+      );
+    }
+  }
+
   async function startSession() {
     setBusy(true);
     setNotice(null);
     try {
-      await fetchJson(`/api/bots/${bot.id}/computer`, { method: "POST" });
-      setNotice("Sessão inicializando — aguarde o primeiro quadro de tela.");
+      await sessionAction("POST");
+      setNotice("Computador ligado — o primeiro quadro de tela aparece aqui.");
       setRefreshTick((tick) => tick + 1);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Falha ao iniciar a sessão.");
+      const code = (err as Error & { code?: string }).code;
+      if (code === "SESSION_LIMIT") {
+        setNotice("Este bot já tem uma sessão ativa — mostrando ela aqui.");
+        setRefreshTick((tick) => tick + 1);
+      } else {
+        setNotice(
+          plainComputerError(err instanceof Error ? err.message : null) ??
+            "Falha ao ligar o computador."
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -129,17 +181,35 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
     setBusy(true);
     setNotice(null);
     try {
-      await fetchJson(`/api/bots/${bot.id}/computer`, { method: "DELETE" });
-      setNotice("Sessão encerrada.");
-      setRefreshTick((tick) => tick + 1);
+      await sessionAction("DELETE");
+      setNotice("Computador desligado.");
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Falha ao encerrar a sessão.");
+      const code = (err as Error & { code?: string }).code;
+      if (code === "SESSION_NOT_FOUND") {
+        // Idempotente: já estava desligado (expirou/encerrou em outra
+        // tela) — limpa o estado em vez de fingir que segue conectado.
+        setNotice("O computador já estava desligado.");
+      } else {
+        setNotice(
+          plainComputerError(err instanceof Error ? err.message : null) ??
+            "Falha ao encerrar a sessão."
+        );
+      }
     } finally {
       setBusy(false);
+      setRefreshTick((tick) => tick + 1);
     }
   }
 
-  const live = data?.computer && (data.computer.status === "ready" || data.computer.status === "reconnecting");
+  // Fase ÚNICA: selo, corpo e botões derivam daqui, nunca de fontes
+  // diferentes ao mesmo tempo.
+  const phase = computerSessionPhase({
+    status: data?.computer?.status,
+    sessionId: data?.computer?.sessionId,
+    sessionError: data?.sessionError,
+    error: data?.computer?.error,
+  });
+  const live = phase.phase === "ao-vivo" || phase.phase === "reconectando";
 
   return (
     <section
@@ -152,55 +222,48 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
           <span className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
             Computador do bot
           </span>
-          {data?.computer ? (
+          {data ? (
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                live
+                phase.phase === "ao-vivo"
                   ? "bg-emerald-500/15 text-emerald-400"
-                  : data.computer.status === "creating"
+                  : phase.phase === "inicializando" || phase.phase === "reconectando"
                     ? "bg-amber-500/15 text-amber-400"
-                    : data.computer.error || data.sessionError
+                    : phase.phase === "erro"
                       ? "bg-red-500/15 text-red-400"
                       : "bg-[var(--selo)]/10 text-[var(--text-secondary)]"
               }`}
               data-testid="monitor-session-status"
             >
-              {live
-                ? data.computer.status === "reconnecting"
-                  ? "reconectando"
-                  : "conectado"
-                : data.computer.status === "creating"
-                  ? "inicializando"
-                  : data.sessionError
-                    ? "falha ao consultar"
-                    : "sem sessão ativa"}
+              {phase.label}
             </span>
           ) : null}
         </div>
         {data && !data.bot.isArchived ? (
-          <div className="flex gap-2">
-            {live || data.computer?.status === "creating" ? (
-              <button
-                type="button"
-                onClick={stopSession}
-                disabled={busy}
-                data-testid="monitor-session-stop"
-                className="rounded-lg border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-              >
-                {busy ? "Encerrando…" : "Encerrar sessão"}
-              </button>
-            ) : (
+          <div className="flex flex-wrap gap-2">
+            {phase.canStart ? (
               <button
                 type="button"
                 onClick={startSession}
                 disabled={busy}
                 data-testid="monitor-session-start"
                 title="Cada bot tem seu próprio computador — a sessão é exclusiva por usuário+bot."
-                className="rounded-lg bg-[var(--selo)] px-2.5 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                className="min-h-11 rounded-lg bg-[var(--selo)] px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
               >
-                {busy ? "Ligando…" : "Ligar computador"}
+                {busy ? "Ligando…" : phase.phase === "erro" ? "Tentar de novo" : "Ligar computador"}
               </button>
-            )}
+            ) : null}
+            {phase.canStop ? (
+              <button
+                type="button"
+                onClick={stopSession}
+                disabled={busy}
+                data-testid="monitor-session-stop"
+                className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {busy ? "Encerrando…" : "Encerrar sessão"}
+              </button>
+            ) : null}
           </div>
         ) : null}
       </header>
@@ -212,16 +275,16 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
           </div>
         ) : error ? (
           <div className="flex h-64 flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)] text-sm text-[var(--text-secondary)]">
-            <span>{error}</span>
+            <span>{plainComputerError(error) ?? error}</span>
             <button
               type="button"
               onClick={() => void load()}
-              className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--selo)] cursor-pointer"
+              className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs hover:border-[var(--selo)] cursor-pointer"
             >
               Tentar novamente
             </button>
           </div>
-        ) : live && (data.computer?.conversationId || data.chat) ? (
+        ) : live && data && (data.computer?.conversationId || data.chat) ? (
           <div className="overflow-hidden rounded-xl border border-[var(--border)]">
             <RealComputerView
               conversationId={(data.computer?.conversationId ?? data.chat?.id)!}
@@ -234,25 +297,24 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
               🖥️
             </span>
             <span>
-              {data.computer?.status === "creating"
-                ? "Sessão inicializando…"
-                : data.sessionError
-                  ? "Falha temporária ao consultar a sessão. Tente novamente."
-                  : data.bot.isArchived
-                    ? "Bot arquivado: o computador permanece desligado."
-                    : "Computador ocioso — nenhuma sessão ativa. Nada está sendo executado agora."}
+              {data.bot.isArchived
+                ? "Bot arquivado: o computador permanece desligado."
+                : phase.phase === "inicializando"
+                  ? "Ligando o computador — o primeiro quadro de tela aparece aqui."
+                  : phase.phase === "erro"
+                    ? data.sessionError
+                      ? "Não consegui consultar o computador agora. Tente novamente."
+                      : (plainComputerError(data.computer?.error) ??
+                        "O computador falhou ao ligar. Tente de novo.")
+                    : "Computador desligado. Nada está sendo executado agora."}
             </span>
-            {data.computer?.error ? (
-              <span className="text-xs text-red-400">Erro da sessão: {data.computer.error}</span>
-            ) : null}
-            {!data.bot.isArchived && !data.sessionError ? (
+            {data.sessionError ? (
               <button
                 type="button"
-                onClick={startSession}
-                disabled={busy}
-                className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs hover:border-[var(--selo)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                onClick={() => void load()}
+                className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs hover:border-[var(--selo)] cursor-pointer"
               >
-                {busy ? "Ligando…" : "Ligar computador"}
+                Tentar novamente
               </button>
             ) : null}
           </div>

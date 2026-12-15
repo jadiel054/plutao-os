@@ -264,7 +264,7 @@ export default function NavigatorPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Navegador</h1>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Chromium remoto real, tela ao vivo e evidências por frame. A sessão pertence a uma conversa.
+              Navegador hospedado real, com tela ao vivo. A sessão pertence a uma conversa.
             </p>
           </div>
           <div className="flex flex-col items-end gap-1">
@@ -323,13 +323,13 @@ export default function NavigatorPage() {
                         className={`h-2 w-2 shrink-0 rounded-full ${detected.configured ? "bg-[var(--success)]" : "bg-[var(--warning)]"}`}
                       />
                       <span className="min-w-0 flex-1 break-words">
-                        <span className="font-mono text-[var(--text-primary)]">{detected.kind}</span>
+                        <span className="font-medium text-[var(--text-primary)]">Navegador hospedado</span>
                         {" — "}
                         {detected.configured
-                          ? "detectado como executável no servidor"
+                          ? "pronto para usar"
                           : detected.invalidEnvNames.length > 0
-                            ? `variável presente mas inválida na forma: ${detected.invalidEnvNames.join(", ")}`
-                            : `falta criar na Vercel (Production): ${detected.missingEnvNames.join(", ")}`}
+                            ? "configuração presente, mas em formato inválido no servidor"
+                            : "configuração ainda não feita no servidor"}
                       </span>
                       <span
                         className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-medium ${
@@ -345,19 +345,17 @@ export default function NavigatorPage() {
                 </ul>
                 <ol className="list-decimal space-y-1 pl-5 text-xs text-[var(--text-secondary)]">
                   <li>
-                    Caminho recomendado: conta gratuita no Kernel (kernel.sh), gere a API
-                    key e crie <span className="font-mono">KERNEL_API_KEY</span> nas
-                    Environment Variables da Vercel, escopo <strong>Production</strong>.
-                    Roteiro: docs/NAVEGADOR_KERNEL_ROTEIRO.md
+                    Caminho recomendado: conta gratuita no serviço de navegador
+                    hospedado e a chave dele guardada nas configurações do servidor
+                    (nunca nesta tela, nunca no chat).
                   </li>
                   <li>
-                    Não precisa declarar provedor: a detecção é automática pelo que estiver
-                    executável. <span className="font-mono">PLUTAO_COMPUTER_PROVIDER</span>{" "}
-                    é só preferência opcional quando mais de um estiver configurado.
+                    Não precisa escolher nada aqui: o Plutão detecta sozinho o que
+                    estiver pronto no servidor.
                   </li>
                   <li>
-                    Faça um novo deploy (redeploy) depois de criar a variável — variável
-                    criada sem redeploy, ou só em Preview, o servidor de produção não lê.
+                    Depois de configurar no servidor, publique de novo para a
+                    configuração valer em produção.
                   </li>
                 </ol>
                 <p className="text-xs text-[var(--text-muted)]">
@@ -369,14 +367,12 @@ export default function NavigatorPage() {
             ) : null}
             <div className="space-y-1 text-[11px] text-[var(--text-muted)]">
               <p>
-                Provedor ativo detectado:{" "}
-                <span className="font-mono">{provider?.activeKind ?? "nenhum"}</span>
-                {provider?.reason ? <> — {provider.reason}</> : null}
+                Navegador hospedado: {provider?.activeKind ? "pronto" : "ainda não configurado"}
               </p>
-              {provider?.limits.notes.map((note) => (
+              {provider?.limits.notes.filter((note) => !/[A-Z][A-Z0-9_]{3,}/.test(note)).map((note) => (
                 <p key={note}>· {note}</p>
               ))}
-              <p>Depois do redeploy com as variáveis criadas, esta tela passa a operar sozinha.</p>
+              <p>Depois da configuração no servidor e da nova publicação, esta tela passa a operar sozinha.</p>
               <p className="font-semibold text-[var(--text-secondary)]">
                 Nenhuma sessão foi aberta e nada aqui é simulado.
               </p>
@@ -387,10 +383,9 @@ export default function NavigatorPage() {
             <div className="border-b border-[var(--border)] pb-3">
               <h2 className="text-base font-semibold">Abrir sessão</h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Provedor ativo <span className="font-mono">{provider?.activeKind ?? provider?.kind}</span>
-                {provider?.reason ? <> ({provider.reason})</> : null} · limite de{" "}
+                Limite de{" "}
                 {provider ? Math.round(provider.limits.maxSessionMs / 60000) : "—"} min por conexão ·{" "}
-                {provider?.limits.maxConcurrentSessions ?? "—"} sessão simultânea por instalação.
+                {provider?.limits.maxConcurrentSessions ?? "—"} sessão simultânea.
               </p>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -427,18 +422,18 @@ export default function NavigatorPage() {
                 type="button"
                 disabled={opening}
                 onClick={() => void openSession()}
-                className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
+                className="min-h-11 rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-50 cursor-pointer"
               >
                 {opening ? "Abrindo…" : "Abrir navegador"}
               </button>
               {quotaPct !== null ? (
                 <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                  cota do mês: {quota?.unitsUsed}/{quota?.unitsBudget} units ({quotaPct}%)
+                  uso do mês: {quotaPct}%
                 </span>
               ) : null}
               {workspace?.persist.degraded ? (
                 <span className="text-[10px] font-mono text-amber-400/90">
-                  control plane degradado (memória) — sem garantia entre instâncias
+                  sincronização do estado reduzida no momento
                 </span>
               ) : null}
             </div>
@@ -458,7 +453,7 @@ export default function NavigatorPage() {
           <div className="border-b border-[var(--border)] pb-3">
             <h2 className="text-base font-semibold">Sessões</h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Sessões vivas deste usuário e o histórico recente do control plane.
+              Sessões abertas agora e o histórico recente.
             </p>
           </div>
           {workspace && workspace.live.length > 0 ? (
@@ -474,18 +469,17 @@ export default function NavigatorPage() {
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-[var(--text-primary)]">
-                      {WORKSPACE_STATUS_LABELS[session.status] ?? session.status} ·{" "}
-                      <span className="font-mono text-[11px] text-[var(--text-muted)]">{session.provider}</span>
+                      {WORKSPACE_STATUS_LABELS[session.status] ?? session.status}
                     </p>
-                    <p className="text-[11px] font-mono text-[var(--text-muted)]">
-                      conversa {session.conversationId.slice(0, 8)}… · controle {session.controller} · units{" "}
-                      {session.unitsUsed} · desde {formatWhen(session.createdAt)}
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      controle {session.controller === "human" ? "com você" : "com o agente"} · desde{" "}
+                      {formatWhen(session.createdAt)}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setActiveConversationId(session.conversationId)}
-                    className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                    className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] cursor-pointer"
                   >
                     {session.conversationId === activeConversationId ? "Em foco" : "Abrir workspace"}
                   </button>
@@ -504,10 +498,7 @@ export default function NavigatorPage() {
               <ul className="mt-2 space-y-1">
                 {workspace.recent.map((session) => (
                   <li key={session.id} className="flex flex-wrap justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                    <span className="font-mono">
-                      {WORKSPACE_STATUS_LABELS[session.status] ?? session.status} · {session.provider} · units{" "}
-                      {session.unitsUsed}
-                    </span>
+                    <span>{WORKSPACE_STATUS_LABELS[session.status] ?? session.status}</span>
                     <span>
                       {formatWhen(session.createdAt)} → {formatWhen(session.closedAt)}
                     </span>
