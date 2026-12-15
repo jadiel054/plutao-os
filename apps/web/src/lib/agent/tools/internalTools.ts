@@ -20,6 +20,7 @@ import {
   detectAvatarRequestWithoutChoice,
   parseAvatarCommand,
 } from "@/lib/chat/avatarCommand";
+import { greetingReplyPrefix } from "@/lib/chat/socialGreeting";
 import { SEARCHABLE_PAGES } from "@/lib/navigation/navModel";
 import { PALETTES, type PaletteId } from "@/lib/preferences/palettes";
 import {
@@ -43,6 +44,8 @@ export type InternalToolResult = {
   reply: string;
   /** Rótulo de evidência para a trava anti-simulação/trace. */
   evidence: string;
+  /** Pensamento narrado exibido na conversa (sem termo interno). */
+  narration?: string;
   uiEffect?: InternalToolUiEffect;
 };
 
@@ -154,12 +157,75 @@ function unavailableReply(toolName: string, manualAlternative: string): Internal
   };
 }
 
+export type AgentMemoryEntry = { text: string; savedAt: string };
+
+export function readAgentMemory(prefs: Record<string, unknown>): AgentMemoryEntry[] {
+  if (!Array.isArray(prefs.agentMemory)) return [];
+  return prefs.agentMemory.filter(
+    (e): e is AgentMemoryEntry =>
+      typeof e === "object" &&
+      e !== null &&
+      typeof (e as AgentMemoryEntry).text === "string" &&
+      (e as AgentMemoryEntry).text.trim().length > 0 &&
+      typeof (e as AgentMemoryEntry).savedAt === "string"
+  );
+}
+
+/**
+ * "registre na memória que X" / "grava na memória: X" / "anota aí que X".
+ * Exige o verbo de gravar + referência à memória (ou "anota aí") para não
+ * capturar conversa comum. Devolve o texto a gravar, preservado.
+ */
+export function parseMemorySaveCommand(message: string): string | null {
+  if (typeof message !== "string" || !message.trim() || message.length > 600) return null;
+  const match = message.match(
+    /\b(?:registre|registra|grave|grava|salve|salva|anote|anota|guarde|guarda)\b[^.?!]{0,30}?\b(?:na\s+mem[óo]ria|a[íi])\b\s*(?:que|:|-)?\s*([\s\S]+)$/i
+  );
+  const captured = match?.[1]?.trim().replace(/\s+/g, " ");
+  if (!captured || captured.length < 3) return null;
+  return captured.slice(0, 500);
+}
+
+const TOOL_NARRATION: Record<string, string> = {
+  "system.avatar.set": "Você pediu um avatar específico — troquei de verdade e confirmei o resultado.",
+  "system.avatar.list": "Você quer trocar meu avatar, mas não disse para qual — vou te mostrar os que tenho aqui e você escolhe.",
+  "system.avatar.get": "Você perguntou qual avatar estou usando — conferi o atual para te responder certo.",
+  "system.theme.set": "Você pediu outra paleta — apliquei e confirmei o resultado.",
+  "system.theme.list": "Você quer ver as paletas — vou listar as que existem de verdade.",
+  "system.profile.get": "Você perguntou do seu perfil — conferi seu cadastro para responder certo.",
+  "system.capabilities.manifest": "Você quer saber o que eu consigo fazer — vou responder a partir do que está ligado de verdade.",
+  "system.navigate": "Você pediu para abrir uma tela — vou te levar para lá.",
+  "memory.save": "Você pediu para eu guardar isso — gravei na memória e confirmei o que ficou registrado.",
+  "memory.search": "Você quer saber o que eu lembro — vou consultar o que está gravado de verdade.",
+};
+
 /**
  * Tenta executar uma ferramenta interna para esta mensagem.
  * `null` = nenhuma intenção interna reconhecida; segue o fluxo normal
  * (modelo + manifesto + trava anti-simulação).
+ *
+ * Ferramenta interna vem ANTES de conector e da trava: pedido de ação
+ * do próprio sistema nunca cai em "sem ferramenta de conector".
+ * A parte social (saudação) é respondida junto com a ação.
  */
 export async function runInternalToolTurn(
+  message: string,
+  deps: InternalToolDeps
+): Promise<InternalToolResult | null> {
+  const result = await runInternalTool(message, deps);
+  if (!result) return null;
+  const prefix = greetingReplyPrefix(message);
+  return {
+    ...result,
+    reply: prefix ? prefix + result.reply.charAt(0).toLowerCase() + result.reply.slice(1) : result.reply,
+    narration:
+      result.narration ??
+      TOOL_NARRATION[result.tool] ??
+      "Entendi seu pedido e tratei pelo caminho do próprio sistema, com o resultado conferido.",
+  };
+}
+
+async function runInternalTool(
   message: string,
   deps: InternalToolDeps
 ): Promise<InternalToolResult | null> {
@@ -262,6 +328,66 @@ export async function runInternalToolTurn(
         `${hasPhoto ? "com foto de perfil" : "sem foto de perfil (letra inicial como fallback)"}. ` +
         "Para editar, use Configurações → Perfil.",
       evidence: "system.profile.get executada: registro do usuário lido do banco",
+    };
+  }
+
+  // memory.save — "registre na memória que…", "anota aí: …" (padrão Kimi:
+  // grava de verdade e confirma com resumo + evidência).
+  const memorySave = parseMemorySaveCommand(message);
+  if (memorySave) {
+    const existing = readAgentMemory(deps.preferences);
+    const already = existing.some(
+      (e) => normalize(e.text) === normalize(memorySave)
+    );
+    if (!already) {
+      const saved = await deps.patchPreferences({
+        agentMemory: [
+          ...existing,
+          { text: memorySave, savedAt: new Date().toISOString() },
+        ].slice(-100),
+      });
+      if (!saved.ok) {
+        return {
+          tool: "memory.save",
+          reply: `Tentei gravar na memória, mas não consegui salvar: ${saved.error}. Nada foi registrado.`,
+          evidence: `memory.save falhou ao salvar (${saved.error})`,
+        };
+      }
+    }
+    const total = already ? existing.length : Math.min(existing.length + 1, 100);
+    return {
+      tool: "memory.save",
+      reply:
+        `${already ? "Isso já estava na minha memória" : "Registrado na memória"}: "${memorySave}". ` +
+        `Fica guardado na sua conta (${total} ${total === 1 ? "registro" : "registros"}) e eu levo em conta nas próximas conversas. ` +
+        "Para rever, peça \"o que você lembra de mim?\".",
+      evidence: `memory.save executada: registro ${already ? "já existia" : "gravado"} nas preferências (total ${total})`,
+    };
+  }
+
+  // memory.search — "o que você lembra de mim?", "busca na memória X".
+  if (
+    /\b(o que voce lembra|o que voce sabe sobre mim|suas memorias|busca na memoria|procura na memoria|o que esta na memoria)\b/.test(
+      text
+    )
+  ) {
+    const entries = readAgentMemory(deps.preferences);
+    if (entries.length === 0) {
+      return {
+        tool: "memory.search",
+        reply:
+          "Ainda não tenho nada gravado na memória da sua conta. Quando quiser, peça \"registre na memória que…\" e eu guardo de verdade.",
+        evidence: "memory.search executada: 0 registros nas preferências",
+      };
+    }
+    const list = entries
+      .slice(-20)
+      .map((e) => `- ${e.text} (${e.savedAt.slice(0, 10)})`)
+      .join("\n");
+    return {
+      tool: "memory.search",
+      reply: `Isto é o que está gravado na minha memória da sua conta (${entries.length} ${entries.length === 1 ? "registro" : "registros"}):\n${list}`,
+      evidence: `memory.search executada: ${entries.length} registros lidos das preferências`,
     };
   }
 

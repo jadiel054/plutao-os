@@ -44,7 +44,7 @@ import {
   manifestSeenRecord,
   readManifestSeen,
 } from "@/lib/capabilities/manifest";
-import { runInternalToolTurn } from "@/lib/agent/tools/internalTools";
+import { readAgentMemory, runInternalToolTurn } from "@/lib/agent/tools/internalTools";
 import { mergePreferencePatch } from "@/lib/preferences/personalization";
 import {
   buildAvatarOptionsReply,
@@ -534,7 +534,7 @@ export async function POST(req: NextRequest) {
             evidence: internalTool.evidence,
             uiEffect: internalTool.uiEffect ?? null,
           },
-          steps: [`▸ Ferramenta interna executada: ${internalTool.tool}`],
+          steps: [internalTool.narration ?? "Entendi seu pedido e tratei pelo caminho do próprio sistema."],
           trace,
           conversationId: activeConversationId,
           missionId,
@@ -814,6 +814,16 @@ export async function POST(req: NextRequest) {
     const modelHistory =
       activeBot && !activeBot.memoryEnabled ? history.slice(-1) : history.slice(-10);
 
+    // Memória gravada pelo chat (memory.save): entra no contexto para o
+    // agente lembrar de verdade nas próximas conversas.
+    const savedMemory = user.isGuest ? [] : readAgentMemory(storedPrefs);
+    const memoryBlock = savedMemory.length
+      ? `\n\nMEMÓRIA GRAVADA PELO USUÁRIO (registros reais da conta; leve em conta, sem recitar sem necessidade):\n${savedMemory
+          .slice(-20)
+          .map((e) => `- ${e.text} (${e.savedAt.slice(0, 10)})`)
+          .join("\n")}`
+      : "";
+
     const MAX_INJECT_CHARS = 12000;
     let artifactBlocks = "";
     if (validatedArtifacts.length > 0) {
@@ -849,6 +859,8 @@ ESTILO DE RESPOSTA (estilo Manus — obrigatório):
   * Se o conector GitHub NÃO estiver conectado: responda em 1 frase orientando o usuário a acessar a página Conectores para conectar o GitHub. NUNCA faça o questionário de negócio de 3 itens nesses casos.
   * "Ideias de crescimento / análise / overview / me fala sobre o X" = consulta + resposta direta estilo Manus, NÃO intake de missão.
 - Quando for só conversa (sem tool): responda direto, humano, em português.
+- Se a mensagem trouxer saudação ou parte social ("boa madrugada", "como você está?"), responda a isso junto com o pedido, no mesmo clima — pedido com saudação não é só comando.
+- Nunca cite nome interno de código, hash, manifesto ou trava na resposta; fale como pessoa sobre o pedido e o resultado.
 - Quando usar tools: texto curto de alinhamento → cards de ação (automáticos) → texto final com o resultado útil.
 - Se faltar dado essencial, pergunte em uma frase objetiva. Não faça checklist mental em voz alta.
 
@@ -879,7 +891,7 @@ ${OPERATOR_GOLDEN_RULE}
 
 ${buildEvidenceSystemBlock(connectorSnap.connectors)}
 
-${buildManifestSystemBlock(capabilityManifest, manifestDiff)}${autoMissionNotice}${buildNotice}
+${buildManifestSystemBlock(capabilityManifest, manifestDiff)}${memoryBlock}${autoMissionNotice}${buildNotice}
 
 Após listar projetos/repositórios com tool de conector: em 1–2 frases, destaque o item mais relevante (ex.: plutao-os ou o mais recente) e convide o usuário a ir a fundo — sem listas genéricas de 'próximos passos'.
 

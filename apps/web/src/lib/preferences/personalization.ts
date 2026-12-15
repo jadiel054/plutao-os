@@ -479,6 +479,13 @@ export type PreferencePatch = {
   chat?: ChatPreferences;
   onboarding_seen?: boolean;
   autonomyMode?: "standard" | "elevated" | "full";
+  /** Memória gravada pelo chat (memory.save): substituição atômica da lista. */
+  agentMemory?: AgentMemoryEntry[];
+};
+
+export type AgentMemoryEntry = {
+  text: string;
+  savedAt: string;
 };
 
 /**
@@ -532,6 +539,14 @@ export function mergePreferencePatch(current: unknown, patch: PreferencePatch): 
 
   if (typeof patch.onboarding_seen === "boolean") next.onboarding_seen = patch.onboarding_seen;
   if (patch.autonomyMode) next.autonomyMode = patch.autonomyMode;
+  if (patch.agentMemory) {
+    next.agentMemory = patch.agentMemory
+      .filter(
+        (e): e is AgentMemoryEntry =>
+          typeof e?.text === "string" && e.text.trim().length > 0 && typeof e?.savedAt === "string"
+      )
+      .slice(-100);
+  }
 
   return next;
 }

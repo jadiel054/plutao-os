@@ -28,7 +28,7 @@ function normalize(text: string): string {
 
 /** Verbos de troca + a palavra "avatar" — os dois são obrigatórios. */
 const COMMAND_RE =
-  /\b(troca|trocar|muda|mudar|altera|alterar|usa|usar|coloca|colocar|poe|por|define|definir|quero)\b[^.?!]{0,40}\bavatar\b|\bavatar\b[^.?!]{0,20}\b(para|pra|pro)\b/;
+  /\b(troca|trocar|troque|muda|mudar|mude|altera|alterar|altere|usa|usar|use|coloca|colocar|coloque|poe|ponha|por|define|definir|defina|escolhe|escolher|escolha|quero)\b[^.?!]{0,40}\bavatar\b|\bavatar\b[^.?!]{0,20}\b(para|pra|pro)\b/;
 
 export function parseAvatarCommand(message: string): PersonaAvatarId | null {
   if (typeof message !== "string" || !message.trim() || message.length > 200) return null;
@@ -61,7 +61,7 @@ export function parseAvatarCommand(message: string): PersonaAvatarId | null {
  * com nome/descrição, a troca real acontece e isto nem é consultado.
  */
 const AVATAR_REQUEST_RE =
-  /\b(troca|trocar|troquei|muda|mudar|mudei|altera|alterar|altere|quero|queria|coloca|colocar|usa|usar|define|definir|escolhe|escolher)\b[^.?!]{0,40}\bavatar\b|\bavatar\b[^.?!]{0,30}\b(novo|outro|diferente)\b|\bquais?\b[^.?!]{0,30}\bavatares?\b|\bavatares?\b[^.?!]{0,30}\b(disponiveis|tem|existem|opcoes)\b/;
+  /\b(troca|trocar|troque|troquei|muda|mudar|mude|mudei|altera|alterar|altere|quero|queria|coloca|colocar|coloque|usa|usar|use|define|definir|defina|escolhe|escolher|escolha)\b[^.?!]{0,40}\bavatar\b|\bavatar\b[^.?!]{0,30}\b(novo|outro|diferente)\b|\bquais?\b[^.?!]{0,30}\bavatares?\b|\bavatares?\b[^.?!]{0,30}\b(disponiveis|tem|existem|opcoes)\b/;
 
 export function detectAvatarRequestWithoutChoice(message: string): boolean {
   if (typeof message !== "string" || !message.trim() || message.length > 300) return false;

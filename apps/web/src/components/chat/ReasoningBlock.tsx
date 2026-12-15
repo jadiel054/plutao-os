@@ -44,7 +44,7 @@ export function ReasoningBlock({ steps, isStreaming = false }: ReasoningBlockPro
                 <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[var(--selo)]" />
               </span>
               <span className="font-semibold text-[13px] text-[var(--text-primary)] tracking-tight">
-                Pensando...
+                Pensando…
               </span>
             </>
           ) : (
@@ -53,7 +53,7 @@ export function ReasoningBlock({ steps, isStreaming = false }: ReasoningBlockPro
                 💡
               </span>
               <span className="font-medium text-[13px] text-[var(--text-secondary)] tracking-tight">
-                Raciocínio concluído
+                Como eu pensei
                 <span className="ml-1.5 text-[11px] opacity-60 font-normal">
                   · {steps.length} {steps.length === 1 ? "passo" : "passos"}
                 </span>
@@ -71,27 +71,14 @@ export function ReasoningBlock({ steps, isStreaming = false }: ReasoningBlockPro
       {isOpen && (
         <div className="px-4 pb-4 pt-0 border-t border-[var(--border)]/30">
           <div className="space-y-2.5 pt-3">
-            {steps.map((s, idx) => {
-              const isDecision =
-                idx === steps.length - 1 &&
-                (s.text.toLowerCase().includes("decisão:") ||
-                  s.text.toLowerCase().includes("vou chamar") ||
-                  s.text.toLowerCase().includes("respondo direto"));
-
-              return (
-                <div
-                  key={s.id || idx}
-                  className={`flex gap-2.5 leading-relaxed text-[12.5px] ${
-                    isDecision
-                      ? "text-[var(--selo)] font-medium pt-2 mt-1 border-t border-[var(--border)]/25"
-                      : "text-[var(--text-secondary)]"
-                  }`}
-                >
-                  <span className="opacity-40 select-none shrink-0 mt-px">▸</span>
-                  <span className="min-w-0">{s.text}</span>
-                </div>
-              );
-            })}
+            {steps.map((s, idx) => (
+              <p
+                key={s.id || idx}
+                className="leading-relaxed text-[12.5px] text-[var(--text-secondary)]"
+              >
+                {s.text}
+              </p>
+            ))}
           </div>
         </div>
       )}
