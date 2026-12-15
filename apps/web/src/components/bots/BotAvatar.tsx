@@ -17,16 +17,18 @@ const TONES = [
   "border-teal-500/40 bg-teal-500/10 text-teal-300",
 ];
 
-export function botTone(name: string): string {
+export function botTone(name: string | null | undefined): string {
+  const safe = typeof name === "string" ? name : "";
   let hash = 0;
-  for (let i = 0; i < name.length; i += 1) {
-    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < safe.length; i += 1) {
+    hash = (hash * 31 + safe.charCodeAt(i)) >>> 0;
   }
   return TONES[hash % TONES.length];
 }
 
-export function botInitials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
+export function botInitials(name: string | null | undefined): string {
+  // Nome ausente nunca derruba a tela (era o crash da sala do bot).
+  const words = (typeof name === "string" ? name : "").trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return "B";
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return `${words[0][0] ?? ""}${words[1][0] ?? ""}`.toUpperCase();

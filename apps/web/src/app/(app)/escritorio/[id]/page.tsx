@@ -7,7 +7,7 @@
  * PR #217 (chat, tarefas, workspace, memória, comunicação, integrações,
  * atividade). Nenhuma simulação: estados vêm das APIs reais.
  */
-import { useCallback, useEffect, useState } from "react";
+import { Component, useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Header } from "@/components/Header";
@@ -15,9 +15,53 @@ import { BotAvatar } from "@/components/bots/BotAvatar";
 import { BotEnvironment } from "@/components/bots/BotEnvironment";
 import { BotMonitor } from "@/components/office/BotMonitor";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
-import { isBotAutonomyLevel } from "@/lib/bots/handle";
 
 type Toast = { id: string; message: string; type: "info" | "success" | "error" };
+
+/**
+ * Fronteira de erro por seção da sala: se o monitor ou o ambiente quebrar
+ * ao renderizar, só aquela seção mostra o erro honesto com retry — a sala
+ * inteira nunca mais vira "Application error".
+ */
+class RoomSectionBoundary extends Component<
+  { label: string; children: ReactNode },
+  { failed: boolean; attempt: number }
+> {
+  state = { failed: false, attempt: 0 };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error(`[sala do bot] seção "${this.props.label}" quebrou ao renderizar`, error);
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div
+          data-testid="room-section-error"
+          className="rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4 text-center"
+        >
+          <p className="text-sm text-rose-200">
+            A seção {this.props.label} não conseguiu abrir. O resto da sala continua aqui.
+          </p>
+          <button
+            type="button"
+            onClick={() =>
+              this.setState((prev) => ({ failed: false, attempt: prev.attempt + 1 }))
+            }
+            className="mt-3 min-h-11 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm text-[var(--text-primary)] hover:border-[var(--selo)]"
+          >
+            Tentar de novo
+          </button>
+        </div>
+      );
+    }
+    return <div key={this.state.attempt}>{this.props.children}</div>;
+  }
+}
 
 const AUTONOMY_LABELS: Record<string, string> = {
   standard: "Autonomia padrão",
@@ -47,8 +91,17 @@ export default function BotRoomPage() {
     setError(null);
     setNotFound(false);
     try {
-      const data = await fetchJson<BotDetail>(`/api/bots/${botId}`);
-      setBot(data);
+      // A API responde `{ bot: {...} }` (mesmo contrato de /bots/[id]).
+      // Tratar a resposta como o bot direto deixava name/id undefined e o
+      // BotAvatar quebrava no .trim() — era o crash da sala inteira.
+      const data = await fetchJson<{ bot?: BotDetail | null }>(
+        `/api/bots/${encodeURIComponent(botId)}`
+      );
+      const detail = data?.bot;
+      if (!detail || typeof detail.id !== "string" || typeof detail.name !== "string") {
+        throw new Error("Resposta inesperada ao carregar o bot. Tente novamente.");
+      }
+      setBot(detail);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Falha ao carregar o bot";
       if (message.includes("404") || message.toLowerCase().includes("not found")) {
@@ -153,10 +206,14 @@ export default function BotRoomPage() {
           </div>
 
           {/* Computador individual: sessão real da conversa de chat do bot. */}
-          <BotMonitor bot={bot} />
+          <RoomSectionBoundary label="do computador">
+            <BotMonitor bot={bot} />
+          </RoomSectionBoundary>
 
           {/* Ambiente completo do bot (reutilizado da PR #217). */}
-          <BotEnvironment bot={bot} onBotChanged={() => void loadBot()} notify={notify} />
+          <RoomSectionBoundary label="do ambiente de trabalho">
+            <BotEnvironment bot={bot} onBotChanged={() => void loadBot()} notify={notify} />
+          </RoomSectionBoundary>
         </div>
       ) : null}
 
