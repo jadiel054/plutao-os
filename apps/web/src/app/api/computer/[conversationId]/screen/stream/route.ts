@@ -58,9 +58,12 @@ export async function GET(
     throw error;
   }
   if (!session) {
+    // Sessão viva mas canal indisponível agora (outra instância ou
+    // re-attach falhou): 409 para a UI tentar de novo sem declarar a
+    // sessão morta. 404 só quando não há sessão viva.
     const record = await computerSessions
       .durableView(conversationId, user.id)
-      .then((view) => (view.channelOwner === "elsewhere" ? "CHANNEL_BUSY" : "SESSION_NOT_FOUND"));
+      .then((view) => (view.sessionId ? "CHANNEL_BUSY" : "SESSION_NOT_FOUND"));
     const status = record === "CHANNEL_BUSY" ? 409 : 404;
     return new Response(JSON.stringify({ error: record }), {
       status,

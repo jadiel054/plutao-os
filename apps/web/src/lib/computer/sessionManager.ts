@@ -249,7 +249,10 @@ export class ComputerSessionManager {
     userId: string;
     /** 0041 — bot dono da sessão; ausente/NULL = sessão genérica. */
     botId?: string | null;
-  }): Promise<{ ok: true; session: ComputerSession } | { ok: false; reason: ReserveReason }> {
+  }): Promise<
+    | { ok: true; session: ComputerSession }
+    | { ok: false; reason: ReserveReason; detail?: string }
+  > {
     const provider = this.getProvider();
     if (!provider.isConfigured()) return { ok: false, reason: "PROVIDER_UNCONFIGURED" };
     const limits = provider.limits();
@@ -298,10 +301,20 @@ export class ComputerSessionManager {
       });
     } catch (error) {
       this.creating -= 1;
+      console.error(
+        "[computer/sessionManager] criação da sessão falhou:",
+        errorMessage(error)
+      );
       await this.store.close(sessionId, "error", errorMessage(error)).catch((closeErr) => {
         console.error("[computer/sessionManager] store.close pós-falha de criação falhou (sweep por lease cobre):", closeErr);
       });
-      return { ok: false, reason: toReserveReason(error) };
+      // Causa nomeada (já sanitizada pelo provedor) para a tela: sem
+      // isto a rota só conseguia dizer "falha ao conectar" genérico.
+      return {
+        ok: false,
+        reason: toReserveReason(error),
+        detail: errorMessage(error),
+      };
     }
     this.creating -= 1;
     // CONFIRMAÇÃO DE RESERVA (0042): a criação física pode levar segundos —
@@ -500,7 +513,23 @@ export class ComputerSessionManager {
         sessionId: record.id,
       });
     } catch (error) {
-      await this.store.close(record.id, "error", errorMessage(error)).catch(() => undefined);
+      // Re-attach falhou (provedor fora do ar, cota, CDP recusado): a
+      // sessão durável NÃO morre por isso. Antes este catch fechava o
+      // registro e a tela caía para "desligado" sem erro nenhum — o
+      // usuário via a sessão sumir sozinha. Agora: libera o canal para
+      // a próxima tentativa, grava a causa nomeada no registro (a view
+      // mostra) e devolve null para o stream tentar de novo. Quem
+      // encerra sessão é o usuário, o lease ou o arquivamento.
+      console.error(
+        "[computer/sessionManager] re-attach do canal falhou (sessão mantida; próxima tentativa assume):",
+        errorMessage(error)
+      );
+      await this.store
+        .renew(record.id, { error: errorMessage(error) })
+        .catch(() => undefined);
+      await this.store
+        .releaseChannel(record.id, this.channelInstance)
+        .catch(() => undefined);
       return null;
     }
     if (record.controller === "human") {

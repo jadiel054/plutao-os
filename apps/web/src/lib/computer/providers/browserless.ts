@@ -46,6 +46,44 @@ const BROWSERLESS_FREE_MAX_SESSION_MS = 2 * 60 * 1000;
 const BROWSERLESS_FREE_MONTHLY_UNITS = 1000;
 const UNIT_MS = 30_000;
 
+/**
+ * Ritmo garantido da tela: captura real (Page.captureScreenshot) a cada
+ * 2 s enquanto houver espectador e nenhum quadro de screencast recente.
+ * O screencast headless pode ficar mudo (página em branco não repinta) —
+ * sem a bomba de captura a tela ficava "conectado" sem quadro nenhum.
+ * A UI nomeia esse ritmo; não é fingido de vídeo ao vivo.
+ */
+export const SCREEN_CAPTURE_INTERVAL_MS = 2_000;
+const CDP_CONNECT_TIMEOUT_MS = 15_000;
+const CDP_CALL_TIMEOUT_MS = 10_000;
+
+/**
+ * Detalhe de erro seguro para log e tela: mensagens do Playwright/CDP
+ * carregam a URL de conexão com credencial efêmera (jwt/token) — nunca
+ * podem sair do servidor como vieram.
+ */
+export function sanitizeComputerErrorDetail(raw: string): string {
+  return raw
+    .replace(/wss?:\/\/\S+/gi, "[url de conexão omitida]")
+    .replace(/https?:\/\/\S+/gi, "[url omitida]")
+    .replace(/\b(jwt|token|api[_-]?key|authorization)\s*[:=]\s*\S+/gi, "$1=[omitido]")
+    .replace(/\bBearer\s+\S+/gi, "Bearer [omitido]")
+    .slice(0, 300);
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`${label} não respondeu em ${Math.round(ms / 1000)}s`)),
+        ms
+      );
+      timer.unref?.();
+    }),
+  ]);
+}
+
 export type BrowserlessConfig = {
   token: string;
   endpoint: string; // wss://…/chromium (sem token dependendo do fluxo)
@@ -67,6 +105,12 @@ export type BrowserlessConfig = {
   resolveCdpEndpoint?: () => Promise<{
     url: string;
     dispose?: () => Promise<void>;
+    /**
+     * Browser remoto já existia antes desta tentativa (recuperado pelo
+     * nome no Kernel): falha de conexão NÃO o deleta — a próxima
+     * tentativa pode recuperar a mesma página.
+     */
+    preExisting?: boolean;
   }>;
 };
 
@@ -140,6 +184,10 @@ class BrowserlessSession implements ComputerSession {
   }
 
   private disposeRemote: (() => Promise<void>) | null = null;
+  private remotePreExisting = false;
+  private framePumpTimer: ReturnType<typeof setInterval> | null = null;
+  private captureInFlight = false;
+  private lastFrameAt = 0;
 
   async open(): Promise<void> {
     if (this.closed) throw new ComputerProviderError("SESSION_NOT_FOUND", "Sessão já encerrada.");
@@ -157,8 +205,11 @@ class BrowserlessSession implements ComputerSession {
         const resolved = await this.config.resolveCdpEndpoint();
         url = resolved.url;
         this.disposeRemote = resolved.dispose ?? null;
+        this.remotePreExisting = Boolean(resolved.preExisting);
       }
-      this.browser = await chromium.connectOverCDP(url);
+      this.browser = await chromium.connectOverCDP(url, {
+        timeout: CDP_CONNECT_TIMEOUT_MS,
+      });
       const context = this.browser.contexts()[0] ?? (await this.browser.newContext());
       this.page = context.pages()[0] ?? (await context.newPage());
       this.cdp = await context.newCDPSession(this.page);
@@ -178,41 +229,67 @@ class BrowserlessSession implements ComputerSession {
         })
         .catch(() => undefined);
       this.cdp.on("Page.screencastFrame", (params) => this.onScreencastFrame(params));
-      await this.cdp.send("Page.startScreencast", {
-        format: "jpeg",
-        quality: 60,
-        maxWidth: 1280,
-        maxHeight: 720,
-        everyNthFrame: 1,
+      // Screencast é o caminho rápido quando a página repinta, mas NÃO é
+      // requisito: em headless ele pode recusar/ficar mudo e a bomba de
+      // captura periódica (abaixo) garante o quadro. Falha aqui não
+      // derruba mais a sessão inteira.
+      await withTimeout(
+        this.cdp.send("Page.startScreencast", {
+          format: "jpeg",
+          quality: 60,
+          maxWidth: 1280,
+          maxHeight: 720,
+          everyNthFrame: 1,
+        }),
+        CDP_CALL_TIMEOUT_MS,
+        "Page.startScreencast"
+      ).catch((error: unknown) => {
+        console.error(
+          "[computer/browserless] screencast indisponível; tela segue por captura periódica:",
+          sanitizeComputerErrorDetail(error instanceof Error ? error.message : String(error))
+        );
       });
       // PRIMEIRO QUADRO garantido: o screencast só emite em repintura e a
       // página inicial em branco pode nunca repintar — sem isto a tela
       // ficava "conectado" sem quadro nenhum (reteste 2026-12-15). A
       // captura inicial vira o frame de replay do stream.
-      const shot = await this.cdp
-        .send("Page.captureScreenshot", { format: "jpeg", quality: 60 })
-        .catch(() => null);
-      const shotData = (shot as { data?: string } | null)?.data;
-      if (shotData) this.onScreencastFrame({ data: shotData });
+      await this.captureFrameNow();
       this.browser.on("disconnected", () => this.onDisconnected("conexão CDP perdida"));
+      this.startFramePump();
       this.status = "ready";
       this.createdAt = Date.now();
       this.renewLease();
     } catch (error) {
       this.status = "error";
-      this.error = error instanceof Error ? error.message : "falha ao conectar";
-      // Fail-closed (inclui egress guard): destrói a conexão parcial — a
-      // sessão remota é liberada em vez de continuar sem proteção.
-      await this.teardownBrowser().catch(() => undefined);
-      const message = this.error ?? "";
-      if (/429|rate|concurren/i.test(message)) {
+      const rawMessage = error instanceof Error ? error.message : "falha ao conectar";
+      const detail = sanitizeComputerErrorDetail(rawMessage);
+      this.error = detail;
+      // Causa NOMEADA no log do servidor (sem credencial): antes a falha
+      // morria aqui sem nenhum registro e a tela só via "desligado".
+      console.error(
+        `[computer/browserless] open falhou (provedor ${this.provider}):`,
+        detail
+      );
+      // Fail-closed (inclui egress guard): destrói a conexão parcial.
+      // Browser pré-existente (recuperado pelo nome) NÃO é deletado: a
+      // próxima tentativa pode reconectar na mesma página.
+      await this.teardownBrowser(!this.remotePreExisting).catch(() => undefined);
+      // Erro já nomeado pelo provedor (chave recusada, cota do Kernel,
+      // Kernel fora do ar) atravessa como está — mascarar tudo de
+      // "Chromium remoto" escondia a causa de quem podia corrigir.
+      if (error instanceof ComputerProviderError) throw error;
+      if (/429|rate|concurren|limite de sessões|simultâneas/i.test(rawMessage)) {
         throw new ComputerProviderError(
           "QUOTA_EXHAUSTED",
           "Provedor recusou nova conexão (cota de unidades ou concorrência esgotada).",
-          message
+          detail
         );
       }
-      throw new ComputerProviderError("PROVIDER_UNAVAILABLE", "Não foi possível conectar ao Chromium remoto.", message);
+      throw new ComputerProviderError(
+        "PROVIDER_UNAVAILABLE",
+        `Não foi possível conectar ao Chromium remoto. (${detail})`,
+        detail
+      );
     }
   }
 
@@ -255,7 +332,7 @@ class BrowserlessSession implements ComputerSession {
     cdp.on("Fetch.requestPaused", (params: { requestId: string; request?: { url?: string } }) => {
       void this.onEgressRequestPaused(params).catch(() => undefined);
     });
-    await cdp.send("Fetch.enable", {});
+    await withTimeout(cdp.send("Fetch.enable", {}), CDP_CALL_TIMEOUT_MS, "Fetch.enable");
   }
 
   private async onEgressRequestPaused(params: { requestId: string; request?: { url?: string } }): Promise<void> {
@@ -289,6 +366,7 @@ class BrowserlessSession implements ComputerSession {
       capturedAt: Date.now(),
     };
     this.lastFrame = frame;
+    this.lastFrameAt = frame.capturedAt;
     this.lastSeenAt = Date.now();
     for (const listener of this.screenListeners) {
       try {
@@ -302,6 +380,40 @@ class BrowserlessSession implements ComputerSession {
         ?.send("Page.screencastFrameAck", { sessionId: params.sessionId })
         .catch(() => undefined);
     }
+  }
+
+  /** Captura real imediata da página atual; vira quadro para os ouvintes. */
+  private async captureFrameNow(): Promise<void> {
+    const cdp = this.cdp;
+    if (!cdp || this.closed || this.captureInFlight) return;
+    this.captureInFlight = true;
+    try {
+      const shot = await withTimeout(
+        cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 60 }),
+        CDP_CALL_TIMEOUT_MS,
+        "Page.captureScreenshot"
+      ).catch(() => null);
+      const data = (shot as { data?: string } | null)?.data;
+      if (data) this.onScreencastFrame({ data });
+    } finally {
+      this.captureInFlight = false;
+    }
+  }
+
+  /**
+   * Bomba de captura: com espectador conectado e sem quadro recente do
+   * screencast, captura a página real a cada SCREEN_CAPTURE_INTERVAL_MS.
+   * É o que garante quadro em página parada/em branco e em headless sem
+   * screencast. Sem espectador, não captura (não queima o provedor).
+   */
+  private startFramePump(): void {
+    if (this.framePumpTimer) return;
+    this.framePumpTimer = setInterval(() => {
+      if (this.closed || this.screenListeners.size === 0) return;
+      if (Date.now() - this.lastFrameAt < SCREEN_CAPTURE_INTERVAL_MS - 200) return;
+      void this.captureFrameNow();
+    }, SCREEN_CAPTURE_INTERVAL_MS);
+    this.framePumpTimer.unref?.();
   }
 
   private onDisconnected(reason: string): void {
@@ -499,6 +611,11 @@ class BrowserlessSession implements ComputerSession {
   subscribeScreen(listener: (frame: ComputerScreenFrame) => void): () => void {
     this.screenListeners.add(listener);
     this.lastSeenAt = Date.now();
+    // Espectador novo sem quadro fresco: captura já, sem esperar o
+    // próximo tick da bomba nem uma repintura que pode nunca vir.
+    if (Date.now() - this.lastFrameAt >= SCREEN_CAPTURE_INTERVAL_MS) {
+      void this.captureFrameNow();
+    }
     return () => {
       this.screenListeners.delete(listener);
     };
@@ -519,7 +636,8 @@ class BrowserlessSession implements ComputerSession {
     }
     this.status = "reconnecting";
     this.error = null;
-    await this.teardownBrowser();
+    // Mantém o browser remoto: reconectar recupera o mesmo pelo nome.
+    await this.teardownBrowser(false);
     try {
       await this.open();
       // Plano Free: navegador novo (sem estado de navegador); ttl precisa ser
@@ -532,7 +650,11 @@ class BrowserlessSession implements ComputerSession {
     }
   }
 
-  private async teardownBrowser(): Promise<void> {
+  private async teardownBrowser(disposeRemote = true): Promise<void> {
+    if (this.framePumpTimer) {
+      clearInterval(this.framePumpTimer);
+      this.framePumpTimer = null;
+    }
     const stops = [
       () => this.cdp?.send("Page.stopScreencast").catch(() => undefined),
       () => this.cdp?.detach().catch(() => undefined),
@@ -549,7 +671,7 @@ class BrowserlessSession implements ComputerSession {
     this.cdp = null;
     this.page = null;
     this.browser = null;
-    if (this.disposeRemote) {
+    if (disposeRemote && this.disposeRemote) {
       const dispose = this.disposeRemote;
       this.disposeRemote = null;
       await dispose().catch(() => undefined);
