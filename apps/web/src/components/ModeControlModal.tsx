@@ -3,6 +3,10 @@
 import { useModelMode } from "@/hooks/useModelMode";
 import { useState, useEffect } from "react";
 
+/** Abre o modal de Modo de IA de qualquer superfície (ex.: rodapé do
+ * menu hambúrguer do chat, para onde o item migrou do topo). */
+export const MODE_CONTROL_EVENT = "plutao:open-mode-control";
+
 export interface ModeControlModalProps {
   isOpen: boolean;
   onClose: () => void;

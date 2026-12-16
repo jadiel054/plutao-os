@@ -26,6 +26,13 @@ import { handleChatBuildRequest } from "@/lib/chat/buildJobs";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { recordModelError } from "@/lib/missions/recordModelError";
 import { buildReasoningSteps } from "@/lib/chat/buildReasoningSteps";
+import {
+  buildEffortSystemBlock,
+  buildPreAnalysisPrompt,
+  effortActivityStep,
+  resolveEffort,
+} from "@/lib/chat/effort";
+import { findChatCloudModel } from "@/lib/chat/modelOptions";
 import { redactSecrets, secretExposureNotice } from "@/lib/security/credentials";
 import { persistMessagePair as persistMessagePairLib } from "@/lib/chat/persistChatMessages";
 import { emitConnectorToolEvents } from "./emitConnectorToolEvents";
@@ -103,7 +110,10 @@ type AttachedArtifactMeta = {
 };
 
 const MAX_MESSAGE_LENGTH = 4000;
-const MAX_TOTAL_HISTORY_LENGTH = 16000;
+// O cliente manda o histórico recente; o teto real enviado ao modelo é
+// o recorte por esforço (historyMessages, máx. 32). 48k só barra abuso
+// de payload — sem isso, conversa longa quebrava antes do recorte.
+const MAX_TOTAL_HISTORY_LENGTH = 48000;
 const TRACE_EXTRA_SENSITIVE_KEYS = ["value", "fullInput", "fullOutput"] as const;
 
 function safeTraceInput(input: unknown): unknown {
@@ -459,6 +469,8 @@ export async function POST(req: NextRequest) {
     // mudou, sincroniza a memória na hora (sem agendamento) e injeta as
     // novidades no contexto desta resposta.
     const storedPrefs = (userRecord?.preferences ?? {}) as Record<string, unknown>;
+    // Esforço de raciocínio: corpo da requisição > preferência salva > médio.
+    const effortConfig = resolveEffort(body.effort, storedPrefs.effort);
     const capabilityManifest = getCapabilityManifest();
     const manifestDiff = diffManifest(
       capabilityManifest,
@@ -558,7 +570,8 @@ export async function POST(req: NextRequest) {
     let customModelConfig: ModelConfig | null = null;
 
     if (userRecord?.preferredModel) {
-      const preferred = PRESET_MODELS.find((m) => m.id === userRecord.preferredModel);
+      // Catálogo do seletor do compositor (inclui Grok, fora do PRESET).
+      const preferred = findChatCloudModel(userRecord.preferredModel);
       if (preferred) {
         const isPremium = preferred.tier === "premium";
         const isAllowedByPlan = planDef.models.includes(isPremium ? "premium" : "economy");
@@ -591,6 +604,28 @@ export async function POST(req: NextRequest) {
         } else {
           console.warn("[chat] modelo do bot não liberado no plano:", botModel.id);
         }
+      }
+    }
+
+    // 3c. Modelo escolhido AGORA no seletor do compositor (body.modelId):
+    // escolha explícita do usuário precede bot e preferência salva — é o
+    // que faz o seletor valer também para convidado (sem conta p/ salvar).
+    // Id fora do catálogo é ignorado; sem chave/plano, cai no anterior.
+    const requestedModel = findChatCloudModel(
+      typeof body.modelId === "string" ? body.modelId : null
+    );
+    if (requestedModel) {
+      const isPremium = requestedModel.tier === "premium";
+      if (planDef.models.includes(isPremium ? "premium" : "economy")) {
+        const resolved = resolveCloudModelConfig(requestedModel.id);
+        if (resolved.ok) {
+          customModelConfig = resolved.config;
+          isTargetModelPremium = isPremium;
+        } else {
+          console.warn("[chat] modelo do seletor sem rota/chave:", requestedModel.id, resolved.error);
+        }
+      } else {
+        console.warn("[chat] modelo do seletor não liberado no plano:", requestedModel.id);
       }
     }
 
@@ -812,7 +847,9 @@ export async function POST(req: NextRequest) {
       : connectorSnap.systemBlock;
     // Memória de conversa: desativada no bot = só a mensagem atual vai ao modelo.
     const modelHistory =
-      activeBot && !activeBot.memoryEnabled ? history.slice(-1) : history.slice(-10);
+      activeBot && !activeBot.memoryEnabled
+        ? history.slice(-1)
+        : history.slice(-effortConfig.historyMessages);
 
     // Memória gravada pelo chat (memory.save): entra no contexto para o
     // agente lembrar de verdade nas próximas conversas.
@@ -891,7 +928,9 @@ ${OPERATOR_GOLDEN_RULE}
 
 ${buildEvidenceSystemBlock(connectorSnap.connectors)}
 
-${buildManifestSystemBlock(capabilityManifest, manifestDiff)}${memoryBlock}${autoMissionNotice}${buildNotice}
+${buildManifestSystemBlock(capabilityManifest, manifestDiff)}${memoryBlock}
+
+${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}
 
 Após listar projetos/repositórios com tool de conector: em 1–2 frases, destaque o item mais relevante (ex.: plutao-os ou o mais recente) e convide o usuário a ir a fundo — sem listas genéricas de 'próximos passos'.
 
@@ -976,11 +1015,59 @@ ${
       });
     }
 
+    // Análise prévia REAL (esforço alto/máx): chamada separada antes da
+    // resposta, cujo resultado entra no contexto. Falhou, segue sem ela
+    // e o passo exibido diz isso — nada de profundidade fingida.
+    let preAnalysisStatus: "ran" | "failed" | "skipped" = "skipped";
+    let systemPromptWithAnalysis = systemPromptFinal;
+    if (effortConfig.preAnalysis && lastUserText.trim().length >= 12) {
+      try {
+        const analysis = await chatCompletion(
+          effectiveModelConfig,
+          [
+            {
+              role: "system",
+              content:
+                "Etapa interna de análise do Plutão. Responda só a análise pedida, em português, sem falar com o usuário.",
+            },
+            { role: "user", content: buildPreAnalysisPrompt(effortConfig, lastUserText) },
+          ],
+          {
+            maxCompletionTokens: effortConfig.preAnalysisTokens,
+            reasoningEffort: effortConfig.reasoningEffort,
+          }
+        );
+        const analysisText = analysis.content?.trim();
+        if (analysisText) {
+          preAnalysisStatus = "ran";
+          systemPromptWithAnalysis =
+            systemPromptFinal +
+            "\n\nANÁLISE PRÉVIA EXECUTADA (esforço " +
+            effortConfig.label +
+            ", uso interno — não copie como resposta, use para decidir):\n" +
+            analysisText.slice(0, 4000);
+        } else {
+          preAnalysisStatus = "failed";
+        }
+      } catch (err) {
+        console.error("[chat pre-analysis]", err);
+        preAnalysisStatus = "failed";
+      }
+    }
+    const completionOptions = {
+      maxCompletionTokens: effortConfig.maxCompletionTokens,
+      reasoningEffort: effortConfig.reasoningEffort,
+    };
+
     const reasoningSteps = buildReasoningSteps({
       userMessage: lastUserText,
       snapshot: connectorSnap,
       artifactsCount: validatedArtifacts.length,
       hasActiveMission: Boolean(missionId),
+      effortStep: effortActivityStep(effortConfig, {
+        historyUsed: modelHistory.length,
+        preAnalysis: preAnalysisStatus,
+      }),
       manifestVersion: capabilityManifest.version,
       manifestNovelties: manifestDiff.added.length + manifestDiff.removedIds.length,
     });
@@ -1006,7 +1093,7 @@ ${
           try {
             // Build base payload for the model
             const payloadMessages: ModelMessage[] = [
-              { role: "system", content: systemPromptFinal },
+              { role: "system", content: systemPromptWithAnalysis },
               ...modelHistory.map((m) => ({
                 role: m.role,
                 content: m.content,
@@ -1036,6 +1123,17 @@ ${
               id: "step-inventory",
               index: 0,
               text: sanitizeText(inventoryActivityStep(connectorSnap.connectors)),
+            });
+            // Esforço/contexto/análise prévia: trabalho real deste turno.
+            emit("reasoning_step", {
+              id: "step-effort",
+              index: 0,
+              text: sanitizeText(
+                effortActivityStep(effortConfig, {
+                  historyUsed: modelHistory.length,
+                  preAnalysis: preAnalysisStatus,
+                })
+              ),
             });
 
             // Progresso do fluxo de criação (CHAT) — etapas reais executadas
@@ -1074,7 +1172,7 @@ ${
             let modelFallback = false;
 
             try {
-              const generator = streamChatCompletion(streamModelConfig, payloadMessages);
+              const generator = streamChatCompletion(streamModelConfig, payloadMessages, completionOptions);
               for await (const chunk of generator) {
                 rawFullOutput += chunk;
 
@@ -1136,7 +1234,7 @@ ${
                 inReasoningBlock = false;
                 inAnswerBlock = false;
                 dynamicReasoningSteps.length = 0;
-                const generator = streamChatCompletion(streamModelConfig, payloadMessages);
+                const generator = streamChatCompletion(streamModelConfig, payloadMessages, completionOptions);
                 for await (const chunk of generator) {
                   rawFullOutput += chunk;
                   if (!inReasoningBlock && !inAnswerBlock) {
@@ -1305,7 +1403,7 @@ ${
               let rawStreamOutput = "";
 
               try {
-                const answerGenerator = streamChatCompletion(streamModelConfig, responsePayloadMessages);
+                const answerGenerator = streamChatCompletion(streamModelConfig, responsePayloadMessages, completionOptions);
                 for await (const chunk of answerGenerator) {
                   rawStreamOutput += chunk;
                 }
@@ -1578,7 +1676,7 @@ ${
     });
 
     const payloadMessages: ModelMessage[] = [
-      { role: "system", content: systemPromptFinal },
+      { role: "system", content: systemPromptWithAnalysis },
       ...modelHistory.map((m) => ({
         role: m.role,
         content: m.content,
@@ -1612,7 +1710,7 @@ ${
     let modelFallback = false;
 
     try {
-      result = await chatCompletion(effectiveModelConfig, payloadMessages);
+      result = await chatCompletion(effectiveModelConfig, payloadMessages, completionOptions);
     } catch (err) {
       const fallbackConfig = autoFallbackEnabled ? pickFallbackConfig(effectiveModelConfig) : null;
 
@@ -1642,7 +1740,7 @@ ${
         }
 
         try {
-          result = await chatCompletion(fallbackConfig, payloadMessages);
+          result = await chatCompletion(fallbackConfig, payloadMessages, completionOptions);
           modelFallback = true;
         } catch (fallbackErr) {
           console.error("[chat] Fallback provider também falhou:", fallbackErr);
