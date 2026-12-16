@@ -154,6 +154,8 @@ type ManagedEntry = {
 export class ComputerSessionManager {
   /** Sessões cujo canal vivo é DESTA instância (o CDP não atravessa instância). */
   private localSessions = new Map<string, ManagedEntry>();
+  /** Attach efêmero por actionId — fechado (só desanexa) no fim da ação. */
+  private ephemeralByAction = new Map<string, ComputerSession>();
   /** Janela de criação da sessão (após gate do store, antes de conectar). */
   private creating = 0;
   private now: () => number;
@@ -1006,6 +1008,42 @@ export class ComputerSessionManager {
   }
 
   /**
+   * ATTACH EFÊMERO para executar ação quando o canal de tela vive em
+   * outra instância: conecta no MESMO browser nomeado (attachOnly, sem
+   * screencast, sem disputar o lease do canal) e devolve a sessão para
+   * UMA ação — quem chama fecha (só desanexa). Era a causa do input
+   * morto: o stream renovava o lease a cada 2s e toda requisição de
+   * input em outra instância morria em CHANNEL_BUSY.
+   */
+  async attachForAction(
+    conversationId: string,
+    userId: string
+  ): Promise<ComputerSession | null> {
+    const record = await this.store.findLiveByConversation(conversationId);
+    if (!record || record.userId !== userId) return null;
+    const provider = this.getProvider();
+    if (!provider.isConfigured()) return null;
+    try {
+      const session = await provider.createSession({
+        conversationId,
+        userId,
+        sessionId: record.id,
+        attachOnly: true,
+      });
+      if (record.controller === "human") {
+        session.compareAndSetController("agent", "human");
+      }
+      return session;
+    } catch (error) {
+      console.error(
+        "[computer/sessionManager] attach efêmero para ação falhou:",
+        errorMessage(error)
+      );
+      return null;
+    }
+  }
+
+  /**
    * INÍCIO de ação humana (mouse/teclado/scroll/navegação): garante canal,
    * controle humano VIGENTE no plano durável e marca a ação como em
    * andamento — enquanto marcada, devolver o controle é recusado.
@@ -1017,16 +1055,28 @@ export class ComputerSessionManager {
     | { ok: true; session: ComputerSession; actionId: string }
     | { ok: false; code: "SESSION_NOT_FOUND" | "CHANNEL_BUSY" | "NOT_HUMAN_CONTROLLED" | "ACTION_INFLIGHT" }
   > {
-    const session = (await this.ensureSession(conversationId, userId)) ?? this.activeFor(conversationId, userId);
+    let session = (await this.ensureSession(conversationId, userId)) ?? this.activeFor(conversationId, userId);
+    let ephemeral: ComputerSession | null = null;
     if (!session) {
+      // Canal de tela em outra instância (lease renovado pelo stream):
+      // input NÃO espera o lease — attach efêmero no mesmo browser.
       const record = await this.store.findLiveByConversation(conversationId);
-      return record && record.userId === userId
-        ? { ok: false, code: "CHANNEL_BUSY" }
-        : { ok: false, code: "SESSION_NOT_FOUND" };
+      if (!record || record.userId !== userId) {
+        return { ok: false, code: "SESSION_NOT_FOUND" };
+      }
+      if (record.controller !== "human") return { ok: false, code: "NOT_HUMAN_CONTROLLED" };
+      ephemeral = await this.attachForAction(conversationId, userId);
+      if (!ephemeral) return { ok: false, code: "CHANNEL_BUSY" };
+      session = ephemeral;
     }
     const record = await this.store.get(session.id);
-    if (!isLiveRecord(record)) return { ok: false, code: "SESSION_NOT_FOUND" };
-    if (record.controller !== "human") return { ok: false, code: "NOT_HUMAN_CONTROLLED" };
+    if (!isLiveRecord(record) || record.controller !== "human") {
+      await ephemeral?.close().catch(() => undefined);
+      return {
+        ok: false,
+        code: isLiveRecord(record) ? "NOT_HUMAN_CONTROLLED" : "SESSION_NOT_FOUND",
+      };
+    }
     const actionId = `act-${randomUUID()}`;
     if (
       !(await this.store.setHumanActionInflight(
@@ -1035,8 +1085,10 @@ export class ComputerSessionManager {
         actionId
       ))
     ) {
+      await ephemeral?.close().catch(() => undefined);
       return { ok: false, code: "ACTION_INFLIGHT" };
     }
+    if (ephemeral) this.ephemeralByAction.set(actionId, ephemeral);
     return { ok: true, session, actionId };
   }
 
@@ -1045,6 +1097,11 @@ export class ComputerSessionManager {
     sessionId: string,
     actionId: string
   ): Promise<{ controller: ComputerController | null }> {
+    const ephemeral = this.ephemeralByAction.get(actionId);
+    if (ephemeral) {
+      this.ephemeralByAction.delete(actionId);
+      await ephemeral.close().catch(() => undefined);
+    }
     await this.store
       .clearHumanAction(sessionId, actionId)
       .catch(() => undefined);

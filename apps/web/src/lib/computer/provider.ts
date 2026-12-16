@@ -110,6 +110,9 @@ export type ComputerSessionSnapshot = {
   /** Estimativa de unidades consumidas (1 unidade = 30s de navegador). */
   unitsUsed: number;
   error: string | null;
+  /** Página real atual (URL/título), quando a conexão viva a conhece. */
+  pageUrl?: string | null;
+  pageTitle?: string | null;
 };
 
 /**
@@ -136,6 +139,15 @@ export type CreateSessionOptions = {
    * um navegador novo). Ausente: o provedor gera o seu.
    */
   sessionId?: string;
+  /**
+   * Attach EFÊMERO para executar ação (input humano/tool do agente) numa
+   * sessão cujo canal de tela vive em OUTRA instância: conecta no mesmo
+   * browser nomeado sem screencast e, ao fechar, só desanexa — nunca
+   * fecha a página nem deleta o browser remoto. Sem isto, o input caía
+   * em instância sem o lease do canal e morria em CHANNEL_BUSY enquanto
+   * o stream renovava o lease (0/15 caracteres no teste da #302).
+   */
+  attachOnly?: boolean;
 };
 
 export type ComputerActionResult = {

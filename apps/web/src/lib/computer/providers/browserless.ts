@@ -189,11 +189,21 @@ class BrowserlessSession implements ComputerSession {
   private screenListeners = new Set<(frame: ComputerScreenFrame) => void>();
   private lastFrame: ComputerScreenFrame | null = null;
   private egressBlockedCount = 0;
+  private lastKnownTitle: string | null = null;
+
+  private async refreshPageTitle(): Promise<void> {
+    try {
+      this.lastKnownTitle = this.page ? await this.page.title() : null;
+    } catch {
+      /* título é best-effort; URL segue identificando a página */
+    }
+  }
   constructor(
     private readonly config: BrowserlessConfig,
     readonly conversationId: string,
     readonly userId: string,
-    durableId?: string
+    durableId?: string,
+    private readonly attachOnly = false
   ) {
     // Id durável (linha computer_sessions) quando o manager já fechou o
     // gate no store; re-attach de outra instância reabre o MESMO id.
@@ -246,6 +256,7 @@ class BrowserlessSession implements ComputerSession {
           mobile: false,
         })
         .catch(() => undefined);
+      if (!this.attachOnly) {
       this.cdp.on("Page.screencastFrame", (params) => this.onScreencastFrame(params));
       // Screencast é o caminho rápido quando a página repinta, mas NÃO é
       // requisito: em headless ele pode recusar/ficar mudo e a bomba de
@@ -272,8 +283,10 @@ class BrowserlessSession implements ComputerSession {
       // ficava "conectado" sem quadro nenhum (reteste 2026-12-15). A
       // captura inicial vira o frame de replay do stream.
       await this.captureFrameNow();
+      }
       this.browser.on("disconnected", () => this.onDisconnected("conexão CDP perdida"));
-      this.startFramePump();
+      if (!this.attachOnly) this.startFramePump();
+      await this.refreshPageTitle();
       this.status = "ready";
       this.createdAt = Date.now();
       this.renewLease();
@@ -413,6 +426,7 @@ class BrowserlessSession implements ComputerSession {
       ).catch(() => null);
       const data = (shot as { data?: string } | null)?.data;
       if (data) this.onScreencastFrame({ data });
+      await this.refreshPageTitle();
     } finally {
       this.captureInFlight = false;
     }
@@ -457,6 +471,8 @@ class BrowserlessSession implements ComputerSession {
       lastSeenAt: this.lastSeenAt,
       unitsUsed: this.unitsUsed,
       error: this.error,
+      pageUrl: this.page?.url() ?? null,
+      pageTitle: this.lastKnownTitle,
     };
   }
 
@@ -517,6 +533,7 @@ class BrowserlessSession implements ComputerSession {
       let pageTitle: string | null = null;
       try {
         pageTitle = this.page ? await this.page.title() : null;
+        this.lastKnownTitle = pageTitle;
       } catch {
         pageTitle = null;
       }
@@ -713,12 +730,19 @@ class BrowserlessSession implements ComputerSession {
       clearInterval(this.framePumpTimer);
       this.framePumpTimer = null;
     }
-    const stops = [
-      () => this.cdp?.send("Page.stopScreencast").catch(() => undefined),
-      () => this.cdp?.detach().catch(() => undefined),
-      () => this.page?.close().catch(() => undefined),
-      () => this.browser?.close().catch(() => undefined),
-    ];
+    // Attach efêmero: só desanexa a conexão CDP. Fechar a página ou
+    // deletar o browser mataria a sessão viva da outra instância.
+    const stops = this.attachOnly
+      ? [
+          () => this.cdp?.detach().catch(() => undefined),
+          () => this.browser?.close().catch(() => undefined),
+        ]
+      : [
+          () => this.cdp?.send("Page.stopScreencast").catch(() => undefined),
+          () => this.cdp?.detach().catch(() => undefined),
+          () => this.page?.close().catch(() => undefined),
+          () => this.browser?.close().catch(() => undefined),
+        ];
     for (const stop of stops) {
       try {
         await stop();
@@ -729,7 +753,7 @@ class BrowserlessSession implements ComputerSession {
     this.cdp = null;
     this.page = null;
     this.browser = null;
-    if (disposeRemote && this.disposeRemote) {
+    if (disposeRemote && !this.attachOnly && this.disposeRemote) {
       const dispose = this.disposeRemote;
       this.disposeRemote = null;
       await dispose().catch(() => undefined);
@@ -764,8 +788,8 @@ export function createBrowserlessProvider(config: BrowserlessConfig): ComputerPr
         "Reconexão no Free abre navegador novo e NÃO preserva o estado do navegador (estado segue no sandbox da conversa)",
       ],
     }),
-    createSession: ({ conversationId, userId, sessionId }: CreateSessionOptions) => {
-      const session = new BrowserlessSession(config, conversationId, userId, sessionId);
+    createSession: ({ conversationId, userId, sessionId, attachOnly }: CreateSessionOptions) => {
+      const session = new BrowserlessSession(config, conversationId, userId, sessionId, attachOnly);
       return session.open().then(() => session as ComputerSession);
     },
   };

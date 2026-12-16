@@ -17,6 +17,8 @@ import { PersistenceUnavailableError } from "@/lib/computer/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// A retomada do agente roda nesta requisição (modelo + navegador).
+export const maxDuration = 300;
 
 /**
  * GET /api/computer/:conversationId — estado do controle da máquina.

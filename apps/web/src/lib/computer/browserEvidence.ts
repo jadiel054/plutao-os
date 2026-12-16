@@ -108,7 +108,9 @@ export function buildEvidenceSummary(input: {
   const failed = input.actions.filter((a) => !a.ok);
   const actionsText = done.length
     ? `Feito: ${done.map((a) => a.detail).join("; ")}.`
-    : "Nenhuma ação registrada nesta captura.";
+    : failed.length
+      ? "Nenhuma ação concluída nesta captura."
+      : "Nenhuma ação registrada nesta captura.";
   const failedText = failed.length
     ? ` Falhou: ${failed.map((a) => a.detail).join("; ")}.`
     : "";

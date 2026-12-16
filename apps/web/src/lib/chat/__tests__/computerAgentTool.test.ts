@@ -13,6 +13,7 @@ const h = vi.hoisted(() => {
     isHumanInControl: vi.fn(),
     durableControllerState: vi.fn(),
     ensureSession: vi.fn(),
+    attachForAction: vi.fn(async () => null),
     reserve: vi.fn(),
     executeAction: vi.fn(),
     getLatestCheckpoint: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("@/lib/computer/sessionManager", () => ({
   computerSessions: {
     durableControllerState: h.durableControllerState,
     ensureSession: h.ensureSession,
+    attachForAction: h.attachForAction,
     reserve: h.reserve,
   },
 }));
