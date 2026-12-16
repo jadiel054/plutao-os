@@ -572,19 +572,44 @@ export class ComputerSessionManager {
   ): Promise<void> {
     const snap = session.snapshot();
     const record = await this.store.get(snap.sessionId);
-    if (!isLiveRecord(record) || snap.status === "closed" || snap.status === "expired") {
+    if (!isLiveRecord(record)) {
+      // Registro não-vivo: confirmação durável do fechamento local é
+      // strict (falha propaga, estado local só cai após o commit).
+      await this.closeLocal(session, snap.status === "closed" ? "closed" : "expired");
+      return;
+    }
+    const ownsChannel = record.channelInstance === this.channelInstance;
+    if (snap.status === "closed" || snap.status === "expired") {
+      if (!ownsChannel) {
+        // Canal local morreu, mas a sessão vive em outra instância:
+        // fechar o registro aqui derrubava a sessão viva (oscilação
+        // DESLIGADO × CONECTADO entre polls). Só descarta o local.
+        this.localSessions.delete(snap.sessionId);
+        await session.close().catch(() => undefined);
+        return;
+      }
       await this.closeLocal(session, snap.status === "closed" ? "closed" : "expired");
       return;
     }
     if (opts?.renewChannel !== false) {
       const renewed = await this.store.renewChannel(snap.sessionId, this.channelInstance, this.channelLeaseMs);
       if (!renewed) return;
+    } else if (!ownsChannel) {
+      // Leitura de estado de instância que NÃO é dona do canal: nunca
+      // escreve status/erro/prazo — snapshot velho ("conexão CDP
+      // perdida", reconnecting) sobrescrevia o estado vivo do dono.
+      return;
     }
     await this.store.renew(snap.sessionId, {
       status: snap.status,
       lastSeenAt: Math.max(snap.lastSeenAt, this.now()),
       leaseExpiresAt: snap.leaseExpiresAt,
       unitsUsed: this.unitsFromSnapshot(snap),
+      // Sessão pronta limpa erro velho de canal morto (CDP perdida);
+      // erro nomeado de re-attach continua visível até resolver.
+      ...(snap.status === "ready" && /CDP perdida/i.test(record.error ?? "")
+        ? { error: null }
+        : {}),
     });
   }
 
@@ -742,16 +767,23 @@ export class ComputerSessionManager {
         conversationId: local.conversationId,
         botId,
         provider: snap.provider,
-        status: snap.status,
+        status: record && isLiveRecord(record) ? record.status : snap.status,
         controller: record?.controller ?? snap.controller,
         createdAt: snap.createdAt,
         leaseExpiresAt: record?.leaseExpiresAt ?? snap.leaseExpiresAt,
-        lastSeenAt: snap.lastSeenAt,
+        lastSeenAt: Math.max(snap.lastSeenAt, record?.lastSeenAt ?? 0),
         unitsUsed: record?.unitsUsed ?? this.unitsFromSnapshot(snap),
         unitsBudget: toBudget(limits.monthlyBudgetUnits),
-        error: snap.error ?? record?.error ?? unconfigured,
+        error:
+          record && isLiveRecord(record) && record.status === "ready" &&
+          /CDP perdida/i.test(record.error ?? "")
+            ? unconfigured
+            : (record?.error ?? snap.error ?? unconfigured),
         activeElsewhere: false,
-        channelOwner: "here",
+        channelOwner:
+          record?.channelInstance && record.channelInstance !== this.channelInstance
+            ? "elsewhere"
+            : "here",
         persist,
         limits,
       };
@@ -771,7 +803,10 @@ export class ComputerSessionManager {
         lastSeenAt: record.lastSeenAt,
         unitsUsed: record.unitsUsed,
         unitsBudget: toBudget(limits.monthlyBudgetUnits),
-        error: record.error ?? unconfigured,
+        error:
+          record.status === "ready" && /CDP perdida/i.test(record.error ?? "")
+            ? unconfigured
+            : (record.error ?? unconfigured),
         activeElsewhere: false,
         channelOwner: channelLive ? (record.channelInstance === this.channelInstance ? "here" : "elsewhere") : "free",
         persist,
@@ -1152,16 +1187,23 @@ export class ComputerSessionManager {
         conversationId: conversationId ?? null,
         botId: this.localSessions.get(local.id)?.botId ?? null,
         provider: snap.provider,
-        status: snap.status,
+        status: record && isLiveRecord(record) ? record.status : snap.status,
         controller: record?.controller ?? snap.controller,
         createdAt: snap.createdAt,
         leaseExpiresAt: record?.leaseExpiresAt ?? snap.leaseExpiresAt,
-        lastSeenAt: snap.lastSeenAt,
+        lastSeenAt: Math.max(snap.lastSeenAt, record?.lastSeenAt ?? 0),
         unitsUsed: record?.unitsUsed ?? this.unitsFromSnapshot(snap),
         unitsBudget: toBudget(limits.monthlyBudgetUnits),
-        error: snap.error ?? record?.error ?? unconfigured,
+        error:
+          record && isLiveRecord(record) && record.status === "ready" &&
+          /CDP perdida/i.test(record.error ?? "")
+            ? unconfigured
+            : (record?.error ?? snap.error ?? unconfigured),
         activeElsewhere: false,
-        channelOwner: "here",
+        channelOwner:
+          record?.channelInstance && record.channelInstance !== this.channelInstance
+            ? "elsewhere"
+            : "here",
         persist,
         limits,
       };
@@ -1181,7 +1223,10 @@ export class ComputerSessionManager {
         lastSeenAt: record.lastSeenAt,
         unitsUsed: record.unitsUsed,
         unitsBudget: toBudget(limits.monthlyBudgetUnits),
-        error: record.error ?? unconfigured,
+        error:
+          record.status === "ready" && /CDP perdida/i.test(record.error ?? "")
+            ? unconfigured
+            : (record.error ?? unconfigured),
         activeElsewhere: false,
         channelOwner: channelLive ? (record.channelInstance === this.channelInstance ? "here" : "elsewhere") : "free",
         persist,
