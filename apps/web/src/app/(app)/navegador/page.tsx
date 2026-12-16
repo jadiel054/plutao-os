@@ -264,7 +264,7 @@ export default function NavigatorPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Navegador</h1>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Navegador hospedado real, com tela ao vivo. A sessão pertence a uma conversa.
+              Navegador hospedado real, com quadro da tela atualizado a cada 2 segundos. A sessão pertence a uma conversa.
             </p>
           </div>
           <div className="flex flex-col items-end gap-1">

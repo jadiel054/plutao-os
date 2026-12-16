@@ -216,8 +216,13 @@ export async function POST(_req: Request, ctx: { params: Promise<{ id: string }>
       },
     };
     const mapped = map[result.reason] ?? { status: 503, message: "Falha ao iniciar a sessão do bot." };
+    const message =
+      (result.reason === "PROVIDER_UNAVAILABLE" || result.reason === "QUOTA_EXHAUSTED") &&
+      result.detail
+        ? result.detail
+        : mapped.message;
     return NextResponse.json(
-      { error: result.reason, message: mapped.message },
+      { error: result.reason, message },
       { status: mapped.status, headers: { "Cache-Control": "no-store" } }
     );
   }

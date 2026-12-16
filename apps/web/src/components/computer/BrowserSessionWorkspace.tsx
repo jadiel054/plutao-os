@@ -5,7 +5,9 @@
 /**
  * Workspace de Navegador — sessão VIVA do Chromium remoto.
  *
- * - Tela ao vivo via SSE autenticado (`/api/computer/:id/screen/stream`);
+ * - Tela via SSE autenticado (`/api/computer/:id/screen/stream`):
+ *   quadro real atualizado a cada 2 s (captura periódica; screencast
+ *   acelera quando a página repinta) — nomeado assim na tela;
  *   nunca há token/endpoint do provedor no browser.
  * - Evidência = frame REAL recebido do screencast, capturado com hora. Fica
  *   em memória nesta tela (não é persistida em storage).
@@ -360,7 +362,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       {active && frameSrc ? (
         <img
           src={frameSrc}
-          alt="Tela ao vivo do navegador remoto"
+          alt="Quadro real do navegador remoto, atualizado a cada 2 segundos"
           className="w-full rounded-lg border border-[var(--border)] bg-black"
           style={{ height: 340, objectFit: "contain" }}
         />

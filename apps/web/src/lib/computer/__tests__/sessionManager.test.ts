@@ -417,7 +417,12 @@ describe("Computador do Plutão — gerenciador de sessões (fase 3+4)", () => {
         failOpen: new ComputerProviderError("PROVIDER_UNAVAILABLE", "dns falhou"),
       });
       const res = await mgr.reserve({ conversationId: "conv-1", userId: "user-1" });
-      expect(res).toEqual({ ok: false, reason: "PROVIDER_UNAVAILABLE" });
+      // Causa nomeada atravessa para a rota/tela (detail sanitizado).
+      expect(res).toEqual({
+        ok: false,
+        reason: "PROVIDER_UNAVAILABLE",
+        detail: "dns falhou",
+      });
     });
   });
 
