@@ -38,7 +38,16 @@ function parseAction(body: Record<string, unknown>): ComputerBrowserAction | nul
   if (kind === "key") {
     if (body.type !== "press" && body.type !== "down" && body.type !== "up") return null;
     if (typeof body.text !== "string" || body.text.length === 0 || body.text.length > MAX_INPUT_CHARS) return null;
-    return { kind, type: body.type, text: body.text };
+    const modifiers = num(body.modifiers);
+    return {
+      kind,
+      type: body.type,
+      text: body.text,
+      modifiers:
+        modifiers !== null && Number.isInteger(modifiers) && modifiers >= 0 && modifiers <= 15
+          ? modifiers
+          : undefined,
+    };
   }
   if (kind === "scroll") {
     const x = num(body.x);
@@ -134,13 +143,14 @@ export async function POST(
 
   const session = begin.session;
   const actionId = begin.actionId;
+  let actionResult: Awaited<ReturnType<typeof session.executeAction>> = undefined;
   try {
     // LOCK RENOVÁVEL COM FENCING TOKEN: a marca de ação em andamento é
     // renovada durante TODA a execução pelo TOKEN da ação (uma ação antiga
     // não renova a lock de uma mais recente) e liberada no finally. Se o
     // lock for perdido, a ação é ABORTADA (AbortSignal) — nenhum comando CDP
     // segue depois da perda do lock.
-    await computerSessions.runHumanAction(
+    actionResult = await computerSessions.runHumanAction(
       session,
       (signal) => session.executeAction(action, { signal }),
       actionId
@@ -167,5 +177,13 @@ export async function POST(
   // Libera a marca PELO TOKEN e informa o controlador vigente
   // (o plano durável recusou qualquer devolução durante a execução).
   const ended = await computerSessions.endHumanAction(session.id, actionId);
-  return NextResponse.json({ ok: true, controller: ended.controller });
+  // URL/título reais pós-ação voltam para a tela (barra de endereço e
+  // evidência deixam de adivinhar a página). Sem query/hash no título/URL
+  // de navegação o provedor já devolve a URL final; a tela sanitiza.
+  return NextResponse.json({
+    ok: true,
+    controller: ended.controller,
+    pageUrl: actionResult?.pageUrl ?? null,
+    pageTitle: actionResult?.pageTitle ?? null,
+  });
 }

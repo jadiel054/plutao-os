@@ -1,31 +1,45 @@
 /**
- * RETOMADA AUTOMÁTICA da tarefa após a devolução do controle (Parte 2.5).
+ * RETOMADA AUTOMÁTICA após passar o navegador ao agente (handoff).
  *
- * O checkpoint durável é a fonte: mesmo SEM texto do usuário, Nix sabe qual
- * tarefa retomar e qual é o próximo passo. Honestidade obrigatória:
- *  - se a sessão Browserless expirou/foi perdida (Free 2 min), isso é
- *    DECLARADO na retomada — nunca se afirma que a MESMA sessão voltou;
- *  - sem checkpoint durável, NÃO há retomada automática (resumed=false) —
- *    sem cliente de modelo, também não (rollback para a próxima mensagem).
+ * Fontes de contexto, nesta ordem (decisão pura em browserHandoff.ts):
+ * pedido explícito do usuário → checkpoint real de tarefa → contexto da
+ * conversa selecionada (título + mensagens recentes, que agora CHEGAM ao
+ * agente como history — antes era history: [] e o agente não sabia do que
+ * a conversa tratava). Sem nenhuma fonte, NÃO se inventa tarefa:
+ * needs_instruction, e a tela pergunta num balão flutuante.
+ *
+ * Honestidade obrigatória:
+ *  - se a sessão expirou/foi perdida (Free), isso é DECLARADO na retomada
+ *    — nunca se afirma que a MESMA sessão voltou;
+ *  - sem cliente de modelo, também não retoma (rollback honesto).
  */
+import { desc, eq } from "drizzle-orm";
+import { conversations, messages } from "@plutao/db";
+import { getDb } from "@/lib/db";
 import { getModelConfig } from "@/lib/runtime/model/config";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import { emitComputerState } from "./computer";
+import { getLatestCheckpoint, type ComputerCheckpoint } from "./computerFlow";
 import {
-  buildResumeDirective,
-  getLatestCheckpoint,
-  type ComputerCheckpoint,
-} from "./computerFlow";
+  decideBrowserHandoff,
+  type BrowserHandoffDecision,
+  type HandoffMessage,
+} from "./browserHandoff";
 import { runChatBuildFlow } from "./buildRunner";
 
 export type ResumeOutcome = {
   resumed: boolean;
   reason:
     | "resumed"
+    | "needs_instruction"
     | "no_checkpoint"
     | "model_not_configured"
     | "build_already_running"
     | "resume_failed";
+  /** De onde veio o contexto que o agente recebeu. */
+  source?: BrowserHandoffDecision["kind"];
+  /** Rótulo curto para a tela ("contexto da conversa X"). */
+  label?: string;
   detail?: string;
   /** Aviso honesto sobre o estado do navegador (ex.: sessão perdida no Free). */
   browserNotice?: string;
@@ -54,15 +68,86 @@ export function browserSessionNotice(
   return `Estado do navegador na retomada: ${status}.`;
 }
 
+/** Título + mensagens recentes da conversa (contexto real do handoff). */
+export async function loadConversationContext(
+  conversationId: string
+): Promise<{ title: string | null; messages: HandoffMessage[] }> {
+  try {
+    const db = getDb();
+    const [conv] = await db
+      .select({ title: conversations.title })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
+      .limit(1);
+    const rows = await db
+      .select({ role: messages.role, content: messages.content })
+      .from(messages)
+      .where(eq(messages.conversationId, conversationId))
+      .orderBy(desc(messages.createdAt))
+      .limit(12);
+    return {
+      title: conv?.title ?? null,
+      messages: rows
+        .reverse()
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) })),
+    };
+  } catch {
+    return { title: null, messages: [] };
+  }
+}
+
+/**
+ * Prévia do handoff para a tela decidir ANTES de devolver o controle:
+ * com contexto, devolve direto e o agente prossegue; sem contexto, a
+ * tela abre o balão e pergunta o que fazer.
+ */
+export async function previewBrowserHandoff(conversationId: string): Promise<{
+  hasContext: boolean;
+  source: BrowserHandoffDecision["kind"];
+  label: string;
+}> {
+  const [checkpoint, context] = await Promise.all([
+    getLatestCheckpoint(conversationId).catch(() => null),
+    loadConversationContext(conversationId),
+  ]);
+  const decision = decideBrowserHandoff({
+    checkpoint,
+    conversationTitle: context.title,
+    messages: context.messages,
+  });
+  return {
+    hasContext: decision.kind !== "needs_instruction",
+    source: decision.kind,
+    label: decision.label,
+  };
+}
+
 export async function resumeAfterHumanReturn(opts: {
   userId: string;
   conversationId: string;
   context: string | null;
 }): Promise<ResumeOutcome> {
-  const checkpoint = await getLatestCheckpoint(opts.conversationId).catch(() => null);
-  const directive = buildResumeDirective(checkpoint, opts.context);
-  if (!directive) {
-    return { resumed: false, reason: "no_checkpoint" };
+  const [checkpoint, conversation] = await Promise.all([
+    getLatestCheckpoint(opts.conversationId).catch(() => null),
+    loadConversationContext(opts.conversationId),
+  ]);
+  const decision = decideBrowserHandoff({
+    instruction: opts.context,
+    checkpoint,
+    conversationTitle: conversation.title,
+    messages: conversation.messages,
+    pageUrl: checkpoint?.pageUrl ?? null,
+  });
+  if (decision.kind === "needs_instruction" || !decision.directive) {
+    return {
+      resumed: false,
+      reason: "needs_instruction",
+      source: decision.kind,
+      label: decision.label,
+      detail:
+        "sem pedido, sem tarefa em andamento e sem contexto nesta conversa — o agente pergunta o que fazer em vez de inventar uma tarefa.",
+    };
   }
 
   const view = await computerSessions.durableView(opts.conversationId, opts.userId).catch(() => null);
@@ -73,6 +158,8 @@ export async function resumeAfterHumanReturn(opts: {
     return {
       resumed: false,
       reason: "model_not_configured",
+      source: decision.kind,
+      label: decision.label,
       detail: "sem cliente de modelo — a retomada acontece na próxima mensagem do usuário.",
       browserNotice,
     };
@@ -81,15 +168,16 @@ export async function resumeAfterHumanReturn(opts: {
   await emitComputerState(
     opts.conversationId,
     "working",
-    "retomando a tarefa do checkpoint após devolução do controle"
+    `agente assumiu o navegador (${decision.label}) e está executando`
   ).catch(() => undefined);
 
   try {
     const flow = await runChatBuildFlow({
       userId: opts.userId,
       conversationId: opts.conversationId,
-      userText: directive,
-      history: [],
+      userText: decision.directive,
+      // O contexto da conversa selecionada chega de verdade ao agente.
+      history: conversation.messages,
       modelConfig,
       onStep: undefined,
     });
@@ -97,6 +185,8 @@ export async function resumeAfterHumanReturn(opts: {
       return {
         resumed: false,
         reason: flow.reason === "build_already_running" ? "build_already_running" : "model_not_configured",
+        source: decision.kind,
+        label: decision.label,
         detail: flow.reason === "build_already_running" ? flow.notice : undefined,
         browserNotice,
       };
@@ -104,6 +194,8 @@ export async function resumeAfterHumanReturn(opts: {
     return {
       resumed: true,
       reason: "resumed",
+      source: decision.kind,
+      label: decision.label,
       browserNotice,
       iterations: flow.iterations,
       stepsOk: flow.steps.filter((s) => s.ok).length,
@@ -113,6 +205,8 @@ export async function resumeAfterHumanReturn(opts: {
     return {
       resumed: false,
       reason: "resume_failed",
+      source: decision.kind,
+      label: decision.label,
       detail: error instanceof Error ? error.message : undefined,
       browserNotice,
     };

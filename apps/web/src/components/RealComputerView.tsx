@@ -12,7 +12,8 @@
  * real. Ações críticas (encerrar) exigem confirmação.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sendComputerInput } from "@/lib/computer/client";
+import { sendComputerInputDetailed } from "@/lib/computer/client";
+import { InteractiveBrowserScreen } from "@/components/computer/InteractiveBrowserScreen";
 import { formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase";
 
 export type ComputerViewStatus =
@@ -265,35 +266,6 @@ export function RealComputerView({ conversationId, controller }: Props) {
     void loadStatus(conversationId);
   }, [conversationId, loadStatus, startStream]);
 
-  // Input humano REAL: mapeado para o viewport do Chromium (1280×720).
-  const screenRef = useRef<HTMLImageElement | null>(null);
-  const handlePointer = useCallback(
-    async (e: React.PointerEvent, type: "move" | "down" | "up" | "click") => {
-      if (controller !== "human" || status !== "ready") return;
-      const img = screenRef.current;
-      if (!img || e.buttons > 0 && type === "move") return;
-      const rect = img.getBoundingClientRect();
-      const x = Math.round(((e.clientX - rect.left) / rect.width) * 1280);
-      const y = Math.round(((e.clientY - rect.top) / rect.height) * 720);
-      await sendComputerInput(conversationId, { kind: "mouse", type, x, y, button: "left", clickCount: 1 });
-    },
-    [conversationId, controller, status]
-  );
-
-  const handleKey = useCallback(
-    async (e: React.KeyboardEvent) => {
-      if (controller !== "human" || status !== "ready") return;
-      e.preventDefault();
-      const text =
-        e.key === "Enter" ? "\r" :
-        e.key === "Backspace" ? "\b" :
-        e.key === "Tab" ? "\t" :
-        e.key.length === 1 ? e.key : "";
-      if (text) await sendComputerInput(conversationId, { kind: "key", type: "press", text });
-    },
-    [conversationId, controller, status]
-  );
-
   const humanControlled = controller === "human";
   const active = status === "ready";
   // Fase 4 (honestidade do Free): contagem regressiva quando o limite chega.
@@ -347,29 +319,13 @@ export function RealComputerView({ conversationId, controller }: Props) {
       ) : null}
 
       {active && frameSrc ? (
-        humanControlled ? (
-          <>
-            <img
-              ref={screenRef}
-            src={frameSrc}
-            alt="Tela real do navegador da sessão"
-            tabIndex={0}
-            onPointerDown={(e) => void handlePointer(e, "down")}
-            onPointerUp={(e) => void handlePointer(e, "up")}
-            onPointerMove={(e) => void handlePointer(e, "move")}
-            onKeyDown={(e) => void handleKey(e)}
-            className="w-full rounded-lg border border-[var(--border)]/60 bg-white outline-none cursor-pointer"
-              style={{ height: 280, objectFit: "contain", background: "#111" }}
-            />
-          </>
-        ) : (
-          <img
-            src={frameSrc}
-            alt="Tela real do navegador da sessão (agente no controle)"
-            className="w-full rounded-lg border border-[var(--border)]/60"
-            style={{ height: 280, objectFit: "contain", background: "#111" }}
-          />
-        )
+        <InteractiveBrowserScreen
+          frameSrc={frameSrc}
+          interactive={humanControlled}
+          height={280}
+          alt="Tela real do navegador da sessão"
+          onInput={(payload) => sendComputerInputDetailed(conversationId, payload)}
+        />
       ) : status === "reconnecting" ? (
         <p className="text-[11px] text-[var(--text-muted)] py-8 text-center">
           Reconectando ao navegador…
@@ -447,7 +403,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
         ) : null}
         {humanControlled && active ? (
           <span className="text-[11px] text-[var(--text-muted)]">
-            Clique na tela e digite — mouse e teclado vão para o navegador do bot.
+            Toque/clique na tela, arraste para rolar e digite — tudo vai para o navegador do bot.
           </span>
         ) : null}
       </div>

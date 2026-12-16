@@ -64,7 +64,10 @@ export type ComputerMouseEvent = {
 export type ComputerKeyEvent = {
   kind: "key";
   type: "press" | "down" | "up";
+  /** Caractere(s) ou tecla nomeada (Enter, ArrowLeft, F5…). */
   text: string;
+  /** Bits CDP: alt=1, ctrl=2, meta=4, shift=8 (ex.: Alt+← = voltar). */
+  modifiers?: number;
 };
 
 export type ComputerScrollEvent = {

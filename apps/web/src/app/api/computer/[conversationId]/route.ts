@@ -10,7 +10,7 @@ import {
 import {
   resolveHumanIntervention,
 } from "@/lib/chat/computerFlow";
-import { resumeAfterHumanReturn } from "@/lib/chat/computerResume";
+import { previewBrowserHandoff, resumeAfterHumanReturn } from "@/lib/chat/computerResume";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import type { DurableControllerState } from "@/lib/computer/sessionManager";
 import { PersistenceUnavailableError } from "@/lib/computer/store";
@@ -63,8 +63,12 @@ export async function GET(
       : session
         ? ("unknown" as const)
         : await getComputerController(conversationId);
+  // Prévia do handoff: a tela sabe se devolver o controle já faz o agente
+  // prosseguir com contexto ou se precisa perguntar (balão) antes.
+  const handoff = await previewBrowserHandoff(conversationId).catch(() => null);
   return NextResponse.json({
     controller,
+    handoff,
     remoteSession: session
       ? {
           status: session.snapshot().status,
