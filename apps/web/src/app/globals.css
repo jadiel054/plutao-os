@@ -1026,3 +1026,46 @@ html[data-palette="areia-clara"] {
 @media (prefers-reduced-motion: reduce) {
   .plutao-reaction { animation: none; }
 }
+
+/* Presença flutuante do agente no topo do chat: avatar grande + pílula
+   de nome/atividade sobrepondo a conversa. Ativo = cheio; ocioso,
+   rolando para reler ou digitando = minimiza (nunca cobre a conversa
+   de forma permanente). Desktop proporcionalmente maior e minimizado
+   mais legível — sem forçar o comportamento do mobile. Só
+   transform/width/height: leve para celular fraco. */
+.plutao-presence {
+  --presence-scale: 1;
+}
+.plutao-presence[data-minimized="true"] {
+  --presence-scale: 0.53;
+}
+@media (min-width: 640px) {
+  .plutao-presence {
+    --presence-scale: 1.17;
+  }
+  .plutao-presence[data-minimized="true"] {
+    --presence-scale: 0.72;
+  }
+}
+.plutao-presence__avatar {
+  width: calc(72px * var(--presence-scale));
+  height: calc(72px * var(--presence-scale));
+  transition: width 0.35s ease, height 0.35s ease;
+}
+.plutao-presence__avatar-scale {
+  width: 72px;
+  height: 72px;
+  transform: scale(var(--presence-scale));
+  transform-origin: top left;
+  transition: transform 0.35s ease;
+}
+.plutao-presence__pill {
+  transition: opacity 0.25s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .plutao-presence__avatar,
+  .plutao-presence__avatar-scale,
+  .plutao-presence__pill {
+    transition: none;
+  }
+}

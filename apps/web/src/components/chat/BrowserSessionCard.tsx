@@ -1,0 +1,186 @@
+"use client";
+/* Quadro real chega como data URL de screencast — next/image não otimiza data URLs. */
+/* eslint-disable @next/next/no-img-element */
+
+/**
+ * Card do navegador dentro do chat (referências do Jadiel, 2026-12-15):
+ * ícone globo, título "Navegador", estado real da sessão, prévia da tela
+ * real quando há quadro e botão grande "Abrir navegador" para a tela
+ * cheia (/navegador). Sem quadro ainda: "aguardando tela" honesto —
+ * nunca prévia falsa.
+ *
+ * Fonte dos dados (Frente A, já em produção): estado durável da sessão
+ * via GET /api/computer/:id/session (poll leve) e quadro real via SSE
+ * /api/computer/:id/screen/stream — o mesmo canal do workspace, aberto
+ * só quando a sessão está pronta, com a prévia atualizada no máximo a
+ * cada 1,5s para não pesar em celular fraco.
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { deriveBrowserCardView } from "@/lib/chat/floatingPresence";
+
+export type BrowserSessionPresence = {
+  status: string | null;
+  controller: "agent" | "human" | "unknown" | null;
+  frameSrc: string;
+};
+
+const EMPTY: BrowserSessionPresence = { status: null, controller: null, frameSrc: "" };
+const FRAME_MIN_INTERVAL_MS = 1500;
+
+/**
+ * Observa a sessão de navegador da conversa (sem criar sessão nenhuma:
+ * só lê estado e, com sessão pronta, assina o quadro real).
+ */
+export function useBrowserSessionPresence(
+  conversationId: string | null,
+  enabled: boolean
+): BrowserSessionPresence {
+  const [presence, setPresence] = useState<BrowserSessionPresence>(EMPTY);
+  const esRef = useRef<EventSource | null>(null);
+  const lastFrameAtRef = useRef(0);
+  const statusRef = useRef<string | null>(null);
+
+  const stopStream = useCallback(() => {
+    esRef.current?.close();
+    esRef.current = null;
+  }, []);
+
+  const startStream = useCallback(
+    (id: string) => {
+      if (esRef.current || typeof EventSource === "undefined") return;
+      const es = new EventSource(`/api/computer/${encodeURIComponent(id)}/screen/stream`);
+      esRef.current = es;
+      es.addEventListener("frame", (msg) => {
+        const now = Date.now();
+        if (now - lastFrameAtRef.current < FRAME_MIN_INTERVAL_MS) return;
+        try {
+          const data = JSON.parse((msg as MessageEvent).data) as { data?: string };
+          if (!data?.data) return;
+          lastFrameAtRef.current = now;
+          const src = `data:image/jpeg;base64,${data.data}`;
+          setPresence((prev) => (prev.frameSrc === src ? prev : { ...prev, frameSrc: src }));
+        } catch {
+          /* quadro corrompido é ignorado */
+        }
+      });
+      es.addEventListener("bye", () => stopStream());
+      es.addEventListener("error", () => stopStream());
+    },
+    [stopStream]
+  );
+
+  useEffect(() => {
+    stopStream();
+    statusRef.current = null;
+    setPresence(EMPTY);
+    if (!enabled || !conversationId) return;
+    let cancelled = false;
+
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `/api/computer/${encodeURIComponent(conversationId)}/session`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          session?: { status?: string | null; controller?: string | null };
+          controller?: string | null;
+        };
+        const status = data.session?.status ?? null;
+        const rawController = data.controller ?? data.session?.controller ?? null;
+        const controller =
+          rawController === "agent" || rawController === "human" || rawController === "unknown"
+            ? rawController
+            : null;
+        statusRef.current = status;
+        setPresence((prev) => ({
+          status,
+          controller,
+          // Quadro só vale para sessão viva; encerrada limpa a prévia.
+          frameSrc: status === "ready" || status === "reconnecting" ? prev.frameSrc : "",
+        }));
+        if (status === "ready") startStream(conversationId);
+        else stopStream();
+      } catch {
+        /* rede: o próximo poll tenta de novo */
+      }
+    };
+
+    void poll();
+    const interval = window.setInterval(() => void poll(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      stopStream();
+    };
+  }, [conversationId, enabled, startStream, stopStream]);
+
+  return presence;
+}
+
+type CardProps = {
+  session: BrowserSessionPresence;
+  /** Ação de navegador executando no turno corrente. */
+  browserToolExecuting: boolean;
+  onOpen: () => void;
+};
+
+export function BrowserSessionCard({ session, browserToolExecuting, onOpen }: CardProps) {
+  const view = deriveBrowserCardView({
+    sessionStatus: session.status,
+    controller: session.controller,
+    hasFrame: Boolean(session.frameSrc),
+    browserToolExecuting,
+  });
+  if (!view.visible) return null;
+
+  return (
+    <section
+      aria-label="Navegador"
+      className="overflow-hidden rounded-3xl border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-4 shadow-lg shadow-black/20"
+    >
+      <div className="flex items-center gap-3">
+        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-300">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" />
+          </svg>
+        </span>
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold leading-tight text-[var(--text-primary)]">
+            Navegador
+          </h3>
+          <p className="truncate text-sm leading-tight text-[var(--text-secondary)]" role="status" aria-live="polite">
+            {view.statusLabel}
+          </p>
+        </div>
+        <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[var(--selo)] motion-safe:animate-pulse" aria-hidden />
+      </div>
+
+      <div className="mt-3 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--base)]">
+        {view.hasFrame ? (
+          <img
+            src={session.frameSrc}
+            alt="Tela real do navegador"
+            className="aspect-video w-full object-cover object-top"
+            draggable={false}
+          />
+        ) : (
+          <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 px-4 text-center">
+            <span className="h-2 w-2 rounded-full bg-[var(--selo)] motion-safe:animate-pulse" aria-hidden />
+            <p className="text-sm text-[var(--text-muted)]">{view.framePlaceholder}</p>
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={onOpen}
+        className="mt-3 flex min-h-12 w-full items-center justify-center rounded-full bg-[var(--selo)] px-6 text-base font-semibold text-[var(--base)] transition hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)]"
+      >
+        Abrir navegador
+      </button>
+    </section>
+  );
+}

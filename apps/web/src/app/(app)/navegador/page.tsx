@@ -112,6 +112,15 @@ export default function NavigatorPage() {
       setWorkspaceError(null);
       setActiveConversationId((current) => {
         if (current && data.live.some((s) => s.conversationId === current)) return current;
+        // Vindo do card do navegador no chat (?conversa=): abre a sessão
+        // daquela conversa, não a primeira da lista.
+        const requested =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("conversa")
+            : null;
+        if (requested && data.live.some((s) => s.conversationId === requested)) {
+          return requested;
+        }
         return data.live[0]?.conversationId ?? null;
       });
       return true;
