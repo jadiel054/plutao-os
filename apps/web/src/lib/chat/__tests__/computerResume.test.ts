@@ -94,16 +94,38 @@ describe("browserSessionNotice \u2014 honestidade sobre o navegador", () => {
 });
 
 describe("resumeAfterHumanReturn", () => {
-  it("sem checkpoint dur\u00e1vel \u2192 no_checkpoint (n\u00e3o inventa tarefa)", async () => {
+  it("sem checkpoint, sem contexto e sem pedido \u2192 needs_instruction (pergunta, n\u00e3o inventa tarefa)", async () => {
     h.computeLatestCheckpoint.mockResolvedValue(null);
     const result: ResumeOutcome = await resumeAfterHumanReturn({
       userId: "user-1",
       conversationId: "conv-1",
-      context: "qualquer coisa",
+      context: null,
     });
-    expect(result).toMatchObject({ resumed: false, reason: "no_checkpoint" });
+    expect(result).toMatchObject({ resumed: false, reason: "needs_instruction" });
     expect(h.emitComputerState).not.toHaveBeenCalled();
     expect(h.runChatBuildFlow).not.toHaveBeenCalled();
+  });
+
+  it("pedido expl\u00edcito (bal\u00e3o) sem checkpoint \u2192 executa o pedido", async () => {
+    h.computeLatestCheckpoint.mockResolvedValue(null);
+    h.computeDurableView.mockResolvedValue({ status: "ready" });
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    h.runChatBuildFlow.mockResolvedValue({
+      executed: true,
+      iterations: 1,
+      steps: [{ ok: true }],
+      files: [],
+      finalText: "",
+      notice: "",
+    });
+    const result = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "pesquise o pre\u00e7o deste produto",
+    });
+    expect(result).toMatchObject({ resumed: true, source: "instruction" });
+    const userText = String((h.runChatBuildFlow.mock.calls[0]![0] as Record<string, unknown>).userText);
+    expect(userText).toContain("pesquise o pre\u00e7o deste produto");
   });
 
   it("sess\u00e3o expirada \u00e9 comunicada (browserNotice) mesmo sem modelo configurado", async () => {

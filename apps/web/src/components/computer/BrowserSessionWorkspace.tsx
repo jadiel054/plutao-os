@@ -9,14 +9,30 @@
  *   quadro real atualizado a cada 2 s (captura periódica; screencast
  *   acelera quando a página repinta) — nomeado assim na tela;
  *   nunca há token/endpoint do provedor no browser.
- * - Evidência = frame REAL recebido do screencast, capturado com hora. Fica
- *   em memória nesta tela (não é persistida em storage).
+ * - Interação completa com controle humano: toque/clique, arrastar/rolar,
+ *   teclado (físico e do celular), voltar/avançar/recarregar e URL.
+ * - Handoff: passar ao agente com contexto da conversa faz ele prosseguir
+ *   sozinho; sem contexto, um balão flutuante pergunta o que fazer.
+ * - Evidência = registro útil persistido (página, ações, resultado,
+ *   miniatura do quadro real), não só imagem+hora em memória.
  * - Navegação passa pelo guard de URL do servidor (bloqueia endereço
  *   interno/privado) e exige controle humano.
  * - Sem sessão, sem tela: nada é simulado.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sendComputerInput } from "@/lib/computer/client";
+import {
+  sendComputerInputDetailed,
+  type ComputerInputPayload,
+  type ComputerInputResult,
+} from "@/lib/computer/client";
+import {
+  buildBrowserEvidence,
+  describeBrowserAction,
+  type BrowserActionLogEntry,
+  type BrowserEvidence,
+} from "@/lib/computer/browserEvidence";
+import { InteractiveBrowserScreen } from "./InteractiveBrowserScreen";
+import { AgentHandoffBalloon } from "./AgentHandoffBalloon";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
 import { WORKSPACE_STATUS_LABELS } from "@/lib/computer/workspace";
 import { formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase";
@@ -37,9 +53,7 @@ type Status =
   | "expired"
   | "error";
 
-type Evidence = { id: string; dataUrl: string; at: number };
-
-const MAX_EVIDENCES = 3;
+const MAX_EVIDENCES = 10;
 
 export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: Props) {
   const [status, setStatus] = useState<Status>("offline");
@@ -49,7 +63,13 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
   const [leaseExpiresAt, setLeaseExpiresAt] = useState<number | null>(null);
   const [channelOwner, setChannelOwner] = useState<string | null>(null);
   const [persistDegraded, setPersistDegraded] = useState(false);
-  const [evidences, setEvidences] = useState<Evidence[]>([]);
+  const [evidences, setEvidences] = useState<BrowserEvidence[]>([]);
+  const [actionLog, setActionLog] = useState<BrowserActionLogEntry[]>([]);
+  const [page, setPage] = useState<{ url: string | null; title: string | null }>({
+    url: null,
+    title: null,
+  });
+  const [balloonOpen, setBalloonOpen] = useState(false);
   const [url, setUrl] = useState("https://");
   const [busy, setBusy] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -155,6 +175,17 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
 
   useEffect(() => {
     setEvidences([]);
+    setActionLog([]);
+    setPage({ url: null, title: null });
+    setBalloonOpen(false);
+    void fetch(`/api/computer/${encodeURIComponent(conversationId)}/evidence`, {
+      cache: "no-store",
+    })
+      .then(async (res) => (res.ok ? ((await res.json()) as { evidences?: BrowserEvidence[] }) : null))
+      .then((data) => {
+        if (data?.evidences?.length) setEvidences(data.evidences.slice(0, MAX_EVIDENCES));
+      })
+      .catch(() => undefined);
     setFrameSrc("");
     lastFrameRef.current = "";
     void loadStatus();
@@ -181,8 +212,147 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
     void loadStatus();
   }, [loadStatus, startStream]);
 
+  /** Input humano real (toque/clique/tecla/scroll/URL) + log para evidência. */
+  const handleInput = useCallback(
+    async (payload: ComputerInputPayload, label?: string): Promise<ComputerInputResult> => {
+      const result = await sendComputerInputDetailed(conversationId, payload);
+      if (result.pageUrl || result.pageTitle) {
+        setPage({ url: result.pageUrl, title: result.pageTitle });
+        if (result.pageUrl) setUrl(result.pageUrl);
+      }
+      // Move/hover não polui o log; o resto entra com resultado real.
+      if (!(payload.kind === "mouse" && payload.type === "move")) {
+        setActionLog((prev) =>
+          [...prev, describeBrowserAction(payload, result.ok, Date.now(), label)].slice(-30)
+        );
+      }
+      if (!result.ok && result.message) {
+        onNotify(result.message, "warning", "Navegador");
+      }
+      return result;
+    },
+    [conversationId, onNotify]
+  );
+
+  const persistEvidence = useCallback(
+    async (resultNote: string | null) => {
+      const src = lastFrameRef.current;
+      const thumbnail = src ? await downscaleFrame(src) : null;
+      const evidence = buildBrowserEvidence({
+        url: page.url,
+        title: page.title,
+        controller,
+        actions: actionLog,
+        result: resultNote,
+        thumbnail,
+      });
+      setEvidences((prev) => [evidence, ...prev].slice(0, MAX_EVIDENCES));
+      try {
+        const res = await fetch(
+          `/api/computer/${encodeURIComponent(conversationId)}/evidence`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(evidence),
+          }
+        );
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { message?: string };
+          onNotify(
+            data.message ?? "Evidência ficou só nesta tela — não persistiu no servidor",
+            "warning",
+            "Evidência"
+          );
+          return false;
+        }
+        return true;
+      } catch {
+        onNotify("Evidência ficou só nesta tela — falha de rede ao salvar", "warning", "Evidência");
+        return false;
+      }
+    },
+    [actionLog, controller, conversationId, onNotify, page]
+  );
+
+  /**
+   * HANDOFF: com contexto (conversa/tarefa) o agente prossegue sozinho;
+   * sem contexto, abre o balão e pergunta — nunca devolve "no vazio"
+   * anunciando sucesso. O resultado real da retomada é mostrado.
+   */
+  const releaseToAgent = useCallback(
+    async (instruction?: string) => {
+      setBusy(true);
+      try {
+        if (!instruction) {
+          const previewRes = await fetch(
+            `/api/computer/${encodeURIComponent(conversationId)}`,
+            { cache: "no-store" }
+          );
+          const preview = (await previewRes.json().catch(() => ({}))) as {
+            handoff?: { hasContext?: boolean } | null;
+          };
+          if (preview.handoff && preview.handoff.hasContext === false) {
+            setBalloonOpen(true);
+            return;
+          }
+        }
+        const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "release", context: instruction || undefined }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          controller?: "agent" | "human";
+          message?: string;
+          resume?: {
+            resumed?: boolean;
+            reason?: string;
+            label?: string;
+            detail?: string;
+          } | null;
+        };
+        if (!res.ok) {
+          onNotify(data.message ?? "Não foi possível passar o controle ao agente", "error", "Navegador");
+          return;
+        }
+        if (data.controller) setController(data.controller);
+        setBalloonOpen(false);
+        const resume = data.resume;
+        if (resume?.resumed) {
+          onNotify(
+            `Agente assumiu (${resume.label ?? "contexto da conversa"}) e está executando`,
+            "success",
+            "Navegador"
+          );
+          void persistEvidence(
+            `controle passado ao agente (${resume.label ?? "contexto"}) e execução iniciada`
+          );
+        } else if (resume?.reason === "needs_instruction") {
+          setBalloonOpen(true);
+        } else {
+          onNotify(
+            resume?.detail ??
+              "Controle com o agente, mas a execução não começou agora — ele continua na próxima mensagem.",
+            "warning",
+            "Navegador"
+          );
+        }
+        await loadStatus();
+      } catch {
+        onNotify("Erro de rede ao passar o controle ao agente", "error");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [conversationId, loadStatus, onNotify, persistEvidence]
+  );
+
   const changeControl = useCallback(
     async (action: "takeover" | "release") => {
+      if (action === "release") {
+        await releaseToAgent();
+        return;
+      }
       setBusy(true);
       try {
         const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
@@ -196,11 +366,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
           return;
         }
         if (data.controller) setController(data.controller);
-        onNotify(
-          action === "takeover" ? "Você assumiu o controle (agente pausado)" : "Controle devolvido ao agente",
-          "success",
-          "Navegador"
-        );
+        onNotify("Você assumiu o controle (agente pausado)", "success", "Navegador");
         await loadStatus();
       } catch {
         onNotify("Erro de rede ao mudar o controle", "error");
@@ -208,7 +374,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
         setBusy(false);
       }
     },
-    [conversationId, loadStatus, onNotify]
+    [conversationId, loadStatus, onNotify, releaseToAgent]
   );
 
   const navigate = useCallback(async () => {
@@ -224,31 +390,35 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
     }
     setBusy(true);
     try {
-      const ok = await sendComputerInput(conversationId, { kind: "navigate", url: guard.url });
-      if (!ok) {
-        onNotify("O navegador recusou a navegação", "error", "Navegador");
+      const result = await handleInput({ kind: "navigate", url: guard.url });
+      if (!result.ok) {
+        onNotify(result.message ?? "O navegador recusou a navegação", "error", "Navegador");
         return;
       }
-      onNotify("Navegação enviada ao navegador", "success", "Navegador");
+      onNotify(
+        result.pageUrl ? `Abriu ${result.pageUrl}` : "Navegação enviada ao navegador",
+        "success",
+        "Navegador"
+      );
     } finally {
       setBusy(false);
     }
-  }, [conversationId, controller, onNotify, url]);
+  }, [controller, handleInput, onNotify, url]);
 
-  const captureEvidence = useCallback(() => {
-    const src = lastFrameRef.current;
-    if (!src) {
-      onNotify("Nenhum quadro recebido ainda — sem evidência para capturar", "warning", "Evidência");
+  const captureEvidence = useCallback(async () => {
+    if (!lastFrameRef.current && actionLog.length === 0 && !page.url) {
+      onNotify(
+        "Nada para registrar ainda — abra uma página ou faça uma ação primeiro",
+        "warning",
+        "Evidência"
+      );
       return;
     }
-    const evidence: Evidence = {
-      id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
-      dataUrl: src,
-      at: Date.now(),
-    };
-    setEvidences((prev) => [evidence, ...prev].slice(0, MAX_EVIDENCES));
-    onNotify("Quadro real capturado como evidência", "success", "Evidência");
-  }, [onNotify]);
+    const saved = await persistEvidence(null);
+    if (saved) {
+      onNotify("Evidência salva com página, ações e captura", "success", "Evidência");
+    }
+  }, [actionLog.length, onNotify, page.url, persistEvidence]);
 
   const closeSession = useCallback(async () => {
     setConfirmingClose(false);
@@ -300,7 +470,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
                 onClick={() => void changeControl("release")}
                 className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
               >
-                Devolver ao agente
+                Passar ao agente
               </button>
             ) : (
               <button
@@ -360,11 +530,12 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       {error ? <p className="text-[11px] text-red-400">{plainComputerError(error) ?? error}</p> : null}
 
       {active && frameSrc ? (
-        <img
-          src={frameSrc}
+        <InteractiveBrowserScreen
+          frameSrc={frameSrc}
+          interactive={controller === "human"}
+          height={340}
           alt="Quadro real do navegador remoto, atualizado a cada 2 segundos"
-          className="w-full rounded-lg border border-[var(--border)] bg-black"
-          style={{ height: 340, objectFit: "contain" }}
+          onInput={handleInput}
         />
       ) : (
         <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-[var(--border)] px-4 py-10 text-center text-xs text-[var(--text-muted)]">
@@ -411,7 +582,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
         <button
           type="button"
           disabled={!active}
-          onClick={captureEvidence}
+          onClick={() => void captureEvidence()}
           className="min-h-11 rounded-xl border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
         >
           Capturar evidência
@@ -428,25 +599,67 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
       {evidences.length > 0 ? (
         <div className="space-y-2">
           <p className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-            Evidências desta tela (quadros reais)
+            Evidências salvas (página, ações, resultado e captura)
           </p>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {evidences.map((evidence) => (
-              <figure key={evidence.id} className="space-y-1">
-                <img
-                  src={evidence.dataUrl}
-                  alt={`Quadro capturado em ${new Date(evidence.at).toLocaleTimeString()}`}
-                  className="w-full rounded-lg border border-[var(--border)]"
-                  style={{ height: 110, objectFit: "cover" }}
-                />
-                <figcaption className="text-[10px] font-mono text-[var(--text-muted)]">
-                  {new Date(evidence.at).toLocaleTimeString()}
-                </figcaption>
-              </figure>
+          <ul className="space-y-2">
+            {evidences.map((evidence, index) => (
+              <li
+                key={`${evidence.at}-${index}`}
+                className="flex gap-3 rounded-xl border border-[var(--border)] bg-[var(--base)] p-3"
+              >
+                {evidence.thumbnail ? (
+                  <img
+                    src={evidence.thumbnail}
+                    alt={`Captura da página em ${new Date(evidence.at).toLocaleTimeString("pt-BR")}`}
+                    className="h-[72px] w-[128px] shrink-0 rounded-lg border border-[var(--border)] object-cover"
+                  />
+                ) : null}
+                <div className="min-w-0 space-y-1">
+                  <p className="text-xs text-[var(--text-primary)]">{evidence.summary}</p>
+                  <p className="text-[10px] font-mono text-[var(--text-muted)]">
+                    {new Date(evidence.at).toLocaleString("pt-BR")} ·{" "}
+                    {evidence.controller === "human" ? "controle com você" : "controle com o agente"}
+                    {evidence.actions.length
+                      ? ` · ${evidence.actions.length} ação(ões) registrada(s)`
+                      : ""}
+                  </p>
+                </div>
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
       ) : null}
+
+      <AgentHandoffBalloon
+        open={balloonOpen}
+        busy={busy}
+        onSubmit={(instruction) => void releaseToAgent(instruction)}
+        onCancel={() => setBalloonOpen(false)}
+      />
     </section>
   );
+}
+
+/** Miniatura do quadro real para a evidência persistida (limite do servidor). */
+async function downscaleFrame(dataUrl: string): Promise<string | null> {
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("frame inválido"));
+      img.src = dataUrl;
+    });
+    const width = 480;
+    const height = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * width));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, width, height);
+    const thumb = canvas.toDataURL("image/jpeg", 0.6);
+    return thumb.length <= 70_000 ? thumb : null;
+  } catch {
+    return null;
+  }
 }

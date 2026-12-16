@@ -53,6 +53,24 @@ const UNIT_MS = 30_000;
  * sem a bomba de captura a tela ficava "conectado" sem quadro nenhum.
  * A UI nomeia esse ritmo; não é fingido de vídeo ao vivo.
  */
+/** Teclas nomeadas → CDP (key/code/virtual key). */
+const NAMED_CDP_KEYS: Record<string, { key: string; code: string; vk: number }> = {
+  Enter: { key: "Enter", code: "Enter", vk: 13 },
+  Escape: { key: "Escape", code: "Escape", vk: 27 },
+  Tab: { key: "Tab", code: "Tab", vk: 9 },
+  Backspace: { key: "Backspace", code: "Backspace", vk: 8 },
+  Delete: { key: "Delete", code: "Delete", vk: 46 },
+  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
+  ArrowRight: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
+  ArrowUp: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
+  ArrowDown: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
+  Home: { key: "Home", code: "Home", vk: 36 },
+  End: { key: "End", code: "End", vk: 35 },
+  PageUp: { key: "PageUp", code: "PageUp", vk: 33 },
+  PageDown: { key: "PageDown", code: "PageDown", vk: 34 },
+  F5: { key: "F5", code: "F5", vk: 116 },
+};
+
 export const SCREEN_CAPTURE_INTERVAL_MS = 2_000;
 const CDP_CONNECT_TIMEOUT_MS = 15_000;
 const CDP_CALL_TIMEOUT_MS = 10_000;
@@ -571,15 +589,52 @@ class BrowserlessSession implements ComputerSession {
       if (action.text.length > 64) {
         throw new ComputerProviderError("PROVIDER_UNAVAILABLE", "Texto acima do limite.");
       }
-      for (const char of action.text) {
+      const modifiers = action.modifiers ?? 0;
+      const named = NAMED_CDP_KEYS[action.text];
+      if (named) {
+        // Tecla nomeada (setas/Enter/F5…) com modificadores: Alt+← volta,
+        // Alt+→ avança — sem isto não havia voltar/avançar/recarregar.
         await cdp.send("Input.dispatchKeyEvent", {
           type: "keyDown",
-          text: char,
+          key: named.key,
+          code: named.code,
+          windowsVirtualKeyCode: named.vk,
+          modifiers,
         });
         await cdp.send("Input.dispatchKeyEvent", {
           type: "keyUp",
-          text: char,
+          key: named.key,
+          code: named.code,
+          windowsVirtualKeyCode: named.vk,
+          modifiers,
         });
+      } else if (modifiers && [...action.text].length === 1) {
+        const char = action.text;
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: char,
+          code: /^[a-z]$/i.test(char) ? `Key${char.toUpperCase()}` : undefined,
+          modifiers,
+        });
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: char,
+          code: /^[a-z]$/i.test(char) ? `Key${char.toUpperCase()}` : undefined,
+          modifiers,
+        });
+      } else {
+        for (const char of action.text) {
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyDown",
+            text: char,
+            modifiers,
+          });
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            text: char,
+            modifiers,
+          });
+        }
       }
       this.renewLease();
       return;
