@@ -4,6 +4,8 @@ import { users } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { requireUser, AuthError } from "@/lib/auth/session";
 import { PRESET_MODELS } from "@plutao/domain";
+import { isEffortLevel } from "@/lib/chat/effort";
+import { isChatCloudModelId } from "@/lib/chat/modelOptions";
 import {
   mergePreferencePatch,
   normalizeStoredPreferences,
@@ -67,6 +69,8 @@ type PreferencesShape = {
   agentAvatar?: PersonaAvatarId | null;
   /** Chat: saudação, sugestões iniciais e exibição. */
   chat?: ChatPreferences;
+  /** Esforço de raciocínio do agente. */
+  effort?: string;
 };
 
 function clamp(n: number, min: number, max: number) {
@@ -216,6 +220,15 @@ export async function PATCH(req: NextRequest) {
         patch.chat = chat.value;
       }
     }
+    if ("effort" in body) {
+      if (!isEffortLevel(body.effort)) {
+        return NextResponse.json(
+          { error: "effort deve ser 'baixo', 'medio', 'alto' ou 'max'" },
+          { status: 400 }
+        );
+      }
+      patch.effort = body.effort;
+    }
     if ("onboarding_seen" in body) {
       if (typeof body.onboarding_seen === "boolean") {
         patch.onboarding_seen = body.onboarding_seen;
@@ -232,13 +245,22 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    let preferredModelToUpdate: string | undefined = undefined;
+    let preferredModelToUpdate: string | null | undefined = undefined;
     if ("preferredModel" in body) {
-      const targetModel = PRESET_MODELS.find((m) => m.id === body.preferredModel);
-      if (typeof body.preferredModel !== "string" || !targetModel || targetModel.comingSoon) {
-        return NextResponse.json({ error: "Modelo preferido inválido" }, { status: 400 });
+      // null = Automático (padrão do servidor). String precisa ser um
+      // modelo real do catálogo do chat (inclui Grok) ou preset válido.
+      if (body.preferredModel === null) {
+        preferredModelToUpdate = null;
+      } else {
+        const targetModel = PRESET_MODELS.find((m) => m.id === body.preferredModel);
+        const valid =
+          isChatCloudModelId(body.preferredModel) ||
+          (typeof body.preferredModel === "string" && targetModel && !targetModel.comingSoon);
+        if (!valid) {
+          return NextResponse.json({ error: "Modelo preferido inválido" }, { status: 400 });
+        }
+        preferredModelToUpdate = body.preferredModel as string;
       }
-      preferredModelToUpdate = body.preferredModel;
     }
 
     if (Object.keys(patch).length === 0 && preferredModelToUpdate === undefined) {

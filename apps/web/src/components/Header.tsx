@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useModelMode, getStatusColor } from "@/hooks/useModelMode";
 import { UserMenu } from "@/components/UserMenu";
-import { ModeControlModal } from "@/components/ModeControlModal";
+import { ModeControlModal, MODE_CONTROL_EVENT } from "@/components/ModeControlModal";
 import { ViewModeToggle } from "@/components/ViewModeToggle";
 import { BrandMark } from "@/components/BrandMark";
 import { GuestChatMigrate } from "@/components/GuestChatMigrate";
@@ -61,6 +61,14 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
   }, []);
   const isChat = variant === "chat" || pathname === "/chat";
 
+  // Modo de IA saiu do topo do chat (menu "J" + pílula AUTO): quem
+  // abre agora é o rodapé do menu hambúrguer, via evento.
+  useEffect(() => {
+    const onOpenMode = () => setIsModeModalOpen(true);
+    window.addEventListener(MODE_CONTROL_EVENT, onOpenMode);
+    return () => window.removeEventListener(MODE_CONTROL_EVENT, onOpenMode);
+  }, []);
+
   const statusColor = getStatusColor(mode, isOnline);
 
   return (
@@ -68,18 +76,35 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
       <GuestChatMigrate email={userEmail} />
       <header className="border-b border-[var(--border)] bg-[var(--surface)]/90 backdrop-blur-md sticky top-0 z-40">
         <div className="mx-auto max-w-5xl px-4 h-14 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
             {isChat ? (
-              <button
-                type="button"
-                onClick={onOpenMenu}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--base)] hover:text-[var(--text-primary)] transition-colors"
-                aria-label="Abrir menu e histórico"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-                  <path d="M4 7h16M4 12h16M4 17h10" strokeLinecap="round" />
-                </svg>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenMenu}
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--base)] hover:text-[var(--text-primary)]"
+                  aria-label="Abrir menu e histórico"
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+                    <path d="M4 7h16M4 12h16M4 17h10" strokeLinecap="round" />
+                  </svg>
+                </button>
+                {onNewChat ? (
+                  <button
+                    type="button"
+                    onClick={onNewChat}
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--base)] hover:text-[var(--selo)]"
+                    aria-label="Nova conversa"
+                    title="Nova conversa"
+                  >
+                    {/* Balão de conversa com + dentro (não é "+" solto). */}
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+                      <path d="M12 8v7M8.5 11.5h7" />
+                    </svg>
+                  </button>
+                ) : null}
+              </>
             ) : null}
             {/* Chat limpo: sem logo ocupando tela — só o essencial
                 (menu, nova conversa, busca, perfil). Logo fica nas
@@ -116,20 +141,10 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
               Buscar
               <kbd className="rounded border border-[var(--border)] px-1 font-mono text-[10px]">Ctrl K</kbd>
             </button>
-            {isChat && onNewChat ? (
-              <button
-                type="button"
-                onClick={onNewChat}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--base)] hover:text-[var(--selo)] transition-colors"
-                aria-label="Nova conversa"
-                title="Nova conversa"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-                  <path d="M12 5v14M5 12h14" strokeLinecap="round" />
-                </svg>
-              </button>
-            ) : null}
-
+            {/* Topo do chat limpo (2026-12-16): sem pílula AUTO e sem
+                menu do usuário ("J") — Modo de IA, configurações e
+                sair moram no menu hambúrguer. Fora do chat, ficam. */}
+            {!isChat ? (
             <button
               type="button"
               onClick={() => setIsModeModalOpen(true)}
@@ -146,14 +161,18 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
               </span>
             </button>
 
+            ) : null}
+
             {!isChat ? <ViewModeToggle /> : null}
 
-            <UserMenu
-              userEmail={userEmail || identity?.email}
-              userName={identity?.name}
-              avatarUrl={identity?.avatarUrl}
-              onOpenModeModal={() => setIsModeModalOpen(true)}
-            />
+            {!isChat ? (
+              <UserMenu
+                userEmail={userEmail || identity?.email}
+                userName={identity?.name}
+                avatarUrl={identity?.avatarUrl}
+                onOpenModeModal={() => setIsModeModalOpen(true)}
+              />
+            ) : null}
           </div>
         </div>
       </header>

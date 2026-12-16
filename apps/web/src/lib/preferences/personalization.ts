@@ -16,6 +16,9 @@
  */
 
 import { isPaletteId } from "./palettes";
+import { isEffortLevel, type EffortLevel } from "@/lib/chat/effort";
+
+export type { EffortLevel };
 
 export type ThemePreference = "dark" | "light" | "system";
 export type FontScalePreference = "small" | "default" | "large" | "xlarge";
@@ -456,6 +459,12 @@ export function normalizeStoredPreferences(raw: unknown): Loose {
     }
   }
 
+  if ("effort" in stored) {
+    // "extra" (Fatia 4, cinco níveis) vira "alto" na leitura.
+    if (stored.effort === "extra") out.effort = "alto";
+    else if (!isEffortLevel(stored.effort)) delete out.effort;
+  }
+
   if ("appearance" in stored) {
     const appearance = asObject(stored.appearance);
     if (appearance) {
@@ -477,6 +486,8 @@ export type PreferencePatch = {
   activePersonaId?: string | null;
   agentAvatar?: PersonaAvatarId | null;
   chat?: ChatPreferences;
+  /** Esforço de raciocínio do agente (lib/chat/effort.ts). */
+  effort?: EffortLevel;
   onboarding_seen?: boolean;
   autonomyMode?: "standard" | "elevated" | "full";
   /** Memória gravada pelo chat (memory.save): substituição atômica da lista. */
@@ -537,6 +548,7 @@ export function mergePreferencePatch(current: unknown, patch: PreferencePatch): 
     };
   }
 
+  if (patch.effort) next.effort = patch.effort;
   if (typeof patch.onboarding_seen === "boolean") next.onboarding_seen = patch.onboarding_seen;
   if (patch.autonomyMode) next.autonomyMode = patch.autonomyMode;
   if (patch.agentMemory) {

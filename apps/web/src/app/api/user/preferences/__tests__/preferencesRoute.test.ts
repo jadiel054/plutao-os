@@ -13,7 +13,7 @@ vi.mock("@/lib/auth/session", () => ({
 const mockUserRecord: {
   id: string;
   preferences: { onboarding_seen?: boolean; notifications?: Record<string, unknown>; appearance?: Record<string, unknown> };
-  preferredModel: string;
+  preferredModel: string | null;
 } = {
   id: "user-123",
   preferences: { onboarding_seen: true },
@@ -32,8 +32,8 @@ vi.mock("@/lib/db", () => {
       }),
       update: () => ({
         set: (fields: Record<string, unknown>) => {
-          if (fields.preferredModel) {
-            mockUserRecord.preferredModel = fields.preferredModel as string;
+          if ("preferredModel" in fields) {
+            mockUserRecord.preferredModel = fields.preferredModel as string | null;
           }
           if (fields.preferences) {
             mockUserRecord.preferences = fields.preferences as {
@@ -169,5 +169,49 @@ describe("API /api/user/preferences — preferredModel & notifications server-si
     expect(res.status).toBe(400);
     const data = await res.json();
     expect(data.error).toBe("Modelo preferido inválido");
+  });
+
+  it("PATCH grava esforço válido e rejeita nível inventado", async () => {
+    const ok = await PATCH(
+      new NextRequest("http://localhost/api/user/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ effort: "alto" }),
+      })
+    );
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).preferences.effort).toBe("alto");
+
+    const bad = await PATCH(
+      new NextRequest("http://localhost/api/user/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ effort: "extra" }),
+      })
+    );
+    expect(bad.status).toBe(400);
+  });
+
+  it("PATCH aceita Grok do catálogo do chat e null = Automático", async () => {
+    const grok = await PATCH(
+      new NextRequest("http://localhost/api/user/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preferredModel: "xai/grok-4.6" }),
+      })
+    );
+    expect(grok.status).toBe(200);
+    expect((await grok.json()).preferredModel).toBe("xai/grok-4.6");
+
+    const auto = await PATCH(
+      new NextRequest("http://localhost/api/user/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preferredModel: null }),
+      })
+    );
+    expect(auto.status).toBe(200);
+    expect((await auto.json()).preferredModel).toBeNull();
+    expect(mockUserRecord.preferredModel).toBeNull();
   });
 });

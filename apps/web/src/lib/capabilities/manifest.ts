@@ -24,6 +24,8 @@ import { detectToolEnvironment } from "@/lib/agent/tools/environment";
 import { SEARCHABLE_PAGES } from "@/lib/navigation/navModel";
 import { PERSONA_AVATARS, PERSONA_AVATAR_IDS } from "@/lib/preferences/personalization";
 import { getEnabledCapabilities, INTERNAL_TOOL_CONTROLS } from "@/lib/capabilities/registry";
+import { EFFORT_CONFIG, EFFORT_LEVELS } from "@/lib/chat/effort";
+import { CHAT_CLOUD_MODELS } from "@/lib/chat/modelOptions";
 
 export type CapabilityManifestEntry = {
   /** Id estável com prefixo de categoria: tela:/avatar:/capacidade:/tool:/esforco: */
@@ -91,6 +93,20 @@ function buildEntries(): CapabilityManifestEntry[] {
           ? ` · ambiente ${tool.environment}: ${toolEnvironment[tool.environment] ? "presente" : "ausente"}`
           : "") +
         ` · ${availability.executable ? "executável" : availability.reason}`,
+    });
+  }
+  for (const level of EFFORT_LEVELS) {
+    entries.push({
+      id: `esforco:${level}`,
+      label: `Esforço ${EFFORT_CONFIG[level].label}`,
+      detail: EFFORT_CONFIG[level].description,
+    });
+  }
+  for (const model of CHAT_CLOUD_MODELS) {
+    entries.push({
+      id: `modelo:${model.id}`,
+      label: model.name,
+      detail: `${model.providerName} · selecionável no compositor do chat; disponibilidade real depende da chave no servidor e do plano`,
     });
   }
   // Ordenação estável: a versão só muda quando o conteúdo muda.
@@ -172,6 +188,8 @@ const CATEGORY_LABEL: Record<string, string> = {
   capacidade: "Capacidades de conectores",
   tool: "Ferramentas internas",
   ferramenta: "Ferramentas do agente (registro)",
+  esforco: "Níveis de esforço",
+  modelo: "Modelos do chat",
 };
 
 /**
@@ -216,7 +234,7 @@ export function buildManifestSystemBlock(
   const inventory = [...byCategory.entries()]
     .map(([category, list]) => {
       const names =
-        category === "avatar" || category === "tela"
+        category === "avatar" || category === "tela" || category === "esforco" || category === "modelo"
           ? list.map((e) => e.label).join(", ")
           : `${list.length} registrada(s)`;
       return `- ${CATEGORY_LABEL[category] ?? category}: ${names}`;
