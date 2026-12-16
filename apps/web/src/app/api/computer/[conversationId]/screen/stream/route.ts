@@ -20,7 +20,7 @@ export const maxDuration = 280;
 const STREAM_MAX_MS = 240_000;
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ conversationId: string }> }
 ) {
   const user = await getAuthOrGuestUser().catch(() => null);
@@ -45,9 +45,16 @@ export async function GET(
   // instância ainda → 409 CHANNEL_BUSY (a UI tenta de novo); control plane
   // durável indisponível em produção → 503 PERSISTENCE_UNAVAILABLE (fail-safe:
   // nenhum navegador real sem garantia entre instâncias).
+  // Prévia do card no chat (?viewer=preview) NÃO renova o lease do canal:
+  // ela segurava o canal para sempre e a tela cheia do /navegador (outra
+  // instância) recebia "tela aberta em outra janela" sem nunca assumir.
+  // Quem renova é o espectador principal (workspace/sala do bot).
+  const isPreview = req.nextUrl.searchParams.get("viewer") === "preview";
   let session: Awaited<ReturnType<typeof computerSessions.ensureSession>>;
   try {
-    session = await computerSessions.ensureSession(conversationId, user.id);
+    session = await computerSessions.ensureSession(conversationId, user.id, {
+      renewChannel: !isPreview,
+    });
   } catch (error) {
     if (error instanceof PersistenceUnavailableError) {
       return new Response(JSON.stringify({ error: "PERSISTENCE_UNAVAILABLE" }), {
@@ -125,7 +132,9 @@ export async function GET(
         // instância viva enquanto existir espectador conectado). Fire-and-
         // forget porque o próximo tick retenta — mas a falha é REGISTRADA,
         // nunca engolida em silêncio.
-        void computerSessions.heartbeat(session).catch((error) => {
+        void computerSessions
+          .heartbeat(session, { renewChannel: !isPreview })
+          .catch((error) => {
           console.error("[computer/stream] heartbeat periódico falhou (próximo tick retenta):", error);
         });
         send("status", { status: snap.status, controller: snap.controller, leaseExpiresAt: snap.leaseExpiresAt, error: snap.error });

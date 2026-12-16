@@ -39,6 +39,12 @@ import { formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase
 
 type Props = {
   conversationId: string;
+  /**
+   * Conversa selecionada no seletor de contexto. null = "Nova conversa
+   * Navegador" (sem seleção): passar ao agente abre o balão perguntando,
+   * nunca reusa o contexto vinculado à sessão. undefined = legado.
+   */
+  selectedContextId?: string | null;
   onNotify: (message: string, type?: "success" | "info" | "warning" | "error", title?: string) => void;
   /** Chamado depois de encerrar (a página recarrega a lista). */
   onClosed?: () => void;
@@ -55,7 +61,7 @@ type Status =
 
 const MAX_EVIDENCES = 10;
 
-export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: Props) {
+export function BrowserSessionWorkspace({ conversationId, selectedContextId, onNotify, onClosed }: Props) {
   const [status, setStatus] = useState<Status>("offline");
   const [controller, setController] = useState<"agent" | "human">("agent");
   const [error, setError] = useState<string | null>(null);
@@ -235,13 +241,15 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
   );
 
   const persistEvidence = useCallback(
-    async (resultNote: string | null) => {
+    async (resultNote: string | null, controllerOverride?: "agent" | "human") => {
       const src = lastFrameRef.current;
       const thumbnail = src ? await downscaleFrame(src) : null;
       const evidence = buildBrowserEvidence({
         url: page.url,
         title: page.title,
-        controller,
+        // Quem controla DEPOIS da ação (handoff: agente) — o estado local
+        // ainda dizia "controle com você" na evidência salva.
+        controller: controllerOverride ?? controller,
         actions: actionLog,
         result: resultNote,
         thumbnail,
@@ -283,9 +291,19 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
     async (instruction?: string) => {
       setBusy(true);
       try {
+        if (!instruction && selectedContextId === null) {
+          // Sem seleção no seletor: pergunta no balão — não reusa o
+          // contexto da conversa vinculada à sessão.
+          setBalloonOpen(true);
+          return;
+        }
         if (!instruction) {
+          const previewQuery =
+            selectedContextId !== undefined
+              ? `?contexto=${encodeURIComponent(selectedContextId ?? "nenhum")}`
+              : "";
           const previewRes = await fetch(
-            `/api/computer/${encodeURIComponent(conversationId)}`,
+            `/api/computer/${encodeURIComponent(conversationId)}${previewQuery}`,
             { cache: "no-store" }
           );
           const preview = (await previewRes.json().catch(() => ({}))) as {
@@ -299,7 +317,13 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
         const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "release", context: instruction || undefined }),
+          body: JSON.stringify({
+            action: "release",
+            context: instruction || undefined,
+            ...(selectedContextId !== undefined
+              ? { contextConversationId: selectedContextId }
+              : {}),
+          }),
         });
         const data = (await res.json().catch(() => ({}))) as {
           controller?: "agent" | "human";
@@ -325,7 +349,8 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
             "Navegador"
           );
           void persistEvidence(
-            `controle passado ao agente (${resume.label ?? "contexto"}) e execução iniciada`
+            `controle passado ao agente (${resume.label ?? "contexto"}) e execução iniciada`,
+            "agent"
           );
         } else if (resume?.reason === "needs_instruction") {
           setBalloonOpen(true);
@@ -344,7 +369,7 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
         setBusy(false);
       }
     },
-    [conversationId, loadStatus, onNotify, persistEvidence]
+    [conversationId, loadStatus, onNotify, persistEvidence, selectedContextId]
   );
 
   const changeControl = useCallback(

@@ -75,6 +75,8 @@ describe("AgentComputerPanel component rendering and state behavior", () => {
     expect(screen.queryByText(/Preview do app/)).toBeNull();
     expect(screen.getByText(/Computador ·/i)).toBeDefined();
     expect(screen.getByText("Aguardando trabalho do agente")).toBeDefined();
+    // Sem sessão viva o card diz "desligado" — nunca "ao vivo".
+    expect(screen.getByText(/Computador · desligado/)).toBeDefined();
   });
 
   it("toggles open state to true when header button is clicked", () => {

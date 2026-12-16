@@ -33,7 +33,7 @@ export const dynamic = "force-dynamic";
  * sem confirmação durável, nenhum lado envia comandos.
  */
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ conversationId: string }> }
 ) {
   const user = await getAuthOrGuestUser().catch(() => null);
@@ -65,7 +65,20 @@ export async function GET(
         : await getComputerController(conversationId);
   // Prévia do handoff: a tela sabe se devolver o controle já faz o agente
   // prosseguir com contexto ou se precisa perguntar (balão) antes.
-  const handoff = await previewBrowserHandoff(conversationId).catch(() => null);
+  // ?contexto=nenhum = seletor em "Nova conversa Navegador" (sem seleção):
+  // nunca reusar o contexto vinculado à sessão. ?contexto=<id> = conversa
+  // selecionada no seletor (precisa ser do usuário).
+  const contextoParam = req.nextUrl.searchParams.get("contexto");
+  let contextConversationId: string | null | undefined;
+  if (contextoParam === "nenhum") contextConversationId = null;
+  else if (contextoParam) {
+    const ctxCheck = await checkConversationOwnership(contextoParam, user.id);
+    if (ctxCheck.status === 404) {
+      return NextResponse.json({ error: "Conversa de contexto não encontrada" }, { status: 404 });
+    }
+    contextConversationId = contextoParam;
+  }
+  const handoff = await previewBrowserHandoff(conversationId, contextConversationId).catch(() => null);
   return NextResponse.json({
     controller,
     handoff,
@@ -103,7 +116,7 @@ export async function POST(
     return NextResponse.json({ error: "Conversa não encontrada" }, { status: 404 });
   }
 
-  let body: { action?: unknown; context?: unknown };
+  let body: { action?: unknown; context?: unknown; contextConversationId?: unknown };
   try {
     body = (await req.json()) as { action?: unknown; context?: unknown };
   } catch {
@@ -120,6 +133,20 @@ export async function POST(
     body.action === "release" && typeof body.context === "string" && body.context.trim()
       ? body.context.trim().slice(0, 2000)
       : null;
+  // Seleção do seletor de contexto: null explícito = sem seleção (balão);
+  // string = conversa escolhida (validada como do usuário); ausente = legado.
+  let contextConversationId: string | null | undefined;
+  if (body.action === "release" && "contextConversationId" in body) {
+    if (body.contextConversationId === null) {
+      contextConversationId = null;
+    } else if (typeof body.contextConversationId === "string" && body.contextConversationId) {
+      const ctxCheck = await checkConversationOwnership(body.contextConversationId, user.id);
+      if (ctxCheck.status === 404) {
+        return NextResponse.json({ error: "Conversa de contexto não encontrada" }, { status: 404 });
+      }
+      contextConversationId = body.contextConversationId;
+    }
+  }
 
   // CAS DURÁVEL SEMPRE que exista sessão real (qualquer instância): o evento
   // de conversa NÃO substitui o CAS do banco — ele só registra no histórico.
@@ -195,6 +222,7 @@ export async function POST(
         userId: user.id,
         conversationId,
         context,
+        contextConversationId,
       });
     } catch (error) {
       resume = {

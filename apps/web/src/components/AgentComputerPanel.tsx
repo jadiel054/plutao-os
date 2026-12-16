@@ -478,10 +478,24 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
         <div className="min-w-0">
           <p className="text-[10px] font-mono uppercase tracking-wide text-[var(--text-muted)]">
             Computador ·{" "}
-            {isLive ? "ao vivo" : `replay #${viewIndex + 1}/${events.length}`}
+            {/* "ao vivo" só com sessão viva de verdade — antes dizia AO
+                VIVO com a tela desligada (isLive era só "não é replay"). */}
+            {!isLive
+              ? `replay #${viewIndex + 1}/${events.length}`
+              : browserLive
+                ? "ao vivo"
+                : "desligado"}
           </p>
           <p className="text-xs text-[var(--text-secondary)] truncate">
-            {focus ? activityLine(focus) : "Aguardando trabalho do agente"}
+            {/* Estado atual manda sobre o último evento velho (ex.:
+                "controle com você" depois do handoff ao agente). */}
+            {browserLive
+              ? browserPresence.controller === "human"
+                ? "Navegador aberto · controle com você"
+                : "Navegador aberto · agente no controle"
+              : focus
+                ? activityLine(focus)
+                : "Aguardando trabalho do agente"}
           </p>
         </div>
         <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
@@ -490,23 +504,23 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
         </span>
       </button>
       {!open && browserLive && conversationId ? (
-        <div className="border-t border-[var(--border)]/60 px-3 pb-3 pt-2">
+        <div className="flex items-center gap-3 border-t border-[var(--border)]/60 px-3 pb-3 pt-2">
           {browserPresence.frameSrc ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={browserPresence.frameSrc}
               alt="Tela real do navegador"
-              className="aspect-video w-full rounded-xl border border-[var(--border)] object-cover object-top"
+              className="h-[72px] w-[128px] shrink-0 rounded-xl border border-[var(--border)] object-cover object-top"
               draggable={false}
             />
           ) : (
-            <div className="flex aspect-video w-full items-center justify-center rounded-xl border border-[var(--border)] px-4 text-center text-xs text-[var(--text-muted)]">
-              Aguardando tela do navegador…
+            <div className="flex h-[72px] w-[128px] shrink-0 items-center justify-center rounded-xl border border-[var(--border)] px-2 text-center text-[11px] text-[var(--text-muted)]">
+              Aguardando tela…
             </div>
           )}
           <a
             href={`/navegador?conversa=${encodeURIComponent(conversationId)}`}
-            className="mt-2 flex min-h-12 w-full items-center justify-center rounded-full bg-[var(--selo)] px-6 text-base font-semibold text-[var(--base)] transition hover:brightness-110"
+            className="flex min-h-12 flex-1 items-center justify-center rounded-full bg-[var(--selo)] px-6 text-base font-semibold text-[var(--base)] transition hover:brightness-110"
           >
             Abrir navegador
           </a>

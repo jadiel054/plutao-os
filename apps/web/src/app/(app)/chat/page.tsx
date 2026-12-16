@@ -2086,6 +2086,9 @@ function ChatPageInner() {
           compact={
             messages.length === 0 || showJumpToLatest || inputMessage.length > 0
           }
+          topClassName={
+            messages.length === 0 && !activeConversationId ? "top-2" : "top-14"
+          }
         />
         {messages.length === 0 && !activeConversationId ? (
           <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -2145,8 +2148,10 @@ function ChatPageInner() {
           ) : null}
           </div>
         ) : (
-          <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5 pt-24 sm:pt-28">
-            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)]/40 bg-[var(--bg)]/85 pb-2 text-[10px] text-[var(--text-muted)] backdrop-blur-md">
+          <>
+          {/* Cabeçalho FORA da rolagem: dentro, ele grudava no topo sob o
+              avatar flutuante e ficava ilegível (CONVERSA/Início/Limpar). */}
+          <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)]/40 pb-1 text-[10px] text-[var(--text-muted)]">
               <span className="flex items-center gap-1.5 font-mono uppercase tracking-[0.16em]">
                 {activeBot ? (
                   <>
@@ -2160,7 +2165,8 @@ function ChatPageInner() {
                 <button type="button" onClick={() => messagesScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })} className="min-h-11 rounded-lg px-3 text-xs transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Início</button>
                 <button type="button" onClick={() => setIsClearModalOpen(true)} className="min-h-11 rounded-lg px-3 text-xs transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Limpar</button>
               </div>
-            </div>
+          </div>
+          <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5 pt-28 sm:pt-32">
             {messages.length === 0 ? (
               <p className="px-2 pt-2 text-center text-sm text-[var(--text-muted)]">
                 Esta conversa ainda não tem mensagens — o computador do bot
@@ -2405,6 +2411,7 @@ function ChatPageInner() {
               </button>
             )}
           </div>
+          </>
         )}
 
         {error && (

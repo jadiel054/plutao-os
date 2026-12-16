@@ -19,9 +19,10 @@ describe("topo do chat limpo", () => {
   const selector = source("apps/web/src/components/chat/ComposerModelSelector.tsx");
   const botSelector = source("apps/web/src/components/chat/BotSelector.tsx");
 
-  it("chat sem menu do usuário (J) e sem pílula AUTO; fora do chat ficam", () => {
-    expect(header).toContain("{!isChat ? (\n              <UserMenu");
-    expect(header).toContain("{!isChat ? (\n            <button");
+  it("chat e /navegador sem menu do usuário (J) e sem pílula AUTO; fora ficam", () => {
+    expect(header).toContain('const cleanTop = isChat || pathname === "/navegador"');
+    expect(header).toContain("{!cleanTop ? (\n              <UserMenu");
+    expect(header).toContain("{!cleanTop ? (\n            <button");
     expect(header).toContain('title="Modo de operação (Online / Híbrido / Offline)"');
   });
 
