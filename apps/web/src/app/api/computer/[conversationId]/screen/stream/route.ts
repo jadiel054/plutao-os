@@ -64,6 +64,15 @@ export async function GET(
     }
     throw error;
   }
+  // Prévia do card com canal em OUTRA instância: attach efêmero no mesmo
+  // browser nomeado só para capturar quadros — sem disputar o lease e sem
+  // renovar. Antes era 409 eterno e o card ficava preto "Aguardando
+  // tela…" com o /navegador mostrando o quadro vivo (teste da #303).
+  let ephemeral: Awaited<ReturnType<typeof computerSessions.attachForAction>> = null;
+  if (!session && isPreview) {
+    ephemeral = await computerSessions.attachForAction(conversationId, user.id).catch(() => null);
+    if (ephemeral) session = ephemeral;
+  }
   if (!session) {
     // Sessão viva mas canal indisponível agora (outra instância ou
     // re-attach falhou): 409 para a UI tentar de novo sem declarar a
@@ -87,6 +96,7 @@ export async function GET(
   // idempotente (auditoria P1: conexão abandonada não pode manter
   // heartbeat/timers/listener ativos).
   let statusTimer: ReturnType<typeof setInterval> | null = null;
+  let captureTimer: ReturnType<typeof setInterval> | null = null;
   let watchdogTimer: ReturnType<typeof setInterval> | null = null;
   let unsubscribe: (() => void) | null = null;
 
@@ -102,6 +112,15 @@ export async function GET(
     if (unsubscribe) {
       unsubscribe();
       unsubscribe = null;
+    }
+    if (captureTimer) {
+      clearInterval(captureTimer);
+      captureTimer = null;
+    }
+    if (ephemeral) {
+      const toClose = ephemeral;
+      ephemeral = null;
+      void toClose.close().catch(() => undefined);
     }
   };
 
@@ -142,6 +161,20 @@ export async function GET(
 
       const last = (session as { getLastFrame?: () => ComputerScreenFrame | null }).getLastFrame?.();
       if (last) send("frame", { data: last.data, width: last.width, height: last.height, capturedAt: last.capturedAt });
+      if (ephemeral && session.captureFrame) {
+        // Attach efêmero não tem bomba de captura: captura sob demanda
+        // a cada 4s alimenta a prévia do card.
+        const capture = () => {
+          void session
+            .captureFrame?.()
+            .then((frame) => {
+              if (frame) send("frame", { data: frame.data, width: frame.width, height: frame.height, capturedAt: frame.capturedAt });
+            })
+            .catch(() => undefined);
+        };
+        capture();
+        captureTimer = setInterval(capture, 4000);
+      }
 
       const finish = () => {
         if (!closed) {

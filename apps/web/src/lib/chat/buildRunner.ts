@@ -26,7 +26,7 @@ import { runGithub } from "@/lib/runtime/tools/github";
 import { runVercel } from "@/lib/runtime/tools/vercel";
 import { persistChatBuildArtifacts } from "./buildDelivery";
 import type { ToolResult } from "@/lib/runtime/tools/types";
-import { buildChatBuildSystemPrompt } from "./buildPrompt";
+import { buildBrowserAgentSystemPrompt, buildChatBuildSystemPrompt } from "./buildPrompt";
 import {
   emitComputerState,
   getComputerController,
@@ -254,6 +254,8 @@ export async function runChatBuildFlow(opts: {
   maxIterations?: number;
   /** Heartbeat cooperativo: renova o lease do job durável a cada passo. */
   onHeartbeat?: () => unknown;
+  /** "browser" = handoff do navegador (prompt próprio, sem fluxo de criação). */
+  mode?: "creation" | "browser";
 }): Promise<ChatBuildResult | ChatBuildSkip> {
   const startedAt = Date.now();
   const deadlineMs = opts.budgetMs ?? CHAT_BUILD_MAX_DURATION_MS;
@@ -262,10 +264,13 @@ export async function runChatBuildFlow(opts: {
   const files: Array<{ path: string; size?: number }> = [...(opts.initialState?.files ?? [])];
   const toolContextMessages: ModelMessage[] = [...(opts.initialState?.toolContextMessages ?? [])];
 
-  const systemPrompt = buildChatBuildSystemPrompt({
-    connectorBlock: opts.connectorBlock ?? "",
-    conversationId: opts.conversationId,
-  });
+  const browserMode = opts.mode === "browser";
+  const systemPrompt = browserMode
+    ? buildBrowserAgentSystemPrompt()
+    : buildChatBuildSystemPrompt({
+        connectorBlock: opts.connectorBlock ?? "",
+        conversationId: opts.conversationId,
+      });
 
   const historyMessages: ModelMessage[] = opts.history
     .slice(-6)
@@ -291,6 +296,7 @@ export async function runChatBuildFlow(opts: {
   let finalText = "";
   let iterations = opts.initialState?.iterations ?? 0;
   let pausedForHuman = false;
+  let nudgedEmptyResponse = false;
 
   if (opts.conversationId && !tryAcquireConversationBuild(opts.conversationId)) {
     return {
@@ -303,7 +309,7 @@ export async function runChatBuildFlow(opts: {
 
   try {
   if (opts.conversationId) {
-    await emitComputerState(opts.conversationId, "working", "fluxo de criação iniciado");
+    await emitComputerState(opts.conversationId, "working", browserMode ? "agente executando no navegador" : "fluxo de criação iniciado");
   }
 
   const loopConversationId = opts.conversationId;
@@ -345,6 +351,19 @@ export async function runChatBuildFlow(opts: {
     }
 
     if (!step.toolProposal) {
+      // Resposta vazia sem tool (modelo mudo): uma segunda chance com
+      // empurrão explícito antes de declarar falha — era o fim silencioso
+      // do pedido do balão ("Não foi possível iniciar a criação agora").
+      if (!step.content?.trim() && steps.length === 0 && !nudgedEmptyResponse) {
+        nudgedEmptyResponse = true;
+        toolContextMessages.push({
+          role: "user",
+          content: browserMode
+            ? "Você não propôs nenhuma ação. Execute o pedido agora com a tool \"computer\" (JSON puro), ou responda em texto por que não consegue."
+            : "Você não propôs nenhuma ação. Proponha a próxima tool (JSON puro) ou responda o resultado final em texto.",
+        });
+        continue;
+      }
       finalText = step.content;
       break;
     }
@@ -441,7 +460,9 @@ export async function runChatBuildFlow(opts: {
       ? "Controle assumido por você — o agente pausou. Devolva o controle e peça para continuar a criação."
       : steps.length
         ? `Criação em andamento (execução durável com checkpoint): ${steps.filter((st) => st.ok).length}/${steps.length} etapas concluídas. A execução continua automaticamente — isto NÃO é o resultado final.`
-        : "Não foi possível iniciar a criação agora.";
+        : browserMode
+          ? "Não consegui executar no navegador: o modelo não propôs nenhuma ação. Seu pedido ficou registrado; tente de novo em instantes."
+          : "Não foi possível iniciar a criação agora.";
   }
 
   const createdFiles = files.length

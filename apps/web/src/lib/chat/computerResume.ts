@@ -209,6 +209,7 @@ export async function resumeAfterHumanReturn(opts: {
       // O contexto da conversa selecionada chega de verdade ao agente.
       history: conversation.messages,
       modelConfig,
+      mode: "browser",
       onStep: undefined,
     });
     // Pedido e resultado VISÍVEIS na conversa: antes a retomada rodava

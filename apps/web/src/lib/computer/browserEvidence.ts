@@ -128,8 +128,20 @@ export function buildBrowserEvidence(input: {
   thumbnail?: string | null;
 }): BrowserEvidence {
   const url = sanitizeUrlForEvidence(input.url);
-  const title = input.title?.trim().slice(0, 200) || null;
-  const actions = input.actions.slice(-MAX_EVIDENCE_ACTIONS);
+  const rawTitle = input.title?.trim().slice(0, 200) || null;
+  // "Loading <url>" é placeholder do Chromium durante a navegação, não
+  // título da página — nunca entra na evidência como se fosse.
+  const title = rawTitle && /^loading\s/i.test(rawTitle) ? null : rawTitle;
+  // Ações idênticas consecutivas (mesmo detalhe/resultado) viram uma só:
+  // a rolagem falha aparecia duplicada na mesma captura.
+  const deduped = input.actions.filter(
+    (a, i) =>
+      i === 0 ||
+      a.detail !== input.actions[i - 1]!.detail ||
+      a.ok !== input.actions[i - 1]!.ok ||
+      a.kind !== input.actions[i - 1]!.kind
+  );
+  const actions = deduped.slice(-MAX_EVIDENCE_ACTIONS);
   const result = input.result?.trim().slice(0, 500) || null;
   const thumbnail =
     input.thumbnail &&

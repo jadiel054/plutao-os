@@ -191,9 +191,24 @@ class BrowserlessSession implements ComputerSession {
   private egressBlockedCount = 0;
   private lastKnownTitle: string | null = null;
 
+  /** Título real após navegar: o Chromium mostra "Loading <url>" até a
+   * página assentar — esse placeholder ia para a evidência como se fosse
+   * o título (teste da #303). Espera curta pelo título de verdade. */
+  private async settlePageTitle(): Promise<void> {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await this.refreshPageTitle();
+      if (this.lastKnownTitle && !/^loading\s/i.test(this.lastKnownTitle)) return;
+      await new Promise((resolve) => setTimeout(resolve, 500).unref?.());
+    }
+    if (this.lastKnownTitle && /^loading\s/i.test(this.lastKnownTitle)) {
+      this.lastKnownTitle = null;
+    }
+  }
+
   private async refreshPageTitle(): Promise<void> {
     try {
-      this.lastKnownTitle = this.page ? await this.page.title() : null;
+      const title = this.page ? await this.page.title() : null;
+      this.lastKnownTitle = title && /^loading\s/i.test(title) ? null : title;
     } catch {
       /* título é best-effort; URL segue identificando a página */
     }
@@ -551,8 +566,11 @@ class BrowserlessSession implements ComputerSession {
         );
       }
       guard();
-      await this.page.goto(action.url, { timeout: 30_000 });
+      // domcontentloaded, não "load": página com recurso pendurado
+      // segurava a requisição (e os controles da tela) por minutos.
+      await this.page.goto(action.url, { timeout: 15_000, waitUntil: "domcontentloaded" });
       guard();
+      await this.settlePageTitle();
       this.renewLease();
       return currentPageInfo();
     }
@@ -701,6 +719,12 @@ class BrowserlessSession implements ComputerSession {
     return this.lastFrame;
   }
 
+  /** Captura imediata sob demanda (prévia do card via attach efêmero). */
+  async captureFrame(): Promise<ComputerScreenFrame | null> {
+    await this.captureFrameNow();
+    return this.lastFrame;
+  }
+
   async reconnect(): Promise<void> {
     if (this.closed) throw new ComputerProviderError("SESSION_NOT_FOUND", "Sessão encerrada.");
     if (this.controller === "human") {
@@ -745,7 +769,9 @@ class BrowserlessSession implements ComputerSession {
         ];
     for (const stop of stops) {
       try {
-        await stop();
+        // Sem teto, browser.close() pendurado segurava a resposta do
+        // input (controles travados na tela até recarregar).
+        await withTimeout(Promise.resolve(stop()), 3_000, "teardown do navegador");
       } catch {
         /* teardown best-effort */
       }

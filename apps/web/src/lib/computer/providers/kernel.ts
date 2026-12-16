@@ -111,6 +111,7 @@ export async function createKernelBrowser(
   try {
     response = await fetchImpl(`${KERNEL_API_BASE}/browsers`, {
       method: "POST",
+      signal: AbortSignal.timeout(10_000),
       headers: {
         Authorization: `Bearer ${config.apiKey}`,
         "Content-Type": "application/json",
@@ -179,7 +180,7 @@ export async function getKernelBrowser(
   try {
     response = await fetchImpl(
       `${KERNEL_API_BASE}/browsers/${encodeURIComponent(idOrName)}`,
-      { headers: { Authorization: `Bearer ${config.apiKey}` } }
+      { headers: { Authorization: `Bearer ${config.apiKey}` }, signal: AbortSignal.timeout(10_000) }
     );
   } catch {
     throw new ComputerProviderError(
@@ -238,6 +239,7 @@ export async function deleteKernelBrowser(
 ): Promise<void> {
   await fetchImpl(`${KERNEL_API_BASE}/browsers/${encodeURIComponent(sessionId)}`, {
     method: "DELETE",
+    signal: AbortSignal.timeout(10_000),
     headers: { Authorization: `Bearer ${config.apiKey}` },
   }).catch(() => undefined);
 }
