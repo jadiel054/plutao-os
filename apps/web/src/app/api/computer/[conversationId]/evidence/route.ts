@@ -15,19 +15,30 @@ import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { checkConversationOwnership } from "@/app/api/conversations/[id]/route";
 import { getDb } from "@/lib/db";
 import { appendConversationEvent } from "@/lib/events/appendConversationEvent";
-import { normalizeBrowserEvidence, type BrowserEvidence } from "@/lib/computer/browserEvidence";
+import {
+  buildBrowserEvidence,
+  normalizeBrowserEvidence,
+  type BrowserEvidence,
+} from "@/lib/computer/browserEvidence";
+import { computerSessions } from "@/lib/computer/sessionManager";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-async function authorize(conversationId: string) {
+async function authorize(
+  conversationId: string
+): Promise<{ denied: NextResponse } | { userId: string }> {
   const user = await getAuthOrGuestUser().catch(() => null);
-  if (!user) return NextResponse.json({ error: "Não autorizado" }, { status: 401 });
+  if (!user) {
+    return { denied: NextResponse.json({ error: "Não autorizado" }, { status: 401 }) };
+  }
   const check = await checkConversationOwnership(conversationId, user.id);
   if (check.status === 404) {
-    return NextResponse.json({ error: "Conversa não encontrada" }, { status: 404 });
+    return {
+      denied: NextResponse.json({ error: "Conversa não encontrada" }, { status: 404 }),
+    };
   }
-  return null;
+  return { userId: user.id };
 }
 
 export async function POST(
@@ -35,8 +46,8 @@ export async function POST(
   { params }: { params: Promise<{ conversationId: string }> }
 ) {
   const { conversationId } = await params;
-  const denied = await authorize(conversationId);
-  if (denied) return denied;
+  const auth = await authorize(conversationId);
+  if ("denied" in auth) return auth.denied;
 
   let body: unknown;
   try {
@@ -56,14 +67,39 @@ export async function POST(
     );
   }
 
+  // Página real pelo SERVIDOR quando o cliente não a conhecia (o estado
+  // da tela só era semeado pelo resultado do input — que falhava — e a
+  // evidência saía "Página não identificada" com a página na tela).
+  let finalEvidence = evidence;
+  if (!evidence.url) {
+    const attached = await computerSessions
+      .attachForAction(conversationId, auth.userId)
+      .catch(() => null);
+    if (attached) {
+      const snap = attached.snapshot();
+      await attached.close().catch(() => undefined);
+      if (snap.pageUrl) {
+        finalEvidence = buildBrowserEvidence({
+          at: evidence.at,
+          url: snap.pageUrl,
+          title: snap.pageTitle ?? evidence.title,
+          controller: evidence.controller,
+          actions: evidence.actions,
+          result: evidence.result,
+          thumbnail: evidence.thumbnail,
+        });
+      }
+    }
+  }
+
   await appendConversationEvent({
     conversationId,
     type: "observation",
     source: "computer",
-    preview: `evidência do navegador: ${evidence.summary}`,
-    payload: { computer: true, evidence },
+    preview: `evidência do navegador: ${finalEvidence.summary}`,
+    payload: { computer: true, evidence: finalEvidence },
   });
-  return NextResponse.json({ ok: true, evidence });
+  return NextResponse.json({ ok: true, evidence: finalEvidence });
 }
 
 export async function GET(
@@ -71,8 +107,8 @@ export async function GET(
   { params }: { params: Promise<{ conversationId: string }> }
 ) {
   const { conversationId } = await params;
-  const denied = await authorize(conversationId);
-  if (denied) return denied;
+  const auth = await authorize(conversationId);
+  if ("denied" in auth) return auth.denied;
 
   const db = getDb();
   const rows = await db

@@ -172,8 +172,15 @@ export async function runComputerAgentStep(opts: {
     );
   }
 
+  // Canal de tela em outra instância: attach efêmero no mesmo browser
+  // (sem disputar o lease) — antes caía em reserve(), que o gate recusava
+  // por já existir sessão viva, e o agente "executava" sem agir.
+  let ephemeral: Awaited<ReturnType<typeof computerSessions.attachForAction>> = null;
   const session =
     (await computerSessions.ensureSession(opts.conversationId, opts.userId).catch(() => null)) ??
+    (ephemeral = await computerSessions
+      .attachForAction(opts.conversationId, opts.userId)
+      .catch(() => null)) ??
     (await computerSessions.reserve({ conversationId: opts.conversationId, userId: opts.userId }).then(
       (r) => (r.ok ? r.session : null),
       () => null
@@ -255,5 +262,7 @@ export async function runComputerAgentStep(opts: {
       "ACTION_FAILED",
       error instanceof Error ? error.message : "falha ao executar ação no navegador remoto"
     );
+  } finally {
+    await ephemeral?.close().catch(() => undefined);
   }
 }

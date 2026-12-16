@@ -137,7 +137,7 @@ export async function GET(
           .catch((error) => {
           console.error("[computer/stream] heartbeat periódico falhou (próximo tick retenta):", error);
         });
-        send("status", { status: snap.status, controller: snap.controller, leaseExpiresAt: snap.leaseExpiresAt, error: snap.error });
+        send("status", { status: snap.status, controller: snap.controller, leaseExpiresAt: snap.leaseExpiresAt, error: snap.error, pageUrl: snap.pageUrl ?? null, pageTitle: snap.pageTitle ?? null });
       }, 2000);
 
       const last = (session as { getLastFrame?: () => ComputerScreenFrame | null }).getLastFrame?.();

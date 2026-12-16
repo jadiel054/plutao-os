@@ -259,7 +259,7 @@ export function createKernelProvider(
         "Sem a chave (KERNEL_API_KEY na Vercel) nada abre; as rodadas do Bot Loja no GitHub Actions não precisam de chave",
       ],
     }),
-    createSession: ({ conversationId, userId, sessionId }) => {
+    createSession: ({ conversationId, userId, sessionId, attachOnly }) => {
       if (!config.apiKey) {
         return Promise.reject(
           new ComputerProviderError(
@@ -291,7 +291,7 @@ export function createKernelProvider(
             dispose: () => deleteKernelBrowser(config, browser.sessionId, fetchImpl),
           };
         },
-      }).createSession({ conversationId, userId, sessionId });
+      }).createSession({ conversationId, userId, sessionId, attachOnly });
     },
   };
 }

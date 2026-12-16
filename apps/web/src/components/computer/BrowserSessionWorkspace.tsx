@@ -118,8 +118,15 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
           status?: Status;
           error?: string | null;
           leaseExpiresAt?: number | null;
+          pageUrl?: string | null;
+          pageTitle?: string | null;
         };
         if (data.status) setStatus(data.status);
+        // Página real vem do stream — evidência/barra não dependem mais
+        // do resultado de um input para saber onde o navegador está.
+        if (data.pageUrl) {
+          setPage({ url: data.pageUrl, title: data.pageTitle ?? null });
+        }
         if (data.error !== undefined) setError(data.error);
         if (data.leaseExpiresAt !== undefined) setLeaseExpiresAt(data.leaseExpiresAt ?? null);
       } catch {

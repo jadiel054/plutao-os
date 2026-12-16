@@ -156,6 +156,7 @@ export async function POST(
       actionId
     );
   } catch (error) {
+    await computerSessions.endHumanAction(session.id, actionId).catch(() => undefined);
     if (error instanceof HumanActionLockLostError) {
       return NextResponse.json(
         {

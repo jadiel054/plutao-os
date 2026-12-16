@@ -26,6 +26,20 @@ import {
   type HandoffMessage,
 } from "./browserHandoff";
 import { runChatBuildFlow } from "./buildRunner";
+import { persistMessagePair } from "./persistChatMessages";
+
+/** Persiste pedido+resultado sem nunca derrubar a retomada. */
+async function safePersistPair(
+  conversationId: string,
+  userText: string,
+  assistantText: string
+): Promise<void> {
+  try {
+    await persistMessagePair(getDb(), conversationId, userText, assistantText);
+  } catch (error) {
+    console.error("[computerResume] persistir pedido/resultado falhou:", error);
+  }
+}
 
 export type ResumeOutcome = {
   resumed: boolean;
@@ -197,7 +211,20 @@ export async function resumeAfterHumanReturn(opts: {
       modelConfig,
       onStep: undefined,
     });
+    // Pedido e resultado VISÍVEIS na conversa: antes a retomada rodava
+    // (ou falhava) sem deixar mensagem nenhuma — conversa com 0
+    // mensagens e tela sem navegar, sem erro nomeado para o usuário.
+    const userVisible =
+      opts.context?.trim() ||
+      `Passei o navegador para você (${decision.label}). Prossiga.`;
     if (!flow.executed) {
+      await safePersistPair(
+        opts.conversationId,
+        userVisible,
+        flow.reason === "build_already_running"
+          ? "Já há uma execução em andamento nesta conversa — seu pedido entra assim que ela terminar."
+          : "Não consegui executar agora: o modelo não respondeu. Seu pedido ficou registrado aqui; me peça de novo em instantes."
+      );
       return {
         resumed: false,
         reason: flow.reason === "build_already_running" ? "build_already_running" : "model_not_configured",
@@ -207,6 +234,15 @@ export async function resumeAfterHumanReturn(opts: {
         browserNotice,
       };
     }
+    const stepsOk = flow.steps.filter((s) => s.ok).length;
+    await safePersistPair(
+        opts.conversationId,
+      userVisible,
+      flow.finalText?.trim() ||
+        (stepsOk > 0
+          ? `Executei no navegador (${stepsOk} de ${flow.steps.length} passo(s) concluído(s)).`
+          : "Tentei executar no navegador, mas nenhum passo concluiu — a sessão pode estar indisponível. Tente de novo em instantes.")
+    );
     return {
       resumed: true,
       reason: "resumed",
@@ -218,6 +254,11 @@ export async function resumeAfterHumanReturn(opts: {
       stepsTotal: flow.steps.length,
     };
   } catch (error) {
+    await safePersistPair(
+        opts.conversationId,
+      opts.context?.trim() || `Passei o navegador para você (${decision.label}). Prossiga.`,
+      `Não consegui executar: ${error instanceof Error ? error.message : "falha desconhecida"}. Seu pedido ficou registrado aqui.`
+    );
     return {
       resumed: false,
       reason: "resume_failed",
