@@ -55,7 +55,17 @@ import {
   ComposerLiveError,
   ComposerLivePanel,
   ComposerMicButton,
+  useLiveState,
 } from "@/components/chat/ComposerVoiceButtons";
+import { FloatingAgentPresence } from "@/components/chat/FloatingAgentPresence";
+import {
+  BrowserSessionCard,
+  useBrowserSessionPresence,
+} from "@/components/chat/BrowserSessionCard";
+import {
+  deriveFloatingPresence,
+  hasExecutingBrowserTool,
+} from "@/lib/chat/floatingPresence";
 import { createMissionIntake } from "@/lib/missions/intakeClient";
 import {
   listInstalledModels,
@@ -233,6 +243,13 @@ function ChatPageInner() {
   // Revisão de aprovação: barra acima do campo é a única entrada; o
   // card detalhado só aparece na folha depois do Analisar (2026-12-14).
   const approvalReview = useApprovalReview(pendingGates);
+  // Presença flutuante + card do navegador: estados reais (Live,
+  // sessão do navegador desta conversa) lidos das fontes existentes.
+  const liveState = useLiveState();
+  const browserPresence = useBrowserSessionPresence(
+    activeConversationId,
+    !isGuest && messages.length > 0
+  );
   const handleGateResolved = (g: PendingWriteGate, result: GateResolution) => {
     // Atualiza timeline de mensagens/cards quando o estado do gate muda
     setMessages((prevMessages) =>
@@ -1887,6 +1904,27 @@ function ChatPageInner() {
     activeConversationId && serverConversations.find((c) => c.id === activeConversationId)?.botId
   );
 
+  // Presença flutuante: atividade real do turno corrente (última
+  // mensagem do assistente) + Live + aprovação + navegador.
+  const lastAssistantMessage = [...messages].reverse().find((m) => m.role === "assistant");
+  const currentToolCalls = (lastAssistantMessage?.steps ?? [])
+    .filter((s): s is { type: "tool_call"; toolCall: ToolCallItem } => s.type === "tool_call")
+    .map((s) => s.toolCall);
+  const currentReasoning = (lastAssistantMessage?.steps ?? [])
+    .filter((s): s is { type: "reasoning"; reasoning: { id: string; index: number; text: string } } => s.type === "reasoning")
+    .map((s) => s.reasoning.text)
+    .at(-1);
+  const floatingPresence = deriveFloatingPresence({
+    sending,
+    toolCalls: currentToolCalls,
+    hasContent: Boolean(lastAssistantMessage?.content.length),
+    latestReasoning: currentReasoning,
+    pendingApprovals: pendingGates.length,
+    live: { status: liveState.status, phase: liveState.phase, muted: liveState.muted },
+    browser: { status: browserPresence.status, controller: browserPresence.controller },
+  });
+  const browserToolExecuting = hasExecutingBrowserTool(currentToolCalls);
+
   if (loading) {
     return (
       <div className="mx-auto min-h-dvh w-full max-w-4xl p-4 pt-[calc(1rem+env(safe-area-inset-top))]" role="status" aria-label="Carregando chat">
@@ -1971,7 +2009,19 @@ function ChatPageInner() {
         />
       ) : null}
 
-      <main className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden p-4">
+      <main className="relative mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden p-4">
+        {/* Avatar flutuante + pílula de atividade (só com conversa em
+            andamento; na tela inicial quem apresenta é o WelcomeHero).
+            Minimiza no ocioso, ao rolar para reler e ao digitar. */}
+        {messages.length > 0 ? (
+          <FloatingAgentPresence
+            agentName={agentName}
+            agentAvatar={agentAvatar}
+            bot={activeBot ? { name: activeBot.name, avatar: activeBot.avatar } : null}
+            presence={floatingPresence}
+            compact={showJumpToLatest || inputMessage.length > 0}
+          />
+        ) : null}
         {messages.length === 0 ? (
           <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <WelcomeHero
@@ -2174,6 +2224,17 @@ function ChatPageInner() {
                 <ComputerInterventionCard conversationId={activeConversationId} />
               ) : null;
             })()}
+            {/* Card do navegador: sessão viva ou ação de navegador no
+                turno, com prévia do quadro real (ou "aguardando tela"). */}
+            {activeConversationId ? (
+              <BrowserSessionCard
+                session={browserPresence}
+                browserToolExecuting={browserToolExecuting}
+                onOpen={() =>
+                  router.push(`/navegador?conversa=${encodeURIComponent(activeConversationId)}`)
+                }
+              />
+            ) : null}
             {sending && (!selectedLocalModel || selectedLocalModel === "cloud" || !localTokenReceived) && (
               <div className="flex items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/70 px-3 py-2 text-xs text-[var(--text-muted)]">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--selo)]" aria-hidden />
