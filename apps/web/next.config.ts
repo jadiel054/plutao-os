@@ -23,6 +23,17 @@ const nextConfig: NextConfig = {
   // Browserless, o executor local de navegador (Bot Loja) ou disparam o
   // runtime-worker.
   outputFileTracingIncludes: {
+    // Qualquer rota de API pode disparar a abertura do computador (sala
+    // do bot, chat via tool do agente, stream de tela): sem o
+    // browsers.json na função, o import dinâmico do playwright-core
+    // morre em produção com "Cannot find module .../browsers.json" e a
+    // sessão nunca abre naquela rota — era o caso de
+    // /api/bots/[id]/computer, que não estava listada. O arquivo é
+    // pequeno; incluir em toda /api/** fecha a classe inteira do bug.
+    "/api/**": [
+      "./node_modules/playwright-core/browsers.json",
+      "../../node_modules/playwright-core/browsers.json",
+    ],
     "/api/computer/workspace": [
       "./node_modules/playwright-core/browsers.json",
       "../../node_modules/playwright-core/browsers.json",

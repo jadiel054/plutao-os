@@ -298,7 +298,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
       </div>
 
       <p className="text-[11px] text-[var(--text-muted)]">
-        Tela ao vivo do navegador do bot, como ela está agora.
+        Quadro real do navegador do bot, atualizado a cada 2 segundos — mais rápido quando a página muda.
       </p>
 
       {persistDegraded ? (

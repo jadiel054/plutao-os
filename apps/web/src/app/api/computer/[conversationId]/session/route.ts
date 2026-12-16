@@ -163,7 +163,10 @@ export async function POST(
   if (!result.ok) {
     const code: { code: SessionErrorCode; message: string } =
       result.reason === "PROVIDER_UNAVAILABLE"
-        ? { code: "PROVIDER_UNAVAILABLE", message: "Falha ao conectar ao Chromium remoto." }
+        ? {
+            code: "PROVIDER_UNAVAILABLE",
+            message: result.detail || "Falha ao conectar ao Chromium remoto.",
+          }
         : RESERVE_MESSAGES[result.reason as Exclude<SessionErrorCode, "PROVIDER_UNAVAILABLE">];
     const message =
       result.reason === "SESSION_LIMIT"
