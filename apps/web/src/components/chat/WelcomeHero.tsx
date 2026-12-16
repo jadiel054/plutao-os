@@ -5,7 +5,8 @@ import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
 import type { PersonaAvatarId } from "@/lib/preferences/personalization";
 import {
   buildQuickActions,
-  continuityLine,
+  continuityTarget,
+  type ContinuityTarget,
   greetingFor,
   type QuickAction,
   type QuickActionKind,
@@ -19,6 +20,7 @@ type WelcomeHeroProps = {
   context: WelcomeContext;
   localMode?: boolean;
   onSelectAction: (action: QuickAction) => void;
+  onResume?: (target: ContinuityTarget) => void;
 };
 
 const KIND_ICONS: Record<QuickActionKind, ReactNode> = {
@@ -75,7 +77,7 @@ const KIND_ICONS: Record<QuickActionKind, ReactNode> = {
  * ações rápidas) com a caixa de mensagem como foco principal logo abaixo.
  * Cards sem bordas visíveis, superfícies discretas, responsivo.
  */
-export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, localMode = false, onSelectAction }: WelcomeHeroProps) {
+export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, localMode = false, onSelectAction, onResume }: WelcomeHeroProps) {
   // Saudação calculada no cliente (horário local) após a montagem para
   // evitar divergência de hidratação.
   const [greeting, setGreeting] = useState("Olá! Eu sou " + agentName + ".");
@@ -84,7 +86,7 @@ export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, lo
   }, [agentName]);
 
   const actions: QuickAction[] = buildQuickActions(context);
-  const continuity = continuityLine(context);
+  const continuity = continuityTarget(context);
 
   return (
     <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden rounded-[2rem] px-4 py-10 text-center sm:py-14">
@@ -114,7 +116,13 @@ export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, lo
       </h2>
 
       {continuity ? (
-        <p className="relative mt-3 max-w-md rounded-full border border-[var(--selo)]/30 bg-[var(--surface)]/70 px-4 py-1.5 text-xs text-[var(--selo)]">{continuity}</p>
+        <button
+          type="button"
+          onClick={() => onResume?.(continuity)}
+          className="relative mt-3 flex min-h-11 max-w-md cursor-pointer items-center rounded-full border border-[var(--selo)]/30 bg-[var(--surface)]/70 px-4 py-1.5 text-xs text-[var(--selo)] transition hover:border-[var(--selo)]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)]/50"
+        >
+          {continuity.line}
+        </button>
       ) : null}
 
       <p className="relative mt-3 max-w-md text-sm text-[var(--text-secondary)]">{agentIdentity}</p>

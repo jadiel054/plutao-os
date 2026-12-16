@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { filterWorkEvents, dedupeBySeq } from "@/lib/events/workEvents";
 import { MissionGraphView } from "@/components/MissionGraphView";
 import { RealComputerView } from "@/components/RealComputerView";
+import { useBrowserSessionPresence } from "@/components/chat/BrowserSessionCard";
 
 export type AgentEvent = {
   id: string;
@@ -90,6 +91,13 @@ export const COMPUTADOR_STATE_LABELS: Record<string, string> = {
 
 export function AgentComputerPanel({ conversationId, missionId }: Props) {
   const [open, setOpen] = useState(false);
+  // Sessão viva: card recolhido mostra prévia real + "Abrir navegador"
+  // (referência do Jadiel) sem precisar expandir o painel.
+  const browserPresence = useBrowserSessionPresence(conversationId, Boolean(conversationId));
+  const browserLive =
+    browserPresence.status === "ready" ||
+    browserPresence.status === "creating" ||
+    browserPresence.status === "reconnecting";
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [missionGraph, setMissionGraph] = useState<unknown>(null);
   const [missionGraphRuntime, setMissionGraphRuntime] = useState<unknown>(null);
@@ -481,6 +489,29 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
           {open ? "▾" : "▸"}
         </span>
       </button>
+      {!open && browserLive && conversationId ? (
+        <div className="border-t border-[var(--border)]/60 px-3 pb-3 pt-2">
+          {browserPresence.frameSrc ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={browserPresence.frameSrc}
+              alt="Tela real do navegador"
+              className="aspect-video w-full rounded-xl border border-[var(--border)] object-cover object-top"
+              draggable={false}
+            />
+          ) : (
+            <div className="flex aspect-video w-full items-center justify-center rounded-xl border border-[var(--border)] px-4 text-center text-xs text-[var(--text-muted)]">
+              Aguardando tela do navegador…
+            </div>
+          )}
+          <a
+            href={`/navegador?conversa=${encodeURIComponent(conversationId)}`}
+            className="mt-2 flex min-h-12 w-full items-center justify-center rounded-full bg-[var(--selo)] px-6 text-base font-semibold text-[var(--base)] transition hover:brightness-110"
+          >
+            Abrir navegador
+          </a>
+        </div>
+      ) : null}
 
       {open ? (
         <div className="border-t border-[var(--border)]/60 px-3 pb-3 pt-2 space-y-3">

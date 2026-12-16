@@ -72,6 +72,9 @@ export function plainComputerError(raw: string | null | undefined): string | nul
     }
     return "O computador não respondeu como esperado. Tente novamente.";
   }
+  if (/CDP|Chromium remoto|CHANNEL_BUSY/i.test(text)) {
+    return "A conexão com o navegador do bot caiu. Tente de novo.";
+  }
   if (/^[A-Z][A-Z0-9_]+$/.test(text)) {
     return "O computador não respondeu como esperado. Tente novamente.";
   }

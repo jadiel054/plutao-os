@@ -4,6 +4,7 @@ import {
   greetingFor,
   buildQuickActions,
   continuityLine,
+  continuityTarget,
   type WelcomeContext,
 } from "../nixWelcome";
 
@@ -80,5 +81,21 @@ describe("continuityLine", () => {
 
   it("retorna null sem contexto real (nada inventado)", () => {
     expect(continuityLine({ missions: [], conversations: [], projects: [] })).toBeNull();
+  });
+});
+
+describe("continuityTarget — pílula clicável na conversa certa", () => {
+  it("ignora a conversa interna do computador do bot, mesmo mais recente", () => {
+    const ctx: WelcomeContext = {
+      missions: [],
+      conversations: [
+        { id: "pc", title: "Computador de Bot Loja", updatedAt: "2026-12-15T10:00:00Z" },
+        { id: "c2", title: "Planejamento trimestral", updatedAt: "2026-11-20T10:00:00Z" },
+      ],
+      projects: [],
+    };
+    const target = continuityTarget(ctx);
+    expect(target?.conversationId).toBe("c2");
+    expect(target?.line).toContain("Planejamento trimestral");
   });
 });

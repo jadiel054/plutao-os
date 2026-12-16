@@ -130,6 +130,10 @@ function parsePaletteCommand(message: string): PaletteId | null {
 function parseNavigateCommand(message: string): { route: string; label: string } | null {
   if (message.length > 160) return null;
   const text = normalize(message);
+  // Negação explícita manda: "não abra o navegador" nunca navega.
+  if (/\b(nao|nunca|jamais|sem)\b[^.?!]{0,24}\b(abre|abrir|abra|leva|levar|vai|ir|mostra|mostrar|entra|entrar|navega|navegar)\b/.test(text)) {
+    return null;
+  }
   if (!/\b(abre|abrir|abra|leva|levar|vai|ir|mostra|mostrar|entra|entrar)\b/.test(text)) {
     return null;
   }
