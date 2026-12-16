@@ -84,6 +84,32 @@ describe("ComputerInputQueue — uma ação por vez, sem perder clique/tecla", (
   });
 });
 
+describe("ComputerInputQueue — digitação em lote", () => {
+  it("caracteres pendentes coalescem num payload só (não 1 requisição/char)", async () => {
+    const sent: Array<{ kind: string; text?: string }> = [];
+    let releaseFirst: (() => void) | null = null;
+    const send = vi.fn(async (payload: { kind: string; text?: string }) => {
+      sent.push(payload);
+      if (sent.length === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return true;
+    });
+    const queue = new ComputerInputQueue(send as never);
+    const first = queue.enqueue({ kind: "key", type: "press", text: "P" });
+    const rest = [..."lutao OS teste"].map((char) =>
+      queue.enqueue({ kind: "key", type: "press", text: char })
+    );
+    const enter = queue.enqueue({ kind: "key", type: "press", text: "Enter" });
+    releaseFirst!();
+    await Promise.all([first, ...rest, enter]);
+    // 1ª requisição voando + lote único do resto + Enter separado.
+    expect(sent.map((p) => p.text)).toEqual(["P", "lutao OS teste", "Enter"]);
+  });
+});
+
 describe("evidência útil", () => {
   it("guarda página, ações, resultado e resumo — sem query/token", () => {
     const evidence = buildBrowserEvidence({

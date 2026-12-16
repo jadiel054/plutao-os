@@ -8,6 +8,7 @@ import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { AgentHandoffBalloon } from "../AgentHandoffBalloon";
 import { InteractiveBrowserScreen } from "../InteractiveBrowserScreen";
+import { BrowserSessionWorkspace } from "../BrowserSessionWorkspace";
 import type { ComputerInputPayload } from "@/lib/computer/client";
 
 describe("AgentHandoffBalloon — sem contexto, pergunta", () => {
@@ -83,5 +84,50 @@ describe("InteractiveBrowserScreen — input chega ao navegador do bot", () => {
     expect(screen.getByText(/Agente no controle/)).toBeTruthy();
     await new Promise((r) => setTimeout(r, 30));
     expect(inputs.length).toBe(0);
+  });
+});
+
+describe("BrowserSessionWorkspace — sem seleção no seletor, balão pergunta", () => {
+  it("Passar ao agente com selectedContextId=null abre o balão e não devolve o controle", async () => {
+    const calls: Array<{ url: string; method?: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string }) => {
+        calls.push({ url: String(url), method: init?.method });
+        return {
+          ok: true,
+          json: async () =>
+            String(url).includes("/evidence")
+              ? { evidences: [] }
+              : {
+                  session: { sessionId: "s1", status: "ready", leaseExpiresAt: Date.now() + 600_000 },
+                  controller: "human",
+                },
+        };
+      })
+    );
+    vi.stubGlobal(
+      "EventSource",
+      vi.fn().mockImplementation(function (this: { addEventListener: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }) {
+        this.addEventListener = vi.fn();
+        this.close = vi.fn();
+      })
+    );
+    try {
+      render(
+        <BrowserSessionWorkspace
+          conversationId="c-vinculada"
+          selectedContextId={null}
+          onNotify={() => {}}
+        />
+      );
+      const button = await screen.findByText("Passar ao agente");
+      fireEvent.click(button);
+      expect(await screen.findByText(/O que você quer que eu faça/)).toBeTruthy();
+      // Nenhum POST de release: o contexto vinculado não foi reusado.
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

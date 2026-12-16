@@ -478,11 +478,15 @@ export class ComputerSessionManager {
    * navegador de novo (Free: estado do navegador perdido — documentado e
    * sinalizado na UI com "navegador novo na reconexão").
    */
-  async ensureSession(conversationId: string, userId: string): Promise<ComputerSession | null> {
+  async ensureSession(
+    conversationId: string,
+    userId: string,
+    opts?: { renewChannel?: boolean }
+  ): Promise<ComputerSession | null> {
     const local = this.activeFor(conversationId, userId);
     if (local) {
       try {
-        await this.heartbeat(local);
+        await this.heartbeat(local, opts);
       } catch (error) {
         // FAIL-CLOSED: sem confirmação durável (registro vivo) a sessão não é
         // reanexada — o estado local permanece para reconciliação no próximo

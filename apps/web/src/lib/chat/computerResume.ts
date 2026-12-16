@@ -102,14 +102,23 @@ export async function loadConversationContext(
  * com contexto, devolve direto e o agente prossegue; sem contexto, a
  * tela abre o balão e pergunta o que fazer.
  */
-export async function previewBrowserHandoff(conversationId: string): Promise<{
+export async function previewBrowserHandoff(
+  conversationId: string,
+  // undefined = legado (contexto da própria sessão); null = usuário NÃO
+  // selecionou contexto ("Nova conversa Navegador") — nunca reusar o
+  // contexto vinculado à sessão; string = conversa selecionada no seletor.
+  contextConversationId?: string | null
+): Promise<{
   hasContext: boolean;
   source: BrowserHandoffDecision["kind"];
   label: string;
 }> {
+  if (contextConversationId === null) {
+    return { hasContext: false, source: "needs_instruction", label: "sem contexto ainda" };
+  }
   const [checkpoint, context] = await Promise.all([
     getLatestCheckpoint(conversationId).catch(() => null),
-    loadConversationContext(conversationId),
+    loadConversationContext(contextConversationId ?? conversationId),
   ]);
   const decision = decideBrowserHandoff({
     checkpoint,
@@ -127,14 +136,21 @@ export async function resumeAfterHumanReturn(opts: {
   userId: string;
   conversationId: string;
   context: string | null;
+  /** null = sem seleção: sem pedido do balão, não inventa nem reusa contexto. */
+  contextConversationId?: string | null;
 }): Promise<ResumeOutcome> {
   const [checkpoint, conversation] = await Promise.all([
     getLatestCheckpoint(opts.conversationId).catch(() => null),
-    loadConversationContext(opts.conversationId),
+    opts.contextConversationId === null
+      ? Promise.resolve({ title: null, messages: [] as HandoffMessage[] })
+      : loadConversationContext(opts.contextConversationId ?? opts.conversationId),
   ]);
   const decision = decideBrowserHandoff({
     instruction: opts.context,
-    checkpoint,
+    // Sem seleção e sem pedido: balão pergunta — checkpoint/contexto da
+    // sessão vinculada não substituem a escolha do usuário no seletor.
+    checkpoint:
+      opts.contextConversationId === null && !opts.context?.trim() ? null : checkpoint,
     conversationTitle: conversation.title,
     messages: conversation.messages,
     pageUrl: checkpoint?.pageUrl ?? null,

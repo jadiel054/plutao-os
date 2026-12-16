@@ -162,9 +162,9 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
     const text = e.target.value;
     e.target.value = "";
     if (!interactive || !text) return;
-    for (const char of text) {
-      send({ kind: "key", type: "press", text: char });
-    }
+    // Lote único (colar/ditar rápido no celular): um payload só, não um
+    // por caractere na fila serial.
+    send({ kind: "key", type: "press", text: text.slice(0, 64) });
   };
 
   const toolbarButton =

@@ -60,6 +60,9 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const isChat = variant === "chat" || pathname === "/chat";
+  // Topo limpo vale também no /navegador: sem pílula AUTO e sem menu do
+  // usuário lá — logo/navegação ficam (não é o chat).
+  const cleanTop = isChat || pathname === "/navegador";
 
   // Modo de IA saiu do topo do chat (menu "J" + pílula AUTO): quem
   // abre agora é o rodapé do menu hambúrguer, via evento.
@@ -144,7 +147,7 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
             {/* Topo do chat limpo (2026-12-16): sem pílula AUTO e sem
                 menu do usuário ("J") — Modo de IA, configurações e
                 sair moram no menu hambúrguer. Fora do chat, ficam. */}
-            {!isChat ? (
+            {!cleanTop ? (
             <button
               type="button"
               onClick={() => setIsModeModalOpen(true)}
@@ -163,9 +166,9 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
 
             ) : null}
 
-            {!isChat ? <ViewModeToggle /> : null}
+            {!cleanTop ? <ViewModeToggle /> : null}
 
-            {!isChat ? (
+            {!cleanTop ? (
               <UserMenu
                 userEmail={userEmail || identity?.email}
                 userName={identity?.name}

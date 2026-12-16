@@ -136,6 +136,35 @@ export class ComputerInputQueue {
   ) {}
 
   enqueue(payload: ComputerInputPayload, label?: string): Promise<boolean> {
+    // Texto puro pendente coalesce num lote só: cada caractere era uma
+    // requisição HTTP serial completa (lock durável + CDP) — digitar
+    // 15 caracteres levava ~40s. Enquanto a 1ª requisição voa, os
+    // caracteres seguintes juntam num único payload (limite do servidor).
+    if (
+      payload.kind === "key" &&
+      payload.type === "press" &&
+      !payload.modifiers &&
+      !NAMED_KEYS.has(payload.text)
+    ) {
+      const last = this.pending[this.pending.length - 1];
+      if (
+        last &&
+        last.payload.kind === "key" &&
+        last.payload.type === "press" &&
+        !last.payload.modifiers &&
+        !NAMED_KEYS.has(last.payload.text) &&
+        last.payload.text.length + payload.text.length <= 64
+      ) {
+        last.payload = { ...last.payload, text: last.payload.text + payload.text };
+        return new Promise<boolean>((resolve) => {
+          const prev = last.resolve;
+          last.resolve = (ok) => {
+            prev(ok);
+            resolve(ok);
+          };
+        });
+      }
+    }
     if (payload.kind === "mouse" && payload.type === "move") {
       const existing = this.pending.find(
         (q) => q.payload.kind === "mouse" && q.payload.type === "move"

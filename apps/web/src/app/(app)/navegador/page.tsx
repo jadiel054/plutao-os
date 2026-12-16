@@ -119,6 +119,10 @@ export default function NavigatorPage() {
             ? new URLSearchParams(window.location.search).get("conversa")
             : null;
         if (requested && data.live.some((s) => s.conversationId === requested)) {
+          // O seletor de contexto acompanha a conversa do card — antes
+          // ficava em "Nova conversa Navegador" mesmo com sessão daquela
+          // conversa aberta, e o handoff ignorava a seleção.
+          setTargetConversationId(requested);
           return requested;
         }
         return data.live[0]?.conversationId ?? null;
@@ -201,6 +205,7 @@ export default function NavigatorPage() {
         }
         conversationId = convData.conversation.id;
         setConversations((prev) => [{ id: conversationId, title: "Navegador" }, ...prev]);
+        setTargetConversationId(conversationId);
       }
 
       const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}/session`, {
@@ -453,6 +458,7 @@ export default function NavigatorPage() {
           <BrowserSessionWorkspace
             key={activeConversationId}
             conversationId={activeConversationId}
+            selectedContextId={targetConversationId || null}
             onNotify={addToast}
             onClosed={() => void loadWorkspace()}
           />
@@ -487,7 +493,10 @@ export default function NavigatorPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveConversationId(session.conversationId)}
+                    onClick={() => {
+                      setActiveConversationId(session.conversationId);
+                      setTargetConversationId(session.conversationId);
+                    }}
                     className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs text-[var(--text-secondary)] cursor-pointer"
                   >
                     {session.conversationId === activeConversationId ? "Em foco" : "Abrir workspace"}

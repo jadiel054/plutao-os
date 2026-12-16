@@ -48,7 +48,9 @@ export function useBrowserSessionPresence(
   const startStream = useCallback(
     (id: string) => {
       if (esRef.current || typeof EventSource === "undefined") return;
-      const es = new EventSource(`/api/computer/${encodeURIComponent(id)}/screen/stream`);
+      const es = new EventSource(
+        `/api/computer/${encodeURIComponent(id)}/screen/stream?viewer=preview`
+      );
       esRef.current = es;
       es.addEventListener("frame", (msg) => {
         const now = Date.now();

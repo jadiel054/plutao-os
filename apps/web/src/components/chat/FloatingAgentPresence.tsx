@@ -30,6 +30,8 @@ type Props = {
   presence: FloatingPresence;
   /** Minimizar por contexto (rolando para reler / digitando). */
   compact?: boolean;
+  /** Deslocamento do topo (ex.: abaixo do cabeçalho da conversa). */
+  topClassName?: string;
 };
 
 function PresenceIcon({ kind }: { kind: PresenceKind }) {
@@ -87,7 +89,7 @@ function PresenceIcon({ kind }: { kind: PresenceKind }) {
   }
 }
 
-export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, compact = false }: Props) {
+export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, compact = false, topClassName = "top-2" }: Props) {
   const minimized = compact || !presence.active;
   const displayName = bot?.name?.trim() || agentName;
   const label = presence.label
@@ -98,7 +100,7 @@ export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, c
 
   return (
     <div
-      className="plutao-presence pointer-events-none absolute left-1/2 top-2 z-20 flex -translate-x-1/2 flex-col items-center"
+      className={`plutao-presence pointer-events-none absolute left-1/2 ${topClassName} z-20 flex -translate-x-1/2 flex-col items-center`}
       data-minimized={minimized ? "true" : "false"}
       data-kind={presence.kind}
     >

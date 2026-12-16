@@ -509,6 +509,23 @@ class BrowserlessSession implements ComputerSession {
     if (!cdp || !this.page) {
       throw new ComputerProviderError("PROVIDER_UNAVAILABLE", "Sem sessão CDP ativa.");
     }
+    // Página real pós-ação para TODA ação (clique/tecla/scroll também):
+    // antes só navigate devolvia URL/título e a evidência saía
+    // "Página não identificada" com a página aberta na tela.
+    const currentPageInfo = async () => {
+      const pageUrl = this.page?.url() ?? null;
+      let pageTitle: string | null = null;
+      try {
+        pageTitle = this.page ? await this.page.title() : null;
+      } catch {
+        pageTitle = null;
+      }
+      return {
+        pageUrl: pageUrl ?? undefined,
+        pageTitle: pageTitle ?? undefined,
+        isLogin: isLoginScreen(pageUrl, pageTitle),
+      };
+    };
     if (action.kind === "navigate") {
       if (isForbiddenNavigateUrl(action.url)) {
         throw new ComputerProviderError(
@@ -520,14 +537,7 @@ class BrowserlessSession implements ComputerSession {
       await this.page.goto(action.url, { timeout: 30_000 });
       guard();
       this.renewLease();
-      const pageUrl = this.page?.url() ?? null;
-      let pageTitle: string | null = null;
-      try {
-        pageTitle = this.page ? await this.page.title() : null;
-      } catch {
-        pageTitle = null;
-      }
-      return { pageUrl: pageUrl ?? undefined, pageTitle: pageTitle ?? undefined, isLogin: isLoginScreen(pageUrl, pageTitle) };
+      return currentPageInfo();
     }
     if (action.kind === "mouse") {
       guard();
@@ -582,7 +592,7 @@ class BrowserlessSession implements ComputerSession {
           break;
       }
       this.renewLease();
-      return;
+      return currentPageInfo();
     }
     if (action.kind === "key") {
       guard();
@@ -623,21 +633,13 @@ class BrowserlessSession implements ComputerSession {
           modifiers,
         });
       } else {
-        for (const char of action.text) {
-          await cdp.send("Input.dispatchKeyEvent", {
-            type: "keyDown",
-            text: char,
-            modifiers,
-          });
-          await cdp.send("Input.dispatchKeyEvent", {
-            type: "keyUp",
-            text: char,
-            modifiers,
-          });
-        }
+        // Texto em LOTE num comando só (Input.insertText): antes cada
+        // caractere era um par keyDown/keyUp — e, pior, cada caractere
+        // virava uma requisição HTTP serial no cliente (~40s p/ 15 chars).
+        await cdp.send("Input.insertText", { text: action.text });
       }
       this.renewLease();
-      return;
+      return currentPageInfo();
     }
     // scroll
     guard();
@@ -661,6 +663,7 @@ class BrowserlessSession implements ComputerSession {
         }
       });
     this.renewLease();
+    return currentPageInfo();
   }
 
   subscribeScreen(listener: (frame: ComputerScreenFrame) => void): () => void {
