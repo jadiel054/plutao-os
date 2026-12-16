@@ -975,7 +975,7 @@ export class NeonSessionStore implements SessionStore {
           lease_expires_at = GREATEST(lease_expires_at, COALESCE(${patch.leaseExpiresAt !== undefined ? new Date(patch.leaseExpiresAt) : null}, lease_expires_at)),
           units_used = GREATEST(units_used, COALESCE(${patch.unitsUsed !== undefined ? Math.max(0, Math.floor(patch.unitsUsed)) : null}, units_used)),
           status = COALESCE(${patch.status ?? null}, status),
-          error = COALESCE(${patch.error !== undefined ? patch.error : null}, error)
+          error = CASE WHEN ${patch.error === null} THEN NULL ELSE COALESCE(${patch.error !== undefined ? patch.error : null}, error) END
       WHERE id = ${id} AND closed_at IS NULL
       RETURNING *
     `)) as unknown as { rows: Row[] };

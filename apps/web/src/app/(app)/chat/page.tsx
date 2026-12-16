@@ -254,7 +254,7 @@ function ChatPageInner() {
   const liveState = useLiveState();
   const browserPresence = useBrowserSessionPresence(
     activeConversationId,
-    !isGuest && messages.length > 0
+    !isGuest && Boolean(activeConversationId)
   );
   const handleGateResolved = (g: PendingWriteGate, result: GateResolution) => {
     // Atualiza timeline de mensagens/cards quando o estado do gate muda
@@ -2078,16 +2078,16 @@ function ChatPageInner() {
         {/* Avatar flutuante + pílula de atividade (só com conversa em
             andamento; na tela inicial quem apresenta é o WelcomeHero).
             Minimiza no ocioso, ao rolar para reler e ao digitar. */}
-        {messages.length > 0 ? (
-          <FloatingAgentPresence
-            agentName={agentName}
-            agentAvatar={agentAvatar}
-            bot={activeBot ? { name: activeBot.name, avatar: activeBot.avatar } : null}
-            presence={floatingPresence}
-            compact={showJumpToLatest || inputMessage.length > 0}
-          />
-        ) : null}
-        {messages.length === 0 ? (
+        <FloatingAgentPresence
+          agentName={agentName}
+          agentAvatar={agentAvatar}
+          bot={activeBot ? { name: activeBot.name, avatar: activeBot.avatar } : null}
+          presence={floatingPresence}
+          compact={
+            messages.length === 0 || showJumpToLatest || inputMessage.length > 0
+          }
+        />
+        {messages.length === 0 && !activeConversationId ? (
           <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <WelcomeHero
             agentName={activeBot?.name ?? agentName}
@@ -2098,6 +2098,13 @@ function ChatPageInner() {
               missions: recentMissions.map((m) => ({ id: m.id, objective: m.objective, status: m.status })),
               conversations: serverConversations.map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt })),
               projects: projectsList,
+            }}
+            onResume={(target) => {
+              if (target.conversationId) {
+                void selectConversation(target.conversationId);
+              } else if (target.missionId) {
+                selectMission(target.missionId);
+              }
             }}
             onSelectAction={(action) => {
               // Cada ação executa EXATAMENTE o comportamento anunciado, com
@@ -2138,7 +2145,7 @@ function ChatPageInner() {
           ) : null}
           </div>
         ) : (
-          <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5">
+          <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5 pt-24 sm:pt-28">
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)]/40 bg-[var(--bg)]/85 pb-2 text-[10px] text-[var(--text-muted)] backdrop-blur-md">
               <span className="flex items-center gap-1.5 font-mono uppercase tracking-[0.16em]">
                 {activeBot ? (
@@ -2154,6 +2161,12 @@ function ChatPageInner() {
                 <button type="button" onClick={() => setIsClearModalOpen(true)} className="min-h-11 rounded-lg px-3 text-xs transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Limpar</button>
               </div>
             </div>
+            {messages.length === 0 ? (
+              <p className="px-2 pt-2 text-center text-sm text-[var(--text-muted)]">
+                Esta conversa ainda não tem mensagens — o computador do bot
+                aparece aqui quando estiver ligado.
+              </p>
+            ) : null}
             {messages.map((m, messageIndex) => {
               const isStreamingMsg = sending && m.id === messages[messages.length - 1]?.id;
               // Chat v2 — balão invisível no assistente, balão colorido no usuário.
@@ -2607,7 +2620,7 @@ function ChatPageInner() {
               onChange={(e) => setInputMessage(e.target.value)}
               onKeyDown={handleKeyDown}
               enterKeyHint="send"
-              aria-label={`Mensagem para ${agentName}`}
+              aria-label={`Mensagem para ${activeBot?.name ?? agentName}`}
               placeholder={
                 guestLimitReached
                   ? "Limite do modo Convidado atingido. Faça login para continuar."
@@ -2615,7 +2628,7 @@ function ChatPageInner() {
                     ? "Aguarde o Plutão responder…"
                     : pendingArtifacts.length
                       ? "Instrução sobre o arquivo…"
-                      : `Mensagem para ${agentName}…`
+                      : `Mensagem para ${activeBot?.name ?? agentName}…`
               }
               disabled={guestLimitReached || queue.length >= 3}
               className="order-first min-h-[44px] w-full min-w-0 max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50 sm:order-none sm:w-auto"

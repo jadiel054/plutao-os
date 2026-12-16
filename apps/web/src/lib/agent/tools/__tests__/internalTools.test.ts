@@ -246,3 +246,16 @@ describe("aceite 2026-12-15 — saudação + avatar + memória", () => {
     expect(result?.reply).toContain("prefere respostas diretas");
   });
 });
+
+describe("system.navigate — negação explícita manda", () => {
+  it("não navega quando o usuário diz para não abrir", async () => {
+    expect(await runInternalToolTurn("não abra o navegador", deps())).toBeNull();
+    expect(await runInternalToolTurn("nunca abra o navegador por favor", deps())).toBeNull();
+  });
+
+  it("navega quando pede para abrir", async () => {
+    const result = await runInternalToolTurn("abra o navegador", deps());
+    expect(result?.tool).toBe("system.navigate");
+    expect(result?.uiEffect).toEqual({ type: "navigate", route: "/navegador" });
+  });
+});

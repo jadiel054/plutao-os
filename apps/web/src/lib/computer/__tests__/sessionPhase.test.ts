@@ -84,3 +84,11 @@ describe("formatRemaining", () => {
     expect(formatRemaining(125_000)).toBe("2 min 5s");
   });
 });
+
+describe("plainComputerError — CDP em português simples", () => {
+  it("não expõe termo interno", () => {
+    expect(plainComputerError("conexão CDP perdida")).toBe(
+      "A conexão com o navegador do bot caiu. Tente de novo."
+    );
+  });
+});
