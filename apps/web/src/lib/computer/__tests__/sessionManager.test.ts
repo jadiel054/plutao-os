@@ -235,6 +235,35 @@ describe("Computador do Plutão — gerenciador de sessões (fase 3+4)", () => {
       expect(assumed).not.toBeNull();
       expect(b.activeFor("conv-1", "user-1")?.id).toBe(assumed?.id);
     });
+
+    it("instância velha não derruba nem suja a sessão viva da outra (oscilação)", async () => {
+      let now = NOW;
+      const store = new MemorySessionStore({ now: () => now });
+      const mk = (instance: string) =>
+        new ComputerSessionManager({
+          now: () => now,
+          providerFactory: fakeProviderFactory(COUNTERS_FREE, "browserless"),
+          store,
+          channelInstance: instance,
+        });
+      const a = mk("inst-A");
+      const b = mk("inst-B");
+      const res = await a.reserve({ conversationId: "conv-1", userId: "user-1" });
+      expect(res.ok).toBe(true);
+      now += 13_000;
+      const assumed = await b.ensureSession("conv-1", "user-1");
+      expect(assumed).not.toBeNull();
+      // Canal local da instância A morre (CDP perdida) e o polling dela
+      // roda: não pode fechar o registro nem gravar erro/status velho.
+      const stale = COUNTERS_FREE.sessions[0]!;
+      stale.status = "closed";
+      stale.error = "conexão CDP perdida";
+      await a.durableView("conv-1", "user-1");
+      const viewB = await b.durableView("conv-1", "user-1");
+      expect(viewB.status).toBe("ready");
+      expect(viewB.error).toBeNull();
+      expect(b.activeFor("conv-1", "user-1")).not.toBeNull();
+    });
   });
 
   describe("B. bloquear uma segunda sessão simultânea", () => {

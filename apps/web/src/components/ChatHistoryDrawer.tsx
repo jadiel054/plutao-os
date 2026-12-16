@@ -7,6 +7,7 @@ import { filterHistory } from "@/lib/chat/historySearch";
 import { ConfirmDialog, EmptyState } from "@/components/ui/foundation";
 import { UserAvatar } from "@/components/UserAvatar";
 import { userDisplayName } from "@/lib/auth/identity";
+import { MODE_CONTROL_EVENT } from "@/components/ModeControlModal";
 
 export type ChatHistoryItem = {
   id: string;
@@ -566,7 +567,8 @@ export function ChatHistoryDrawer({
 
         </div>
 
-        <div className="shrink-0 border-t border-[var(--border)] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] flex items-center gap-2">
+        <div className="shrink-0 border-t border-[var(--border)] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+          <div className="flex items-center gap-2">
           <UserAvatar identity={{ name: userName, email: userEmail, avatarUrl }} size={36} />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-[var(--text-primary)] truncate">
@@ -590,6 +592,39 @@ export function ChatHistoryDrawer({
               <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" strokeLinecap="round" />
             </svg>
           </Link>
+          </div>
+          {/* Migrado do topo do chat (menu "J" + pílula AUTO removidos
+              em 2026-12-16): nada essencial se perdeu. */}
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                window.dispatchEvent(new Event(MODE_CONTROL_EVENT));
+              }}
+              className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--border)] text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--selo)]/40 hover:text-[var(--text-primary)]"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z" />
+              </svg>
+              Modo de IA
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void fetch("/api/auth/logout", { method: "POST" }).finally(() => {
+                  window.location.replace("/login");
+                });
+              }}
+              className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--border)] text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-red-400/40 hover:text-red-400"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <path d="m16 17 5-5-5-5M21 12H9" />
+              </svg>
+              Sair da conta
+            </button>
+          </div>
         </div>
       </aside>
 

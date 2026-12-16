@@ -57,35 +57,34 @@ export function BotSelector({ bots, selectedBotId, onSelect, conversationHasBot 
 
   return (
     <div ref={rootRef} className="relative mx-auto w-full max-w-4xl px-4">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-1.5">
+      {/* Faixa discreta (2026-12-16): uma linha fina, sem borda nem
+          rótulo gritando — o espaço é das mensagens. */}
+      <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-controls="chat-bot-options"
-          className="group flex min-h-9 min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-[var(--text-secondary)] transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+          aria-label={`Bot da conversa: ${selected ? selected.name : agent.name}. Trocar`}
+          className="group flex min-h-11 min-w-0 items-center gap-1.5 rounded-full px-1.5 text-left text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
         >
           {selected ? (
-            <BotAvatar name={selected.name} avatar={selected.avatar} size={22} />
+            <BotAvatar name={selected.name} avatar={selected.avatar} size={20} />
           ) : (
-            <PersonaAvatar avatar={agent.avatar} size={26} state="idle" fallbackLabel={agent.name} />
+            <PersonaAvatar avatar={agent.avatar} size={20} state="idle" fallbackLabel={agent.name} />
           )}
-          <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Bot</span>
-          <span className="truncate font-semibold text-[var(--text-primary)]">
+          <span className="truncate text-xs font-medium">
             {selected ? selected.name : agent.name}
           </span>
-          {!selected && (
-            <span className="hidden rounded-md border border-[var(--border)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)] sm:inline">
-              Principal
-            </span>
-          )}
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
             <path d={open ? "m6 15 6-6 6 6" : "m6 9 6 6-6-6"} />
           </svg>
         </button>
-        <span className="hidden text-[10px] text-[var(--text-muted)] sm:inline">
-          {conversationHasBot ? "Nova conversa ao trocar" : "Escolha quem conduz esta conversa"}
-        </span>
+        {conversationHasBot ? (
+          <span className="hidden text-[10px] text-[var(--text-muted)] sm:inline">
+            Nova conversa ao trocar
+          </span>
+        ) : null}
       </div>
 
       {open && (

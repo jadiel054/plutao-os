@@ -19,6 +19,8 @@ export type BuildReasoningStepsOptions = {
   snapshot?: ConnectorRuntimeSnapshot;
   artifactsCount?: number;
   hasActiveMission?: boolean;
+  /** Passo real de esforço/contexto/análise prévia (lib/chat/effort.ts). */
+  effortStep?: string;
   /** Versão do manifesto conferida — uso interno, nunca exibida. */
   manifestVersion?: string;
   /** Novidades desde a última conversa — narradas sem número nem hash. */
@@ -106,6 +108,7 @@ export function buildReasoningSteps(opts: BuildReasoningStepsOptions): Reasoning
   if (hasActiveMission) {
     steps.push("Tem uma missão ativa vinculada a esta conversa — vou levar isso em conta.");
   }
+  if (opts.effortStep) steps.push(opts.effortStep);
   if (opts.manifestNovelties && opts.manifestNovelties > 0) {
     steps.push("Notei que o sistema ganhou coisas novas desde a última conversa; já me atualizei sobre elas.");
   }

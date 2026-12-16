@@ -12,7 +12,13 @@ import { LongInputModal, type ArtifactRef } from "@/components/LongInputModal";
 import { MissionWorkspaceBar } from "@/components/MissionWorkspaceBar";
 import { AgentComputerPanel } from "@/components/AgentComputerPanel";
 import { ComputerInterventionCard } from "@/components/ComputerInterventionCard";
-import { ChatModelDisclosure } from "@/components/ChatModelDisclosure";
+import { ComposerModelSelector } from "@/components/chat/ComposerModelSelector";
+import {
+  DEFAULT_EFFORT,
+  isEffortLevel,
+  type EffortLevel,
+} from "@/lib/chat/effort";
+import type { ChatModelCatalogResponse } from "@/lib/chat/modelOptions";
 import { BotSelector } from "@/components/chat/BotSelector";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import type { BotListItem } from "@/lib/bots/client";
@@ -248,7 +254,7 @@ function ChatPageInner() {
   const liveState = useLiveState();
   const browserPresence = useBrowserSessionPresence(
     activeConversationId,
-    !isGuest && messages.length > 0
+    !isGuest && Boolean(activeConversationId)
   );
   const handleGateResolved = (g: PendingWriteGate, result: GateResolution) => {
     // Atualiza timeline de mensagens/cards quando o estado do gate muda
@@ -381,6 +387,11 @@ function ChatPageInner() {
   // Local Models State
   const [installedLocalModels, setInstalledLocalModels] = useState<InstalledModel[]>([]);
   const [selectedLocalModel, setSelectedLocalModelChoice] = useState<string>("cloud");
+  // Seletor do compositor: modelo de nuvem (null = Automático),
+  // catálogo real do servidor e esforço de raciocínio persistido.
+  const [selectedCloudModelId, setSelectedCloudModelId] = useState<string | null>(null);
+  const [modelCatalog, setModelCatalog] = useState<ChatModelCatalogResponse | null>(null);
+  const [effort, setEffort] = useState<EffortLevel>(DEFAULT_EFFORT);
   const [localTokenReceived, setLocalTokenReceived] = useState(false);
   const lastUiUpdateRef = useRef<number>(0);
   const localPairIdRef = useRef<string>(crypto.randomUUID());
@@ -769,6 +780,35 @@ function ChatPageInner() {
     }
   };
 
+  // Persiste modelo/esforço na conta (convidado: vale nesta sessão e
+  // vai no corpo do envio — o servidor aplica igual).
+  const patchModelPrefs = (patch: Record<string, unknown>) => {
+    if (isGuest) return;
+    void fetch("/api/user/preferences", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    })
+      .then((res) => {
+        if (!res.ok) addToast("Não consegui salvar a preferência de modelo/esforço.", "error");
+      })
+      .catch(() => addToast("Não consegui salvar a preferência de modelo/esforço.", "error"));
+  };
+
+  const handleSelectCloudModel = (id: string | null) => {
+    handleSelectModelChoice("cloud");
+    setSelectedCloudModelId(id);
+    patchModelPrefs({ preferredModel: id });
+  };
+
+  const handleEffortChange = (level: EffortLevel) => {
+    setEffort(level);
+    try {
+      localStorage.setItem("plutao_chat_effort", level);
+    } catch { /* aparelho sem storage: vale na sessão */ }
+    patchModelPrefs({ effort: level });
+  };
+
   const init = useCallback(async () => {
     setError(null);
     try {
@@ -788,6 +828,31 @@ function ChatPageInner() {
         if (gs.isLimitReached) {
           setGuestLimitReached(true);
         }
+      }
+      // Catálogo real de modelos + esforço/modelo salvos. Falha aqui
+      // não quebra o chat: o seletor declara "não confirmado".
+      try {
+        const savedEffort = localStorage.getItem("plutao_chat_effort");
+        if (isEffortLevel(savedEffort)) setEffort(savedEffort);
+      } catch { /* ignore */ }
+      try {
+        const catRes = await fetch("/api/model/catalog", { cache: "no-store" });
+        if (catRes.ok) {
+          const catalog = (await catRes.json()) as ChatModelCatalogResponse;
+          setModelCatalog(catalog);
+          if (catalog.preferredModel) setSelectedCloudModelId(catalog.preferredModel);
+        }
+      } catch { /* seletor mostra estado não confirmado */ }
+      if (!meData.user?.isGuest) {
+        try {
+          const prefRes = await fetch("/api/user/preferences", { cache: "no-store" });
+          if (prefRes.ok) {
+            const prefData = await prefRes.json();
+            if (isEffortLevel(prefData?.preferences?.effort)) {
+              setEffort(prefData.preferences.effort);
+            }
+          }
+        } catch { /* esforço local/sessão continua valendo */ }
       }
       const a = await fetch("/api/agent", { cache: "no-store" });
       if (a.ok) {
@@ -1291,12 +1356,17 @@ function ChatPageInner() {
           Accept: "text/event-stream, application/json",
         },
         body: JSON.stringify({
-          messages: newMessages.map((m) => ({ role: m.role, content: m.content })),
+          // Recorte máximo do esforço Máx; o servidor recorta pelo nível.
+          messages: newMessages.slice(-32).map((m) => ({ role: m.role, content: m.content })),
           artifactIds: activeArtifacts.map((a) => a.id),
           missionId: sendContext?.missionId ?? activeMissionId,
           conversationId: sendContext?.conversationId ?? activeConversationId,
           projectId: sendContext?.projectId ?? null,
           botId: selectedBotIdRef.current,
+          // Seletor do compositor: modelo explícito (null = Automático)
+          // e esforço valem neste envio, mesmo para convidado.
+          modelId: selectedCloudModelId,
+          effort,
           stream: true,
         }),
         signal: controller.signal,
@@ -1986,13 +2056,8 @@ function ChatPageInner() {
         />
       </>
 
-      {/* Model Selector Bar */}
-      <ChatModelDisclosure
-        selectedModel={selectedLocalModel}
-        installedModels={installedLocalModels}
-        onSelect={handleSelectModelChoice}
-        onManage={() => router.push("/modelos")}
-      />
+      {/* Sem barra de modelo no topo: o seletor mora no compositor,
+          junto do "+" (2026-12-16). */}
 
       {/* Bot que conduz esta conversa (Nix por padrão) */}
       {!isGuest ? (
@@ -2013,16 +2078,16 @@ function ChatPageInner() {
         {/* Avatar flutuante + pílula de atividade (só com conversa em
             andamento; na tela inicial quem apresenta é o WelcomeHero).
             Minimiza no ocioso, ao rolar para reler e ao digitar. */}
-        {messages.length > 0 ? (
-          <FloatingAgentPresence
-            agentName={agentName}
-            agentAvatar={agentAvatar}
-            bot={activeBot ? { name: activeBot.name, avatar: activeBot.avatar } : null}
-            presence={floatingPresence}
-            compact={showJumpToLatest || inputMessage.length > 0}
-          />
-        ) : null}
-        {messages.length === 0 ? (
+        <FloatingAgentPresence
+          agentName={agentName}
+          agentAvatar={agentAvatar}
+          bot={activeBot ? { name: activeBot.name, avatar: activeBot.avatar } : null}
+          presence={floatingPresence}
+          compact={
+            messages.length === 0 || showJumpToLatest || inputMessage.length > 0
+          }
+        />
+        {messages.length === 0 && !activeConversationId ? (
           <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <WelcomeHero
             agentName={activeBot?.name ?? agentName}
@@ -2033,6 +2098,13 @@ function ChatPageInner() {
               missions: recentMissions.map((m) => ({ id: m.id, objective: m.objective, status: m.status })),
               conversations: serverConversations.map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt })),
               projects: projectsList,
+            }}
+            onResume={(target) => {
+              if (target.conversationId) {
+                void selectConversation(target.conversationId);
+              } else if (target.missionId) {
+                selectMission(target.missionId);
+              }
             }}
             onSelectAction={(action) => {
               // Cada ação executa EXATAMENTE o comportamento anunciado, com
@@ -2073,7 +2145,7 @@ function ChatPageInner() {
           ) : null}
           </div>
         ) : (
-          <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5">
+          <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5 pt-24 sm:pt-28">
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)]/40 bg-[var(--bg)]/85 pb-2 text-[10px] text-[var(--text-muted)] backdrop-blur-md">
               <span className="flex items-center gap-1.5 font-mono uppercase tracking-[0.16em]">
                 {activeBot ? (
@@ -2089,6 +2161,12 @@ function ChatPageInner() {
                 <button type="button" onClick={() => setIsClearModalOpen(true)} className="min-h-11 rounded-lg px-3 text-xs transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Limpar</button>
               </div>
             </div>
+            {messages.length === 0 ? (
+              <p className="px-2 pt-2 text-center text-sm text-[var(--text-muted)]">
+                Esta conversa ainda não tem mensagens — o computador do bot
+                aparece aqui quando estiver ligado.
+              </p>
+            ) : null}
             {messages.map((m, messageIndex) => {
               const isStreamingMsg = sending && m.id === messages[messages.length - 1]?.id;
               // Chat v2 — balão invisível no assistente, balão colorido no usuário.
@@ -2336,7 +2414,7 @@ function ChatPageInner() {
               <button
                 type="button"
                 onClick={() => {
-                  handleSelectModelChoice("cloud");
+                  handleSelectCloudModel(null);
                   void regenerateLast();
                 }}
                 className="min-h-11 px-4 rounded-xl border border-[var(--border)] text-[var(--text-primary)] font-semibold text-xs shrink-0 cursor-pointer"
@@ -2502,7 +2580,7 @@ function ChatPageInner() {
           )}
           <ComposerLivePanel />
           <ComposerLiveError />
-          <div className="chat-composer flex items-end gap-2 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-2.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
+          <div className="chat-composer flex flex-wrap items-end gap-1.5 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-2.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
             <input
               type="file"
               ref={fileInputRef}
@@ -2517,6 +2595,23 @@ function ChatPageInner() {
               onPasteLongText={() => setIsLongInputModalOpen(true)}
               onOpenConnectors={() => setIsConnectorsSheetOpen(true)}
             />
+            <ComposerModelSelector
+              catalog={modelCatalog}
+              selectedCloudId={selectedCloudModelId}
+              selectedLocal={
+                selectedLocalModel && selectedLocalModel !== "cloud"
+                  ? installedLocalModels.find((m) => m.id === selectedLocalModel) ?? null
+                  : null
+              }
+              installedModels={installedLocalModels}
+              botModelId={activeBot?.model ?? null}
+              effort={effort}
+              disabled={guestLimitReached}
+              onSelectCloud={handleSelectCloudModel}
+              onSelectLocal={(id) => handleSelectModelChoice(id)}
+              onEffortChange={handleEffortChange}
+              onManageModels={() => router.push("/modelos")}
+            />
             <textarea
               ref={textareaRef}
               rows={1}
@@ -2525,7 +2620,7 @@ function ChatPageInner() {
               onChange={(e) => setInputMessage(e.target.value)}
               onKeyDown={handleKeyDown}
               enterKeyHint="send"
-              aria-label={`Mensagem para ${agentName}`}
+              aria-label={`Mensagem para ${activeBot?.name ?? agentName}`}
               placeholder={
                 guestLimitReached
                   ? "Limite do modo Convidado atingido. Faça login para continuar."
@@ -2533,21 +2628,23 @@ function ChatPageInner() {
                     ? "Aguarde o Plutão responder…"
                     : pendingArtifacts.length
                       ? "Instrução sobre o arquivo…"
-                      : `Mensagem para ${agentName}…`
+                      : `Mensagem para ${activeBot?.name ?? agentName}…`
               }
               disabled={guestLimitReached || queue.length >= 3}
-              className="min-h-[44px] min-w-0 max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
+              className="order-first min-h-[44px] w-full min-w-0 max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50 sm:order-none sm:w-auto"
             />
-            <ComposerMicButton disabled={guestLimitReached || queue.length >= 3} />
-            {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending ? (
-              <ComposerLiveButton disabled={guestLimitReached || queue.length >= 3} />
-            ) : (
-              <SendMessageButton
-                isProcessing={sending}
-                onStop={() => void stopAgentExecution()}
-                disabled={guestLimitReached || queue.length >= 3 || (!inputMessage.trim() && pendingArtifacts.length === 0)}
-              />
-            )}
+            <div className="ml-auto flex items-end gap-1.5 sm:contents">
+              <ComposerMicButton disabled={guestLimitReached || queue.length >= 3} />
+              {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending ? (
+                <ComposerLiveButton disabled={guestLimitReached || queue.length >= 3} />
+              ) : (
+                <SendMessageButton
+                  isProcessing={sending}
+                  onStop={() => void stopAgentExecution()}
+                  disabled={guestLimitReached || queue.length >= 3 || (!inputMessage.trim() && pendingArtifacts.length === 0)}
+                />
+              )}
+            </div>
           </div>
           {showLongInputHint && (
             <div className="flex items-center justify-between gap-2 p-2 rounded-xl border border-[var(--selo)]/30 bg-[var(--selo)]/10 text-xs">

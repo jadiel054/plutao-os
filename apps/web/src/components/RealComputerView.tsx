@@ -60,6 +60,8 @@ export function RealComputerView({ conversationId, controller }: Props) {
   const esRef = useRef<EventSource | null>(null);
   const statusRef = useRef<ComputerViewStatus>("offline");
   const retryTimerRef = useRef<number | null>(null);
+  const frameSrcRef = useRef("");
+  const leaseRef = useRef<number | null>(null);
 
   useEffect(() => {
     statusRef.current = status;
@@ -81,7 +83,9 @@ export function RealComputerView({ conversationId, controller }: Props) {
         try {
           const data = JSON.parse((msg as MessageEvent).data) as { data?: string };
           if (data?.data) {
-            setFrameSrc(`data:image/jpeg;base64,${data.data}`);
+            frameSrcRef.current = `data:image/jpeg;base64,${data.data}`;
+            setFrameSrc(frameSrcRef.current);
+            setError(null);
             setFrameTimedOut(false);
             setChannelBusy(false);
           }
@@ -98,7 +102,15 @@ export function RealComputerView({ conversationId, controller }: Props) {
           };
           if (data?.status) setStatus(data.status);
           if (data?.error !== undefined) setError(data.error);
-          if (data?.leaseExpiresAt !== undefined) setLeaseExpiresAt(data.leaseExpiresAt ?? null);
+          if (data?.leaseExpiresAt !== undefined) {
+            // Tempo restante nunca pula para cima na mesma sessão.
+            const next = data.leaseExpiresAt ?? null;
+            leaseRef.current =
+              next !== null && leaseRef.current !== null
+                ? Math.min(leaseRef.current, next)
+                : next;
+            setLeaseExpiresAt(leaseRef.current);
+          }
         } catch {
           /* ignore */
         }
@@ -147,9 +159,15 @@ export function RealComputerView({ conversationId, controller }: Props) {
       };
       if (data.session?.status) setStatus(data.session.status);
       setError(data.session?.error ?? null);
-      if (data.session?.leaseExpiresAt !== undefined) setLeaseExpiresAt(data.session.leaseExpiresAt ?? null);
+      if (data.session?.leaseExpiresAt !== undefined) {
+        const next = data.session.leaseExpiresAt ?? null;
+        leaseRef.current =
+          next !== null && leaseRef.current !== null ? Math.min(leaseRef.current, next) : next;
+        setLeaseExpiresAt(leaseRef.current);
+      }
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
-      setChannelBusy(data.session?.channelOwner === "elsewhere");
+      // Com quadro na tela, "outra janela" é ruído contraditório.
+      setChannelBusy(data.session?.channelOwner === "elsewhere" && !frameSrcRef.current);
       if (data.session?.status === "ready" && !esRef.current) startStream(id);
     } catch {
       /* ignore */
@@ -198,6 +216,8 @@ export function RealComputerView({ conversationId, controller }: Props) {
         return;
       }
       setStatus("closed");
+      frameSrcRef.current = "";
+      leaseRef.current = null;
       setFrameSrc("");
       setFrameTimedOut(false);
     } catch {
@@ -292,7 +312,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
         <p className="text-[11px] text-[var(--text-muted)]">{browserStateLostHint}</p>
       ) : null}
 
-      {error ? (
+      {error && !frameSrc ? (
         <p className="text-[11px] text-[var(--danger, #b91c1c)]">
           {plainComputerError(error) ?? error}
         </p>

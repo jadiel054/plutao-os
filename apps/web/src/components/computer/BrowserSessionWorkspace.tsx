@@ -522,12 +522,12 @@ export function BrowserSessionWorkspace({ conversationId, onNotify, onClosed }: 
           Sincronização do estado reduzida no momento — a tela pode demorar a refletir mudanças.
         </p>
       ) : null}
-      {channelOwner === "elsewhere" ? (
+      {channelOwner === "elsewhere" && !frameSrc ? (
         <p className="text-[11px] text-[var(--text-muted)]">
           A tela está aberta em outra janela — feche lá ou aguarde alguns segundos para assumir aqui.
         </p>
       ) : null}
-      {error ? <p className="text-[11px] text-red-400">{plainComputerError(error) ?? error}</p> : null}
+      {error && !frameSrc ? <p className="text-[11px] text-red-400">{plainComputerError(error) ?? error}</p> : null}
 
       {active && frameSrc ? (
         <InteractiveBrowserScreen

@@ -64,7 +64,18 @@ export function useBrowserSessionPresence(
         }
       });
       es.addEventListener("bye", () => stopStream());
-      es.addEventListener("error", () => stopStream());
+      es.addEventListener("error", () => {
+        stopStream();
+        // Canal ainda na instância que ligou: tentar de novo sozinho
+        // enquanto a sessão estiver viva (sem isso a prévia nunca vinha).
+        if (statusRef.current === "ready" || statusRef.current === "creating") {
+          window.setTimeout(() => {
+            if (statusRef.current === "ready" || statusRef.current === "creating") {
+              startStream(id);
+            }
+          }, 3000);
+        }
+      });
     },
     [stopStream]
   );

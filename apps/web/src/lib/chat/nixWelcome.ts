@@ -71,16 +71,39 @@ function latestConversation(convs: WelcomeConversation[]): WelcomeConversation |
  * Linha de continuidade: usa apenas o que o sistema realmente tem.
  * Retorna null quando não há contexto real para oferecer.
  */
-export function continuityLine(ctx: WelcomeContext): string | null {
-  const conv = latestConversation(ctx.conversations);
+export type ContinuityTarget = {
+  line: string;
+  conversationId?: string;
+  missionId?: string;
+};
+
+/** Conversa interna do computador do bot não é "onde paramos" do usuário. */
+function isSystemComputerConversation(title: string): boolean {
+  return /^computador de\b/i.test(title.trim());
+}
+
+export function continuityTarget(ctx: WelcomeContext): ContinuityTarget | null {
+  const conv = latestConversation(
+    ctx.conversations.filter((c) => c.title && !isSystemComputerConversation(c.title))
+  );
   if (conv?.title) {
-    return "Podemos retomar por onde paramos em “" + truncate(conv.title, 48) + "”.";
+    return {
+      line: "Podemos retomar por onde paramos em “" + truncate(conv.title, 48) + "”.",
+      conversationId: conv.id,
+    };
   }
   const mission = ctx.missions[0];
   if (mission?.objective) {
-    return "A missão “" + truncate(mission.objective, 48) + "” segue aberta. Quer retomar?";
+    return {
+      line: "A missão “" + truncate(mission.objective, 48) + "” segue aberta. Quer retomar?",
+      missionId: mission.id,
+    };
   }
   return null;
+}
+
+export function continuityLine(ctx: WelcomeContext): string | null {
+  return continuityTarget(ctx)?.line ?? null;
 }
 
 export function buildQuickActions(ctx: WelcomeContext, max = 4): QuickAction[] {

@@ -73,6 +73,14 @@ const CLOUD_ROUTES: Record<string, CloudRoute> = {
     baseUrl: "https://api.groq.com/openai/v1",
     envKeys: ["GROQ_API_KEY", "MODEL_API_KEY"],
   },
+  // Id do catálogo PRESET_MODELS: sem rota explícita, a inferência por
+  // prefixo mandaria "gpt-oss-20b" (sem o "openai/") para a Groq.
+  "groq/gpt-oss-20b": {
+    provider: "openai",
+    apiModel: "openai/gpt-oss-20b",
+    baseUrl: "https://api.groq.com/openai/v1",
+    envKeys: ["GROQ_API_KEY", "MODEL_API_KEY"],
+  },
 
   // Rotas remotas adicionais.
   "openai/gpt-4o-mini": {

@@ -17,18 +17,31 @@ export function isGptOssModel(model: string): boolean {
   return model.includes("gpt-oss");
 }
 
-/** Parâmetros de conclusão por modelo (só o teto/raciocínio mudam). */
+export type CompletionOptions = {
+  maxCompletionTokens?: number;
+  reasoningEffort?: "low" | "medium" | "high";
+  signal?: AbortSignal;
+};
+
+/**
+ * Parâmetros de conclusão por modelo (só o teto/raciocínio mudam).
+ * Sem teto explícito, mantém o comportamento histórico (gpt-oss com
+ * folga de raciocínio, demais em 1024). Com teto explícito — o nível
+ * de esforço escolhido no chat — o teto vale para TODOS os modelos,
+ * senão Baixo/Médio/Alto/Máx seriam só rótulo fora do gpt-oss.
+ */
 export function completionParamsForModel(
   model: string,
-  maxCompletionTokens: number = GPT_OSS_MAX_COMPLETION_TOKENS
+  maxCompletionTokens?: number,
+  reasoningEffort: "low" | "medium" | "high" = "low"
 ): Record<string, unknown> {
   if (isGptOssModel(model)) {
     return {
-      max_completion_tokens: maxCompletionTokens,
-      reasoning_effort: "low",
+      max_completion_tokens: maxCompletionTokens ?? GPT_OSS_MAX_COMPLETION_TOKENS,
+      reasoning_effort: reasoningEffort,
     };
   }
-  return { max_tokens: Math.min(1024, maxCompletionTokens) };
+  return { max_tokens: maxCompletionTokens ?? 1024 };
 }
 
 /**
@@ -56,7 +69,7 @@ export function sanitizeMessagesForProvider(messages: unknown[]): Record<string,
 export async function* streamChatCompletion(
   config: ModelConfig,
   messages: ModelMessage[],
-  options?: { maxCompletionTokens?: number; signal?: AbortSignal }
+  options?: CompletionOptions
 ): AsyncGenerator<string, { provider: ModelProviderId; model: string; fullContent: string; latencyMs: number }, void> {
   const start = Date.now();
   const res = await fetch(`${config.baseUrl}/chat/completions`, {
@@ -70,7 +83,7 @@ export async function* streamChatCompletion(
       model: config.model,
       messages: sanitizeMessagesForProvider(messages),
       temperature: 0.2,
-      ...completionParamsForModel(config.model, options?.maxCompletionTokens),
+      ...completionParamsForModel(config.model, options?.maxCompletionTokens, options?.reasoningEffort),
       stream: true,
     }),
   });
@@ -140,7 +153,8 @@ export async function* streamChatCompletion(
 
 export async function chatCompletion(
   config: ModelConfig,
-  messages: ModelMessage[]
+  messages: ModelMessage[],
+  options?: CompletionOptions
 ): Promise<ModelStepResult> {
   const start = Date.now();
   const res = await fetch(`${config.baseUrl}/chat/completions`, {
@@ -153,7 +167,7 @@ export async function chatCompletion(
       model: config.model,
       messages: sanitizeMessagesForProvider(messages),
       temperature: 0.2,
-      ...completionParamsForModel(config.model),
+      ...completionParamsForModel(config.model, options?.maxCompletionTokens, options?.reasoningEffort),
     }),
   });
 
