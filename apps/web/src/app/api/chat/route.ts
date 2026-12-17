@@ -67,7 +67,7 @@ import {
   buildIdentityBlock,
   loadEffectiveAgentIdentity,
 } from "@/lib/agente/identity";
-import { buildNixCorePrompt } from "@/lib/agente/nixPrompt";
+import { buildNixCorePrompt, buildNixTimeContext } from "@/lib/agente/nixPrompt";
 import {
   botAllowsBuildFlow,
   buildBotConnectorBlock,
@@ -942,18 +942,18 @@ export async function POST(req: NextRequest) {
       artifactBlocks = parts.join("\n\n");
     }
 
-    // P1: prompt central único (identidade, voz, autonomia, verdade) +
-    // inventário real (conectores/manifesto) + memória/esforço/avisos.
-    // Sem blocos repetidos nem regras opostas — ver lib/agente/nixPrompt.ts.
+    // P1+P3: prompt central único (identidade, caráter, voz, autonomia,
+    // verdade) + hora local real (sem ela o modelo saudava "Bom dia!" de
+    // madrugada) + inventário real (conectores/manifesto) +
+    // memória/esforço/avisos. Sem blocos repetidos nem regras opostas —
+    // ver lib/agente/nixPrompt.ts.
     const corePrompt = activeBot
       ? buildNixCorePrompt({
           name: activeBot.name,
           identity: "um bot personalizado do Plutão OS, independente do agente principal Nix",
         })
       : buildIdentityBlock(agentProfile);
-    const systemPrompt = `${botBlock}${corePrompt}
-
-INVENTÁRIO REAL DESTA CONTA (fonte da verdade do que está ligado):
+    const systemPrompt = `${botBlock}${corePrompt}\n\n${buildNixTimeContext()}\n\nINVENTÁRIO REAL DESTA CONTA (fonte da verdade do que está ligado):
 ${connectorBlock}
 
 ${buildEvidenceSystemBlock(connectorSnap.connectors)}

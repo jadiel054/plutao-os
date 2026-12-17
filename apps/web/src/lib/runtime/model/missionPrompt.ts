@@ -3,6 +3,7 @@ import {
   buildIdentityBlock,
   type AgentProfile,
 } from "@/lib/agente/identity";
+import { NIX_CHARACTER_SHORT } from "@/lib/agente/nixPrompt";
 import { type ToolName } from "@/lib/runtime/tools/types";
 import type { MissionSpecialistProfile } from "@/lib/missions/specialistProfiles";
 
@@ -136,7 +137,7 @@ export function buildSystemPrompt(
   botProfile?: MissionBotPromptProfile | null
 ): string {
   const identityLines = botProfile
-    ? `ACTIVE BOT IDENTITY — You are ${botProfile.name}, an independent Plutão OS digital worker. Do not identify as Nix or as another agent.\n`
+    ? `ACTIVE BOT IDENTITY — You are ${botProfile.name}, an independent Plutão OS digital worker. Do not identify as Nix or as another agent.\n${NIX_CHARACTER_SHORT}\n`
     : buildIdentityBlock(agent ?? DEFAULT_AGENT_PROFILE);
   const missionIdLine = missionId
     ? `\nCurrent missionId (include it in every tool JSON payload as "missionId"): ${missionId}\n`
