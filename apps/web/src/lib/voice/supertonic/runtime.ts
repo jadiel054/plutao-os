@@ -137,16 +137,15 @@ async function ensureLoaded(onProgress?: SupertonicProgress): Promise<void> {
   }
 }
 
-export async function speakSupertonic(
+/**
+ * Só sintetiza, sem tocar — o pipeline do Live pré-sintetiza a frase
+ * seguinte enquanto a atual toca e só chama play quando chega a vez.
+ */
+export async function synthesizeSupertonic(
   text: string,
   voiceId: string,
-  opts: {
-    speed: number;
-    volume: number;
-    onProgress?: SupertonicProgress;
-    onPlaybackTick?: PlaybackTick;
-  }
-): Promise<void> {
+  opts: { speed: number; onProgress?: SupertonicProgress }
+): Promise<{ wav: Float32Array; sampleRate: number }> {
   await ensureLoaded(opts.onProgress);
   if (!tts) throw new Error("Supertonic não inicializado");
 
@@ -159,5 +158,19 @@ export async function speakSupertonic(
   const raw = result.wav;
   const wav = raw instanceof Float32Array ? raw : new Float32Array(raw as number[]);
   const sampleRate = (tts.sampleRate as number) || 44100;
+  return { wav, sampleRate };
+}
+
+export async function speakSupertonic(
+  text: string,
+  voiceId: string,
+  opts: {
+    speed: number;
+    volume: number;
+    onProgress?: SupertonicProgress;
+    onPlaybackTick?: PlaybackTick;
+  }
+): Promise<void> {
+  const { wav, sampleRate } = await synthesizeSupertonic(text, voiceId, opts);
   await playFloat32(wav, sampleRate, opts.volume, { onTick: opts.onPlaybackTick });
 }

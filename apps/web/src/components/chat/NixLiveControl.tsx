@@ -84,7 +84,7 @@ export function NixLiveControl({
     setMode(null);
     setFreePhase(null);
     setMuted(false);
-    setLiveState({ mode: null, phase: null, ear: null, partial: "", muted: false });
+    setLiveState({ mode: null, phase: null, ear: null, partial: "", muted: false, latencyNote: null });
     await stopScreen();
     microphoneRef.current?.getTracks().forEach((track) => track.stop());
     microphoneRef.current = null;
@@ -281,6 +281,7 @@ export function NixLiveControl({
           lastUserText: state.lastUserText,
           lastReply: state.lastReply,
           voiceNote: state.voiceNote,
+          latencyNote: state.latencyNote,
           muted: state.muted,
           error: null,
         });

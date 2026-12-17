@@ -13,14 +13,22 @@
  */
 import {
   chooseEar,
-  extractCompleteSentences,
+  extractSpeechChunks,
   resolveCapturedTurn,
   type FreeLiveEar,
   type FreeLivePhase,
   type TalkTurn,
 } from "@/lib/voice/freeLive";
 import { sanitizeForSpeech } from "@/lib/voice/sanitizeForSpeech";
-import { speakText, stopSpeaking, unlockVoiceOutput, warmUpVoicePack } from "@/lib/voice/engine";
+import {
+  prepareSpeech,
+  stopSpeaking,
+  unlockVoiceOutput,
+  warmUpVoicePack,
+  type PreparedSpeech,
+  type VoiceRuntimePrefs,
+} from "@/lib/voice/engine";
+import { TurnLatencyTracker, formatLatencyNote } from "@/lib/voice/liveLatency";
 import { loadVoicePrefs, nativeVoiceNote } from "@/lib/voice/prefs";
 
 export type FreeLiveEngineState = {
@@ -33,6 +41,8 @@ export type FreeLiveEngineState = {
   voiceNote: string | null;
   /** Microfone mutado no palco Live: não ouve até desmutar. */
   muted: boolean;
+  /** Tempos medidos do último turno neste aparelho; null sem medição. */
+  latencyNote: string | null;
 };
 
 type RecognitionLike = {
@@ -87,8 +97,19 @@ export class FreeLiveEngine {
   private audioContext: AudioContext | null = null;
   private silenceTimer: ReturnType<typeof setInterval> | null = null;
   private talkAbort: AbortController | null = null;
-  private speakQueue: string[] = [];
+  private speakQueue: Array<{
+    text: string;
+    prepared: Promise<PreparedSpeech | null> | null;
+  }> = [];
+  /** Prefs lidas uma vez por sessão Live (antes: a cada frase). */
+  private prefsPromise: Promise<VoiceRuntimePrefs> | null = null;
+  private latency: TurnLatencyTracker | null = null;
+  private latencyNote: string | null = null;
+  /** Última fala detectada no caminho gravado (relógio monotônico). */
+  private pendingSpeechEndAt: number | null = null;
   private speaking = false;
+  /** True só enquanto áudio está tocando (janela da pré-busca). */
+  private playing = false;
   private streamDone = true;
   private partial = "";
   private lastUserText = "";
@@ -114,6 +135,7 @@ export class FreeLiveEngine {
       lastReply: this.lastReply,
       voiceNote: this.voiceNote,
       muted: this.muted,
+      latencyNote: this.latencyNote,
     });
   }
 
@@ -128,7 +150,8 @@ export class FreeLiveEngine {
     // pack já baixado, para a primeira resposta sair falada pelo Piper
     // em vez de cair muda na voz do aparelho.
     unlockVoiceOutput();
-    void loadVoicePrefs()
+    this.prefsPromise = loadVoicePrefs();
+    void this.prefsPromise
       .then((prefs) => warmUpVoicePack(prefs))
       .catch(() => undefined);
     this.setPhase("ouvindo");
@@ -148,6 +171,7 @@ export class FreeLiveEngine {
     this.talkAbort = null;
     this.speakQueue = [];
     this.speaking = false;
+    this.playing = false;
     this.speakGeneration += 1;
     stopSpeaking();
   }
@@ -159,6 +183,7 @@ export class FreeLiveEngine {
     this.talkAbort = null;
     this.speakQueue = [];
     this.speaking = false;
+    this.playing = false;
     this.streamDone = true;
     this.speakGeneration += 1;
     stopSpeaking();
@@ -327,6 +352,7 @@ export class FreeLiveEngine {
       const startedAt = Date.now();
       let speechStartedAt: number | null = null;
       let lastSpeechAt = Date.now();
+      let lastSpeechPerfAt = performance.now();
       this.silenceTimer = setInterval(() => {
         if (!this.active || this.phase !== "ouvindo") return;
         analyser.getFloatTimeDomainData(samples);
@@ -337,12 +363,16 @@ export class FreeLiveEngine {
         if (rms > SPEECH_RMS_THRESHOLD) {
           if (speechStartedAt === null) speechStartedAt = now;
           lastSpeechAt = now;
+          lastSpeechPerfAt = performance.now();
         }
         const spokeLongEnough = speechStartedAt !== null && now - speechStartedAt > 500;
         if (
           (spokeLongEnough && now - lastSpeechAt > SILENCE_AFTER_SPEECH_MS) ||
           now - startedAt > MAX_RECORD_MS
         ) {
+          // Marco honesto do turno: a última fala detectada, não o
+          // fim dos 1,4s de silêncio — a espera conta na latência.
+          this.pendingSpeechEndAt = lastSpeechPerfAt;
           this.stopRecording();
         }
       }, 120);
@@ -353,6 +383,12 @@ export class FreeLiveEngine {
   }
 
   private async transcribeAndRun(blob: Blob): Promise<void> {
+    this.latency = new TurnLatencyTracker(
+      () => performance.now(),
+      this.pendingSpeechEndAt ?? undefined
+    );
+    this.pendingSpeechEndAt = null;
+    this.latency.markTranscribeStart();
     this.setPhase("pensando");
     try {
       const form = new FormData();
@@ -373,6 +409,7 @@ export class FreeLiveEngine {
         this.active = false;
         return;
       }
+      this.latency?.markTranscribeEnd();
       const text = (data.text ?? "").trim();
       if (!text) {
         this.partial = "";
@@ -380,7 +417,7 @@ export class FreeLiveEngine {
         void this.listen();
         return;
       }
-      await this.runTurn(text);
+      await this.runTurn(text, true);
     } catch {
       if (!this.active) return;
       this.active = false;
@@ -388,7 +425,14 @@ export class FreeLiveEngine {
     }
   }
 
-  private async runTurn(text: string): Promise<void> {
+  private async runTurn(text: string, reuseLatency = false): Promise<void> {
+    if (!reuseLatency || !this.latency) {
+      // Ouvido do navegador: o marco inicial é o fechamento do turno
+      // pelo reconhecedor (a espera de silêncio dele não é nossa nem
+      // mensurável daqui). No caminho gravado o tracker já nasceu na
+      // última fala detectada e inclui silêncio + transcrição.
+      this.latency = new TurnLatencyTracker();
+    }
     this.lastUserText = text;
     this.partial = "";
     this.setPhase("pensando");
@@ -397,6 +441,7 @@ export class FreeLiveEngine {
     this.talkAbort = abort;
     let buffer = "";
     let fullReply = "";
+    let firstChunk = true;
     try {
       const response = await fetch("/api/nix/live/talk", {
         method: "POST",
@@ -414,17 +459,21 @@ export class FreeLiveEngine {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (value && value.length > 0) this.latency?.markFirstToken();
         buffer += decoder.decode(value, { stream: true });
         const errorIndex = buffer.indexOf("[[ERRO]]");
         if (errorIndex >= 0) {
           const message = buffer.slice(errorIndex + "[[ERRO]]".length).trim();
           buffer = buffer.slice(0, errorIndex);
-          const { sentences, rest } = extractCompleteSentences(buffer);
+          const { sentences, rest } = extractSpeechChunks(buffer, { firstChunk });
           for (const sentence of sentences) this.enqueueSpeech(sentence);
           if (rest.trim()) this.enqueueSpeech(rest.trim());
           throw new Error(message || "O modelo gratuito não respondeu agora. Tente de novo.");
         }
-        const { sentences, rest } = extractCompleteSentences(buffer);
+        // Primeira fala sai na primeira cláusula, sem esperar o
+        // ponto final; as seguintes vão por frase completa.
+        const { sentences, rest } = extractSpeechChunks(buffer, { firstChunk });
+        if (sentences.length > 0) firstChunk = false;
         buffer = rest;
         for (const sentence of sentences) {
           fullReply += (fullReply ? " " : "") + sentence;
@@ -462,18 +511,43 @@ export class FreeLiveEngine {
     this.maybeFinishSpeaking();
   }
 
+  private voicePrefs(): Promise<VoiceRuntimePrefs> {
+    if (!this.prefsPromise) this.prefsPromise = loadVoicePrefs();
+    return this.prefsPromise;
+  }
+
   private enqueueSpeech(sentence: string): void {
     const clean = sanitizeForSpeech(sentence).trim();
     if (!clean) return;
-    this.speakQueue.push(clean);
+    this.latency?.markFirstChunk();
+    this.speakQueue.push({ text: clean, prepared: null });
     if (this.phase === "pensando") this.setPhase("falando");
     this.pumpSpeech();
+    this.prefetchNext();
+  }
+
+  /**
+   * Pipeline de síntese (V1): a próxima frase sintetiza enquanto a
+   * atual toca. Antes a frase N+1 só começava a sintetizar depois que
+   * a N terminava — buraco de silêncio entre frases, pagando a síntese
+   * inteira do Piper no meio da resposta. Pré-busca de 1 frase só:
+   * sem fila de áudio velho se ele interromper, e sem duas sínteses
+   * disputando o aparelho fraco ao mesmo tempo.
+   */
+  private prefetchNext(): void {
+    // Só durante a reprodução: sintetizar a próxima enquanto a atual
+    // ainda sintetiza poria duas sínteses disputando o aparelho.
+    if (!this.playing || !this.active) return;
+    const next = this.speakQueue[0];
+    if (!next || next.prepared) return;
+    next.prepared = this.voicePrefs()
+      .then((prefs) => prepareSpeech(next.text, prefs))
+      .catch(() => null);
   }
 
   private pumpSpeech(): void {
     if (this.speaking || !this.active) return;
-    const next = this.speakQueue.shift();
-    if (!next) {
+    if (this.speakQueue.length === 0) {
       this.maybeFinishSpeaking();
       return;
     }
@@ -485,33 +559,67 @@ export class FreeLiveEngine {
     // voz pt-BR instalada sai mudo/em inglês sem avisar ninguém.
     void (async () => {
       try {
-        const prefs = await loadVoicePrefs();
-        if (!this.active || generation !== this.speakGeneration) return;
-        const { engine, spoken } = await speakText(next, prefs);
-        const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
-        const note = !spoken
-          ? "A voz de saída não saiu neste aparelho agora; a resposta fica em texto no painel. Confira o volume e o pack de voz em Configurações."
-          : nativeVoiceNote({
-              engineUsed: engine,
-              hasSpeechSynthesis: Boolean(synth),
-              hasPtVoice: Boolean(
-                synth?.getVoices().some((v) => v.lang.toLowerCase().startsWith("pt"))
-              ),
-            });
-        if (note !== this.voiceNote) {
-          this.voiceNote = note;
-          this.publish();
-        }
-      } catch {
-        if (generation === this.speakGeneration && this.active) {
-          this.voiceNote =
-            "A voz de saída falhou agora; a resposta fica em texto no painel. Confira o volume e o pack de voz em Configurações.";
-          this.publish();
+        while (
+          this.active &&
+          generation === this.speakGeneration &&
+          this.speakQueue.length > 0
+        ) {
+          const item = this.speakQueue.shift()!;
+          const prepared =
+            (await item.prepared?.catch(() => null)) ??
+            (await this.voicePrefs()
+              .then((prefs) => prepareSpeech(item.text, prefs))
+              .catch(() => null));
+          if (!this.active || generation !== this.speakGeneration) return;
+          if (!prepared) {
+            this.voiceNote =
+              "A voz de saída falhou agora; a resposta fica em texto no painel. Confira o volume e o pack de voz em Configurações.";
+            this.publish();
+            continue;
+          }
+          // Voz do aparelho não tem síntese separável: não entra no
+          // resumo como "síntese 0,0s" fingindo medição.
+          if (prepared.engine !== "native") {
+            this.latency?.markFirstSynthesis(prepared.synthesisMs);
+          }
+          this.latency?.markPlaybackStart();
+          const startedNote = formatLatencyNote(this.latency?.summary() ?? null);
+          if (startedNote !== this.latencyNote) {
+            this.latencyNote = startedNote;
+            this.publish();
+          }
+          this.playing = true;
+          // Sintetiza a seguinte durante esta reprodução.
+          this.prefetchNext();
+          const { engine, spoken } = await prepared.play().finally(() => {
+            this.playing = false;
+          });
+          this.latency?.markPlaybackEnd();
+          if (!this.active || generation !== this.speakGeneration) return;
+          const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
+          const note = !spoken
+            ? "A voz de saída não saiu neste aparelho agora; a resposta fica em texto no painel. Confira o volume e o pack de voz em Configurações."
+            : nativeVoiceNote({
+                engineUsed: engine,
+                hasSpeechSynthesis: Boolean(synth),
+                hasPtVoice: Boolean(
+                  synth?.getVoices().some((v) => v.lang.toLowerCase().startsWith("pt"))
+                ),
+              });
+          const latencyNote = formatLatencyNote(this.latency?.summary() ?? null);
+          if (note !== this.voiceNote || latencyNote !== this.latencyNote) {
+            this.voiceNote = note;
+            this.latencyNote = latencyNote;
+            this.publish();
+          }
         }
       } finally {
         if (generation === this.speakGeneration) {
           this.speaking = false;
-          if (this.active) this.pumpSpeech();
+          if (this.active) {
+            if (this.speakQueue.length > 0) this.pumpSpeech();
+            else this.maybeFinishSpeaking();
+          }
         }
       }
     })();

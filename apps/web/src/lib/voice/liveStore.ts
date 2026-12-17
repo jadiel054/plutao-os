@@ -36,6 +36,8 @@ export type LiveStoreState = {
   voiceNote: string | null;
   /** Microfone mutado pelo usuário no palco Live. */
   muted: boolean;
+  /** Tempos medidos do último turno neste aparelho; null sem medição. */
+  latencyNote: string | null;
 };
 
 const initial: LiveStoreState = {
@@ -50,6 +52,7 @@ const initial: LiveStoreState = {
   lastReply: "",
   voiceNote: null,
   muted: false,
+  latencyNote: null,
 };
 
 let state: LiveStoreState = initial;
@@ -72,7 +75,8 @@ export function setLiveState(patch: Partial<LiveStoreState>): void {
     next.lastUserText === state.lastUserText &&
     next.lastReply === state.lastReply &&
     next.voiceNote === state.voiceNote &&
-    next.muted === state.muted
+    next.muted === state.muted &&
+    next.latencyNote === state.latencyNote
   ) {
     return;
   }
