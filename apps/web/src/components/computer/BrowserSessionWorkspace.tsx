@@ -84,6 +84,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [confirmingClose, setConfirmingClose] = useState(false);
+  const [expandedEvidence, setExpandedEvidence] = useState<string | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const statusRef = useRef<Status>("offline");
   const retryTimerRef = useRef<number | null>(null);
@@ -306,12 +307,12 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
             "warning",
             "Evidência"
           );
-          return false;
+          return { saved: false, thumbnail: Boolean(thumbnail) };
         }
-        return true;
+        return { saved: true, thumbnail: Boolean(thumbnail) };
       } catch {
         onNotify("Evidência ficou só nesta tela — falha de rede ao salvar", "warning", "Evidência");
-        return false;
+        return { saved: false, thumbnail: Boolean(thumbnail) };
       }
     },
     [actionLog, controller, conversationId, onNotify, page]
@@ -479,9 +480,15 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       );
       return;
     }
-    const saved = await persistEvidence(null);
-    if (saved) {
-      onNotify("Evidência salva com página, ações e captura", "success", "Evidência");
+    const result = await persistEvidence(null);
+    if (result.saved) {
+      onNotify(
+        result.thumbnail
+          ? "Evidência salva com página, ações e captura"
+          : "Evidência salva com página e ações (sem captura desta vez)",
+        "success",
+        "Evidência"
+      );
     }
   }, [actionLog.length, onNotify, page.url, persistEvidence]);
 
@@ -524,8 +531,9 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         <div>
           <h2 className="text-base font-semibold">Sessão do navegador</h2>
           <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-            {WORKSPACE_STATUS_LABELS[status] ?? status} · controle:{" "}
-            {controller === "human" ? "você (agente pausado)" : "agente"}
+            {!statusLoaded
+              ? "verificando a sessão…"
+              : `${WORKSPACE_STATUS_LABELS[status] ?? status} · controle: ${controller === "human" ? "você (agente pausado)" : "agente"}`}
             {leaseMsLeft !== null && active
               ? ` · tempo restante: ${formatRemaining(leaseMsLeft)}`
               : ""}
@@ -677,8 +685,18 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
             {evidences.map((evidence, index) => (
               <li
                 key={`${evidence.at}-${index}`}
-                className="flex gap-3 rounded-xl border border-[var(--border)] bg-[var(--base)] p-3"
+                className="rounded-xl border border-[var(--border)] bg-[var(--base)] p-3"
               >
+               <button
+                type="button"
+                aria-expanded={expandedEvidence === `${evidence.at}-${index}`}
+                onClick={() =>
+                  setExpandedEvidence((prev) =>
+                    prev === `${evidence.at}-${index}` ? null : `${evidence.at}-${index}`
+                  )
+                }
+                className="flex min-h-11 w-full gap-3 text-left cursor-pointer"
+               >
                 {evidence.thumbnail ? (
                   <img
                     src={evidence.thumbnail}
@@ -688,7 +706,11 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                     alt={`Captura da página em ${new Date(evidence.at).toLocaleTimeString("pt-BR")}`}
                     className="h-[72px] w-[128px] shrink-0 rounded-lg border border-[var(--border)] object-cover"
                   />
-                ) : null}
+                ) : (
+                  <span className="flex h-[72px] w-[128px] shrink-0 items-center justify-center rounded-lg border border-dashed border-[var(--border)] px-2 text-center text-[11px] text-[var(--text-muted)]">
+                    sem captura
+                  </span>
+                )}
                 <div className="min-w-0 space-y-1">
                   <p className="text-xs text-[var(--text-primary)]">{evidence.summary}</p>
                   <p className="text-[10px] font-mono text-[var(--text-muted)]">
@@ -699,6 +721,14 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                       : ""}
                   </p>
                 </div>
+               </button>
+               {expandedEvidence === `${evidence.at}-${index}` && evidence.thumbnail ? (
+                 <img
+                   src={evidence.thumbnail}
+                   alt={`Captura ampliada da página em ${new Date(evidence.at).toLocaleTimeString("pt-BR")}`}
+                   className="mt-3 w-full rounded-lg border border-[var(--border)] object-contain"
+                 />
+               ) : null}
               </li>
             ))}
           </ul>
@@ -724,16 +754,20 @@ async function downscaleFrame(dataUrl: string): Promise<string | null> {
       img.onerror = () => reject(new Error("frame inválido"));
       img.src = dataUrl;
     });
-    const width = 480;
-    const height = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * width));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(img, 0, 0, width, height);
-    const thumb = canvas.toDataURL("image/jpeg", 0.6);
-    return thumb.length <= 70_000 ? thumb : null;
+    // Reduz até caber no limite do servidor — antes, passar de 70k
+    // descartava a miniatura em silêncio e o card ficava sem captura.
+    for (const [width, quality] of [[480, 0.6], [384, 0.5], [320, 0.45], [256, 0.4]] as const) {
+      const height = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * width));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, width, height);
+      const thumb = canvas.toDataURL("image/jpeg", quality);
+      if (thumb.length <= 70_000) return thumb;
+    }
+    return null;
   } catch {
     return null;
   }

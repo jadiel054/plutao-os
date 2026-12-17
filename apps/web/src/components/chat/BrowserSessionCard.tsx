@@ -19,12 +19,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { deriveBrowserCardView } from "@/lib/chat/floatingPresence";
 
 export type BrowserSessionPresence = {
+  /** false até a primeira leitura real — nunca dizer "desligado" antes. */
+  loaded: boolean;
   status: string | null;
   controller: "agent" | "human" | "unknown" | null;
   frameSrc: string;
 };
 
-const EMPTY: BrowserSessionPresence = { status: null, controller: null, frameSrc: "" };
+const EMPTY: BrowserSessionPresence = { loaded: false, status: null, controller: null, frameSrc: "" };
 const FRAME_MIN_INTERVAL_MS = 1500;
 
 /**
@@ -108,6 +110,7 @@ export function useBrowserSessionPresence(
             : null;
         statusRef.current = status;
         setPresence((prev) => ({
+          loaded: true,
           status,
           controller,
           // Quadro só vale para sessão viva; encerrada limpa a prévia.

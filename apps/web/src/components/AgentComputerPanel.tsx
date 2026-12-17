@@ -484,7 +484,9 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
               ? `replay #${viewIndex + 1}/${events.length}`
               : browserLive
                 ? "ao vivo"
-                : "desligado"}
+                : !browserPresence.loaded
+                  ? "verificando…"
+                  : "desligado"}
           </p>
           <p className="text-xs text-[var(--text-secondary)] truncate">
             {/* Estado atual manda sobre o último evento velho (ex.:
@@ -493,9 +495,11 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
               ? browserPresence.controller === "human"
                 ? "Navegador aberto · controle com você"
                 : "Navegador aberto · agente no controle"
-              : focus
-                ? activityLine(focus)
-                : "Aguardando trabalho do agente"}
+              : !browserPresence.loaded
+                ? "Verificando o navegador…"
+                : focus
+                  ? activityLine(focus)
+                  : "Aguardando trabalho do agente"}
           </p>
         </div>
         <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
