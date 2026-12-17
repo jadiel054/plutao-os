@@ -22,7 +22,8 @@ import {
 } from "@/lib/missions/autoMissionRules";
 import { classifyChatIntent } from "@/lib/chat/intent";
 import { runChatBuildFlow, type ChatBuildResult } from "@/lib/chat/buildRunner";
-import { detectChatBrowserRequest } from "@/lib/chat/browserRequest";
+import { detectChatBrowserRequest, detectCurrentPageRequest } from "@/lib/chat/browserRequest";
+import { computerSessions } from "@/lib/computer/sessionManager";
 import { handleChatBuildRequest } from "@/lib/chat/buildJobs";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { recordModelError } from "@/lib/missions/recordModelError";
@@ -560,7 +561,26 @@ export async function POST(req: NextRequest) {
     // título"): liga o computador e executa pela mesma rota
     // determinística do balão — antes caía em conversa comum, o
     // computador ficava desligado e o modelo dizia que não acessa links.
-    if (!user.isGuest && !missionId && activeConversationId && detectChatBrowserRequest(lastUserText)) {
+    // Pedido sobre a página já aberta ("me diga o título desta
+    // página") com sessão viva: mesma rota determinística (inspect
+    // lê URL/título atuais) — antes caía no modelo comum, que pedia
+    // a URL de uma página já aberta na tela.
+    const currentPageRequest =
+      !user.isGuest &&
+      !missionId &&
+      activeConversationId &&
+      detectCurrentPageRequest(lastUserText)
+        ? await computerSessions
+            .durableView(activeConversationId, user.id)
+            .then((view) => Boolean(view.sessionId) && view.status !== "offline")
+            .catch(() => false)
+        : false;
+    if (
+      !user.isGuest &&
+      !missionId &&
+      activeConversationId &&
+      (detectChatBrowserRequest(lastUserText) || currentPageRequest)
+    ) {
       const flow = await runChatBuildFlow({
         userId: user.id,
         conversationId: activeConversationId,
@@ -585,8 +605,10 @@ export async function POST(req: NextRequest) {
         message: { role: "assistant", content: finalReply },
         steps: [
           flow.executed && flow.steps.some((st) => st.ok)
-            ? "Abri a página no navegador do bot e li o resultado real."
-            : "Tentei abrir a página no navegador do bot, mas a execução não concluiu.",
+            ? currentPageRequest
+              ? "Li a página atual aberta no navegador do bot."
+              : "Abri a página no navegador do bot e li o resultado real."
+            : "Tentei usar o navegador do bot, mas a execução não concluiu.",
         ],
         trace,
         conversationId: activeConversationId,

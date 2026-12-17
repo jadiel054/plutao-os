@@ -85,6 +85,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   const [now, setNow] = useState(() => Date.now());
   const [confirmingClose, setConfirmingClose] = useState(false);
   const [expandedEvidence, setExpandedEvidence] = useState<string | null>(null);
+  const urlEditedRef = useRef(false);
   const esRef = useRef<EventSource | null>(null);
   const statusRef = useRef<Status>("offline");
   const retryTimerRef = useRef<number | null>(null);
@@ -270,7 +271,9 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       const result = await sendComputerInputDetailed(conversationId, payload);
       if (result.pageUrl || result.pageTitle) {
         setPage({ url: result.pageUrl, title: result.pageTitle });
-        if (result.pageUrl) setUrl(result.pageUrl);
+        // Não sobrescreve o campo enquanto o usuário digita outra URL:
+        // resultado atrasado de input/polling revertia o texto digitado.
+        if (result.pageUrl && !urlEditedRef.current) setUrl(result.pageUrl);
       }
       // Move/hover não polui o log; o resto entra com resultado real.
       if (!(payload.kind === "mouse" && payload.type === "move")) {
@@ -454,6 +457,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   );
 
   const navigate = useCallback(async () => {
+    urlEditedRef.current = false;
     const target = url.trim();
     const guard = assertPublicHttpUrl(target);
     if (!guard.ok) {
@@ -661,7 +665,10 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
           <input
             type="url"
             value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => {
+              urlEditedRef.current = true;
+              setUrl(e.target.value);
+            }}
             placeholder="https://exemplo.com"
             className="w-full rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm outline-none focus:border-[var(--selo)]"
           />
