@@ -86,6 +86,10 @@ beforeEach(() => {
   h.saveComputerCheckpoint.mockResolvedValue(undefined);
   h.requestHumanIntervention.mockResolvedValue(undefined);
   h.executeAction.mockReset();
+  h.ensureSession.mockReset();
+  h.reserve.mockReset();
+  h.attachForAction.mockReset();
+  h.attachForAction.mockResolvedValue(null);
 });
 
 describe("parseAgentComputerInput — guard de URLs na borda (SSRF)", () => {
@@ -141,12 +145,61 @@ describe("runComputerAgentStep — pausa e fail-safe do controle", () => {
     expect(h.executeAction).not.toHaveBeenCalled();
   });
 
-  it("controller durável 'unknown' → CONTROL_UNCONFIRMED e NENHUM comando CDP enviado", async () => {
+  it("controller durável 'unknown' COM sessão garantida → CONTROL_UNCONFIRMED e NENHUM comando CDP", async () => {
     h.durableControllerState.mockResolvedValue("unknown");
+    h.ensureSession.mockResolvedValue(fakeSession());
     const result = await runComputerAgentStep({ ...BASE, input: JSON.stringify({ kind: "navigate", url: "https://portal.test" }) });
     expect(result).toMatchObject({ ok: false, error: "CONTROL_UNCONFIRMED" });
-    expect(h.ensureSession).not.toHaveBeenCalled();
     expect(h.executeAction).not.toHaveBeenCalled();
+  });
+
+  it("chat NOVO sem registro durável: reserva a sessão, confirma 'agent' e entrega o título real (reteste #306)", async () => {
+    // Antes: gate antes da reserva → CONTROL_UNCONFIRMED para sempre.
+    h.durableControllerState
+      .mockResolvedValueOnce("unknown") // ainda não existe sessão
+      .mockResolvedValue("agent"); // reserva nasceu com controller agent
+    h.ensureSession.mockResolvedValue(null);
+    h.reserve.mockResolvedValue({ ok: true, session: fakeSession() });
+    h.executeAction.mockResolvedValue({
+      pageUrl: "https://example.com/",
+      pageTitle: "Example Domain",
+      isLogin: false,
+    });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "navigate", url: "https://example.com", objective: "diga o título exato" }),
+    });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(result.ok ? result.output : "")).toMatchObject({
+      status: "ACTION_OK",
+      pageTitle: "Example Domain",
+    });
+    expect(h.reserve).toHaveBeenCalledTimes(1);
+    expect(h.executeAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("inspect lê a página atual sem navegar e sem exigir URL (balão sem URL, reteste #306)", async () => {
+    const session = fakeSession() as unknown as Record<string, unknown>;
+    session.refreshPageInfo = async () => ({
+      pageUrl: "https://example.com/",
+      pageTitle: "Example Domain",
+    });
+    h.attachForAction.mockResolvedValue(session as never);
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "inspect", objective: "me diga o título exato desta página" }),
+    });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(result.ok ? result.output : "")).toMatchObject({
+      status: "ACTION_OK",
+      pageUrl: "https://example.com/",
+      pageTitle: "Example Domain",
+    });
+    // Nenhuma navegação: executeAction nem foi chamado.
+    expect(h.executeAction).not.toHaveBeenCalled();
+    expect(parseAgentComputerInput(JSON.stringify({ kind: "inspect" }))?.action).toEqual({
+      kind: "inspect",
+    });
   });
 
   it("sem sessão disponível → SESSION_UNAVAILABLE com mensagem honesta", async () => {

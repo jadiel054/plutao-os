@@ -187,6 +187,19 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
       if (data.controller) setController(data.controller);
       setStatusLoaded(true);
+      // Sessão encerrada/expirada (inclusive em outra tela/instância):
+      // quadro e página velhos saem — nada de tela viva fantasma.
+      if (
+        data.session?.status &&
+        data.session.status !== "ready" &&
+        data.session.status !== "creating" &&
+        data.session.status !== "reconnecting"
+      ) {
+        stopStream();
+        setFrameSrc("");
+        lastFrameRef.current = "";
+        setPage({ url: null, title: null });
+      }
       if (
         (data.session?.status === "ready" || data.session?.status === "creating") &&
         !esRef.current
@@ -196,7 +209,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
     } catch {
       /* rede: o polling tenta de novo */
     }
-  }, [conversationId, startStream]);
+  }, [conversationId, startStream, stopStream]);
 
   useEffect(() => {
     setEvidences([]);
@@ -275,7 +288,9 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
 
   const persistEvidence = useCallback(
     async (resultNote: string | null, controllerOverride?: "agent" | "human") => {
-      const src = lastFrameRef.current;
+      // Quadro vivo na tela é a fonte: ref OU estado (o ref pode estar
+      // vazio se o quadro chegou por outro caminho/reconexão).
+      const src = lastFrameRef.current || frameSrc;
       const thumbnail = src ? await downscaleFrame(src) : null;
       const evidence = buildBrowserEvidence({
         url: page.url,
@@ -315,7 +330,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         return { saved: false, thumbnail: Boolean(thumbnail) };
       }
     },
-    [actionLog, controller, conversationId, onNotify, page]
+    [actionLog, controller, conversationId, frameSrc, onNotify, page]
   );
 
   /**
@@ -472,7 +487,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   }, [controller, handleInput, onNotify, url]);
 
   const captureEvidence = useCallback(async () => {
-    if (!lastFrameRef.current && actionLog.length === 0 && !page.url) {
+    if (!lastFrameRef.current && !frameSrc && actionLog.length === 0 && !page.url) {
       onNotify(
         "Nada para registrar ainda — abra uma página ou faça uma ação primeiro",
         "warning",
@@ -490,7 +505,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         "Evidência"
       );
     }
-  }, [actionLog.length, onNotify, page.url, persistEvidence]);
+  }, [actionLog.length, frameSrc, onNotify, page.url, persistEvidence]);
 
   const closeSession = useCallback(async () => {
     setConfirmingClose(false);
@@ -690,12 +705,17 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                <button
                 type="button"
                 aria-expanded={expandedEvidence === `${evidence.at}-${index}`}
+                aria-label={
+                  expandedEvidence === `${evidence.at}-${index}`
+                    ? "Fechar captura ampliada"
+                    : "Ampliar captura da evidência"
+                }
                 onClick={() =>
                   setExpandedEvidence((prev) =>
                     prev === `${evidence.at}-${index}` ? null : `${evidence.at}-${index}`
                   )
                 }
-                className="flex min-h-11 w-full gap-3 text-left cursor-pointer"
+                className="flex min-h-11 w-full gap-3 text-left cursor-zoom-in"
                >
                 {evidence.thumbnail ? (
                   <img
@@ -722,12 +742,37 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                   </p>
                 </div>
                </button>
-               {expandedEvidence === `${evidence.at}-${index}` && evidence.thumbnail ? (
-                 <img
-                   src={evidence.thumbnail}
-                   alt={`Captura ampliada da página em ${new Date(evidence.at).toLocaleTimeString("pt-BR")}`}
-                   className="mt-3 w-full rounded-lg border border-[var(--border)] object-contain"
-                 />
+               {expandedEvidence === `${evidence.at}-${index}` ? (
+                 evidence.thumbnail ? (
+                   <button
+                     type="button"
+                     aria-label="Fechar captura ampliada"
+                     onClick={() => setExpandedEvidence(null)}
+                     className="mt-3 block w-full cursor-zoom-out"
+                   >
+                     <img
+                       src={evidence.thumbnail}
+                       alt={`Captura ampliada da página em ${new Date(evidence.at).toLocaleTimeString("pt-BR")}`}
+                       className="w-full rounded-lg border border-[var(--border)] object-contain"
+                     />
+                     <span className="mt-1 block text-center text-[10px] text-[var(--text-muted)]">
+                       Toque/clique para fechar
+                     </span>
+                   </button>
+                 ) : (
+                   // Sem miniatura, o clique ainda responde (antes parecia
+                   // botão morto): nomeia a ausência e mostra as ações.
+                   <div className="mt-3 rounded-lg border border-dashed border-[var(--border)] p-3 text-[11px] text-[var(--text-muted)]">
+                     <p>Esta evidência ficou sem captura de tela.</p>
+                     {evidence.actions.length ? (
+                       <ul className="mt-1 list-disc pl-4">
+                         {evidence.actions.map((a, i) => (
+                           <li key={i}>{a.ok ? "✓" : "✕"} {a.detail}</li>
+                         ))}
+                       </ul>
+                     ) : null}
+                   </div>
+                 )
                ) : null}
               </li>
             ))}
@@ -756,7 +801,7 @@ async function downscaleFrame(dataUrl: string): Promise<string | null> {
     });
     // Reduz até caber no limite do servidor — antes, passar de 70k
     // descartava a miniatura em silêncio e o card ficava sem captura.
-    for (const [width, quality] of [[480, 0.6], [384, 0.5], [320, 0.45], [256, 0.4]] as const) {
+    for (const [width, quality] of [[480, 0.6], [384, 0.5], [320, 0.45], [256, 0.4], [192, 0.35], [160, 0.3]] as const) {
       const height = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * width));
       const canvas = document.createElement("canvas");
       canvas.width = width;
