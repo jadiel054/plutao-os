@@ -484,36 +484,59 @@ function speakNative(text: string, prefs: VoiceRuntimePrefs): Promise<boolean> {
   });
 }
 
+export type SpeechEngineKind = "kokoro" | "piper" | "supertonic" | "native";
+
 /**
- * Fala texto com engine do pack ativo. Nova chamada interrompe a anterior.
- * Sem pack / enabled=false → speechSynthesis.
- *
- * Texto passa por sanitizeForSpeech (markdown → falável) antes de qualquer engine.
+ * Fala já sintetizada, pronta para tocar quando chegar a vez dela.
+ * É a peça do pipeline do Live (V1): a frase N+1 sintetiza enquanto a
+ * N toca, em vez de cada frase pagar a síntese inteira em silêncio
+ * entre uma e outra. Na voz do aparelho (speechSynthesis) não há
+ * síntese separável — prepare é imediato e play fala na hora; o ganho
+ * do pipeline é dos packs on-device, dito sem fingir o contrário.
+ */
+export type PreparedSpeech = {
+  engine: SpeechEngineKind;
+  /** Tempo de síntese/preparo medido neste aparelho. */
+  synthesisMs: number;
+  play: () => Promise<{ engine: SpeechEngineKind; spoken: boolean }>;
+};
+
+function nativePrepared(
+  clean: string,
+  prefs: VoiceRuntimePrefs,
+  startedAt: number
+): PreparedSpeech {
+  return {
+    engine: "native",
+    synthesisMs: Math.max(0, performance.now() - startedAt),
+    play: async () => ({
+      engine: "native" as const,
+      spoken: clean ? await speakNative(clean, prefs) : false,
+    }),
+  };
+}
+
+/**
+ * Sintetiza sem tocar e sem interromper o que está tocando (nunca
+ * chama stopSpeaking). Quem quer falar já usa speakText; quem tem fila
+ * (Live) prepara a próxima frase durante a reprodução da atual.
  *
  * Para Supertonic: a autoridade de "pronto" é isSupertonicReady() (assets reais).
  * Marca localStorage stale (assets evictados) é limpa e o caminho vira native +
- * download em background — nunca bloquear speak no download de ~398 MB.
+ * download em background — nunca bloquear no download de ~398 MB.
  */
-export async function speakText(
+export async function prepareSpeech(
   text: string,
   prefs: VoiceRuntimePrefs,
   opts?: SpeakOptions
-): Promise<{
-  engine: "kokoro" | "piper" | "supertonic" | "native";
-  /** false quando nada saiu falado (sem voz/erro) — UI avisa, não finge. */
-  spoken: boolean;
-}> {
+): Promise<PreparedSpeech> {
+  const startedAt = performance.now();
   const clean = sanitizeForSpeech(text);
-  if (!clean) return { engine: "native", spoken: false };
-
-  stopSpeaking();
+  if (!clean) return nativePrepared("", prefs, startedAt);
 
   const pack = getPack(prefs.packId);
   const useOnDevice = prefs.enabled && !opts?.preferNative && Boolean(pack);
-
-  if (!useOnDevice || !pack) {
-    return { engine: "native", spoken: await speakNative(clean, prefs) };
-  }
+  if (!useOnDevice || !pack) return nativePrepared(clean, prefs, startedAt);
 
   try {
     if (pack.engine === "kokoro") {
@@ -523,27 +546,31 @@ export async function speakText(
       });
       if (decision === "native-background") {
         opts?.onProgress?.(0, "downloading", "Kokoro · baixando voz on-device…");
-        const nativePromise = speakNative(clean, prefs);
         void ensureKokoro(opts?.onProgress).catch(() => undefined);
-        return { engine: "native", spoken: await nativePromise };
+        return nativePrepared(clean, prefs, startedAt);
       }
       if (decision === "await-load") {
         const loaded = await awaitColdLoad(ensureKokoro(opts?.onProgress));
-        if (!loaded || !kokoroInstance) {
-          return { engine: "native", spoken: await speakNative(clean, prefs) };
-        }
+        if (!loaded || !kokoroInstance) return nativePrepared(clean, prefs, startedAt);
       }
       await ensureKokoro(opts?.onProgress);
       const result = await kokoroInstance!.generate(clean.slice(0, 2000), {
         voice: prefs.voiceId || DEFAULT_VOICE_ID,
         speed: prefs.speed,
       });
-      if (result.audio && result.sampling_rate) {
-        await playFloat32(result.audio, result.sampling_rate, prefs.volume, {
-          onTick: opts?.onPlaybackTick,
-        });
-      }
-      return { engine: "kokoro", spoken: Boolean(result.audio) };
+      const audio = result.audio as Float32Array | undefined;
+      const samplingRate = result.sampling_rate as number | undefined;
+      return {
+        engine: "kokoro",
+        synthesisMs: Math.max(0, performance.now() - startedAt),
+        play: async () => {
+          if (!audio || !samplingRate) return { engine: "kokoro" as const, spoken: false };
+          await playFloat32(audio, samplingRate, prefs.volume, {
+            onTick: opts?.onPlaybackTick,
+          });
+          return { engine: "kokoro" as const, spoken: true };
+        },
+      };
     }
 
     if (pack.engine === "piper") {
@@ -553,27 +580,34 @@ export async function speakText(
       });
       if (decision === "native-background") {
         opts?.onProgress?.(0, "downloading", formatPiperProgressDetail(0, PIPER_VOICE_ID));
-        const nativePromise = speakNative(clean, prefs);
         void ensurePiper(opts?.onProgress).catch(() => undefined);
-        return { engine: "native", spoken: await nativePromise };
+        return nativePrepared(clean, prefs, startedAt);
       }
       if (decision === "await-load") {
         // Pack já baixado, sessão fria (página recarregada): espera a
         // sessão carregar do cache. Antes caía direto na voz do
         // aparelho, que sem pt-BR sai muda — a voz não saía.
         const loaded = await awaitColdLoad(ensurePiper(opts?.onProgress));
-        if (!loaded || !piperSession?.ready) {
-          return { engine: "native", spoken: await speakNative(clean, prefs) };
-        }
+        if (!loaded || !piperSession?.ready) return nativePrepared(clean, prefs, startedAt);
       }
       await ensurePiper(opts?.onProgress);
       const blob = await piperSession!.predict(clean.slice(0, 2000));
-      await playBlob(blob, prefs.volume, opts?.onPlaybackTick);
-      return { engine: "piper", spoken: true };
+      return {
+        engine: "piper",
+        synthesisMs: Math.max(0, performance.now() - startedAt),
+        play: async () => {
+          try {
+            await playBlob(blob, prefs.volume, opts?.onPlaybackTick);
+            return { engine: "piper" as const, spoken: true };
+          } catch {
+            return { engine: "native" as const, spoken: await speakNative(clean, prefs) };
+          }
+        },
+      };
     }
 
     if (pack.engine === "supertonic") {
-      const { isSupertonicReady, speakSupertonic } = await import("./supertonic/runtime");
+      const { isSupertonicReady, synthesizeSupertonic } = await import("./supertonic/runtime");
       const assetsReady = await isSupertonicReady();
 
       if (!assetsReady) {
@@ -584,21 +618,31 @@ export async function speakText(
           clearPackReady("supertonic-pt-br");
         }
         opts?.onProgress?.(0, "downloading", "Baixando Supertonic…");
-        const nativePromise = speakNative(clean, prefs);
         void ensureSupertonic(opts?.onProgress).catch(() => undefined);
-        return { engine: "native", spoken: await nativePromise };
+        return nativePrepared(clean, prefs, startedAt);
       }
 
-      await speakSupertonic(clean, prefs.voiceId || "F1", {
-        speed: prefs.speed,
-        volume: prefs.volume,
-        onProgress: (pct, detail) => opts?.onProgress?.(pct, "downloading", detail),
-        onPlaybackTick: opts?.onPlaybackTick,
-      });
-      return { engine: "supertonic", spoken: true };
+      const { wav, sampleRate } = await synthesizeSupertonic(
+        clean,
+        prefs.voiceId || "F1",
+        {
+          speed: prefs.speed,
+          onProgress: (pct, detail) => opts?.onProgress?.(pct, "downloading", detail),
+        }
+      );
+      return {
+        engine: "supertonic",
+        synthesisMs: Math.max(0, performance.now() - startedAt),
+        play: async () => {
+          await playFloat32(wav, sampleRate, prefs.volume, {
+            onTick: opts?.onPlaybackTick,
+          });
+          return { engine: "supertonic" as const, spoken: true };
+        },
+      };
     }
 
-    return { engine: "native", spoken: await speakNative(clean, prefs) };
+    return nativePrepared(clean, prefs, startedAt);
   } catch (e) {
     const detail =
       e instanceof PackDownloadError
@@ -610,8 +654,28 @@ export async function speakText(
             cause: e,
           });
     console.warn("[voice] on-device failed, native fallback", detail, e);
-    return { engine: "native", spoken: await speakNative(clean, prefs) };
+    return nativePrepared(clean, prefs, startedAt);
   }
+}
+
+/**
+ * Fala texto com engine do pack ativo. Nova chamada interrompe a anterior.
+ * Sem pack / enabled=false → speechSynthesis.
+ * Texto passa por sanitizeForSpeech (markdown → falável) antes de qualquer engine.
+ */
+export async function speakText(
+  text: string,
+  prefs: VoiceRuntimePrefs,
+  opts?: SpeakOptions
+): Promise<{
+  engine: SpeechEngineKind;
+  /** false quando nada saiu falado (sem voz/erro) — UI avisa, não finge. */
+  spoken: boolean;
+}> {
+  if (!sanitizeForSpeech(text)) return { engine: "native", spoken: false };
+  stopSpeaking();
+  const prepared = await prepareSpeech(text, prefs, opts);
+  return prepared.play();
 }
 
 export const SAMPLE_PHRASE =

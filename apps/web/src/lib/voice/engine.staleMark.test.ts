@@ -1,13 +1,15 @@
 /**
  * Regressão: marca localStorage "pronto" com assets ausentes não deve
- * empurrar speakText para o path bloqueante de speakSupertonic.
+ * empurrar speakText para o path bloqueante de síntese Supertonic.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const IDB_KEY = "plutao_voice_pack_ready_v1";
 
-const speakSupertonic = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {
-  throw new Error("speakSupertonic não deveria ser chamado com assets ausentes");
+const synthesizeSupertonic = vi.fn<
+  (...args: unknown[]) => Promise<{ wav: Float32Array; sampleRate: number }>
+>(async () => {
+  throw new Error("synthesizeSupertonic não deveria ser chamado com assets ausentes");
 });
 const isSupertonicReady = vi.fn<() => Promise<boolean>>(async () => false);
 const clearSupertonic = vi.fn<() => Promise<void>>(async () => undefined);
@@ -15,7 +17,7 @@ const downloadSupertonic = vi.fn<(...args: unknown[]) => Promise<void>>(async ()
 
 vi.mock("./supertonic/runtime", () => ({
   isSupertonicReady: () => isSupertonicReady(),
-  speakSupertonic: (...args: unknown[]) => speakSupertonic(...args),
+  synthesizeSupertonic: (...args: unknown[]) => synthesizeSupertonic(...args),
   clearSupertonic: () => clearSupertonic(),
   downloadSupertonic: (...args: unknown[]) => downloadSupertonic(...args),
 }));
@@ -29,7 +31,7 @@ describe("speakText — stale ready mark vs assets ausentes", () => {
   beforeEach(() => {
     vi.resetModules();
     isSupertonicReady.mockResolvedValue(false);
-    speakSupertonic.mockClear();
+    synthesizeSupertonic.mockClear();
     clearSupertonic.mockClear();
     downloadSupertonic.mockClear();
 
@@ -79,7 +81,7 @@ describe("speakText — stale ready mark vs assets ausentes", () => {
     vi.clearAllMocks();
   });
 
-  it("com marca pronta e assets ausentes: retorna native, limpa marca, não chama speakSupertonic", async () => {
+  it("com marca pronta e assets ausentes: retorna native, limpa marca, não sintetiza", async () => {
     const { speakText, isPackMarkedReady } = await import("./engine");
 
     expect(isPackMarkedReady("supertonic-pt-br")).toBe(true);
@@ -93,13 +95,13 @@ describe("speakText — stale ready mark vs assets ausentes", () => {
     });
 
     expect(result.engine).toBe("native");
-    expect(speakSupertonic).not.toHaveBeenCalled();
+    expect(synthesizeSupertonic).not.toHaveBeenCalled();
     expect(isPackMarkedReady("supertonic-pt-br")).toBe(false);
   });
 
-  it("com assets presentes: chama speakSupertonic e retorna engine supertonic", async () => {
+  it("com assets presentes: sintetiza, toca e retorna engine supertonic", async () => {
     isSupertonicReady.mockResolvedValue(true);
-    speakSupertonic.mockResolvedValue(undefined as never);
+    synthesizeSupertonic.mockResolvedValue({ wav: new Float32Array([0]), sampleRate: 44100 });
 
     const { speakText } = await import("./engine");
 
@@ -112,6 +114,6 @@ describe("speakText — stale ready mark vs assets ausentes", () => {
     });
 
     expect(result.engine).toBe("supertonic");
-    expect(speakSupertonic).toHaveBeenCalledTimes(1);
+    expect(synthesizeSupertonic).toHaveBeenCalledTimes(1);
   });
 });

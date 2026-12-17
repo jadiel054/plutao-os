@@ -4,6 +4,7 @@ import {
   chooseEar,
   earLabel,
   extractCompleteSentences,
+  extractSpeechChunks,
   phaseLabel,
   resolveCapturedTurn,
   sanitizeTalkHistory,
@@ -49,6 +50,49 @@ describe("frases curtas para o TTS", () => {
     const { sentences } = extractCompleteSentences(long);
     expect(sentences.length).toBeGreaterThan(0);
     expect(sentences[0].length).toBeLessThanOrEqual(220);
+  });
+
+  it("primeira fala sai na primeira cláusula, sem esperar o ponto final", () => {
+    const { sentences, rest } = extractSpeechChunks(
+      "Consigo te ajudar com isso agora, é só me dizer o que você precisa",
+      { firstChunk: true }
+    );
+    expect(sentences).toEqual(["Consigo te ajudar com isso agora,"]);
+    expect(rest).toBe("é só me dizer o que você precisa");
+  });
+
+  it("vírgula curta no começo não bloqueia a cláusula seguinte nem decimal corta", () => {
+    const { sentences, rest } = extractSpeechChunks(
+      "Oi, Jadiel, o total deu 1,5 mil, e já está tudo certo por aqui",
+      { firstChunk: true }
+    );
+    expect(sentences).toEqual(["Oi, Jadiel, o total deu 1,5 mil,"]);
+    expect(rest).toBe("e já está tudo certo por aqui");
+  });
+
+  it("sem pontuação, primeira fala sai no teto cortando em espaço", () => {
+    const long = "palavra ".repeat(30).trim();
+    const { sentences, rest } = extractSpeechChunks(long, { firstChunk: true });
+    expect(sentences).toHaveLength(1);
+    expect(sentences[0].length).toBeLessThanOrEqual(64);
+    expect(rest.length).toBeGreaterThan(0);
+  });
+
+  it("frases seguintes não cortam em vírgula (só a primeira)", () => {
+    const { sentences, rest } = extractSpeechChunks(
+      "Consigo te ajudar com isso agora, é só me dizer o que precisa",
+      { firstChunk: false }
+    );
+    expect(sentences).toEqual([]);
+    expect(rest).toContain("Consigo");
+  });
+
+  it("primeira frase completa curta vence a cláusula", () => {
+    const { sentences, rest } = extractSpeechChunks("Oi, Jadiel! Tudo certo por aqui, e com você", {
+      firstChunk: true,
+    });
+    expect(sentences).toEqual(["Oi, Jadiel!"]);
+    expect(rest).toBe("Tudo certo por aqui, e com você");
   });
 
   it("splitSentences fecha o rabo sem pontuação", () => {

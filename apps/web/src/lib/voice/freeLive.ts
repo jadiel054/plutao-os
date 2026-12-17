@@ -68,20 +68,73 @@ export function extractCompleteSentences(buffer: string): {
   sentences: string[];
   rest: string;
 } {
+  return extractSpeechChunks(buffer, { firstChunk: false });
+}
+
+/** Mínimo de caracteres antes de uma vírgula valer como pausa falável. */
+export const FIRST_CLAUSE_MIN_CHARS = 28;
+/** Sem pontuação nenhuma, a primeira fala sai neste tamanho (corte em espaço). */
+export const FIRST_CLAUSE_MAX_CHARS = 64;
+
+/**
+ * Como extractCompleteSentences, mas a PRIMEIRA fala do turno não
+ * espera o ponto final: libera na primeira cláusula (vírgula, ponto e
+ * vírgula, dois-pontos ou travessão com texto suficiente antes) ou ao
+ * atingir FIRST_CLAUSE_MAX_CHARS cortando num espaço. Era um dos
+ * vazamentos de latência do Live: o modelo já tinha texto chegando e
+ * a Nix ficava muda esperando pontuação completa. As falas seguintes
+ * seguem por frase completa — o pipeline de síntese cobre a espera.
+ */
+export function extractSpeechChunks(
+  buffer: string,
+  opts: { firstChunk: boolean }
+): { sentences: string[]; rest: string } {
   const sentences: string[] = [];
   let rest = buffer;
+  let first = opts.firstChunk;
   for (;;) {
     const match = rest.match(/^([\s\S]*?[.!?…]+["')\]]*)\s+([\s\S]*)$/);
     if (match && match[1].trim().length >= 2) {
       sentences.push(match[1].trim());
       rest = match[2];
+      first = false;
       continue;
+    }
+    if (first) {
+      // Cláusula: pontuação de pausa seguida de espaço, com texto
+      // suficiente antes. Vírgula decimal ("1,5") não tem espaço
+      // depois e nunca casa.
+      // Primeira pausa com texto suficiente antes (uma vírgula curta
+      // no começo, ex. "Oi, Jadiel, ...", não bloqueia a seguinte).
+      let clauseCut = -1;
+      for (let i = FIRST_CLAUSE_MIN_CHARS; i < rest.length - 1; i++) {
+        if (",;:—".includes(rest[i]) && /\s/.test(rest[i + 1])) {
+          clauseCut = i;
+          break;
+        }
+      }
+      if (clauseCut >= 0) {
+        sentences.push(rest.slice(0, clauseCut + 1).trim());
+        rest = rest.slice(clauseCut + 1).trimStart();
+        first = false;
+        continue;
+      }
+      if (rest.length >= FIRST_CLAUSE_MAX_CHARS) {
+        const cut = rest.lastIndexOf(" ", FIRST_CLAUSE_MAX_CHARS);
+        if (cut >= FIRST_CLAUSE_MIN_CHARS) {
+          sentences.push(rest.slice(0, cut).trim());
+          rest = rest.slice(cut + 1);
+          first = false;
+          continue;
+        }
+      }
     }
     if (rest.length > 220) {
       const cut = rest.lastIndexOf(" ", 220);
       if (cut > 80) {
         sentences.push(rest.slice(0, cut).trim());
         rest = rest.slice(cut + 1);
+        first = false;
         continue;
       }
     }

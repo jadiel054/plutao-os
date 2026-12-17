@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultVoicePrefs, speakText } from "./engine";
+import { defaultVoicePrefs, prepareSpeech, speakText } from "./engine";
 
 /**
  * Sem voz de saída (ambiente sem window/speechSynthesis), speakText
@@ -16,5 +16,12 @@ describe("speakText — spoken honesto", () => {
   it("texto vazio não finge fala", async () => {
     const result = await speakText("   ", defaultVoicePrefs());
     expect(result.spoken).toBe(false);
+  });
+  it("prepareSpeech sintetiza sem tocar; play diz spoken=false sem voz", async () => {
+    const prepared = await prepareSpeech("Oi, Jadiel.", defaultVoicePrefs());
+    expect(prepared.engine).toBe("native");
+    expect(prepared.synthesisMs).toBeGreaterThanOrEqual(0);
+    const result = await prepared.play();
+    expect(result).toEqual({ engine: "native", spoken: false });
   });
 });

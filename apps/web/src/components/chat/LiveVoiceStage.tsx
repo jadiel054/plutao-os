@@ -143,6 +143,11 @@ export function LiveVoiceStage() {
               {live.lastReply}
             </p>
           ) : null}
+          {free && live.latencyNote ? (
+            <p className="break-words text-xs text-[var(--text-muted)]">
+              {live.latencyNote}
+            </p>
+          ) : null}
           {free && live.voiceNote ? (
             <p role="note" className="break-words text-xs text-[var(--warning)]">
               {live.voiceNote}
