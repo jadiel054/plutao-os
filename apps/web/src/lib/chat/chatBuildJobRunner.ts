@@ -16,7 +16,9 @@ import {
   parseChatBuildJobPayload,
   resolveChatBuildRunContext,
   updateChatBuildJobState,
+  waitChatBuildJobForApproval,
 } from "@/lib/chat/buildJobs";
+import { persistAssistantMessage } from "@/lib/chat/persistChatMessages";
 import { runChatBuildFlow } from "@/lib/chat/buildRunner";
 import {
   completeRuntimeJob,
@@ -110,6 +112,24 @@ export async function processChatBuildJob(opts: {
     };
   }
 
+  // F1: escrita externa aguardando card — checkpoint salvo, job espera a
+  // decisão; aprovar/rejeitar retoma com o resultado real no contexto.
+  if (run.status === "waiting_approval" && run.continuationState) {
+    await updateChatBuildJobState(opts.jobId, { ...cbPayload, buildState: run.continuationState });
+    const waiting = await waitChatBuildJobForApproval(opts.jobId, opts.lockToken);
+    await persistAssistantMessage(cbPayload.conversationId, run.finalText, {
+      source: "chat_build_waiting_approval",
+    });
+    return {
+      done: false,
+      status: waiting?.status ?? "WAITING_APPROVAL",
+      note: "waiting_approval",
+      buildStatus: run.status,
+      artifactsPersisted: run.artifactsPersisted ?? 0,
+      requeuedPending: false,
+    };
+  }
+
   // Pausa por controle humano NÃO é sucesso: o job volta para a fila
   // (PENDING) e pode ser retomado — antes era encerrado como SUCCEEDED.
   if (run.status === "paused_for_human") {
@@ -142,6 +162,11 @@ export async function processChatBuildJob(opts: {
     };
   }
 
+  // Entrega na conversa: antes o texto final do build durável era
+  // descartado e a URL do deploy nunca chegava ao usuário.
+  await persistAssistantMessage(cbPayload.conversationId, run.finalText, {
+    source: "chat_build_completed",
+  });
   await completeRuntimeJob(opts.jobId, opts.lockToken, "SUCCEEDED");
   return {
     done: true,

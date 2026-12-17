@@ -288,3 +288,94 @@ export async function handleChatBuildRequest(opts: {
   });
   return { mode: "plan_created", gateId: gate.id, planText: formatChatBuildPlan(plan) };
 }
+
+/**
+ * F1 — job chat_build aguarda aprovação do card (repo/push/deploy).
+ * Sem isto o job era encerrado como sucesso ao bater no gate e aprovar
+ * não retomava nada (gate.executionId = conversationId, job sem
+ * executionId: releaseRuntimeJobAfterApproval era no-op).
+ */
+export async function waitChatBuildJobForApproval(jobId: string, lockToken: string) {
+  const db = getDb();
+  const [job] = await db
+    .update(runtimeJobs)
+    .set({
+      status: "WAITING_APPROVAL",
+      lastError: "WAITING_APPROVAL",
+      lockedAt: null,
+      lockToken: null,
+      completedAt: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(runtimeJobs.id, jobId),
+        eq(runtimeJobs.lockToken, lockToken),
+        eq(runtimeJobs.status, "RUNNING")
+      )
+    )
+    .returning();
+  return job ?? null;
+}
+
+/**
+ * F1 — decisão do card retoma o build: injeta o resultado real da escrita
+ * aprovada (ou a rejeição/falha) no checkpoint e volta o job para a fila.
+ * No-op honesto quando não há build aguardando nesta conversa (missões e
+ * outros fluxos não são afetados).
+ */
+export async function resumeChatBuildAfterGate(opts: {
+  userId: string;
+  conversationId: string;
+  gateId: string;
+  provider: string;
+  capability: string;
+  ok: boolean;
+  outputOrError: string;
+}): Promise<boolean> {
+  const job = await getActiveChatBuildJob(opts.userId, opts.conversationId);
+  if (!job || job.status !== "WAITING_APPROVAL") return false;
+  const payload = parseChatBuildJobPayload(job.payload);
+  if (!payload?.buildState) return false;
+  if (payload.buildState.pendingGate && payload.buildState.pendingGate.gateId !== opts.gateId) {
+    return false;
+  }
+  const resultMessage = {
+    role: "user" as const,
+    content: opts.ok
+      ? `Aprovação concedida e escrita executada (${opts.provider}/${opts.capability}). Resultado real: ${opts.outputOrError.slice(0, 1500)}\nContinue o plano a partir daqui sem repetir esta escrita. Se houve deploy, confira o estado (deployment_get) até READY e entregue a URL final na conversa.`
+      : `A escrita (${opts.provider}/${opts.capability}) não foi executada: ${opts.outputOrError.slice(0, 500)}\nInforme o usuário com honestidade e siga o que for possível sem repetir a mesma chamada.`,
+  };
+  const nextPayload: ChatBuildJobPayload = {
+    ...payload,
+    buildState: {
+      ...payload.buildState,
+      pendingGate: null,
+      toolContextMessages: [...payload.buildState.toolContextMessages, resultMessage],
+    },
+  };
+  const db = getDb();
+  const [updated] = await db
+    .update(runtimeJobs)
+    .set({
+      status: "PENDING",
+      payload: nextPayload,
+      availableAt: new Date(),
+      lastError: null,
+      lockedAt: null,
+      lockToken: null,
+      completedAt: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(runtimeJobs.id, job.id),
+        eq(runtimeJobs.userId, opts.userId),
+        eq(runtimeJobs.status, "WAITING_APPROVAL")
+      )
+    )
+    .returning();
+  if (!updated) return false;
+  await publishRuntimeWorkerWake("write_gate_resolved");
+  return true;
+}

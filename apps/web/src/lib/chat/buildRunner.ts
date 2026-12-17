@@ -94,7 +94,8 @@ export type ChatBuildResult = {
    *  - paused_for_human: usuário assumiu o controle;
    *  - failed: falha terminal reportada pelo worker.
    */
-  status?: "completed" | "continuing" | "paused_for_human" | "failed";
+  status?: "completed" | "continuing" | "paused_for_human" | "waiting_approval" | "failed";
+  pendingGate?: { gateId: string; provider: string; capability: string } | null;
   /** Checkpoint para retomada automática quando status === "continuing". */
   continuationState?: PersistedChatBuildState | null;
   /** Arquivos entregues como artifacts acessíveis (tabela artifacts). */
@@ -106,7 +107,27 @@ export type PersistedChatBuildState = {
   iterations: number;
   files: Array<{ path: string; size?: number }>;
   toolContextMessages: ModelMessage[];
+  pendingGate?: { gateId: string; provider: string; capability: string } | null;
 };
+
+/** GATE_PENDING do guard de escrita: nada executou; o build PAUSA aqui. */
+export function parseGatePending(output: string): { gateId: string; capability: string } | null {
+  if (!output.startsWith("GATE_PENDING")) return null;
+  const gateId = output.match(/gate_id:\s*(\S+)/)?.[1] ?? "";
+  const capability = output.match(/capability:\s*(\S+)/)?.[1] ?? "";
+  return gateId ? { gateId, capability } : null;
+}
+
+/** Última URL de deploy observada no contexto (evidência, não invenção). */
+export function extractDeployUrl(messages: ModelMessage[]): string | null {
+  let found: string | null = null;
+  for (const m of messages) {
+    for (const match of String(m.content).matchAll(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.vercel\.app\b/gi)) {
+      found = match[0];
+    }
+  }
+  return found;
+}
 
 export type ChatBuildSkip =
   | { executed: false; reason: "not_build_intent" }
@@ -325,6 +346,7 @@ export async function runChatBuildFlow(opts: {
   let finalText = "";
   let iterations = opts.initialState?.iterations ?? 0;
   let pausedForHuman = false;
+  let waitingGate: { gateId: string; provider: string; capability: string } | null = null;
   let nudgedEmptyResponse = false;
 
   if (opts.conversationId && !tryAcquireConversationBuild(opts.conversationId)) {
@@ -531,6 +553,20 @@ export async function runChatBuildFlow(opts: {
             (result as { message?: string }).message ? ` — ${(result as { message?: string }).message}` : ""
           }`,
     });
+
+    // F1 costura do gate: escrita aguardando aprovação PAUSA o build com
+    // checkpoint — antes GATE_PENDING voltava ok:true, o modelo declarava
+    // sucesso e aprovar o card não retomava nada nem devolvia URL.
+    const gatePending = result.ok ? parseGatePending(result.output || "") : null;
+    if (gatePending) {
+      waitingGate = { gateId: gatePending.gateId, provider: step.toolProposal.name, capability: gatePending.capability };
+      toolContextMessages.push({
+        role: "user",
+        content:
+          "A escrita acima aguarda aprovação humana no card. O build pausa aqui e retoma sozinho após a decisão, com o resultado real injetado neste contexto. Não repita a mesma chamada.",
+      });
+      break;
+    }
   }
 
   if (!pausedForHuman && opts.conversationId) {
@@ -544,10 +580,12 @@ export async function runChatBuildFlow(opts: {
   // Orçamento esgotado com trabalho pendente, calculado ANTES do fallback de
   // finalText (que preenche o texto de "em andamento"): não é conclusão — é
   // continuação automática com checkpoint no job durável.
-  const budgetExhausted = !pausedForHuman && !finalText && iterations > 0;
+  const budgetExhausted = !pausedForHuman && !waitingGate && !finalText && iterations > 0;
 
   if (!finalText) {
-    finalText = pausedForHuman
+    finalText = waitingGate
+      ? "Preciso da sua aprovação no card para continuar (repositório/publicação). Aprovando, eu retomo daqui e te trago o resultado — inclusive a URL, se houver deploy."
+      : pausedForHuman
       ? "Controle assumido por você — o agente pausou. Devolva o controle e peça para continuar a criação."
       : browserMode
         ? deterministicDetail
@@ -570,6 +608,13 @@ export async function runChatBuildFlow(opts: {
     !finalText.includes(deterministicTitle)
   ) {
     finalText = `${finalText.trim()}\n\nTítulo exato da página: “${deterministicTitle}”.`;
+  }
+
+  // URL de deploy observada nas tools entra na entrega mesmo se o modelo
+  // esqueceu de citar — evidência real, nunca URL inventada.
+  const deployUrl = !browserMode ? extractDeployUrl(toolContextMessages) : null;
+  if (deployUrl && finalText && !finalText.includes(deployUrl)) {
+    finalText = `${finalText.trim()}\n\nURL do deploy: ${deployUrl}`;
   }
 
   const createdFiles = files.length
@@ -602,15 +647,25 @@ export async function runChatBuildFlow(opts: {
     files,
     finalText,
     ...(pausedForHuman ? { pausedForHuman: true } : {}),
-    status: pausedForHuman
-      ? ("paused_for_human" as const)
-      : continuing
+    status: waitingGate
+      ? ("waiting_approval" as const)
+      : pausedForHuman
+        ? ("paused_for_human" as const)
+        : continuing
         ? ("continuing" as const)
         : hasEvidence
           ? ("completed" as const)
           : ("failed" as const),
-    ...(continuing
-      ? { continuationState: { iterations, files, toolContextMessages } as PersistedChatBuildState }
+    ...(waitingGate ? { pendingGate: waitingGate } : {}),
+    ...(continuing || waitingGate
+      ? {
+          continuationState: {
+            iterations,
+            files,
+            toolContextMessages,
+            pendingGate: waitingGate,
+          } as PersistedChatBuildState,
+        }
       : {}),
     artifactsPersisted,
     notice:
