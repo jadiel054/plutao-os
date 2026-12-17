@@ -250,8 +250,7 @@ export function buildManifestSystemBlock(
     `MANIFESTO DE CAPACIDADES (versão ${manifest.version}, gerado do código deste deploy — fonte da verdade do que existe):`,
     inventory,
     `- Ferramentas internas executáveis pelo chat (o runtime executa e registra evidência): ${executableTools}. As demais do registro ainda não têm executor: declare o estado em vez de simular.`,
-    "- Se o usuário perguntar o que você pode fazer, o que existe no sistema ou pedir algo fora deste manifesto e do inventário de conectores, responda a partir daqui e declare o que NÃO existe em vez de simular que fez.",
-    "- Nunca confirme uma ação (trocar avatar, mudar configuração, executar ferramenta) que o runtime não executou de verdade nesta conversa.",
+    "- Perguntou o que você pode fazer ou pediu algo fora daqui: responda a partir deste inventário e declare o que não existe.",
   ];
 
   if (diff.changed && !diff.firstSeen && (diff.added.length > 0 || diff.removedIds.length > 0)) {

@@ -321,7 +321,7 @@ export async function runChatBuildFlow(opts: {
       executed: false,
       reason: "build_already_running",
       notice:
-        "RUNTIME NOTICE: já existe um fluxo de criação em andamento nesta conversa — aguarde a conclusão antes de iniciar outro.",
+        "AVISO DO SISTEMA: já existe um fluxo de criação em andamento nesta conversa — aguarde a conclusão antes de iniciar outro.",
     } as ChatBuildSkip;
   }
 
@@ -603,7 +603,7 @@ export async function runChatBuildFlow(opts: {
       : {}),
     artifactsPersisted,
     notice:
-      `RUNTIME NOTICE (CRIAÇÃO NO CHAT): fluxo de criação executado NA CONVERSA via Software Factory sandboxada. ` +
+      `AVISO DO SISTEMA (CRIAÇÃO NO CHAT): fluxo de criação executado NA CONVERSA via Software Factory sandboxada. ` +
       `Nenhuma missão foi criada — não cite missões nem o Cockpit. ` +
       `Etapas executadas: ${steps.map((s) => `${s.tool}:${s.ok ? "ok" : s.detail}`).join("; ") || "nenhuma"}. ` +
       `Arquivos no sandbox da conversa: ${createdFiles}. `

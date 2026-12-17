@@ -197,7 +197,7 @@ describe("Chat Path Regression Test (Write Intent & Analysis Intent)", () => {
     expect(mockChatCompletion).toHaveBeenCalled();
     const passedMessages = mockChatCompletion.mock.calls[0][1];
     const systemPromptMsg = passedMessages.find((m) => m.role === "system")?.content || "";
-    expect(systemPromptMsg).toContain("NÃO abra com questionário de descoberta");
-    expect(systemPromptMsg).toContain("NUNCA faça o questionário de negócio de 3 itens");
+    expect(systemPromptMsg).toContain("Não peça confirmação de passo trivial nem abra com questionário");
+    expect(systemPromptMsg).toContain("Pergunte só o que muda a decisão");
   });
 });

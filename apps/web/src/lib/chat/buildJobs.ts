@@ -230,7 +230,7 @@ export async function handleChatBuildRequest(opts: {
 }): Promise<ChatBuildRequestOutcome> {
   const conversationId = opts.conversationId;
   if (!conversationId) {
-    return { mode: "skipped", notice: "RUNTIME NOTICE: a criação no Chat requer uma conversa ativa." };
+    return { mode: "skipped", notice: "AVISO DO SISTEMA: a criação no Chat requer uma conversa ativa." };
   }
 
   const active = await getActiveChatBuildJob(opts.userId, conversationId);
@@ -262,7 +262,7 @@ export async function handleChatBuildRequest(opts: {
     } catch (e) {
       return {
         mode: "skipped",
-        notice: "RUNTIME NOTICE: falha ao retomar a execução durável do plano aprovado: " + sanitizeError(e),
+        notice: "AVISO DO SISTEMA: falha ao retomar a execução durável do plano aprovado: " + sanitizeError(e),
       };
     }
   }

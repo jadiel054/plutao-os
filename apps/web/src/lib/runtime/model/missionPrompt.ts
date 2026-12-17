@@ -69,9 +69,9 @@ export function filterConnectorBlockForSpecialist(
 
 function availableToolsSection(profile: MissionSpecialistProfile): string {
   return [
-    "Available tools (specialist allowlist; use only these exact tool names):",
+    "Ferramentas disponíveis neste trabalho (use só estes nomes exatos):",
     ...profile.allowedTools.map((tool) => `- ${tool}`),
-    "Use the action schema shown in the filtered CONNECTORS section. Never invent a tool or capability.",
+    "Use o formato de ação mostrado na seção de conectores. Nunca invente ferramenta ou capacidade.",
   ].join("\n");
 }
 
@@ -117,7 +117,6 @@ function writeSafetySection(specialist: boolean): string {
 - Write actions (repo_create, push_files, project_create, deploy_create, etc.) are executed when the connector is CONNECTED.
 - A write without a valid _gateId creates a write_gate and returns GATE_PENDING; nothing has been executed yet. The runtime pauses the node and durable job until the human decision in chat. Never claim that effect is complete or bypass approval. After approve/reject, the same execution resumes through the worker.
 - Never claim you only have read tools when the connector block lists write capabilities.
-- Typical site/app flow: GitHub (repo_create + push_files) → Vercel (project_create / deploy_create), gates at each write.
 - Include "missionId" in the JSON payload of write actions so the gate links to this mission.`;
   }
 
