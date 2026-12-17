@@ -48,6 +48,19 @@ vi.mock("@/lib/computer/sessionManager", () => ({
       if (conversationId !== CONV_ID || userId !== USER_ID) return "unknown" as const;
       return h.session.snapshotController() as "agent" | "human";
     },
+    // P2: estado vivo do prompt lê a view durável da sessão.
+    durableView: async (conversationId: string | null | undefined, userId: string) => {
+      if (conversationId !== CONV_ID || userId !== USER_ID) {
+        return { status: "offline", sessionId: null, controller: "agent", pageUrl: null, pageTitle: null };
+      }
+      return {
+        status: "ready",
+        sessionId: "fake-session",
+        controller: h.session.snapshotController(),
+        pageUrl: "https://exemplo.com/pagina",
+        pageTitle: "Página de exemplo",
+      };
+    },
   },
   resetComputerSessionsForTests: () => undefined,
 }));
@@ -161,6 +174,11 @@ describe("Computador real — pausa e retomada do agente (D e E)", () => {
     }
     expect(result.steps.length).toBeGreaterThan(0);
     expect(result.steps.some((s) => s.tool === "filesystem")).toBe(true);
+    // P2: o system prompt do fluxo carrega o estado vivo real da sessão.
+    const systemPrompt = String(mockedChatCompletion.mock.calls[0]?.[1]?.[0]?.content ?? "");
+    expect(systemPrompt).toContain("ESTADO AGORA");
+    expect(systemPrompt).toContain('Página atual "Página de exemplo" — https://exemplo.com/pagina');
+    expect(systemPrompt).toContain("Controle: com você.");
     // Regressão: com a devolução efetivada o agente NÃO pausa.
     expect(result.pausedForHuman ?? false).toBe(false);
   });

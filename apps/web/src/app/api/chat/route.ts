@@ -24,6 +24,7 @@ import { classifyChatIntent } from "@/lib/chat/intent";
 import { runChatBuildFlow, type ChatBuildResult } from "@/lib/chat/buildRunner";
 import { detectChatBrowserRequest, detectCurrentPageRequest } from "@/lib/chat/browserRequest";
 import { computerSessions } from "@/lib/computer/sessionManager";
+import { buildLiveStateBlock } from "@/lib/agente/nixPrompt";
 import { handleChatBuildRequest } from "@/lib/chat/buildJobs";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { recordModelError } from "@/lib/missions/recordModelError";
@@ -904,6 +905,21 @@ export async function POST(req: NextRequest) {
       ? await loadBotPromptExtras(activeBot.id, user.id)
       : { files: [], skills: [] };
     const botBlock = activeBot ? buildBotContextBlock(activeBot, botExtras) : "";
+    // P2: estado vivo lido da fonte real NESTE turno (sessão durável do
+    // navegador + hora local) — o modelo sabe onde está sem pedir URL nem
+    // dizer que não acessa links. Falha ao verificar vira "não consegui
+    // verificar", nunca chute; convidado/sem conversa = desligado honesto.
+    const liveBrowserState =
+      user.isGuest || (!activeBot && !activeConversationId)
+        ? { status: "offline", sessionId: null, controller: "agent" as const }
+        : await (activeBot
+            ? computerSessions.durableViewForBot(user.id, activeBot.id)
+            : computerSessions.durableView(activeConversationId!, user.id)
+          ).catch((err) => {
+            console.error("[chat] estado vivo do navegador não verificado:", err);
+            return null;
+          });
+    const liveStateBlock = buildLiveStateBlock(liveBrowserState);
     const connectorBlock = activeBot
       ? buildBotConnectorBlock(activeBot.name, activeBotTools ?? [], connectorSnap)
       : connectorSnap.systemBlock;
@@ -957,6 +973,8 @@ export async function POST(req: NextRequest) {
 ${connectorBlock}
 
 ${buildEvidenceSystemBlock(connectorSnap.connectors)}
+
+${liveStateBlock}
 
 ${buildManifestSystemBlock(capabilityManifest, manifestDiff)}${memoryBlock}
 

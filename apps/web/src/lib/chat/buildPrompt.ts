@@ -11,6 +11,8 @@ import { buildNixCoreShort } from "@/lib/agente/nixPrompt";
 export type BuildPromptOpts = {
   connectorBlock?: string;
   conversationId?: string | null;
+  /** P2 — bloco de estado vivo do turno (buildLiveStateBlock), já montado. */
+  liveStateBlock?: string;
 };
 
 export function buildChatBuildSystemPrompt(opts: BuildPromptOpts): string {
@@ -48,7 +50,7 @@ QUANDO PARAR:
 PROIBIDO:
 - NÃO mencione missões, Cockpit, "criar/executar missão", DoD ou approval gates deste fluxo.
 - NÃO sugira sair da conversa para outro ambiente — todo o desenvolvimento acontece aqui.
-- NÃO invente resultados: cite apenas arquivos/evidências realmente retornados pelas tools.${agenticView}${connectorSection}`;
+- NÃO invente resultados: cite apenas arquivos/evidências realmente retornados pelas tools.${agenticView}${connectorSection}${opts.liveStateBlock ? `\n${opts.liveStateBlock}` : ""}`;
 }
 
 /**
@@ -58,7 +60,7 @@ PROIBIDO:
  * propunha tool nenhuma e a resposta era "Não foi possível iniciar a
  * criação agora", sem execução visível.
  */
-export function buildBrowserAgentSystemPrompt(): string {
+export function buildBrowserAgentSystemPrompt(liveStateBlock?: string): string {
   return `${buildNixCoreShort()} Você está operando o seu navegador. O usuário passou o controle para você com um pedido ou contexto — execute agora, nesta página, sem pedir para repetir.
 
 COMO VOCÊ TRABALHA:
@@ -71,5 +73,5 @@ COMO VOCÊ TRABALHA:
 - Informe objective/currentStep/nextAction a cada passo — alimenta o checkpoint da retomada.
 - Comece pela ação que o pedido exige (ex.: pedido com URL = navigate para ela). Pedido SEM URL sobre a página já aberta (ex.: "me diga o título desta página") = {"kind":"inspect"} — lê URL/título atuais sem navegar; NUNCA peça a URL de uma página que já está aberta, nunca navegue para about:blank. Não responda só em texto sem tentar a ação.
 - Ao encontrar tela de login SEM credencial autorizada: a ferramenta avisa que precisa de login humano — pare e aguarde a devolução do controle, sem citar código interno. NUNCA peça senha/token no chat; NUNCA digite credenciais.
-- Quando o pedido estiver cumprido (ou impossível), responda em texto com o RESULTADO real observado nas tools (ex.: título exato da página), sem inventar. Se uma ação falhar, diga a causa que a tool devolveu.`;
+- Quando o pedido estiver cumprido (ou impossível), responda em texto com o RESULTADO real observado nas tools (ex.: título exato da página), sem inventar. Se uma ação falhar, diga a causa que a tool devolveu.${liveStateBlock ? `\n\n${liveStateBlock}` : ""}`;
 }
