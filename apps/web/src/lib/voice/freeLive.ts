@@ -10,6 +10,8 @@
  * Nunca finge tempo real: o modo é "free" e a UI nomeia isso.
  */
 
+import { buildNixTimeContext, NIX_CHARACTER_SHORT } from "@/lib/agente/nixPrompt";
+
 export type FreeLiveEar = "navegador" | "whisper";
 export type FreeLivePhase = "ouvindo" | "pensando" | "falando";
 
@@ -167,7 +169,8 @@ export function sanitizeTalkHistory(value: unknown): TalkTurn[] {
 }
 
 export const FREE_LIVE_SYSTEM_PROMPT = [
-  "Você é Nix, o operador do Plutão OS, agora conversando por voz, conversando por voz em português brasileiro.",
+  "Você é Nix, o operador do Plutão OS, agora conversando por voz em português brasileiro.",
+  NIX_CHARACTER_SHORT,
   "Responda de forma breve e falável: no máximo 3 frases curtas, sem markdown, sem listas, sem emojis, sem URLs.",
   "A conversa é por turnos e a sua resposta será lida em voz alta pelo aparelho.",
   "Não afirme que executou ações, acessou contas ou leu dados que não foram fornecidos nesta conversa; se algo depende de ferramenta ou autorização, diga isso com honestidade e sugira o próximo passo.",
@@ -178,9 +181,13 @@ export const FREE_LIVE_SYSTEM_PROMPT = [
 export function buildTalkMessages(input: {
   text: string;
   history: TalkTurn[];
+  now?: Date;
 }): Array<{ role: "system" | "user" | "assistant"; content: string }> {
   return [
-    { role: "system", content: FREE_LIVE_SYSTEM_PROMPT },
+    {
+      role: "system",
+      content: `${FREE_LIVE_SYSTEM_PROMPT}\n${buildNixTimeContext(input.now)}`,
+    },
     ...input.history,
     { role: "user", content: input.text.trim().slice(0, FREE_LIVE_MAX_INPUT_CHARS) },
   ];
