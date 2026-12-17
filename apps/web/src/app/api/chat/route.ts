@@ -67,7 +67,7 @@ import {
   buildIdentityBlock,
   loadEffectiveAgentIdentity,
 } from "@/lib/agente/identity";
-import { buildNixCorePrompt } from "@/lib/agente/nixPrompt";
+import { buildLiveStateBlock, buildNixCorePrompt } from "@/lib/agente/nixPrompt";
 import {
   botAllowsBuildFlow,
   buildBotConnectorBlock,
@@ -951,7 +951,24 @@ export async function POST(req: NextRequest) {
           identity: "um bot personalizado do Plutão OS, independente do agente principal Nix",
         })
       : buildIdentityBlock(agentProfile);
+    // P2: estado vivo lido da fonte real NESTE turno (sessão durável do
+    // navegador + hora local) — o modelo sabe onde está sem pedir URL nem
+    // dizer que não acessa links. Falha ao verificar vira "não consegui
+    // verificar", nunca chute; convidado/sem conversa = desligado honesto.
+    const liveBrowserState =
+      user.isGuest || (!activeBot && !activeConversationId)
+        ? { status: "offline", sessionId: null, controller: "agent" as const }
+        : await (activeBot
+            ? computerSessions.durableViewForBot(user.id, activeBot.id)
+            : computerSessions.durableView(activeConversationId!, user.id)
+          ).catch((err) => {
+            console.error("[chat] estado vivo do navegador não verificado:", err);
+            return null;
+          });
+    const liveStateBlock = buildLiveStateBlock(liveBrowserState);
     const systemPrompt = `${botBlock}${corePrompt}
+
+${liveStateBlock}
 
 INVENTÁRIO REAL DESTA CONTA (fonte da verdade do que está ligado):
 ${connectorBlock}

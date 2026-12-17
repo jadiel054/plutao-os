@@ -59,6 +59,7 @@ import { createBrowserlessProvider, readBrowserlessConfig } from "./providers/br
 import { createSelfHostedProvider, readSelfHostedConfig } from "./providers/self-hosted";
 import { createKernelProvider, readKernelConfig, KERNEL_DEFAULT_MAX_SESSION_MS } from "./providers/kernel";
 import { providerKindFromEnv } from "./workspace";
+import { sanitizeUrlForEvidence } from "./browserEvidence";
 import { getDb } from "@/lib/db";
 
 export type ReserveReason =
@@ -118,6 +119,16 @@ export type SessionView = {
   activeElsewhere: boolean;
   /** Onde está o canal vivo do Chromium. */
   channelOwner: "here" | "elsewhere" | "free" | null;
+  /**
+   * P2 — página real atual (origem+caminho, sem query/hash; "about:blank"
+   * quando em branco), SÓ quando o canal vivo é desta instância e o
+   * snapshot a conhece. Sessão viva em outra instância ou desligada:
+   * null — desconhecido se declara, nunca se inventa. Alimenta o estado
+   * vivo no prompt do Nix (lib/agente/nixPrompt.ts).
+   */
+  pageUrl: string | null;
+  /** Título real conhecido da página atual; null = ainda não confirmado. */
+  pageTitle: string | null;
   /** Plano de persistência do control plane (Neon vs fallback memória). */
   persist: StoreDescribe;
   limits: ComputerProvider["limits"] extends () => infer L ? L : never;
@@ -777,7 +788,7 @@ export class ComputerSessionManager {
           status: "offline", controller: "agent", createdAt: null,
           leaseExpiresAt: null, lastSeenAt: null, unitsUsed: 0,
           unitsBudget: toBudget(limits.monthlyBudgetUnits), error: unconfigured,
-          activeElsewhere: false, channelOwner: null, persist, limits,
+          activeElsewhere: false, channelOwner: null, ...NO_PAGE, persist, limits,
         };
       }
       return {
@@ -802,6 +813,7 @@ export class ComputerSessionManager {
           record?.channelInstance && record.channelInstance !== this.channelInstance
             ? "elsewhere"
             : "here",
+        ...pageFromSnapshot(snap),
         persist,
         limits,
       };
@@ -827,6 +839,7 @@ export class ComputerSessionManager {
             : (record.error ?? unconfigured),
         activeElsewhere: false,
         channelOwner: channelLive ? (record.channelInstance === this.channelInstance ? "here" : "elsewhere") : "free",
+        ...NO_PAGE,
         persist,
         limits,
       };
@@ -849,6 +862,7 @@ export class ComputerSessionManager {
       error: unconfigured,
       activeElsewhere: false,
       channelOwner: null,
+      ...NO_PAGE,
       persist,
       limits,
     };
@@ -1217,6 +1231,7 @@ export class ComputerSessionManager {
         error: unconfigured,
         activeElsewhere: this.localSessions.size > 0 || this.creating > 0,
         channelOwner: this.localSessions.size > 0 ? "here" : null,
+        ...NO_PAGE,
         persist,
         limits,
       };
@@ -1237,6 +1252,7 @@ export class ComputerSessionManager {
       error: snap.error ?? unconfigured,
       activeElsewhere: false,
       channelOwner: "here",
+      ...pageFromSnapshot(snap),
       persist,
       limits,
     };
@@ -1264,7 +1280,7 @@ export class ComputerSessionManager {
           status: "offline", controller: "agent", createdAt: null,
           leaseExpiresAt: null, lastSeenAt: null, unitsUsed: 0,
           unitsBudget: toBudget(limits.monthlyBudgetUnits), error: unconfigured,
-          activeElsewhere: false, channelOwner: null, persist, limits,
+          activeElsewhere: false, channelOwner: null, ...NO_PAGE, persist, limits,
         };
       }
       return {
@@ -1289,6 +1305,7 @@ export class ComputerSessionManager {
           record?.channelInstance && record.channelInstance !== this.channelInstance
             ? "elsewhere"
             : "here",
+        ...pageFromSnapshot(snap),
         persist,
         limits,
       };
@@ -1314,6 +1331,7 @@ export class ComputerSessionManager {
             : (record.error ?? unconfigured),
         activeElsewhere: false,
         channelOwner: channelLive ? (record.channelInstance === this.channelInstance ? "here" : "elsewhere") : "free",
+        ...NO_PAGE,
         persist,
         limits,
       };
@@ -1333,6 +1351,7 @@ export class ComputerSessionManager {
       error: unconfigured,
       activeElsewhere: Boolean(record),
       channelOwner: null,
+      ...NO_PAGE,
       persist,
       limits,
     };
@@ -1352,6 +1371,22 @@ export class ComputerSessionManager {
 function toBudget(units: number): number {
   return units === Number.POSITIVE_INFINITY ? -1 : units;
 }
+
+/** P2 — página do snapshot local, saneada p/ view/prompt (sem query/hash). */
+function pageFromSnapshot(snap: ComputerSessionSnapshot): {
+  pageUrl: string | null;
+  pageTitle: string | null;
+} {
+  return {
+    pageUrl:
+      snap.pageUrl === "about:blank"
+        ? "about:blank"
+        : sanitizeUrlForEvidence(snap.pageUrl),
+    pageTitle: snap.pageTitle?.trim() ? snap.pageTitle : null,
+  };
+}
+
+const NO_PAGE = { pageUrl: null, pageTitle: null } as const;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "falha desconhecida";

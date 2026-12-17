@@ -50,6 +50,8 @@ class FakeRemoteSession implements ComputerSession {
   lastSeenAt = NOW;
   unitsUsed = 0;
   error: string | null = null;
+  pageUrl: string | null = null;
+  pageTitle: string | null = null;
   readonly conversationId: string;
   readonly userId: string;
   onControllerTakenByAgent: (() => void)[] = [];
@@ -80,6 +82,8 @@ class FakeRemoteSession implements ComputerSession {
       lastSeenAt: this.lastSeenAt,
       unitsUsed: this.unitsUsed,
       error: this.error,
+      pageUrl: this.pageUrl,
+      pageTitle: this.pageTitle,
     };
   }
 
@@ -205,6 +209,43 @@ describe("Computador do Plutão — gerenciador de sessões (fase 3+4)", () => {
       expect(mgr.activeFor("conv-1", "user-1")).toBeNull();
       expect(mgr.view("conv-1", "user-1").status).toBe("offline");
       expect(COUNTERS_FREE.sessions[0]!.closed).toBe(true);
+    });
+  });
+
+  describe("P2. página atual na view (estado vivo do prompt)", () => {
+    it("local: URL saneada sem query/hash + título; outra instância e offline: null honesto", async () => {
+      const store = new MemorySessionStore({ now: () => NOW });
+      const mk = (instance: string) =>
+        new ComputerSessionManager({
+          now: () => NOW,
+          providerFactory: fakeProviderFactory(COUNTERS_FREE, "browserless"),
+          store,
+          channelInstance: instance,
+        });
+      const a = mk("inst-A");
+      const b = mk("inst-B");
+      await a.reserve({ conversationId: "conv-1", userId: "user-1" });
+      const session = COUNTERS_FREE.sessions[0]!;
+      session.pageUrl = "https://exemplo.com/pagina?token=segredo#topo";
+      session.pageTitle = "Página de exemplo";
+
+      const local = await a.durableView("conv-1", "user-1");
+      expect(local.pageUrl).toBe("https://exemplo.com/pagina");
+      expect(local.pageTitle).toBe("Página de exemplo");
+      expect(a.view("conv-1", "user-1").pageUrl).toBe("https://exemplo.com/pagina");
+
+      // Sessão viva, mas o canal é de outra instância: página desconhecida
+      // daqui — null, nunca inventada.
+      const elsewhere = await b.durableView("conv-1", "user-1");
+      expect(elsewhere.status).toBe("ready");
+      expect(elsewhere.pageUrl).toBeNull();
+      expect(elsewhere.pageTitle).toBeNull();
+
+      await a.closeConversation("conv-1", "user-1");
+      const offline = await a.durableView("conv-1", "user-1");
+      expect(offline.status).toBe("offline");
+      expect(offline.pageUrl).toBeNull();
+      expect(offline.pageTitle).toBeNull();
     });
   });
 

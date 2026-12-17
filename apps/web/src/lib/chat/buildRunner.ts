@@ -34,6 +34,7 @@ import {
   releaseConversationBuild,
 } from "./computer";
 import { computerSessions } from "@/lib/computer/sessionManager";
+import { buildLiveStateBlock } from "@/lib/agente/nixPrompt";
 import {
   emitAction,
   emitObservation,
@@ -283,11 +284,21 @@ export async function runChatBuildFlow(opts: {
   const toolContextMessages: ModelMessage[] = [...(opts.initialState?.toolContextMessages ?? [])];
 
   const browserMode = opts.mode === "browser";
+  // P2: estado vivo real no início do fluxo (página/controle/sessão/hora).
+  // Sem conversa ou com a fonte falhando, o bloco declara o que se sabe —
+  // nunca inventa página nem afirma ligado/desligado por chute.
+  const liveBrowserState = opts.conversationId
+    ? await computerSessions
+        .durableView(opts.conversationId, opts.userId)
+        .catch(() => null)
+    : { status: "offline", sessionId: null, controller: "agent" as const };
+  const liveStateBlock = buildLiveStateBlock(liveBrowserState);
   const systemPrompt = browserMode
-    ? buildBrowserAgentSystemPrompt()
+    ? buildBrowserAgentSystemPrompt(liveStateBlock)
     : buildChatBuildSystemPrompt({
         connectorBlock: opts.connectorBlock ?? "",
         conversationId: opts.conversationId,
+        liveStateBlock,
       });
 
   const historyMessages: ModelMessage[] = opts.history
