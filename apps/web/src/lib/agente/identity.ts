@@ -13,7 +13,8 @@
 import { agents, users } from "@plutao/db";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { NIX_IDENTITY, AUTONOMY_PRINCIPLES } from "./operating-principles";
+import { NIX_IDENTITY } from "./operating-principles";
+import { buildNixCorePrompt } from "./nixPrompt";
 import { PRIMARY_AGENT_KIND } from "@/lib/bots/constants";
 import {
   readPersonaSelection,
@@ -135,14 +136,10 @@ export function buildIdentityLine(profile: AgentProfile): string {
   return `Você é ${profile.name}, ${profile.identity}.`;
 }
 
-/** Bloco completo de identidade (+ personalidade + princípios de autonomia). */
+/**
+ * Prompt central do Nix (P1): identidade única + jeito de falar + autonomia
+ * + verdade, sem contradição. Vale em chat, missão e MCP.
+ */
 export function buildIdentityBlock(profile: AgentProfile): string {
-  const line = buildIdentityLine(profile);
-  const parts = [line];
-  if (profile.personality) {
-    parts.push(`\nPERSONALIDADE (definida pelo usuário):\n${profile.personality}`);
-  }
-  // Mission-first / less confirmation — applies to chat and MCP alike.
-  parts.push(`\n${AUTONOMY_PRINCIPLES}`);
-  return parts.join("\n");
+  return buildNixCorePrompt(profile);
 }

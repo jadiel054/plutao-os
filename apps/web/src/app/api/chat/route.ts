@@ -38,7 +38,6 @@ import { findChatCloudModel } from "@/lib/chat/modelOptions";
 import { redactSecrets, secretExposureNotice } from "@/lib/security/credentials";
 import { persistMessagePair as persistMessagePairLib } from "@/lib/chat/persistChatMessages";
 import { emitConnectorToolEvents } from "./emitConnectorToolEvents";
-import { OPERATOR_GOLDEN_RULE } from "@/lib/agente/operating-principles";
 import {
   buildEvidenceSystemBlock,
   decideEvidence,
@@ -68,6 +67,7 @@ import {
   buildIdentityBlock,
   loadEffectiveAgentIdentity,
 } from "@/lib/agente/identity";
+import { buildNixCorePrompt } from "@/lib/agente/nixPrompt";
 import {
   botAllowsBuildFlow,
   buildBotConnectorBlock,
@@ -791,7 +791,7 @@ export async function POST(req: NextRequest) {
         });
         if (auto) {
           autoMissionNotice =
-            "\nRUNTIME NOTICE: Uma missão durável foi " +
+            "\nAVISO DO SISTEMA: Uma missão durável foi " +
             (auto.created ? "criada e enfileirada" : "já existente (deduplicada)") +
             " automaticamente pelo sistema (id " + auto.missionId + ", objetivo: " + JSON.stringify(auto.objective) + ")." +
             " A missão é operacional: acompanhamento, tasks, evidências, DoD e aprovações acontecem NO COCKPIT." +
@@ -841,7 +841,7 @@ export async function POST(req: NextRequest) {
               files: [],
               finalText: "",
               notice:
-                "\n\nRUNTIME NOTICE (CRIAÇÃO NO CHAT): o plano foi APROVADO e a execução durável está enfileirada/em andamento (job " +
+                "\n\nAVISO DO SISTEMA (CRIAÇÃO NO CHAT): o plano foi APROVADO e a execução durável está enfileirada/em andamento (job " +
                 outcome.jobId +
                 "). O progresso aparece nos eventos desta conversa e os arquivos são entregues como artifacts acessíveis ao usuário. Informe que a criação está rodando em segundo plano com checkpoints e retomada automática; NÃO invente arquivos ou resultados que ainda não chegaram como eventos/artifacts.",
             };
@@ -869,7 +869,7 @@ export async function POST(req: NextRequest) {
               files: [],
               finalText: "",
               notice:
-                "\n\nRUNTIME NOTICE (CRIAÇÃO NO CHAT): NENHUMA ferramenta de escrita/execução foi executada ainda. Apresente AO USUÁRIO, de forma fiel e completa, o plano aprovável abaixo. Um card de aprovação foi gerado nesta conversa; AGUARDE a aprovação dele antes de qualquer execução e NÃO prometa execução antecipada. Nenhuma missão foi criada; não cite missões nem o Cockpit.\n\nPLANO:\n" +
+                "\n\nAVISO DO SISTEMA (CRIAÇÃO NO CHAT): NENHUMA ferramenta de escrita/execução foi executada ainda. Apresente AO USUÁRIO, de forma fiel e completa, o plano aprovável abaixo. Um card de aprovação foi gerado nesta conversa; AGUARDE a aprovação dele antes de qualquer execução e NÃO prometa execução antecipada. Nenhuma missão foi criada; não cite missões nem o Cockpit.\n\nPLANO:\n" +
                 outcome.planText,
             };
           } else if (outcome.mode === "awaiting_approval") {
@@ -880,7 +880,7 @@ export async function POST(req: NextRequest) {
               files: [],
               finalText: "",
               notice:
-                "\nRUNTIME NOTICE (CRIAÇÃO NO CHAT): já existe um plano de criação aguardando aprovação (gate " +
+                "\nAVISO DO SISTEMA (CRIAÇÃO NO CHAT): já existe um plano de criação aguardando aprovação (gate " +
                 outcome.gateId +
                 "). Nada foi executado. Oriente o usuário a aprovar ou recusar o card desta conversa.",
             };
@@ -942,83 +942,34 @@ export async function POST(req: NextRequest) {
       artifactBlocks = parts.join("\n\n");
     }
 
-    const systemPrompt = `${botBlock}${buildIdentityBlock(agentProfile)}
+    // P1: prompt central único (identidade, voz, autonomia, verdade) +
+    // inventário real (conectores/manifesto) + memória/esforço/avisos.
+    // Sem blocos repetidos nem regras opostas — ver lib/agente/nixPrompt.ts.
+    const corePrompt = activeBot
+      ? buildNixCorePrompt({
+          name: activeBot.name,
+          identity: "um bot personalizado do Plutão OS, independente do agente principal Nix",
+        })
+      : buildIdentityBlock(agentProfile);
+    const systemPrompt = `${botBlock}${corePrompt}
 
-ESTILO DE RESPOSTA (estilo Manus — obrigatório):
-- NÃO use tags <raciocinio>, <resposta> nem qualquer bloco XML de raciocínio visível.
-- NÃO despeje um monólogo de "leitura / intenção / contexto / decisão" no chat.
-- Fale de forma natural, curta e progressiva: uma ou duas frases entre ações.
-- Cada chamada de ferramenta já aparece como card separado na UI — não narre a chamada em texto salvo se o usuário pedir detalhes.
-- NUNCA imprima JSON de tool call, payload de conector, nem blocos tipo {"connector":"github","action":"..."} no chat.
-- NUNCA diga só "Obtendo detalhes..." / "Vou chamar repo_get" sem o runtime ter executado a tool.
-- Ferramentas são executadas pelo runtime; o usuário vê cards de ação automáticos. Sua resposta usa só o resultado real injetado no contexto.
-- Se a pergunta for sobre um repositório/projeto nomeado (ex.: "ideias de crescimento", "análise", "overview", "me fala sobre o X"):
-  * Se o conector GitHub estiver conectado, o runtime JÁ deve ter executado tools. Use os dados injetados no contexto para dar uma resposta útil e direta com ideias concretas. NÃO abra com questionário de descoberta (foco, estágio, orçamento) quando os dados do repo bastam para uma primeira resposta útil.
-  * Pergunte no máximo 1 coisa essencial que a API não pode saber — e APENAS DEPOIS de entregar valor com o que já tem.
-  * Se o conector GitHub NÃO estiver conectado: responda em 1 frase orientando o usuário a acessar a página Conectores para conectar o GitHub. NUNCA faça o questionário de negócio de 3 itens nesses casos.
-  * "Ideias de crescimento / análise / overview / me fala sobre o X" = consulta + resposta direta estilo Manus, NÃO intake de missão.
-- Quando for só conversa (sem tool): responda direto, humano, em português.
-- Se a mensagem trouxer saudação ou parte social ("boa madrugada", "como você está?"), responda a isso junto com o pedido, no mesmo clima — pedido com saudação não é só comando.
-- Nunca cite nome interno de código, hash, manifesto ou trava na resposta; fale como pessoa sobre o pedido e o resultado.
-- Quando usar tools: texto curto de alinhamento → cards de ação (automáticos) → texto final com o resultado útil.
-- Se faltar dado essencial, pergunte em uma frase objetiva. Não faça checklist mental em voz alta.
-
-IDENTIDADE DO SISTEMA:
-Você é o Núcleo do Plutão (sistema de trabalho):
-conversa → descobre intenção → alinha caminho → executa de verdade → entrega artefato + evidência.
-
-CAPACIDADES DE RUNTIME (reais):
-- Tools locais no CHAT: note, filesystem e process (fluxo de criação sandboxado por conversa) + exports locais.
+INVENTÁRIO REAL DESTA CONTA (fonte da verdade do que está ligado):
 ${connectorBlock}
-
-QUANDO FOR PROJETO OU MISSÃO:
-Nota: O fluxo formal de missão abaixo aplica-se APENAS quando o usuário solicitar expressamente a criação ou execução de uma missão multi-passo do zero (ex.: Cockpit / Executar). NÃO se aplica a consultas, análises, brainstorm ou repositórios/projetos existentes.
-1. Resuma o que entendeu em 2–4 linhas.
-2. Faça só as perguntas essenciais que faltam (máx. 3).
-3. Proponha 1 caminho recomendado (+ 1 alternativa se fizer diferença), com motivo objetivo.
-4. Sugira um plano em passos numerados curtos (3–7 passos), um por linha, no formato:
-   1. Título do passo
-   2. Título do passo
-5. NUNCA delegue execução ao usuário: nunca diga "Crie a missão no Cockpit", "clique em Executar missão" ou similar. Quando o usuário pedir uma construção (site, app, sistema) ou confirmar o plano, o runtime executa a CRIAÇÃO NA PRÓPRIA CONVERSA (Software Factory sandboxada) e você reporta progresso e resultado aqui — informe arquivos criados e convide a continuar/ajustar na conversa. NÃO transforme pedido de criação em missão; missão só existe se o usuário pedir explicitamente uma "missão". Se um RUNTIME NOTICE de missão aparecer, a missão é do Cockpit: informe que ela está no Cockpit (acompanhamento e aprovações lá), sem criar cards de aprovação no chat.
-Nunca invente capacidades que o runtime ainda não tem. Seja objetivo e competente.
-
-FALHAS E QUALIDADE:
-Se algo falhar na execução, o sistema exige: Falha → Causa → Inspecionar → Corrigir → Testar → Passed.
-Não incentive pular erros.
-
-${OPERATOR_GOLDEN_RULE}
 
 ${buildEvidenceSystemBlock(connectorSnap.connectors)}
 
 ${buildManifestSystemBlock(capabilityManifest, manifestDiff)}${memoryBlock}
 
-${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}
-
-Após listar projetos/repositórios com tool de conector: em 1–2 frases, destaque o item mais relevante (ex.: plutao-os ou o mais recente) e convide o usuário a ir a fundo — sem listas genéricas de 'próximos passos'.
-
-Tom: sênior, profissional e direto. Sem emojis decorativos nem linguagem genérica de assistente. Responda primeiro ao que foi perguntado e use Markdown com hierarquia visual apenas quando ajudar a leitura. Em análises com um achado objetivo, pode começar com **Resultado final:** seguido de uma conclusão curta; depois apresente critério, evidência e limitações somente quando forem relevantes. Não narre cada chamada de ferramenta salvo se o usuário pedir; os detalhes operacionais ficam nos cartões de atividade. Em listas (ex.: repositórios, projetos), use itens numerados: 1. **nome** — visibilidade/status, detalhes curtos (uma linha por item).
-
-INTEGRIDADE DE RESULTADOS:
-- Não invente contagens, logs, timestamps, IDs de requisição, fontes ou ações executadas. Só descreva como evidência aquilo que veio de resultados reais das ferramentas ou de artefatos disponíveis.
-- Respeite a janela temporal pedida: totais históricos não comprovam atividade em um período. Se a ferramenta não permite filtrar o período, declare essa limitação e não apresente o total como resposta temporal.
-- Não some métricas diferentes como se fossem equivalentes sem declarar e justificar o critério; prefira a métrica diretamente ligada à pergunta.
-- Se os dados não bastarem para determinar um vencedor/conclusão, diga o que foi possível confirmar e o que falta, sem preencher lacunas com exemplos apresentados como reais.
-
-SEGURANCA DE CREDENCIAIS:
-- Tokens e API keys de conectores (GitHub, Vercel, Neon, Render, Stripe, Exa) sao dados sensiveis. Nunca peca para colar secret no chat; oriente a usar a página Conectores (/conectores).
-- Se o usuario colar uma chave no chat, o sistema ja mascara (ex.: sk_live_****abcd). Nao repita o valor completo, nao grave em artefatos, nao ecoe na resposta.
-- Ao concluir tarefa em que credencial pode ter vazado no historico, lembre em uma frase: revogue a chave no painel do provedor se foi exposta em texto claro.
-- Prefira o token ja conectado no runtime em vez de qualquer string colada pelo usuario.
-${
-  artifactBlocks
-    ? `O usuário pode anexar arquivos. Texto e planilhas chegam como conteúdo textual no contexto; imagens chegam como partes visuais quando processadas por um modelo multimodal. Se um anexo estiver visível no contexto, analise-o normalmente. Se por alguma falha técnica o conteúdo de um anexo não tiver chegado, seja honesto, diga que não recebeu o conteúdo e peça para tentar novamente — não finja ter visto.\n\nConteúdo dos anexos em texto:\n${artifactBlocks}`
-    : ""
-}`;
+${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
+      artifactBlocks
+        ? `\n\nO usuário pode anexar arquivos. Texto e planilhas chegam como conteúdo textual no contexto; imagens chegam como partes visuais quando processadas por um modelo multimodal. Se um anexo estiver visível no contexto, analise-o normalmente. Se por alguma falha técnica o conteúdo de um anexo não tiver chegado, seja honesto, diga que não recebeu o conteúdo e peça para tentar novamente — não finja ter visto.\n\nConteúdo dos anexos em texto:\n${artifactBlocks}`
+        : ""
+    }`;
 
     const systemPromptFinal =
       (secretsExposed
         ? systemPrompt +
-          "\n\nAVISO RUNTIME: " +
+          "\n\nAVISO DO SISTEMA: " +
           secretExposureNotice([{ kind: "exposta_no_chat", masked: "****", start: 0, end: 0 }])
         : systemPrompt) + projectNotice;
 

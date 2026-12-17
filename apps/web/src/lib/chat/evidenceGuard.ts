@@ -109,15 +109,12 @@ export function decideEvidence(opts: {
   };
 }
 
-/** Bloco de sistema: inventário real + regra de evidência (complementa a guarda). */
+/**
+ * Inventário real de conectores para o prompt. A regra de evidência em si
+ * vive uma vez só no núcleo do Nix (lib/agente/nixPrompt.ts, P1) — aqui
+ * entra só o dado: o que está conectado de verdade nesta conta.
+ */
 export function buildEvidenceSystemBlock(connectors: ToolInventoryEntry[]): string {
   const { line } = buildInventorySummary(connectors);
-  return [
-    "EVIDÊNCIA ANTES DE AFIRMAÇÃO (obrigatório):",
-    `- ${line}`,
-    "- Antes de responder, confira esse inventário: só use ferramenta CONECTADA; nunca afirme que um conector está conectado se ele não está, nem negue um que está.",
-    "- Afirmação sobre código/repositório só com leitura real executada nesta conversa, citando arquivo:linha. O que não foi lido sai como \"não verificado\".",
-    "- Sem ferramenta executada para o pedido, recuse com honestidade nomeando o que falta conectar — nunca preencha com o que uma resposta típica diria.",
-    "- Mostre o que está fazendo pelos cards de atividade (pesquisando, lendo arquivo X); não narre ação que o runtime não executou.",
-  ].join("\n");
+  return `CONECTORES NESTA CONTA: ${line} Só use ferramenta conectada; nunca afirme que um conector está ligado se ele não está, nem negue um que está.`;
 }

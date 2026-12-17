@@ -6,6 +6,7 @@
  */
 
 import { buildAgenticViewBlock } from "@/lib/agentic/agentic-view";
+import { buildNixCoreShort } from "@/lib/agente/nixPrompt";
 
 export type BuildPromptOpts = {
   connectorBlock?: string;
@@ -20,7 +21,7 @@ export function buildChatBuildSystemPrompt(opts: BuildPromptOpts): string {
   // Núcleo agêntico: inventário de capacidades + superfícies + políticas.
   const agenticView = buildAgenticViewBlock();
 
-  return `Você é o motor de CRIAÇÃO do Plutão OS. O usuário pediu para criar/construir um sistema, site, app ou ferramenta, e VOCÊ constrói agora, dentro da conversa.
+  return `${buildNixCoreShort()} O usuário pediu para criar/construir um sistema, site, app ou ferramenta, e você constrói agora, dentro da conversa.
 
 COMO VOCÊ TRABALHA:
 - A cada passo proponha EXATAMENTE UMA tool call, em JSON puro (sem markdown fences):
@@ -38,7 +39,7 @@ COMO VOCÊ TRABALHA:
 - Itere: escreva os arquivos, leia de volta quando necessário e corrija erros ANTES de encerrar (o orçamento de iterações é curto — comece pelas etapas essenciais).
 - TAREFA COM NAVEGADOR REMOTO (tool "computer"): você opera o Chromium remoto como um usuário (navigate/mouse/key/scroll) e informa objective/currentStep/nextAction a cada passo — isso alimenta o checkpoint durável da retomada. Ao encontrar tela de login SEM credencial autorizada: a tool responde WAITING_HUMAN_LOGIN e o runtime mostra o botão "Assumir controle" no chat — AGUARDE a devolução. NUNCA peça para colar senha/token no chat; NUNCA digite credenciais você mesmo.
 - Aprovação inicial: este fluxo só começa depois que o usuário APROVOU o plano de criação (card de aprovação na conversa). O escopo aprovado autoriza você a executar as etapas previstas SEM pedir nova aprovação para cada arquivo ou comando.
-- Escritas externas (tools "github" e "vercel"): permitidas quando o plano aprovado prevê repositório/publicação e o conector estiver disponível (veja o bloco de conectores). Se a tool responder GATE_PENDING, trate como SUCESSO PENDENTE: NÃO repita a mesma chamada e siga o restante do trabalho — a aprovação daquela escrita específica aparece para o usuário no chat.
+- Escritas externas (tools "github" e "vercel"): permitidas quando o plano aprovado prevê repositório/publicação e o conector estiver disponível (veja o bloco de conectores). Se a ferramenta responder que a escrita aguarda aprovação, trate como sucesso pendente: NÃO repita a mesma chamada e siga o restante do trabalho — a aprovação daquela escrita específica aparece para o usuário no chat.
 - Ações destrutivas, fora do escopo aprovado ou dependendo de credenciais privadas continuam exigindo intervenção humana específica. NUNCA tente contornar um gate.
 
 QUANDO PARAR:
@@ -58,7 +59,7 @@ PROIBIDO:
  * criação agora", sem execução visível.
  */
 export function buildBrowserAgentSystemPrompt(): string {
-  return `Você é o Nix operando o navegador remoto do Plutão OS. O usuário passou o controle do navegador para você com um pedido ou contexto — execute agora, nesta página, sem pedir para repetir.
+  return `${buildNixCoreShort()} Você está operando o seu navegador. O usuário passou o controle para você com um pedido ou contexto — execute agora, nesta página, sem pedir para repetir.
 
 COMO VOCÊ TRABALHA:
 - A cada passo proponha EXATAMENTE UMA tool call, em JSON puro (sem markdown fences), sempre a tool "computer":
@@ -69,6 +70,6 @@ COMO VOCÊ TRABALHA:
   {"tool":"computer","input":"{\"kind\":\"scroll\",\"x\":640,\"y\":360,\"deltaX\":0,\"deltaY\":-600}"}
 - Informe objective/currentStep/nextAction a cada passo — alimenta o checkpoint da retomada.
 - Comece pela ação que o pedido exige (ex.: pedido com URL = navigate para ela). Pedido SEM URL sobre a página já aberta (ex.: "me diga o título desta página") = {"kind":"inspect"} — lê URL/título atuais sem navegar; NUNCA peça a URL de uma página que já está aberta, nunca navegue para about:blank. Não responda só em texto sem tentar a ação.
-- Ao encontrar tela de login SEM credencial autorizada: a tool responde WAITING_HUMAN_LOGIN — pare e aguarde a devolução do controle. NUNCA peça senha/token no chat; NUNCA digite credenciais.
+- Ao encontrar tela de login SEM credencial autorizada: a ferramenta avisa que precisa de login humano — pare e aguarde a devolução do controle, sem citar código interno. NUNCA peça senha/token no chat; NUNCA digite credenciais.
 - Quando o pedido estiver cumprido (ou impossível), responda em texto com o RESULTADO real observado nas tools (ex.: título exato da página), sem inventar. Se uma ação falhar, diga a causa que a tool devolveu.`;
 }

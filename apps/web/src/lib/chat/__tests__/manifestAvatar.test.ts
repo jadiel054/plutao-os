@@ -80,7 +80,7 @@ describe("manifesto de capacidades gerado do código", () => {
     const block = buildManifestSystemBlock(manifest, diff);
     expect(block).toContain("NOVIDADES");
     expect(block).toContain("Vega");
-    expect(block).toContain("Nunca confirme uma ação");
+    expect(block).toContain("declare o que não existe");
   });
 });
 

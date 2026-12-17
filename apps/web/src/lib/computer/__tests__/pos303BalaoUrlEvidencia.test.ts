@@ -13,7 +13,7 @@ describe("pós-#303 — prompt do navegador e evidência", () => {
   it("prompt do handoff é de navegador, não de criação", () => {
     const prompt = buildBrowserAgentSystemPrompt();
     expect(prompt).toContain('tool "computer"');
-    expect(prompt).toContain("navegador remoto");
+    expect(prompt).toContain("operando o seu navegador");
     expect(prompt).not.toContain("motor de CRIAÇÃO");
     expect(prompt).not.toContain("plano de criação");
   });

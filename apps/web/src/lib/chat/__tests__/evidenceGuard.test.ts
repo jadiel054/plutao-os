@@ -81,6 +81,6 @@ describe("trava anti-invenção", () => {
     expect(summary.connected).toEqual(["Vercel"]);
     expect(summary.disconnected).toEqual(["GitHub", "Neon"]);
     expect(inventoryActivityStep(connectors)).toContain("1 conectada(s) (Vercel)");
-    expect(buildEvidenceSystemBlock(connectors)).toContain("arquivo:linha");
+    expect(buildEvidenceSystemBlock(connectors)).toContain("CONECTORES NESTA CONTA");
   });
 });

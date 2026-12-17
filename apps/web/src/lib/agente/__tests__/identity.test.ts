@@ -39,7 +39,10 @@ describe("identidade do agente", () => {
     expect(profile.identity).toBe(DEFAULT_AGENT_IDENTITY);
     expect(profile.isDefault).toBe(true);
     expect(buildIdentityLine(profile)).toBe(NIX_IDENTITY);
-    expect(buildIdentityBlock(profile)).toBe(`${NIX_IDENTITY}\n\n${AUTONOMY_PRINCIPLES}`);
+    const block = buildIdentityBlock(profile);
+    expect(block).toContain("Você é Nix, o operador do Plutão OS");
+    expect(block).toContain(AUTONOMY_PRINCIPLES);
+    expect(block.match(/VERDADE, SEM SIMULAÇÃO/g)).toHaveLength(1);
   });
 
   it("identidade configurada pelo usuário chega ao prompt", async () => {
@@ -63,7 +66,7 @@ describe("identidade do agente", () => {
 
     const block = buildIdentityBlock(await loadAgentIdentity("u1"));
     expect(block).toContain("Você é Athena, a estrategista do time.");
-    expect(block).toContain("PERSONALIDADE (definida pelo usuário):");
+    expect(block).toContain("PERSONALIDADE DEFINIDA PELO USUÁRIO:");
     expect(block).toContain("Direta, sem rodeios, sempre com números.");
   });
 
@@ -93,7 +96,7 @@ describe("identidade do agente", () => {
   });
 
   it("a regra de ouro do operador existe e cobre verificação pós-escrita", () => {
-    expect(OPERATOR_GOLDEN_RULE).toContain("REGRA DE OURO DO OPERADOR MINUCIOSO");
-    expect(OPERATOR_GOLDEN_RULE).toContain("nunca declare 'pronto' sem verificação");
+    expect(OPERATOR_GOLDEN_RULE).toContain("VERDADE, SEM SIMULAÇÃO");
+    expect(OPERATOR_GOLDEN_RULE).toContain("releia o que escreveu antes de declarar pronto");
   });
 });
