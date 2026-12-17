@@ -226,6 +226,24 @@ export async function dispatchChatBuildTool(opts: {
   }
 }
 
+/**
+ * Roteamento determinístico (pós-#304): pedido claro de navegador com URL
+ * executa o navigate SEM depender do modelo propor a tool — no reteste o
+ * modelo respondeu vazio duas vezes e nada executou. Só URL pública
+ * explícita no pedido; o resto continua com o modelo.
+ */
+export function extractBrowserRequestUrl(text: string): string | null {
+  const match = text.match(/https?:\/\/[^\s"'<>]+/i);
+  if (!match) return null;
+  const url = match[0].replace(/[).,;:!?]+$/, "");
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 function stepDetail(result: ToolResult): string {
   if (result.ok) return (result.output || "(ok)").slice(0, 200);
   const message = (result as { message?: string }).message;
@@ -313,6 +331,40 @@ export async function runChatBuildFlow(opts: {
   }
 
   const loopConversationId = opts.conversationId;
+
+  // Passo determinístico inicial (modo navegador + URL explícita): a
+  // execução acontece de verdade e o resultado (URL/título reais) entra
+  // no contexto do modelo para ele responder com evidência.
+  let deterministicDetail: string | null = null;
+  if (browserMode && loopConversationId) {
+    const targetUrl = extractBrowserRequestUrl(opts.userText);
+    if (targetUrl && !(await isHumanInControl(loopConversationId, opts.userId))) {
+      const input = JSON.stringify({
+        kind: "navigate",
+        url: targetUrl,
+        objective: opts.userText.slice(0, 200),
+        currentStep: "abrir a URL pedida",
+        nextAction: "verificar o resultado e responder ao usuário",
+      });
+      const result = await dispatchChatBuildTool({
+        name: "computer",
+        input,
+        userId: opts.userId,
+        conversationId: loopConversationId,
+      });
+      const stepResult: BuildStep = { tool: "computer", ok: result.ok, detail: stepDetail(result) };
+      steps.push(stepResult);
+      await opts.onStep?.(stepResult);
+      deterministicDetail = result.ok ? result.output || stepResult.detail : null;
+      toolContextMessages.push({
+        role: "user",
+        content: result.ok
+          ? `Tool computer result (navegação já executada): ${result.output || "(ok)"}. Responda ao usuário com o resultado real (ex.: título exato da página) ou proponha a próxima ação se o pedido exigir mais.`
+          : `Tool computer error: ${result.error}${(result as { message?: string }).message ? ` — ${(result as { message?: string }).message}` : ""}. Informe a causa ao usuário ou tente outra ação.`,
+      });
+    }
+  }
+
   while (iterations < maxIterations) {
     if (Date.now() - startedAt > deadlineMs) break;
     await opts.onHeartbeat?.();
@@ -354,7 +406,7 @@ export async function runChatBuildFlow(opts: {
       // Resposta vazia sem tool (modelo mudo): uma segunda chance com
       // empurrão explícito antes de declarar falha — era o fim silencioso
       // do pedido do balão ("Não foi possível iniciar a criação agora").
-      if (!step.content?.trim() && steps.length === 0 && !nudgedEmptyResponse) {
+      if (steps.length === 0 && !nudgedEmptyResponse && (!step.content?.trim() || browserMode)) {
         nudgedEmptyResponse = true;
         toolContextMessages.push({
           role: "user",
@@ -461,7 +513,9 @@ export async function runChatBuildFlow(opts: {
       : steps.length
         ? `Criação em andamento (execução durável com checkpoint): ${steps.filter((st) => st.ok).length}/${steps.length} etapas concluídas. A execução continua automaticamente — isto NÃO é o resultado final.`
         : browserMode
-          ? "Não consegui executar no navegador: o modelo não propôs nenhuma ação. Seu pedido ficou registrado; tente de novo em instantes."
+          ? deterministicDetail
+            ? `Executei no navegador. Resultado observado: ${deterministicDetail.slice(0, 300)}`
+            : "Não consegui executar no navegador: o modelo não propôs nenhuma ação. Seu pedido ficou registrado; tente de novo em instantes."
           : "Não foi possível iniciar a criação agora.";
   }
 

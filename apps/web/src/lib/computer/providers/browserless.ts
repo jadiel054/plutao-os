@@ -568,7 +568,19 @@ class BrowserlessSession implements ComputerSession {
       guard();
       // domcontentloaded, não "load": página com recurso pendurado
       // segurava a requisição (e os controles da tela) por minutos.
-      await this.page.goto(action.url, { timeout: 15_000, waitUntil: "domcontentloaded" });
+      try {
+        await this.page.goto(action.url, { timeout: 20_000, waitUntil: "domcontentloaded" });
+      } catch (error) {
+        // Timeout de domcontentloaded ≠ navegação falhou: a página pode
+        // ter chegado (example.org no reteste da #304). Se a URL atual é
+        // a pedida, é sucesso real; senão o erro sobe nomeado.
+        const current = this.page.url();
+        let arrived = false;
+        try {
+          arrived = new URL(current).hostname === new URL(action.url).hostname;
+        } catch { arrived = false; }
+        if (!arrived) throw error;
+      }
       guard();
       await this.settlePageTitle();
       this.renewLease();
@@ -720,6 +732,12 @@ class BrowserlessSession implements ComputerSession {
   }
 
   /** Captura imediata sob demanda (prévia do card via attach efêmero). */
+  /** URL/título vivos da página (evidência não usa snapshot velho). */
+  async refreshPageInfo(): Promise<{ pageUrl: string | null; pageTitle: string | null }> {
+    await this.settlePageTitle();
+    return { pageUrl: this.page?.url() ?? null, pageTitle: this.lastKnownTitle };
+  }
+
   async captureFrame(): Promise<ComputerScreenFrame | null> {
     await this.captureFrameNow();
     return this.lastFrame;

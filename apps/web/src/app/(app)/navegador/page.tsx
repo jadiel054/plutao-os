@@ -110,6 +110,8 @@ export default function NavigatorPage() {
       }
       setWorkspace(data);
       setWorkspaceError(null);
+      // "atualizado às" acompanha TODA leitura, não só o clique manual.
+      setRefreshedAt(new Date().toLocaleTimeString("pt-BR"));
       setActiveConversationId((current) => {
         if (current && data.live.some((s) => s.conversationId === current)) return current;
         // Vindo do card do navegador no chat (?conversa=): abre a sessão
@@ -180,8 +182,12 @@ export default function NavigatorPage() {
         if (!cancelled) setLoading(false);
       }
     })();
+    // Lista de sessões/controle acompanha sozinha (antes atrasava até
+    // clicar "Atualizar estado" — painel dizia offline com sessão pronta).
+    const poll = window.setInterval(() => void loadWorkspace(), 5_000);
     return () => {
       cancelled = true;
+      window.clearInterval(poll);
     };
   }, [router, addToast, loadWorkspace]);
 

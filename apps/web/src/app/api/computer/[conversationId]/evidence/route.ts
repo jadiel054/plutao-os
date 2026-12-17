@@ -76,13 +76,17 @@ export async function POST(
       .attachForAction(conversationId, auth.userId)
       .catch(() => null);
     if (attached) {
+      // Título/URL VIVOS da página — snapshot do attach podia vir sem
+      // título (evidência sem título com a página aberta na tela).
+      const live = await attached.refreshPageInfo?.().catch(() => null);
       const snap = attached.snapshot();
       await attached.close().catch(() => undefined);
-      if (snap.pageUrl) {
+      const pageUrl = live?.pageUrl ?? snap.pageUrl;
+      if (pageUrl) {
         finalEvidence = buildBrowserEvidence({
           at: evidence.at,
-          url: snap.pageUrl ?? evidence.url,
-          title: snap.pageTitle ?? evidence.title,
+          url: pageUrl ?? evidence.url,
+          title: live?.pageTitle ?? snap.pageTitle ?? evidence.title,
           controller: evidence.controller,
           actions: evidence.actions,
           result: evidence.result,
