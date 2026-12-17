@@ -24,6 +24,7 @@ import { classifyChatIntent } from "@/lib/chat/intent";
 import { runChatBuildFlow, type ChatBuildResult } from "@/lib/chat/buildRunner";
 import { detectChatBrowserRequest, detectCurrentPageRequest } from "@/lib/chat/browserRequest";
 import { computerSessions } from "@/lib/computer/sessionManager";
+import { buildLiveStateBlock } from "@/lib/agente/nixPrompt";
 import { handleChatBuildRequest } from "@/lib/chat/buildJobs";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { recordModelError } from "@/lib/missions/recordModelError";
@@ -67,11 +68,7 @@ import {
   buildIdentityBlock,
   loadEffectiveAgentIdentity,
 } from "@/lib/agente/identity";
-import {
-  buildLiveStateBlock,
-  buildNixCorePrompt,
-  buildNixTimeContext,
-} from "@/lib/agente/nixPrompt";
+import { buildNixCorePrompt } from "@/lib/agente/nixPrompt";
 import {
   botAllowsBuildFlow,
   buildBotConnectorBlock,
@@ -908,6 +905,21 @@ export async function POST(req: NextRequest) {
       ? await loadBotPromptExtras(activeBot.id, user.id)
       : { files: [], skills: [] };
     const botBlock = activeBot ? buildBotContextBlock(activeBot, botExtras) : "";
+    // P2: estado vivo lido da fonte real NESTE turno (sessão durável do
+    // navegador + hora local) — o modelo sabe onde está sem pedir URL nem
+    // dizer que não acessa links. Falha ao verificar vira "não consegui
+    // verificar", nunca chute; convidado/sem conversa = desligado honesto.
+    const liveBrowserState =
+      user.isGuest || (!activeBot && !activeConversationId)
+        ? { status: "offline", sessionId: null, controller: "agent" as const }
+        : await (activeBot
+            ? computerSessions.durableViewForBot(user.id, activeBot.id)
+            : computerSessions.durableView(activeConversationId!, user.id)
+          ).catch((err) => {
+            console.error("[chat] estado vivo do navegador não verificado:", err);
+            return null;
+          });
+    const liveStateBlock = buildLiveStateBlock(liveBrowserState);
     const connectorBlock = activeBot
       ? buildBotConnectorBlock(activeBot.name, activeBotTools ?? [], connectorSnap)
       : connectorSnap.systemBlock;
@@ -946,36 +958,23 @@ export async function POST(req: NextRequest) {
       artifactBlocks = parts.join("\n\n");
     }
 
-    // P1+P3: prompt central único (identidade, caráter, voz, autonomia,
-    // verdade) + hora local real (sem ela o modelo saudava "Bom dia!" de
-    // madrugada) + inventário real (conectores/manifesto) +
-    // memória/esforço/avisos. Sem blocos repetidos nem regras opostas —
-    // ver lib/agente/nixPrompt.ts.
+    // P1: prompt central único (identidade, voz, autonomia, verdade) +
+    // inventário real (conectores/manifesto) + memória/esforço/avisos.
+    // Sem blocos repetidos nem regras opostas — ver lib/agente/nixPrompt.ts.
     const corePrompt = activeBot
       ? buildNixCorePrompt({
           name: activeBot.name,
           identity: "um bot personalizado do Plutão OS, independente do agente principal Nix",
         })
       : buildIdentityBlock(agentProfile);
-    // P2: estado vivo lido da fonte real NESTE turno (sessão durável do
-    // navegador + hora local) — o modelo sabe onde está sem pedir URL nem
-    // dizer que não acessa links. Falha ao verificar vira "não consegui
-    // verificar", nunca chute; convidado/sem conversa = desligado honesto.
-    const liveBrowserState =
-      user.isGuest || (!activeBot && !activeConversationId)
-        ? { status: "offline", sessionId: null, controller: "agent" as const }
-        : await (activeBot
-            ? computerSessions.durableViewForBot(user.id, activeBot.id)
-            : computerSessions.durableView(activeConversationId!, user.id)
-          ).catch((err) => {
-            console.error("[chat] estado vivo do navegador não verificado:", err);
-            return null;
-          });
-    const liveStateBlock = buildLiveStateBlock(liveBrowserState);
-    const systemPrompt = `${botBlock}${corePrompt}\n\n${buildNixTimeContext()}\n\n${liveStateBlock}\n\nINVENTÁRIO REAL DESTA CONTA (fonte da verdade do que está ligado):
+    const systemPrompt = `${botBlock}${corePrompt}
+
+INVENTÁRIO REAL DESTA CONTA (fonte da verdade do que está ligado):
 ${connectorBlock}
 
 ${buildEvidenceSystemBlock(connectorSnap.connectors)}
+
+${liveStateBlock}
 
 ${buildManifestSystemBlock(capabilityManifest, manifestDiff)}${memoryBlock}
 
