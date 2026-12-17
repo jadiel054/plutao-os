@@ -15,6 +15,7 @@
  *
  * (Commit trivial autorizado pelo Jadiel em 2026-12-17 só para redisparar
  * o CI, cujo build Android falhou por instabilidade conhecida.)
+ * (Novo commit trivial autorizado em 2026-12-17 para redisparar o CI da P2.)
  */
 
 export type NixPromptProfile = {
