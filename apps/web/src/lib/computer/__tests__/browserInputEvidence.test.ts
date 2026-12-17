@@ -121,7 +121,7 @@ describe("evidência útil", () => {
         describeBrowserAction({ kind: "mouse", type: "click", x: 10, y: 20 }, true, 2),
       ],
       result: "controle passado ao agente",
-      thumbnail: "data:image/jpeg;base64,/9j/abc",
+      thumbnail: "data:image/jpeg;base64,/9j/4AAQ/9k=",
     });
     expect(evidence.url).toBe("https://duckduckgo.com/");
     expect(evidence.summary).toContain("DuckDuckGo");

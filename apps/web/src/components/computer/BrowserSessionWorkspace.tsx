@@ -81,6 +81,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   const [navigating, setNavigating] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [frameTimedOut, setFrameTimedOut] = useState(false);
+  const [statusLoaded, setStatusLoaded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [confirmingClose, setConfirmingClose] = useState(false);
   const esRef = useRef<EventSource | null>(null);
@@ -91,6 +92,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
     statusRef.current = status;
   }, [status]);
   const lastFrameRef = useRef<string>("");
+  const frameRetriesRef = useRef(0);
 
   const stopStream = useCallback(() => {
     esRef.current?.close();
@@ -107,6 +109,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         if (!data?.data) return;
         const src = `data:image/jpeg;base64,${data.data}`;
         lastFrameRef.current = src;
+        frameRetriesRef.current = 0;
         setFrameSrc(src);
         setFrameTimedOut(false);
       } catch {
@@ -143,10 +146,13 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       if (esRef.current === es) esRef.current = null;
       // Canal ainda na instância que ligou: lease expira em segundos e
       // esta tela assume — tentar de novo sozinho, sem perder a sessão.
-      if (statusRef.current === "ready" || statusRef.current === "creating") {
+      // Retry mesmo se o status local ainda não chegou (voltar do chat:
+      // statusRef "offline" inicial matava o retry e o quadro nunca
+      // voltava sem clique). Só não tenta com sessão encerrada/expirada.
+      if (statusRef.current !== "closed" && statusRef.current !== "expired") {
         if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = window.setTimeout(() => {
-          if (statusRef.current === "ready" || statusRef.current === "creating") {
+          if (statusRef.current !== "closed" && statusRef.current !== "expired") {
             startStream();
           }
         }, 3_000);
@@ -179,7 +185,11 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       setChannelOwner(data.session?.channelOwner ?? null);
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
       if (data.controller) setController(data.controller);
-      if (data.session?.status === "ready" && !esRef.current) {
+      setStatusLoaded(true);
+      if (
+        (data.session?.status === "ready" || data.session?.status === "creating") &&
+        !esRef.current
+      ) {
         startStream();
       }
     } catch {
@@ -215,9 +225,19 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
 
   useEffect(() => {
     if ((status !== "ready" && status !== "creating") || frameSrc) return;
-    const id = window.setTimeout(() => setFrameTimedOut(true), 20_000);
+    // Quadro não chegou: reconecta sozinho (até 3x) antes de pedir
+    // clique — voltar do chat exigia "Tentar de novo" manual.
+    const id = window.setTimeout(() => {
+      if (frameRetriesRef.current < 3) {
+        frameRetriesRef.current += 1;
+        startStream();
+        void loadStatus();
+      } else {
+        setFrameTimedOut(true);
+      }
+    }, 8_000);
     return () => window.clearTimeout(id);
-  }, [status, frameSrc]);
+  }, [status, frameSrc, startStream, loadStatus]);
 
   const retryFrame = useCallback(() => {
     setFrameTimedOut(false);
@@ -228,7 +248,11 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
 
   /** Input humano real (toque/clique/tecla/scroll/URL) + log para evidência. */
   const handleInput = useCallback(
-    async (payload: ComputerInputPayload, label?: string): Promise<ComputerInputResult> => {
+    async (
+      payload: ComputerInputPayload,
+      label?: string,
+      opts?: { notifyError?: boolean }
+    ): Promise<ComputerInputResult> => {
       const result = await sendComputerInputDetailed(conversationId, payload);
       if (result.pageUrl || result.pageTitle) {
         setPage({ url: result.pageUrl, title: result.pageTitle });
@@ -240,7 +264,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
           [...prev, describeBrowserAction(payload, result.ok, Date.now(), label)].slice(-30)
         );
       }
-      if (!result.ok && result.message) {
+      if (!result.ok && result.message && opts?.notifyError !== false) {
         onNotify(result.message, "warning", "Navegador");
       }
       return result;
@@ -428,7 +452,10 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
     // só o próprio botão espera, com teto no cliente.
     setNavigating(true);
     try {
-      const result = await handleInput({ kind: "navigate", url: guard.url });
+      // Sem toast aqui: navigate() avisa uma vez (antes eram dois).
+      const result = await handleInput({ kind: "navigate", url: guard.url }, undefined, {
+        notifyError: false,
+      });
       if (!result.ok) {
         onNotify(result.message ?? "O navegador recusou a navegação", "error", "Navegador");
         return;
@@ -473,7 +500,12 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       setStatus("closed");
       setSessionId(null);
       setFrameSrc("");
+      lastFrameRef.current = "";
       setFrameTimedOut(false);
+      setLeaseExpiresAt(null);
+      setError(null);
+      setChannelOwner(null);
+      setPage({ url: null, title: null });
       onNotify("Sessão encerrada", "success", "Navegador");
       onClosed?.();
     } catch {
@@ -584,7 +616,9 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                 ? frameTimedOut
                   ? "A tela não chegou. O navegador pode ter travado ao abrir."
                   : "Aguardando o primeiro quadro de tela…"
-                : "Sem tela: nenhuma sessão ativa nesta conversa."}
+                : !statusLoaded
+                  ? "Verificando a sessão…"
+                  : "Sem tela: nenhuma sessão ativa nesta conversa."}
           </p>
           {frameTimedOut && (active || status === "creating") ? (
             <button
@@ -648,6 +682,9 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                 {evidence.thumbnail ? (
                   <img
                     src={evidence.thumbnail}
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
                     alt={`Captura da página em ${new Date(evidence.at).toLocaleTimeString("pt-BR")}`}
                     className="h-[72px] w-[128px] shrink-0 rounded-lg border border-[var(--border)] object-cover"
                   />

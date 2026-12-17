@@ -29,7 +29,7 @@ export async function sendComputerInputDetailed(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(action),
-        signal: AbortSignal.timeout(action.kind === "navigate" ? 25_000 : 15_000),
+        signal: AbortSignal.timeout(action.kind === "navigate" ? 32_000 : 15_000),
       }
     );
     const data = (await res.json().catch(() => ({}))) as {

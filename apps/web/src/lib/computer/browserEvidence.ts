@@ -109,11 +109,12 @@ export function buildEvidenceSummary(input: {
   const actionsText = done.length
     ? `Feito: ${done.map((a) => a.detail).join("; ")}.`
     : failed.length
-      ? "Nenhuma ação concluída nesta captura."
+      ? `Tentativa(s) sem concluir: ${failed.map((a) => a.detail).join("; ")}.`
       : "Nenhuma ação registrada nesta captura.";
-  const failedText = failed.length
-    ? ` Falhou: ${failed.map((a) => a.detail).join("; ")}.`
-    : "";
+  const failedText =
+    done.length && failed.length
+      ? ` Não concluiu: ${failed.map((a) => a.detail).join("; ")}.`
+      : "";
   const resultText = input.result ? ` Resultado: ${input.result}` : "";
   return `${where}, ${who}. ${actionsText}${failedText}${resultText}`;
 }
@@ -143,10 +144,16 @@ export function buildBrowserEvidence(input: {
   );
   const actions = deduped.slice(-MAX_EVIDENCE_ACTIONS);
   const result = input.result?.trim().slice(0, 500) || null;
+  // Miniatura só com base64 íntegro — truncada virava imagem quebrada.
   const thumbnail =
     input.thumbnail &&
-    input.thumbnail.startsWith("data:image/jpeg;base64,") &&
-    input.thumbnail.length <= MAX_THUMBNAIL_CHARS
+    input.thumbnail.length <= MAX_THUMBNAIL_CHARS &&
+    /^data:image\/jpeg;base64,([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+      input.thumbnail
+    ) &&
+    // JPEG completo termina no marcador EOI (base64 "/9k="): truncado
+    // no meio passava no formato e virava imagem quebrada na lista.
+    input.thumbnail.endsWith("/9k=")
       ? input.thumbnail
       : null;
   return {

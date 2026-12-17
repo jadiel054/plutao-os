@@ -175,6 +175,8 @@ export type ComputerSession = {
   getLastFrame(): ComputerScreenFrame | null;
   /** Captura imediata sob demanda (prévia via attach efêmero), quando suportado. */
   captureFrame?(): Promise<ComputerScreenFrame | null>;
+  /** URL/título vivos da página atual, quando suportado. */
+  refreshPageInfo?(): Promise<{ pageUrl: string | null; pageTitle: string | null }>;
   /**
    * CAS do controle agente × humano: só troca se o estado atual for `from`.
    * Exclusividade atômica — a chamada perdedora devolve false.

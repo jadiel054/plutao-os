@@ -123,7 +123,7 @@ describe("attach efêmero entre instâncias (pós-#302)", () => {
       thumbnail: null,
     });
     expect(evidence.summary).toContain("duckduckgo.com");
-    expect(evidence.summary).toContain("Nenhuma ação concluída");
+    expect(evidence.summary).toContain("Tentativa(s) sem concluir");
     expect(evidence.summary).not.toContain("Nenhuma ação registrada");
   });
 });
