@@ -555,9 +555,11 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                     : "border-[var(--border)] text-[var(--text-muted)]"
                 }`}
               >
-                {controller === "human"
-                  ? "CONTROLE: VOCÊ"
-                  : "CONTROLE: AGENTE"}
+                {!browserLive
+                  ? "SEM SESSÃO"
+                  : controller === "human"
+                    ? "CONTROLE: VOCÊ"
+                    : "CONTROLE: AGENTE"}
               </span>
               <button
                 type="button"
@@ -659,7 +661,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
 
           <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5 min-h-[72px]">
             <p className="text-[10px] font-mono uppercase text-[var(--text-muted)] mb-1">
-              Último resultado · ao vivo
+              {browserLive ? "Último resultado · ao vivo" : "Último resultado · histórico"}
             </p>
             {focus ? (
               <div className="space-y-1.5">

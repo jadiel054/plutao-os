@@ -89,6 +89,12 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   const esRef = useRef<EventSource | null>(null);
   const statusRef = useRef<Status>("offline");
   const retryTimerRef = useRef<number | null>(null);
+  // Geração da sessão nesta tela: encerrar invalida inputs pendentes —
+  // sem isto, um clique/scroll em voo resolvia DEPOIS do encerramento e
+  // disparava toast fantasma de timeout/"outra instância" junto do
+  // "Sessão encerrada" (reteste #309).
+  const sessionGenRef = useRef(0);
+  const closingRef = useRef(false);
 
   useEffect(() => {
     statusRef.current = status;
@@ -180,7 +186,8 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         };
         controller?: "agent" | "human";
       };
-      if (data.session?.status) setStatus(data.session.status);
+      // Durante o encerramento, polling não ressuscita "pronta".
+      if (data.session?.status && !closingRef.current) setStatus(data.session.status);
       setSessionId(data.session?.sessionId ?? null);
       setError(data.session?.error ?? null);
       setLeaseExpiresAt(data.session?.leaseExpiresAt ?? null);
@@ -268,7 +275,11 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       label?: string,
       opts?: { notifyError?: boolean }
     ): Promise<ComputerInputResult> => {
+      const gen = sessionGenRef.current;
       const result = await sendComputerInputDetailed(conversationId, payload);
+      // Sessão encerrada enquanto o input voava: resultado velho não
+      // avisa, não loga e não mexe na tela — o encerramento já falou.
+      if (gen !== sessionGenRef.current) return result;
       if (result.pageUrl || result.pageTitle) {
         setPage({ url: result.pageUrl, title: result.pageTitle });
         // Não sobrescreve o campo enquanto o usuário digita outra URL:
@@ -514,12 +525,20 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   const closeSession = useCallback(async () => {
     setConfirmingClose(false);
     setBusy(true);
+    // Invalida inputs pendentes e mostra o encerramento na hora: o
+    // teardown remoto demora segundos e a tela seguia "pronta" com
+    // toasts contraditórios chegando (reteste #309). Se o servidor
+    // recusar, loadStatus restaura o estado real e o erro é nomeado.
+    sessionGenRef.current += 1;
+    closingRef.current = true;
+    stopStream();
+    setStatus("closed");
     try {
-      stopStream();
       const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}/session`, { method: "DELETE" });
       if (!res.ok && res.status !== 404) {
         const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
         onNotify(plainComputerError(data.message) ?? "Falha ao encerrar a sessão", "error", "Navegador");
+        await loadStatus();
         return;
       }
       // 404 = já estava encerrada: limpa o estado do mesmo jeito.
@@ -536,10 +555,12 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       onClosed?.();
     } catch {
       onNotify("Erro de rede ao encerrar", "error");
+      await loadStatus();
     } finally {
+      closingRef.current = false;
       setBusy(false);
     }
-  }, [conversationId, onClosed, onNotify, stopStream]);
+  }, [conversationId, loadStatus, onClosed, onNotify, stopStream]);
 
   const leaseMsLeft = leaseExpiresAt !== null ? Math.max(0, leaseExpiresAt - now) : null;
   const active = status === "ready";

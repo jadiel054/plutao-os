@@ -131,3 +131,52 @@ describe("BrowserSessionWorkspace — sem seleção no seletor, balão pergunta"
     }
   });
 });
+
+describe("BrowserSessionWorkspace — encerrar confirma limpo, um toast só", () => {
+  it("status fecha na hora e só avisa Sessão encerrada", async () => {
+    const notify = vi.fn();
+    const deleteGate: { resolve: (() => void) | null } = { resolve: null };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string }) => {
+        if (init?.method === "DELETE") {
+          await new Promise<void>((r) => { deleteGate.resolve = r; });
+          return { ok: true, status: 200, json: async () => ({}) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () =>
+            String(url).includes("/evidence")
+              ? { evidences: [] }
+              : {
+                  session: { sessionId: "s1", status: "ready", leaseExpiresAt: Date.now() + 600_000 },
+                  controller: "human",
+                },
+        };
+      })
+    );
+    vi.stubGlobal(
+      "EventSource",
+      vi.fn().mockImplementation(function (this: { addEventListener: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }) {
+        this.addEventListener = vi.fn();
+        this.close = vi.fn();
+      })
+    );
+    try {
+      render(<BrowserSessionWorkspace conversationId="c1" onNotify={notify} />);
+      fireEvent.click(await screen.findByText("Encerrar sessão"));
+      fireEvent.click(await screen.findByText("Confirmar encerramento"));
+      // Antes do servidor responder, a tela já não diz "pronta".
+      await waitFor(() => expect(screen.queryByText(/pronta · controle/)).toBeNull());
+      expect(notify).not.toHaveBeenCalled();
+      deleteGate.resolve?.();
+      await waitFor(() =>
+        expect(notify).toHaveBeenCalledTimes(1)
+      );
+      expect(notify).toHaveBeenCalledWith("Sessão encerrada", "success", "Navegador");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
