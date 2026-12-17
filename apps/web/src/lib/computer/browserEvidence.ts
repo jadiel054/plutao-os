@@ -151,9 +151,13 @@ export function buildBrowserEvidence(input: {
     /^data:image\/jpeg;base64,([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
       input.thumbnail
     ) &&
-    // JPEG completo termina no marcador EOI (base64 "/9k="): truncado
-    // no meio passava no formato e virava imagem quebrada na lista.
-    input.thumbnail.endsWith("/9k=")
+    // JPEG completo termina no marcador EOI (FF D9), mas o sufixo
+    // base64 depende do alinhamento do tamanho: "/9k=" (len%3=2),
+    // "/2Q==" (len%3=1) ou "/Z" (len%3=0). Exigir só "/9k=" descartava
+    // 2 de cada 3 miniaturas ÍNTEGRAS — era o "sem captura" com a
+    // página viva no reteste #306. Truncado no meio não termina em
+    // nenhum dos três e continua recusado.
+    /(?:\/9k=|\/2Q==|\/Z)$/.test(input.thumbnail)
       ? input.thumbnail
       : null;
   return {

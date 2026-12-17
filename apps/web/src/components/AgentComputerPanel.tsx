@@ -583,6 +583,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                 <RealComputerView
                   conversationId={conversationId}
                   controller={controller}
+                  knownStatus={browserPresence.loaded ? browserPresence.status : null}
                 />
               </div>
             ) : null}

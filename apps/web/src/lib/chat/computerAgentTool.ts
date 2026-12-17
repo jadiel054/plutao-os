@@ -19,7 +19,7 @@
  */
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
 import { computerSessions } from "@/lib/computer/sessionManager";
-import type { ComputerBrowserAction } from "@/lib/computer/provider";
+import type { ComputerActionResult, ComputerBrowserAction, ComputerSession } from "@/lib/computer/provider";
 import type { ToolName, ToolResult } from "@/lib/runtime/tools/types";
 import {
   getLatestCheckpoint,
@@ -47,7 +47,13 @@ type AgentComputerInput = Partial<{
 export const MAX_AGENT_INPUT_TEXT = 64;
 
 export type ParsedAgentComputerInput = {
-  action: ComputerBrowserAction;
+  /**
+   * "inspect" lê a página ATUAL (URL/título) sem navegar — é o que o
+   * pedido do balão sem URL exige ("me diga o título desta página").
+   * Sem ele o modelo tentava navigate sem URL/about:blank e caía em
+   * INVALID_INPUT, pedindo a URL que já estava aberta na tela.
+   */
+  action: ComputerBrowserAction | { kind: "inspect" };
   objective?: string;
   currentStep?: string;
   nextAction?: string;
@@ -70,6 +76,9 @@ export function parseAgentComputerInput(raw: string): ParsedAgentComputerInput |
   };
   const num = (v: unknown): number | null =>
     typeof v === "number" && Number.isFinite(v) ? v : null;
+  if (p.kind === "inspect") {
+    return { action: { kind: "inspect" }, ...meta };
+  }
   if (p.kind === "navigate") {
     if (typeof p.url !== "string") return null;
     const url = assertPublicHttpUrl(p.url);
@@ -148,19 +157,18 @@ export async function runComputerAgentStep(opts: {
     );
   }
 
-  // CONFIRMAÇÃO DURÁVEL: sem confirmação de quem controla, NENHUM comando.
-  const durable = await computerSessions
+  // Humano durável barra ANTES de qualquer coisa (inclusive parse).
+  // "unknown" aqui NÃO barra: em conversa nova ainda não existe registro
+  // durável — era a causa do CONTROL_UNCONFIRMED no chat novo ("Abra
+  // https://example.com…"): o gate rodava antes de reservar a sessão,
+  // então a sessão nunca nascia e o título nunca vinha. A confirmação
+  // durável definitiva roda DEPOIS de garantir a sessão (a reserva nasce
+  // com controller "agent" no store) e ANTES de qualquer comando CDP.
+  const durableBefore = await computerSessions
     .durableControllerState(opts.conversationId, opts.userId)
     .catch(() => "unknown" as const);
-  if (durable === "human") {
+  if (durableBefore === "human") {
     return toolFailure(tool, "HUMAN_IN_CONTROL", "Controle humano ativo (durável) — agente pausado.");
-  }
-  if (durable !== "agent") {
-    return toolFailure(
-      tool,
-      "CONTROL_UNCONFIRMED",
-      "Não foi possível confirmar quem controla a máquina — nenhum comando CDP enviado."
-    );
   }
 
   const parsed = parseAgentComputerInput(opts.input);
@@ -168,24 +176,36 @@ export async function runComputerAgentStep(opts: {
     return toolFailure(
       tool,
       "INVALID_INPUT",
-      "Use {\"kind\":\"navigate\"|\"mouse\"|\"key\"|\"scroll\", ...}. Informe objective/currentStep/nextAction junto da ação para manter o checkpoint."
+      "Use {\"kind\":\"navigate\"|\"inspect\"|\"mouse\"|\"key\"|\"scroll\", ...}. \"inspect\" lê URL/título da página atual sem navegar e sem exigir URL. Informe objective/currentStep/nextAction junto da ação para manter o checkpoint."
     );
   }
 
   // Canal de tela em outra instância: attach efêmero no mesmo browser
   // (sem disputar o lease) — antes caía em reserve(), que o gate recusava
   // por já existir sessão viva, e o agente "executava" sem agir.
-  let ephemeral: Awaited<ReturnType<typeof computerSessions.attachForAction>> = null;
+  // "inspect" prefere o attach: ele lê a página REAL aberta (mesmo
+  // browser nomeado); ensureSession com canal livre reabriria um
+  // navegador novo em about:blank e o título viria vazio.
+  const ephemeralRef: { current: ComputerSession | null } = { current: null };
+  const attach = async () =>
+    (ephemeralRef.current = await computerSessions
+      .attachForAction(opts.conversationId!, opts.userId)
+      .catch(() => null));
+  const ensure = async () =>
+    computerSessions.ensureSession(opts.conversationId!, opts.userId).catch(() => null);
+  const reserve = async () =>
+    computerSessions
+      .reserve({ conversationId: opts.conversationId!, userId: opts.userId })
+      .then(
+        (r) => (r.ok ? r.session : null),
+        () => null
+      );
   const session =
-    (await computerSessions.ensureSession(opts.conversationId, opts.userId).catch(() => null)) ??
-    (ephemeral = await computerSessions
-      .attachForAction(opts.conversationId, opts.userId)
-      .catch(() => null)) ??
-    (await computerSessions.reserve({ conversationId: opts.conversationId, userId: opts.userId }).then(
-      (r) => (r.ok ? r.session : null),
-      () => null
-    ));
+    parsed.action.kind === "inspect"
+      ? ((await attach()) ?? (await ensure()) ?? (await reserve()))
+      : ((await ensure()) ?? (await attach()) ?? (await reserve()));
   if (!session) {
+    await ephemeralRef.current?.close().catch(() => undefined);
     return toolFailure(
       tool,
       "SESSION_UNAVAILABLE",
@@ -193,9 +213,44 @@ export async function runComputerAgentStep(opts: {
     );
   }
 
+  // CONFIRMAÇÃO DURÁVEL definitiva, com a sessão já garantida e ANTES de
+  // qualquer comando: humano → pausa; não confirmado → nenhum CDP.
+  const durable = await computerSessions
+    .durableControllerState(opts.conversationId, opts.userId)
+    .catch(() => "unknown" as const);
+  if (durable !== "agent") {
+    await ephemeralRef.current?.close().catch(() => undefined);
+    return durable === "human"
+      ? toolFailure(tool, "HUMAN_IN_CONTROL", "Controle humano ativo (durável) — agente pausado.")
+      : toolFailure(
+          tool,
+          "CONTROL_UNCONFIRMED",
+          "Não foi possível confirmar quem controla a máquina — nenhum comando CDP enviado."
+        );
+  }
+
   try {
     const snap = session.snapshot();
-    const result = await session.executeAction(parsed.action);
+    // "inspect": lê a página atual sem navegar (refreshPageInfo vivo;
+    // snapshot como fallback). about:blank = nenhuma página aberta —
+    // declarado como tal, nunca como título inventado.
+    const result: (ComputerActionResult & { pageBlank?: boolean }) | void =
+      parsed.action.kind === "inspect"
+        ? await (async () => {
+            const info = session.refreshPageInfo
+              ? await session.refreshPageInfo().catch(() => null)
+              : null;
+            const pageUrl = info?.pageUrl ?? snap.pageUrl ?? null;
+            const pageTitle = info?.pageTitle ?? snap.pageTitle ?? null;
+            const blank = !pageUrl || pageUrl === "about:blank";
+            return {
+              pageUrl: blank ? undefined : pageUrl,
+              pageTitle: blank ? undefined : pageTitle ?? undefined,
+              isLogin: false,
+              pageBlank: blank,
+            };
+          })()
+        : await session.executeAction(parsed.action);
     const sessionId = snap.sessionId;
     if (opts.conversationId) {
       const updated = mergeCheckpoint(
@@ -210,7 +265,9 @@ export async function runComputerAgentStep(opts: {
           ...updated.completedActions,
           (parsed.action.kind === "navigate"
             ? `navegou para ${parsed.action.url}`
-            : `${parsed.action.kind} em (${parsed.action.kind === "mouse" || parsed.action.kind === "scroll" ? `${parsed.action.x},${parsed.action.y}` : "teclado"})`)
+            : parsed.action.kind === "inspect"
+              ? `leu a página atual${result?.pageTitle ? ` (“${result.pageTitle}”)` : ""}`
+              : `${parsed.action.kind} em (${parsed.action.kind === "mouse" || parsed.action.kind === "scroll" ? `${parsed.action.x},${parsed.action.y}` : "teclado"})`)
             + (result?.isLogin ? " → tela de login detectada" : ""),
         ].slice(-20);
       }
@@ -253,6 +310,13 @@ export async function runComputerAgentStep(opts: {
         status: "ACTION_OK",
         pageUrl: result?.pageUrl ?? null,
         pageTitle: result?.pageTitle ?? null,
+        ...(result?.pageBlank
+          ? {
+              pageBlank: true,
+              detail:
+                "Nenhuma página aberta no navegador (about:blank) — não há título para ler; peça uma URL ou navegue se o pedido trouxer uma.",
+            }
+          : {}),
       }),
       durationMs: 0,
     } satisfies ToolResult;
@@ -263,6 +327,6 @@ export async function runComputerAgentStep(opts: {
       error instanceof Error ? error.message : "falha ao executar ação no navegador remoto"
     );
   } finally {
-    await ephemeral?.close().catch(() => undefined);
+    await ephemeralRef.current?.close().catch(() => undefined);
   }
 }

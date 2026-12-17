@@ -55,6 +55,8 @@ export function useBrowserSessionPresence(
       );
       esRef.current = es;
       es.addEventListener("frame", (msg) => {
+        // Quadro tardio depois de encerrar não ressuscita o card.
+        if (statusRef.current !== "ready" && statusRef.current !== "creating") return;
         const now = Date.now();
         if (now - lastFrameAtRef.current < FRAME_MIN_INTERVAL_MS) return;
         try {

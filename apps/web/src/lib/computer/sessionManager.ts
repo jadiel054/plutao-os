@@ -768,6 +768,18 @@ export class ComputerSessionManager {
       });
       const snap = local.session.snapshot();
       const record = await this.store.get(snap.sessionId);
+      // Registro durável encerrado (em outra instância/tela) manda sobre
+      // o snapshot local ainda "ready": sem isto o chat seguia dizendo
+      // "No navegador/Sessão pronta" depois de encerrar (reteste #306).
+      if (record && !isLiveRecord(record)) {
+        return {
+          sessionId: null, conversationId: null, botId: null, provider: null,
+          status: "offline", controller: "agent", createdAt: null,
+          leaseExpiresAt: null, lastSeenAt: null, unitsUsed: 0,
+          unitsBudget: toBudget(limits.monthlyBudgetUnits), error: unconfigured,
+          activeElsewhere: false, channelOwner: null, persist, limits,
+        };
+      }
       return {
         sessionId: snap.sessionId,
         conversationId: local.conversationId,
@@ -1243,6 +1255,18 @@ export class ComputerSessionManager {
       });
       const snap = local.snapshot();
       const record = await this.store.get(snap.sessionId);
+      // Idem durableViewForBot: encerrado no durável = offline, nunca o
+      // snapshot local "ready" (card AO VIVO × interior desligado e
+      // "Sessão pronta" após encerrar nasciam desta divergência).
+      if (record && !isLiveRecord(record)) {
+        return {
+          sessionId: null, conversationId: null, botId: null, provider: null,
+          status: "offline", controller: "agent", createdAt: null,
+          leaseExpiresAt: null, lastSeenAt: null, unitsUsed: 0,
+          unitsBudget: toBudget(limits.monthlyBudgetUnits), error: unconfigured,
+          activeElsewhere: false, channelOwner: null, persist, limits,
+        };
+      }
       return {
         sessionId: snap.sessionId,
         conversationId: conversationId ?? null,
