@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectChatBrowserRequest } from "../browserRequest";
+import { detectChatBrowserRequest, detectCurrentPageRequest } from "../browserRequest";
 
 describe("detectChatBrowserRequest", () => {
   it("pedido claro com URL executa no navegador", () => {
@@ -26,5 +26,21 @@ describe("detectChatBrowserRequest", () => {
     expect(detectChatBrowserRequest("o que você acha de https://example.com?")).toBeNull();
     expect(detectChatBrowserRequest("abra o navegador")).toBeNull();
     expect(detectChatBrowserRequest("")).toBeNull();
+  });
+});
+
+describe("detectCurrentPageRequest", () => {
+  it("pedido sobre a página aberta sem URL dispara inspect", () => {
+    expect(detectCurrentPageRequest("Me diga o título exato desta página")).toBe(true);
+    expect(detectCurrentPageRequest("qual página está aberta agora?")).toBe(true);
+    expect(detectCurrentPageRequest("leia a página atual e resuma")).toBe(true);
+    expect(detectCurrentPageRequest("o que está aberto no navegador?")).toBe(true);
+  });
+
+  it("sem referência à página atual, negação ou com URL não dispara", () => {
+    expect(detectCurrentPageRequest("me diga o título de um livro")).toBe(false);
+    expect(detectCurrentPageRequest("não leia esta página")).toBe(false);
+    expect(detectCurrentPageRequest("abra https://example.com e diga o título desta página")).toBe(false);
+    expect(detectCurrentPageRequest("oi, tudo bem?")).toBe(false);
   });
 });
