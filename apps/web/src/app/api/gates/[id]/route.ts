@@ -26,7 +26,7 @@ import { getOwnedExecution } from "@/lib/runtime/service";
 import { releaseRuntimeJobAfterApproval as releaseDurableRuntimeJob } from "@/lib/runtime/durableJobs";
 import { MISSION_BATCH_CAPABILITY } from "@/lib/missions/missionApproval";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
-import { enqueueChatBuildJob } from "@/lib/chat/buildJobs";
+import { enqueueChatBuildJob, resumeChatBuildAfterGate } from "@/lib/chat/buildJobs";
 import type { ChatBuildPlan } from "@/lib/chat/buildPlan";
 
 export const runtime = "nodejs";
@@ -41,6 +41,29 @@ async function releaseRuntimeJobAfterApproval(executionId: string, userId: strin
   const released = await releaseDurableRuntimeJob(executionId, userId);
   if (released) await publishRuntimeWorkerWake("write_gate_resolved");
   return released;
+}
+
+/** F1: decisão do card retoma build do chat aguardando nesta conversa. */
+async function resumeChatBuildIfWaiting(
+  gate: { id: string; provider: string; capability: string; executionId: string | null },
+  userId: string,
+  ok: boolean,
+  outputOrError: string
+) {
+  if (!gate.executionId) return;
+  try {
+    await resumeChatBuildAfterGate({
+      userId,
+      conversationId: gate.executionId,
+      gateId: gate.id,
+      provider: gate.provider,
+      capability: gate.capability,
+      ok,
+      outputOrError,
+    });
+  } catch (e) {
+    console.error("[api/gates] falha ao retomar build do chat:", sanitizeText(e instanceof Error ? e.message : String(e)));
+  }
 }
 
 async function appendEvidence(
@@ -190,6 +213,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       gate.id
     );
     if (gate.executionId) await releaseRuntimeJobAfterApproval(gate.executionId, user.id);
+    await resumeChatBuildIfWaiting(gate, user.id, false, "usuário rejeitou a aprovação no card");
     return NextResponse.json({ ok: true, status: "rejected", gate: updated });
   }
 
@@ -329,6 +353,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       gate.id
     );
     if (gate.executionId) await releaseRuntimeJobAfterApproval(gate.executionId, user.id);
+    await resumeChatBuildIfWaiting(gate, user.id, false, result.error);
     return NextResponse.json(
       { ok: false, status: "failed", error: sanitizeText(result.error) },
       { status: 502 }
@@ -360,5 +385,6 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     }
   }
 
+  await resumeChatBuildIfWaiting(gate, user.id, true, result.output);
   return NextResponse.json({ ok: true, status: "executed", output: result.output, resumed: Boolean(releasedJob) });
 }

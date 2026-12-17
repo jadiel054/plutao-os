@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   getOwnedConversation: vi.fn(),
   getModelConfig: vi.fn(),
   emitObservation: vi.fn(),
+  waitChatBuildJobForApproval: vi.fn(),
+  persistAssistantMessage: vi.fn(),
 }));
 
 vi.mock("@/lib/chat/buildRunner", () => ({ runChatBuildFlow: mocks.runChatBuildFlow }));
@@ -17,7 +19,9 @@ vi.mock("@/lib/chat/buildJobs", () => ({
   resolveChatBuildRunContext: (p: { userText?: string; buildState?: unknown }) =>
     p.userText || p.buildState ? { userText: p.userText, planText: null } : null,
   updateChatBuildJobState: mocks.updateChatBuildJobState,
+  waitChatBuildJobForApproval: mocks.waitChatBuildJobForApproval,
 }));
+vi.mock("@/lib/chat/persistChatMessages", () => ({ persistAssistantMessage: mocks.persistAssistantMessage }));
 vi.mock("@/lib/runtime/durableJobs", () => ({
   completeRuntimeJob: mocks.completeRuntimeJob,
   continueRuntimeJob: mocks.continueRuntimeJob,
@@ -172,5 +176,35 @@ describe("processChatBuildJob", () => {
   it("propaga CHAT_BUILD_MODEL_FAILED quando o modelo não executa", async () => {
     mocks.runChatBuildFlow.mockResolvedValue({ executed: false, reason: "model_error" });
     await expect(processChatBuildJob(baseOpts)).rejects.toThrow("CHAT_BUILD_MODEL_FAILED");
+  });
+});
+
+describe("F1 costura do gate", () => {
+  it("waiting_approval salva checkpoint, espera card e avisa na conversa", async () => {
+    mocks.runChatBuildFlow.mockResolvedValue({
+      executed: true, iterations: 3, steps: [], files: [{ path: "index.html" }],
+      finalText: "Preciso da sua aprovação no card para continuar.",
+      notice: "", status: "waiting_approval", artifactsPersisted: 1,
+      pendingGate: { gateId: "g1", provider: "github", capability: "repo_create" },
+      continuationState: { iterations: 3, files: [{ path: "index.html" }], toolContextMessages: [], pendingGate: { gateId: "g1", provider: "github", capability: "repo_create" } },
+    });
+    mocks.waitChatBuildJobForApproval.mockResolvedValue({ status: "WAITING_APPROVAL" });
+    const r = await processChatBuildJob({ ...baseOpts, payload });
+    expect(r.status).toBe("WAITING_APPROVAL");
+    expect(r.done).toBe(false);
+    expect(mocks.updateChatBuildJobState).toHaveBeenCalled();
+    expect(mocks.persistAssistantMessage).toHaveBeenCalledWith("c1", expect.stringContaining("aprovação"), expect.anything());
+    expect(mocks.completeRuntimeJob).not.toHaveBeenCalled();
+  });
+
+  it("concluído entrega texto final com URL na conversa", async () => {
+    mocks.runChatBuildFlow.mockResolvedValue({
+      executed: true, iterations: 5, steps: [], files: [{ path: "index.html" }],
+      finalText: "Pronto! URL do deploy: https://meu-sistema.vercel.app",
+      notice: "", status: "completed", artifactsPersisted: 1,
+    });
+    const r = await processChatBuildJob({ ...baseOpts, payload });
+    expect(r.status).toBe("SUCCEEDED");
+    expect(mocks.persistAssistantMessage).toHaveBeenCalledWith("c1", expect.stringContaining("https://meu-sistema.vercel.app"), expect.anything());
   });
 });

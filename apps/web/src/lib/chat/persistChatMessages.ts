@@ -53,3 +53,30 @@ export async function persistMessagePair(
     console.error("[persistMessagePair error - chat response preserved]", err);
   }
 }
+
+/** Mensagem final do agente fora de um turno (ex.: build durável concluído). */
+export async function persistAssistantMessage(
+  conversationId: string | null,
+  assistantText: string,
+  metadata?: Record<string, unknown>
+) {
+  if (!conversationId || !assistantText.trim()) return;
+  try {
+    const db = getDb();
+    const safe = sanitizeText(assistantText);
+    await db.insert(messagesTable).values({
+      conversationId,
+      role: "assistant",
+      content: safe,
+      metadata: metadata ?? null,
+      createdAt: new Date(),
+    });
+    await db
+      .update(conversations)
+      .set({ updatedAt: new Date() })
+      .where(eq(conversations.id, conversationId));
+    await emitAssistantMessage(conversationId, safe).catch(() => undefined);
+  } catch (err) {
+    console.error("[persistAssistantMessage error]", err);
+  }
+}
