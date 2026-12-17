@@ -12,6 +12,9 @@
  * Cada rota acrescenta só o protocolo dela (formato de tool call etc.).
  * As travas determinísticas (evidência, anti-simulação, roteamento) seguem
  * no código: o prompt ensina o comportamento, o código garante a verdade.
+ *
+ * (Commit trivial autorizado pelo Jadiel em 2026-12-17 só para redisparar
+ * o CI, cujo build Android falhou por instabilidade conhecida.)
  */
 
 export type NixPromptProfile = {
