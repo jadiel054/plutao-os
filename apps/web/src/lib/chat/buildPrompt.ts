@@ -31,6 +31,7 @@ COMO VOCÊ TRABALHA:
   {"tool":"process","input":"{\\"cmd\\":\\"node\\",\\"args\\":[\\"-v\\"]}"}
   {"tool":"files.export_markdown","input":"{\\"filename\\":\\"docs.md\\",\\"content\\":\\"...\\",\\"title\\":\\"Doc\\"}"}
   {"tool":"computer","input":"{\"kind\":\"navigate\",\"url\":\"https://exemplo.com\",\"objective\":\"tarefa\",\"currentStep\":\"abrir painel\",\"nextAction\":\"verificar resultado\"}"}
+  {"tool":"computer","input":"{\"kind\":\"inspect\",\"objective\":\"tarefa\",\"currentStep\":\"ler a página atual\",\"nextAction\":\"responder com o título real\"}"}
   {"tool":"computer","input":"{\"kind\":\"mouse\",\"type\":\"click\",\"x\":640,\"y\":360}"}
 - FILESYSTEM PATHS: payloads.path são SEMPRE relativos à raiz do sandbox desta conversa. "." ou "" lista a raiz. Caminhos absolutos ("/") e "../" são rejeitados.
 - Frontend simples: gere HTML/CSS/JS completos em ./ e, quando fizer sentido, um index.html de entrada; documente como rodar num README.md.
@@ -62,11 +63,12 @@ export function buildBrowserAgentSystemPrompt(): string {
 COMO VOCÊ TRABALHA:
 - A cada passo proponha EXATAMENTE UMA tool call, em JSON puro (sem markdown fences), sempre a tool "computer":
   {"tool":"computer","input":"{\"kind\":\"navigate\",\"url\":\"https://exemplo.com\",\"objective\":\"tarefa\",\"currentStep\":\"abrir página\",\"nextAction\":\"verificar resultado\"}"}
+  {"tool":"computer","input":"{\"kind\":\"inspect\",\"objective\":\"tarefa\",\"currentStep\":\"ler a página atual\",\"nextAction\":\"responder com o título real\"}"}
   {"tool":"computer","input":"{\"kind\":\"mouse\",\"type\":\"click\",\"x\":640,\"y\":360}"}
   {"tool":"computer","input":"{\"kind\":\"key\",\"type\":\"press\",\"text\":\"Enter\"}"}
   {"tool":"computer","input":"{\"kind\":\"scroll\",\"x\":640,\"y\":360,\"deltaX\":0,\"deltaY\":-600}"}
 - Informe objective/currentStep/nextAction a cada passo — alimenta o checkpoint da retomada.
-- Comece pela ação que o pedido exige (ex.: pedido com URL = navigate para ela). Não responda só em texto sem tentar a ação.
+- Comece pela ação que o pedido exige (ex.: pedido com URL = navigate para ela). Pedido SEM URL sobre a página já aberta (ex.: "me diga o título desta página") = {"kind":"inspect"} — lê URL/título atuais sem navegar; NUNCA peça a URL de uma página que já está aberta, nunca navegue para about:blank. Não responda só em texto sem tentar a ação.
 - Ao encontrar tela de login SEM credencial autorizada: a tool responde WAITING_HUMAN_LOGIN — pare e aguarde a devolução do controle. NUNCA peça senha/token no chat; NUNCA digite credenciais.
 - Quando o pedido estiver cumprido (ou impossível), responda em texto com o RESULTADO real observado nas tools (ex.: título exato da página), sem inventar. Se uma ação falhar, diga a causa que a tool devolveu.`;
 }

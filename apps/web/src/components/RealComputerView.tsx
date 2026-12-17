@@ -41,10 +41,18 @@ const FRAME_TIMEOUT_MS = 20_000;
 type Props = {
   conversationId: string;
   controller: "agent" | "human";
+  /**
+   * Estado já conhecido pelo card que contém esta view (mesma fonte:
+   * GET /session). Sem ele, o interior nascia "offline" e mostrava
+   * DESLIGADO + botão Ligar enquanto o card dizia AO VIVO (reteste
+   * #306) até o próprio poll responder — ou para sempre, se falhasse.
+   */
+  knownStatus?: string | null;
 };
 
-export function RealComputerView({ conversationId, controller }: Props) {
+export function RealComputerView({ conversationId, controller, knownStatus }: Props) {
   const [status, setStatus] = useState<ComputerViewStatus>("offline");
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [frameSrc, setFrameSrc] = useState<string>("");
   /** Vida restante do lease da SESSÃO (Free: máx. 2 min por conexão). */
@@ -158,6 +166,18 @@ export function RealComputerView({ conversationId, controller }: Props) {
         };
       };
       if (data.session?.status) setStatus(data.session.status);
+      setLoaded(true);
+      // Encerrada fora daqui: quadro velho sai junto.
+      if (
+        data.session?.status &&
+        data.session.status !== "ready" &&
+        data.session.status !== "creating" &&
+        data.session.status !== "reconnecting"
+      ) {
+        stopStream();
+        frameSrcRef.current = "";
+        setFrameSrc("");
+      }
       setError(data.session?.error ?? null);
       if (data.session?.leaseExpiresAt !== undefined) {
         const next = data.session.leaseExpiresAt ?? null;
@@ -172,7 +192,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
     } catch {
       /* ignore */
     }
-  }, [startStream]);
+  }, [startStream, stopStream]);
 
   const startSession = useCallback(async () => {
     setBusy(true);
@@ -267,7 +287,16 @@ export function RealComputerView({ conversationId, controller }: Props) {
   }, [conversationId, loadStatus, startStream]);
 
   const humanControlled = controller === "human";
-  const active = status === "ready";
+  // Uma fonte só na tela: se o card já sabe que a sessão está viva, o
+  // interior não diz "desligado" esperando o próprio poll (nem mostra
+  // Ligar). Antes da primeira leitura, "verificando…" — nunca desligado.
+  const knownLive =
+    knownStatus === "ready" || knownStatus === "creating" || knownStatus === "reconnecting";
+  const displayStatus: ComputerViewStatus =
+    knownLive && (status === "offline" || status === "error")
+      ? (knownStatus as ComputerViewStatus)
+      : status;
+  const active = displayStatus === "ready";
   // Fase 4 (honestidade do Free): contagem regressiva quando o limite chega.
   const leaseMsLeft = active && leaseExpiresAt !== null ? Math.max(0, leaseExpiresAt - nowTick) : null;
   const leaseNearLimit = leaseMsLeft !== null && leaseMsLeft < 30_000;
@@ -280,7 +309,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
     <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-          Tela do computador · {STATUS_LABELS[status]}
+          Tela do computador · {!loaded && !knownLive ? "verificando…" : STATUS_LABELS[displayStatus]}
         </p>
         {leaseMsLeft !== null && active ? (
           <span className="text-[11px] text-[var(--text-muted)]">
@@ -312,7 +341,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
         <p className="text-[11px] text-[var(--text-muted)]">{browserStateLostHint}</p>
       ) : null}
 
-      {error && !frameSrc ? (
+      {error && !frameSrc && !knownLive ? (
         <p className="text-[11px] text-[var(--danger, #b91c1c)]">
           {plainComputerError(error) ?? error}
         </p>
@@ -326,11 +355,11 @@ export function RealComputerView({ conversationId, controller }: Props) {
           alt="Tela real do navegador da sessão"
           onInput={(payload) => sendComputerInputDetailed(conversationId, payload)}
         />
-      ) : status === "reconnecting" ? (
+      ) : displayStatus === "reconnecting" ? (
         <p className="text-[11px] text-[var(--text-muted)] py-8 text-center">
           Reconectando ao navegador…
         </p>
-      ) : status === "ready" || status === "creating" ? (
+      ) : displayStatus === "ready" || displayStatus === "creating" ? (
         <div className="flex flex-col items-center gap-3 py-8 text-center">
           <p className="text-[11px] text-[var(--text-muted)]">
             {frameTimedOut
@@ -350,7 +379,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {!active && status !== "creating" ? (
+        {(loaded || knownStatus != null) && !active && displayStatus !== "creating" && displayStatus !== "reconnecting" ? (
           <button
             type="button"
             disabled={busy}
@@ -360,7 +389,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
             Ligar computador
           </button>
         ) : null}
-        {status === "reconnecting" ? (
+        {displayStatus === "reconnecting" ? (
           <button
             type="button"
             disabled={busy}
@@ -370,7 +399,7 @@ export function RealComputerView({ conversationId, controller }: Props) {
             Reconectar
           </button>
         ) : null}
-        {active || status === "creating" || status === "reconnecting" ? (
+        {active || displayStatus === "creating" || displayStatus === "reconnecting" ? (
           confirmingClose ? (
             <>
               <button

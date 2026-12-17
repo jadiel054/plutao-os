@@ -336,16 +336,31 @@ export async function runChatBuildFlow(opts: {
   // execução acontece de verdade e o resultado (URL/título reais) entra
   // no contexto do modelo para ele responder com evidência.
   let deterministicDetail: string | null = null;
+  let deterministicTitle: string | null = null;
   if (browserMode && loopConversationId) {
     const targetUrl = extractBrowserRequestUrl(opts.userText);
-    if (targetUrl && !(await isHumanInControl(loopConversationId, opts.userId))) {
-      const input = JSON.stringify({
-        kind: "navigate",
-        url: targetUrl,
-        objective: opts.userText.slice(0, 200),
-        currentStep: "abrir a URL pedida",
-        nextAction: "verificar o resultado e responder ao usuário",
-      });
+    if (!(await isHumanInControl(loopConversationId, opts.userId))) {
+      // Com URL: navega. SEM URL (pedido do balão sobre a página já
+      // aberta, ex.: "me diga o título exato desta página"): lê a
+      // página atual com "inspect", sem navegar e sem exigir URL —
+      // antes o modelo tentava navigate sem URL/about:blank, caía em
+      // INVALID_INPUT e pedia a URL que já estava na tela.
+      const input = JSON.stringify(
+        targetUrl
+          ? {
+              kind: "navigate",
+              url: targetUrl,
+              objective: opts.userText.slice(0, 200),
+              currentStep: "abrir a URL pedida",
+              nextAction: "verificar o resultado e responder ao usuário",
+            }
+          : {
+              kind: "inspect",
+              objective: opts.userText.slice(0, 200),
+              currentStep: "ler a página atual aberta",
+              nextAction: "responder ao usuário com o resultado real",
+            }
+      );
       const result = await dispatchChatBuildTool({
         name: "computer",
         input,
@@ -356,10 +371,21 @@ export async function runChatBuildFlow(opts: {
       steps.push(stepResult);
       await opts.onStep?.(stepResult);
       deterministicDetail = result.ok ? result.output || stepResult.detail : null;
+      if (result.ok && result.output) {
+        try {
+          const parsed = JSON.parse(result.output) as { pageTitle?: unknown };
+          deterministicTitle =
+            typeof parsed.pageTitle === "string" && parsed.pageTitle.trim()
+              ? parsed.pageTitle.trim()
+              : null;
+        } catch {
+          deterministicTitle = null;
+        }
+      }
       toolContextMessages.push({
         role: "user",
         content: result.ok
-          ? `Tool computer result (navegação já executada): ${result.output || "(ok)"}. Responda ao usuário com o resultado real (ex.: título exato da página) ou proponha a próxima ação se o pedido exigir mais.`
+          ? `Tool computer result (${targetUrl ? "navegação já executada" : "página atual já lida, sem navegar"}): ${result.output || "(ok)"}. Responda ao usuário com o resultado real (ex.: título exato da página) ou proponha a próxima ação se o pedido exigir mais. Nunca peça uma URL que já está aberta.`
           : `Tool computer error: ${result.error}${(result as { message?: string }).message ? ` — ${(result as { message?: string }).message}` : ""}. Informe a causa ao usuário ou tente outra ação.`,
       });
     }
@@ -521,6 +547,18 @@ export async function runChatBuildFlow(opts: {
         : steps.length
           ? `Criação em andamento (execução durável com checkpoint): ${steps.filter((st) => st.ok).length}/${steps.length} etapas concluídas. A execução continua automaticamente — isto NÃO é o resultado final.`
           : "Não foi possível iniciar a criação agora.";
+  }
+
+  // Título pedido e título REAL lido: a resposta carrega o título mesmo
+  // se o modelo respondeu genérico sem citá-lo (reteste #306: execução
+  // sem título entregue). Só anexa o que a tool observou de verdade.
+  if (
+    browserMode &&
+    deterministicTitle &&
+    /\b(t[íi]tulo|title)\b/i.test(opts.userText) &&
+    !finalText.includes(deterministicTitle)
+  ) {
+    finalText = `${finalText.trim()}\n\nTítulo exato da página: “${deterministicTitle}”.`;
   }
 
   const createdFiles = files.length
