@@ -74,9 +74,10 @@ describe("AgentComputerPanel component rendering and state behavior", () => {
     // Painel inicia fechado por padrão: a tela e o conteúdo expansível não aparecem
     expect(screen.queryByText(/Preview do app/)).toBeNull();
     expect(screen.getByText(/Computador ·/i)).toBeDefined();
-    expect(screen.getByText("Aguardando trabalho do agente")).toBeDefined();
-    // Sem sessão viva o card diz "desligado" — nunca "ao vivo".
-    expect(screen.getByText(/Computador · desligado/)).toBeDefined();
+    // Antes da primeira leitura real o card diz "verificando" — nunca
+    // "desligado" com sessão possivelmente viva, nem "ao vivo" sem prova.
+    expect(screen.getByText("Verificando o navegador…")).toBeDefined();
+    expect(screen.getByText(/Computador · verificando/)).toBeDefined();
   });
 
   it("toggles open state to true when header button is clicked", () => {

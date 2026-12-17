@@ -21,7 +21,8 @@ import {
   hasNumberedPlan,
 } from "@/lib/missions/autoMissionRules";
 import { classifyChatIntent } from "@/lib/chat/intent";
-import type { ChatBuildResult } from "@/lib/chat/buildRunner";
+import { runChatBuildFlow, type ChatBuildResult } from "@/lib/chat/buildRunner";
+import { detectChatBrowserRequest } from "@/lib/chat/browserRequest";
 import { handleChatBuildRequest } from "@/lib/chat/buildJobs";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { recordModelError } from "@/lib/missions/recordModelError";
@@ -553,6 +554,45 @@ export async function POST(req: NextRequest) {
           bot: null,
         });
       }
+    }
+
+    // Pedido claro de navegador no chat ("Abra https://… e me diga o
+    // título"): liga o computador e executa pela mesma rota
+    // determinística do balão — antes caía em conversa comum, o
+    // computador ficava desligado e o modelo dizia que não acessa links.
+    if (!user.isGuest && !missionId && activeConversationId && detectChatBrowserRequest(lastUserText)) {
+      const flow = await runChatBuildFlow({
+        userId: user.id,
+        conversationId: activeConversationId,
+        userText: lastUserText,
+        history: history.slice(-6),
+        modelConfig: getModelConfig(),
+        mode: "browser",
+      });
+      const replyContent = flow.executed
+        ? flow.finalText
+        : "Não consegui executar no navegador agora: o modelo não respondeu. Seu pedido ficou registrado; tente de novo em instantes.";
+      const executedEvidence = flow.executed && flow.steps.some((st) => st.ok) ? ["computer"] : [];
+      const decision = decideSimulation({ assistantText: replyContent, executedEvidence });
+      const finalReply = decision.blocked ? decision.correction : replyContent;
+      const trace = buildTurnTrace({
+        manifestVersion: capabilityManifest.version,
+        executedEvidence,
+        decision,
+      });
+      await persistMessagePairLib(db, activeConversationId, lastUserText, finalReply, { trace });
+      return NextResponse.json({
+        message: { role: "assistant", content: finalReply },
+        steps: [
+          flow.executed && flow.steps.some((st) => st.ok)
+            ? "Abri a página no navegador do bot e li o resultado real."
+            : "Tentei abrir a página no navegador do bot, mas a execução não concluiu.",
+        ],
+        trace,
+        conversationId: activeConversationId,
+        missionId,
+        bot: activeBot ? { id: activeBot.id, name: activeBot.name } : null,
+      });
     }
 
     // 2. Query today's usage_counters

@@ -261,7 +261,7 @@ export async function runChatBuildFlow(opts: {
   /** Plano aprovado (gate build_plan): injetado no prompt para execução fiel. */
   planText?: string | null;
   history: Array<{ role: string; content: string }>;
-  modelConfig: ModelConfig;
+  modelConfig: ModelConfig | null;
   connectorBlock?: string;
   onStep?: (step: BuildStep) => void | Promise<void>;
   /** Checkpoint de retomada (execução durável kind "chat_build"). */
@@ -365,7 +365,8 @@ export async function runChatBuildFlow(opts: {
     }
   }
 
-  while (iterations < maxIterations) {
+  const loopModelConfig = opts.modelConfig;
+  while (loopModelConfig && iterations < maxIterations) {
     if (Date.now() - startedAt > deadlineMs) break;
     await opts.onHeartbeat?.();
     if (loopConversationId && (await isHumanInControl(loopConversationId, opts.userId))) {
@@ -381,7 +382,7 @@ export async function runChatBuildFlow(opts: {
 
     let step;
     try {
-      step = await chatCompletion(opts.modelConfig, [
+      step = await chatCompletion(loopModelConfig, [
         { role: "system", content: systemPrompt },
         ...seedMessages,
         ...historyMessages,
@@ -395,6 +396,7 @@ export async function runChatBuildFlow(opts: {
           `falha na chamada ao modelo: ${error instanceof Error ? error.message : "desconhecida"}`
         );
       }
+      if (deterministicDetail) break;
       return {
         executed: false,
         reason: "model_not_configured",
@@ -510,12 +512,14 @@ export async function runChatBuildFlow(opts: {
   if (!finalText) {
     finalText = pausedForHuman
       ? "Controle assumido por você — o agente pausou. Devolva o controle e peça para continuar a criação."
-      : steps.length
-        ? `Criação em andamento (execução durável com checkpoint): ${steps.filter((st) => st.ok).length}/${steps.length} etapas concluídas. A execução continua automaticamente — isto NÃO é o resultado final.`
-        : browserMode
-          ? deterministicDetail
-            ? `Executei no navegador. Resultado observado: ${deterministicDetail.slice(0, 300)}`
+      : browserMode
+        ? deterministicDetail
+          ? `Executei no navegador. Resultado observado: ${deterministicDetail.slice(0, 300)}`
+          : steps.some((st) => st.ok)
+            ? `Executei no navegador (${steps.filter((st) => st.ok).length} de ${steps.length} passo(s) concluído(s)).`
             : "Não consegui executar no navegador: o modelo não propôs nenhuma ação. Seu pedido ficou registrado; tente de novo em instantes."
+        : steps.length
+          ? `Criação em andamento (execução durável com checkpoint): ${steps.filter((st) => st.ok).length}/${steps.length} etapas concluídas. A execução continua automaticamente — isto NÃO é o resultado final.`
           : "Não foi possível iniciar a criação agora.";
   }
 

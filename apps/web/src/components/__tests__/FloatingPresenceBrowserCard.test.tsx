@@ -81,7 +81,7 @@ describe("BrowserSessionCard", () => {
   it("sem sessão viva nem ação: não renderiza", () => {
     const { container } = render(
       <BrowserSessionCard
-        session={{ status: null, controller: null, frameSrc: "" }}
+        session={{ loaded: true, status: null, controller: null, frameSrc: "" }}
         browserToolExecuting={false}
         onOpen={() => {}}
       />
@@ -92,7 +92,7 @@ describe("BrowserSessionCard", () => {
   it("sessão pronta sem quadro: aguardando tela, sem prévia falsa", () => {
     render(
       <BrowserSessionCard
-        session={{ status: "ready", controller: "agent", frameSrc: "" }}
+        session={{ loaded: true, status: "ready", controller: "agent", frameSrc: "" }}
         browserToolExecuting={false}
         onOpen={() => {}}
       />
@@ -108,6 +108,7 @@ describe("BrowserSessionCard", () => {
     render(
       <BrowserSessionCard
         session={{
+          loaded: true,
           status: "ready",
           controller: "human",
           frameSrc: "data:image/jpeg;base64,AAAA",

@@ -1859,16 +1859,16 @@ function ChatPageInner() {
     if (sending) return;
     const lastUser = [...messages].reverse().find((x) => x.role === "user");
     if (!lastUser) return;
-    setMessages((prev) => {
-      const next = [...prev];
-      while (next.length && next[next.length - 1]?.role === "assistant") next.pop();
-      return next;
-    });
-    setInputMessage(lastUser.content);
-    setTimeout(() => {
-      const ta = textareaRef.current;
-      if (ta) ta.closest("form")?.requestSubmit();
-    }, 40);
+    // Regenerar NÃO reenvia pelo formulário: isso anexava a bolha do
+    // usuário de novo (3 mensagens). Reexecuta com o histórico truncado
+    // na última pergunta, sem duplicar.
+    const truncated = [...messages];
+    while (truncated.length && truncated[truncated.length - 1]?.role === "assistant") {
+      truncated.pop();
+    }
+    setMessages(truncated);
+    setInputMessage("");
+    await executeSend(lastUser.content, [], truncated);
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
