@@ -71,7 +71,7 @@ export async function POST(
   // da tela só era semeado pelo resultado do input — que falhava — e a
   // evidência saía "Página não identificada" com a página na tela).
   let finalEvidence = evidence;
-  if (!evidence.url) {
+  if (!evidence.url || !evidence.title) {
     const attached = await computerSessions
       .attachForAction(conversationId, auth.userId)
       .catch(() => null);
@@ -81,7 +81,7 @@ export async function POST(
       if (snap.pageUrl) {
         finalEvidence = buildBrowserEvidence({
           at: evidence.at,
-          url: snap.pageUrl,
+          url: snap.pageUrl ?? evidence.url,
           title: snap.pageTitle ?? evidence.title,
           controller: evidence.controller,
           actions: evidence.actions,

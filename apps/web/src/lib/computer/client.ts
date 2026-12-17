@@ -21,12 +21,15 @@ export async function sendComputerInputDetailed(
   action: ComputerInputPayload
 ): Promise<ComputerInputResult> {
   try {
+    // Teto no cliente: sem ele, uma navegação pendurada no servidor
+    // travava os controles da tela por minutos (teste da #303: >185s).
     const res = await fetch(
       `/api/computer/${encodeURIComponent(conversationId)}/session/input`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(action),
+        signal: AbortSignal.timeout(action.kind === "navigate" ? 25_000 : 15_000),
       }
     );
     const data = (await res.json().catch(() => ({}))) as {
@@ -40,8 +43,17 @@ export async function sendComputerInputDetailed(
       pageTitle: data.pageTitle ?? null,
       message: data.message ?? null,
     };
-  } catch {
-    return { ok: false, pageUrl: null, pageTitle: null, message: "falha de rede" };
+  } catch (error) {
+    const timedOut =
+      error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+    return {
+      ok: false,
+      pageUrl: null,
+      pageTitle: null,
+      message: timedOut
+        ? "O navegador não confirmou a ação a tempo — ela pode ter acontecido; confira a tela antes de repetir."
+        : "falha de rede",
+    };
   }
 }
 

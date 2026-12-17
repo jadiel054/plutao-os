@@ -173,6 +173,8 @@ export type ComputerSession = {
   subscribeScreen(listener: (frame: ComputerScreenFrame) => void): () => void;
   /** Frame mais recente (replay imediato em reconexão de SSE). */
   getLastFrame(): ComputerScreenFrame | null;
+  /** Captura imediata sob demanda (prévia via attach efêmero), quando suportado. */
+  captureFrame?(): Promise<ComputerScreenFrame | null>;
   /**
    * CAS do controle agente × humano: só troca se o estado atual for `from`.
    * Exclusividade atômica — a chamada perdedora devolve false.

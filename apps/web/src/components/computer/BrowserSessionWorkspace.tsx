@@ -78,6 +78,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   const [balloonOpen, setBalloonOpen] = useState(false);
   const [url, setUrl] = useState("https://");
   const [busy, setBusy] = useState(false);
+  const [navigating, setNavigating] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [frameTimedOut, setFrameTimedOut] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -262,6 +263,9 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         thumbnail,
       });
       setEvidences((prev) => [evidence, ...prev].slice(0, MAX_EVIDENCES));
+      // Ações consumidas pela evidência saem do log: sem isso a mesma
+      // ação (ex.: rolagem falha) reaparecia em toda captura seguinte.
+      setActionLog([]);
       try {
         const res = await fetch(
           `/api/computer/${encodeURIComponent(conversationId)}/evidence`,
@@ -420,7 +424,9 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       onNotify("Assuma o controle antes de navegar", "warning", "Navegador");
       return;
     }
-    setBusy(true);
+    // Navegar NÃO trava os outros controles (passar ao agente/encerrar):
+    // só o próprio botão espera, com teto no cliente.
+    setNavigating(true);
     try {
       const result = await handleInput({ kind: "navigate", url: guard.url });
       if (!result.ok) {
@@ -433,7 +439,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         "Navegador"
       );
     } finally {
-      setBusy(false);
+      setNavigating(false);
     }
   }, [controller, handleInput, onNotify, url]);
 
@@ -605,11 +611,11 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         </label>
         <button
           type="button"
-          disabled={busy || !active || controller !== "human"}
+          disabled={busy || navigating || !active || controller !== "human"}
           onClick={() => void navigate()}
           className="min-h-11 rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-40 cursor-pointer"
         >
-          Abrir URL
+          {navigating ? "Abrindo…" : "Abrir URL"}
         </button>
         <button
           type="button"
