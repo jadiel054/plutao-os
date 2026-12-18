@@ -23,6 +23,7 @@
  *  - Sem a tabela (migration 0051 não aplicada): leitura devolve
  *    `tableExists: false`, escrita devolve erro tipado — nada quebra.
  */
+import { createHash } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { botCredentials } from "@plutao/db";
 import { getDb } from "@/lib/db";
@@ -31,6 +32,7 @@ import { extractSqlState } from "@/lib/runtime/runtimeJobErrors";
 import {
   BOT_CREDENTIAL_PURPOSES,
   maskUsername,
+  normalizeSiteOrigin,
   type BotCredentialInput,
   type BotCredentialPurpose,
   type BotCredentialRecord,
@@ -52,18 +54,34 @@ function normalizePurpose(value: string): BotCredentialPurpose {
     : "generic";
 }
 
+/**
+ * Hash da conta do login (usuário normalizado) — identifica a conta
+ * para rotação/lookup sem guardar o usuário em claro fora do payload
+ * cifrado. Nunca vai no DTO. Exportado p/ teste.
+ */
+export function siteLoginAccountHash(username: string): string {
+  return createHash("sha256").update(username.trim().toLowerCase()).digest("hex");
+}
+
+function rowMetadata(row: BotCredentialRow): Record<string, unknown> {
+  return row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+    ? (row.metadata as Record<string, unknown>)
+    : {};
+}
+
+function isSiteLoginRow(row: BotCredentialRow): boolean {
+  return rowMetadata(row).kind === "site_login";
+}
+
 /** DTO público: sem segredo, sem usuário inteiro. Exportado p/ teste. */
 export function toBotCredentialRecord(row: BotCredentialRow): BotCredentialRecord {
-  const metadata =
-    row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
-      ? (row.metadata as Record<string, unknown>)
-      : {};
+  const { accountHash: _accountHash, ...metadata } = rowMetadata(row);
   return {
     id: row.id,
     site: row.site,
     label: row.label,
     usernameMasked: row.usernameMasked,
-    purpose: normalizePurpose(row.purpose),
+    purpose: isSiteLoginRow(row) ? "site_login" : normalizePurpose(row.purpose),
     metadata,
     lastUsedAt: row.lastUsedAt instanceof Date ? row.lastUsedAt.toISOString() : row.lastUsedAt,
     createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
@@ -71,14 +89,17 @@ export function toBotCredentialRecord(row: BotCredentialRow): BotCredentialRecor
   };
 }
 
-export async function listBotCredentials(userId: string): Promise<BotVaultPayload> {
-  const bot = await getOrCreateStoreBotAgent(userId);
+/** Lista o cofre de QUALQUER bot do usuário (F4 fogo). DTO mascarado. */
+export async function listBotCredentialsForBot(
+  userId: string,
+  botId: string
+): Promise<BotVaultPayload> {
   try {
     const db = getDb();
     const rows = await db
       .select()
       .from(botCredentials)
-      .where(and(eq(botCredentials.userId, userId), eq(botCredentials.botId, bot.id)))
+      .where(and(eq(botCredentials.userId, userId), eq(botCredentials.botId, botId)))
       .orderBy(desc(botCredentials.createdAt));
     return { tableExists: true, credentials: rows.map(toBotCredentialRecord) };
   } catch (error) {
@@ -87,17 +108,28 @@ export async function listBotCredentials(userId: string): Promise<BotVaultPayloa
   }
 }
 
+export async function listBotCredentials(userId: string): Promise<BotVaultPayload> {
+  const bot = await getOrCreateStoreBotAgent(userId);
+  return listBotCredentialsForBot(userId, bot.id);
+}
+
 export type SaveBotCredentialResult =
   | { ok: true; credential: BotCredentialRecord; rotated: boolean }
   | { ok: false; code: "TABLE_MISSING" | "ENCRYPTION_UNAVAILABLE"; message: string };
 
 /**
- * Salva (ou rotaciona) uma credencial do Bot Loja. O segredo entra em
- * claro só nesta chamada e sai cifrado para o banco; a resposta é o
- * DTO mascarado.
+ * Salva (ou rotaciona) uma credencial no cofre de QUALQUER bot (F4
+ * fogo). O segredo entra em claro só nesta chamada e sai cifrado; a
+ * resposta é o DTO mascarado.
+ *
+ * Login de site: gravado como purpose "generic" + metadata.kind
+ * "site_login" de propósito — o índice único de purpose (0051)
+ * limitaria a UM login por bot; assim vários sites/contas coexistem
+ * sem migration, e a rotação é por (origem, hash da conta).
  */
-export async function saveBotCredential(
+export async function saveBotCredentialForBot(
   userId: string,
+  botId: string,
   input: BotCredentialInput
 ): Promise<SaveBotCredentialResult> {
   if (!canEncryptTokens()) {
@@ -108,29 +140,56 @@ export async function saveBotCredential(
         "Cifra indisponível no servidor (segredo de ambiente ausente). Nada foi salvo.",
     };
   }
-  const bot = await getOrCreateStoreBotAgent(userId);
+  const isLogin = input.purpose === "site_login";
+  const metadata = isLogin && input.username
+    ? { ...input.metadata, accountHash: siteLoginAccountHash(input.username) }
+    : input.metadata;
   const secretEncrypted = encryptToken(input.secret);
   const values = {
     userId,
-    botId: bot.id,
+    botId,
     site: input.site,
     label: input.label,
     usernameMasked: maskUsername(input.username),
-    purpose: input.purpose,
+    purpose: isLogin ? "generic" : input.purpose,
     secretEncrypted,
-    metadata: input.metadata,
+    metadata,
     updatedAt: new Date(),
   };
   try {
     const db = getDb();
-    if (input.purpose !== "generic") {
+    if (isLogin) {
+      const rows = await db
+        .select()
+        .from(botCredentials)
+        .where(
+          and(
+            eq(botCredentials.userId, userId),
+            eq(botCredentials.botId, botId),
+            eq(botCredentials.site, input.site)
+          )
+        );
+      const existing = rows.find(
+        (row) =>
+          isSiteLoginRow(row) &&
+          rowMetadata(row).accountHash === metadata.accountHash
+      );
+      if (existing) {
+        const updated = await db
+          .update(botCredentials)
+          .set(values)
+          .where(eq(botCredentials.id, existing.id))
+          .returning();
+        return { ok: true, credential: toBotCredentialRecord(updated[0]), rotated: true };
+      }
+    } else if (input.purpose !== "generic") {
       const existing = await db
         .select()
         .from(botCredentials)
         .where(
           and(
             eq(botCredentials.userId, userId),
-            eq(botCredentials.botId, bot.id),
+            eq(botCredentials.botId, botId),
             eq(botCredentials.purpose, input.purpose)
           )
         )
@@ -154,6 +213,38 @@ export async function saveBotCredential(
         message: "Cofre ainda não ativado (migration 0051 aguardando aplicação).",
       };
     }
+    throw error;
+  }
+}
+
+export async function saveBotCredential(
+  userId: string,
+  input: BotCredentialInput
+): Promise<SaveBotCredentialResult> {
+  const bot = await getOrCreateStoreBotAgent(userId);
+  return saveBotCredentialForBot(userId, bot.id, input);
+}
+
+export async function deleteBotCredentialForBot(
+  userId: string,
+  botId: string,
+  credentialId: string
+): Promise<boolean> {
+  try {
+    const db = getDb();
+    const deleted = await db
+      .delete(botCredentials)
+      .where(
+        and(
+          eq(botCredentials.id, credentialId),
+          eq(botCredentials.userId, userId),
+          eq(botCredentials.botId, botId)
+        )
+      )
+      .returning({ id: botCredentials.id });
+    return deleted.length > 0;
+  } catch (error) {
+    if (isMissingTableError(error)) return false;
     throw error;
   }
 }
@@ -196,11 +287,11 @@ export type BotCredentialForUse = {
  * credencial (ou a tabela ainda não existe) — o chamador explica o
  * estado no painel em vez de falhar em silêncio.
  */
-export async function getBotCredentialSecretForUse(
+export async function getBotCredentialSecretForUseForBot(
   userId: string,
+  botId: string,
   purpose: BotCredentialPurpose
 ): Promise<BotCredentialForUse | null> {
-  const bot = await getOrCreateStoreBotAgent(userId);
   try {
     const db = getDb();
     const rows = await db
@@ -209,7 +300,7 @@ export async function getBotCredentialSecretForUse(
       .where(
         and(
           eq(botCredentials.userId, userId),
-          eq(botCredentials.botId, bot.id),
+          eq(botCredentials.botId, botId),
           eq(botCredentials.purpose, purpose)
         )
       )
@@ -222,10 +313,7 @@ export async function getBotCredentialSecretForUse(
       .update(botCredentials)
       .set({ lastUsedAt: new Date() })
       .where(eq(botCredentials.id, row.id));
-    const metadata =
-      row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
-        ? (row.metadata as Record<string, unknown>)
-        : {};
+    const { accountHash: _accountHash, ...metadata } = rowMetadata(row);
     return {
       id: row.id,
       purpose: normalizePurpose(row.purpose),
@@ -238,12 +326,20 @@ export async function getBotCredentialSecretForUse(
   }
 }
 
-/** Existe credencial para a finalidade? (sem decifrar nada) */
-export async function hasBotCredential(
+export async function getBotCredentialSecretForUse(
   userId: string,
   purpose: BotCredentialPurpose
-): Promise<boolean> {
+): Promise<BotCredentialForUse | null> {
   const bot = await getOrCreateStoreBotAgent(userId);
+  return getBotCredentialSecretForUseForBot(userId, bot.id, purpose);
+}
+
+/** Existe credencial para a finalidade? (sem decifrar nada) */
+export async function hasBotCredentialForBot(
+  userId: string,
+  botId: string,
+  purpose: BotCredentialPurpose
+): Promise<boolean> {
   try {
     const db = getDb();
     const rows = await db
@@ -252,12 +348,115 @@ export async function hasBotCredential(
       .where(
         and(
           eq(botCredentials.userId, userId),
-          eq(botCredentials.botId, bot.id),
+          eq(botCredentials.botId, botId),
           eq(botCredentials.purpose, purpose)
         )
       )
       .limit(1);
     return rows.length > 0;
+  } catch (error) {
+    if (isMissingTableError(error)) return false;
+    throw error;
+  }
+}
+
+export async function hasBotCredential(
+  userId: string,
+  purpose: BotCredentialPurpose
+): Promise<boolean> {
+  const bot = await getOrCreateStoreBotAgent(userId);
+  return hasBotCredentialForBot(userId, bot.id, purpose);
+}
+
+export type BotSiteLoginForUse = {
+  id: string;
+  origin: string;
+  label: string;
+  /** Usuário decifrado — só para o executor, no momento do uso. */
+  username: string;
+  /** Senha decifrada — só para o executor, no momento do uso. */
+  password: string;
+};
+
+/**
+ * Lookup de login por site/conta (F4 fogo, base da F6): normaliza a
+ * origem, acha a credencial do bot para aquele site (conta específica
+ * quando `username` é dado; senão a mais recente) e decifra
+ * usuário+senha NO SERVIDOR. O agente/modelo nunca vê o valor — quem
+ * chama é o executor do navegador, que recebe só o resultado do uso
+ * (referência Keeper). Null = sem login guardado para o site.
+ */
+export async function findBotSiteLoginForUse(
+  userId: string,
+  botId: string,
+  siteOrUrl: string,
+  username?: string | null
+): Promise<BotSiteLoginForUse | null> {
+  const origin = normalizeSiteOrigin(siteOrUrl);
+  if (!origin) return null;
+  try {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(botCredentials)
+      .where(
+        and(
+          eq(botCredentials.userId, userId),
+          eq(botCredentials.botId, botId),
+          eq(botCredentials.site, origin)
+        )
+      )
+      .orderBy(desc(botCredentials.updatedAt));
+    const logins = rows.filter(isSiteLoginRow);
+    const row = username
+      ? logins.find((r) => rowMetadata(r).accountHash === siteLoginAccountHash(username))
+      : logins[0];
+    if (!row) return null;
+    const parsed = JSON.parse(decryptToken(row.secretEncrypted)) as {
+      username?: unknown;
+      password?: unknown;
+    };
+    if (typeof parsed.username !== "string" || typeof parsed.password !== "string") {
+      return null;
+    }
+    await db
+      .update(botCredentials)
+      .set({ lastUsedAt: new Date() })
+      .where(eq(botCredentials.id, row.id));
+    return {
+      id: row.id,
+      origin,
+      label: row.label,
+      username: parsed.username,
+      password: parsed.password,
+    };
+  } catch (error) {
+    if (isMissingTableError(error)) return null;
+    throw error;
+  }
+}
+
+/** Há login guardado para o site? (sem decifrar — consulta da F6) */
+export async function hasBotSiteLogin(
+  userId: string,
+  botId: string,
+  siteOrUrl: string
+): Promise<boolean> {
+  const origin = normalizeSiteOrigin(siteOrUrl);
+  if (!origin) return false;
+  try {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(botCredentials)
+      .where(
+        and(
+          eq(botCredentials.userId, userId),
+          eq(botCredentials.botId, botId),
+          eq(botCredentials.site, origin)
+        )
+      );
+    return rows.some(isSiteLoginRow);
   } catch (error) {
     if (isMissingTableError(error)) return false;
     throw error;

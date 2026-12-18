@@ -176,3 +176,106 @@ describe("validateBotCredentialInput youtube_publish (F5)", () => {
     expect(validateBotCredentialInput({ ...base, refreshToken: "" }).ok).toBe(false);
   });
 });
+
+describe("login de site no cofre generalizado (F4 fogo)", () => {
+  it("normaliza origem: URL completa e host puro viram a mesma origem", async () => {
+    const { normalizeSiteOrigin } = await import("../botVaultView");
+    expect(normalizeSiteOrigin("https://www.MercadoLivre.com.br/login?x=1")).toBe(
+      "https://www.mercadolivre.com.br"
+    );
+    expect(normalizeSiteOrigin("mercadolivre.com.br")).toBe("https://mercadolivre.com.br");
+    expect(normalizeSiteOrigin("não é site")).toBeNull();
+    expect(normalizeSiteOrigin("javascript:alert(1)")).toBeNull();
+    expect(normalizeSiteOrigin("")).toBeNull();
+  });
+
+  it("valida site_login: usuário+senha juntos no payload, metadata sem segredo", () => {
+    const result = validateBotCredentialInput({
+      purpose: "site_login",
+      site: "https://shopee.com.br/buyer/login",
+      label: "",
+      username: "jadiel@exemplo.com",
+      secret: "senha-secreta",
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.input.site).toBe("https://shopee.com.br");
+      expect(result.input.label).toBe("shopee.com.br");
+      expect(JSON.parse(result.input.secret)).toEqual({
+        username: "jadiel@exemplo.com",
+        password: "senha-secreta",
+      });
+      expect(JSON.stringify(result.input.metadata)).not.toContain("senha-secreta");
+      expect(JSON.stringify(result.input.metadata)).not.toContain("jadiel@exemplo.com");
+    }
+    expect(
+      validateBotCredentialInput({ purpose: "site_login", site: "shopee.com.br", secret: "x" }).ok
+    ).toBe(false);
+    expect(
+      validateBotCredentialInput({
+        purpose: "site_login",
+        site: "shopee.com.br",
+        username: "a@b.com",
+        secret: "  ",
+      }).ok
+    ).toBe(false);
+  });
+
+  it("DTO de login: purpose site_login, sem accountHash nem senha", async () => {
+    const { siteLoginAccountHash } = await import("../botVault");
+    const record = toBotCredentialRecord({
+      id: "cred-1",
+      userId: "user-1",
+      botId: "bot-1",
+      site: "https://shopee.com.br",
+      label: "Shopee",
+      usernameMasked: "j***m",
+      purpose: "generic",
+      secretEncrypted: "iv:tag:cipher",
+      metadata: {
+        kind: "site_login",
+        origin: "https://shopee.com.br",
+        accountHash: siteLoginAccountHash("jadiel@exemplo.com"),
+      },
+      lastUsedAt: null,
+      createdAt: new Date("2026-12-17T00:00:00Z"),
+      updatedAt: new Date("2026-12-17T00:00:00Z"),
+    } as never);
+    expect(record.purpose).toBe("site_login");
+    expect(JSON.stringify(record)).not.toContain("accountHash");
+    expect(JSON.stringify(record)).not.toContain("iv:tag:cipher");
+    // Hash estável por conta normalizada (rotação/lookup).
+    expect(siteLoginAccountHash(" Jadiel@Exemplo.com ")).toBe(
+      siteLoginAccountHash("jadiel@exemplo.com")
+    );
+  });
+
+  it("parser descarta linha com senha em metadata e remove accountHash", () => {
+    const payload = parseBotVaultBody({
+      tableExists: true,
+      credentials: [
+        {
+          id: "1",
+          site: "https://shopee.com.br",
+          label: "Shopee",
+          usernameMasked: "j***m",
+          purpose: "site_login",
+          metadata: { kind: "site_login", accountHash: "abc" },
+          lastUsedAt: null,
+          createdAt: "",
+          updatedAt: "",
+        },
+        {
+          id: "2",
+          site: "https://x.com.br",
+          label: "X",
+          purpose: "site_login",
+          metadata: { kind: "site_login", password: "vazou" },
+        },
+      ],
+    });
+    expect(payload.credentials).toHaveLength(1);
+    expect(JSON.stringify(payload)).not.toContain("abc");
+    expect(JSON.stringify(payload)).not.toContain("vazou");
+  });
+});
