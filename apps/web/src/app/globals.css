@@ -961,10 +961,7 @@ html[data-palette="areia-clara"] {
   display: block;
   width: 100%;
   height: 100%;
-  border-radius: 9999px;
-  object-fit: cover;
-  border: 1px solid color-mix(in srgb, var(--avatar-accent, var(--selo)) 55%, transparent);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 6px 18px color-mix(in srgb, var(--avatar-accent, var(--selo)) 28%, transparent);
+  object-fit: contain; /* avatar inteiro, sem corte circular nem balão */
 }
 .plutao-avatar__ring {
   position: absolute;
@@ -1048,13 +1045,13 @@ html[data-palette="areia-clara"] {
   }
 }
 .plutao-presence__avatar {
-  width: calc(72px * var(--presence-scale));
-  height: calc(72px * var(--presence-scale));
+  width: calc(56px * var(--presence-scale));
+  height: calc(56px * var(--presence-scale));
   transition: width 0.35s ease, height 0.35s ease;
 }
 .plutao-presence__avatar-scale {
-  width: 72px;
-  height: 72px;
+  width: 56px;
+  height: 56px;
   transform: scale(var(--presence-scale));
   transform-origin: top left;
   transition: transform 0.35s ease;
@@ -1069,3 +1066,10 @@ html[data-palette="areia-clara"] {
     transition: none;
   }
 }
+
+/* Avatar vivo global (Jadiel, 2026-12-18): movimento involuntário de
+   cabeça/corpo em todos os avatares/bots, só transform, sem linha
+   indo/voltando. Reduced-motion desliga. */
+@keyframes plutao-alive-sway{0%,100%{transform:translateY(0) rotate(-1.2deg)}33%{transform:translateY(-2px) rotate(1.4deg)}66%{transform:translateY(-1px) rotate(.4deg)}}
+.plutao-avatar--idle,.plutao-avatar-live{animation:plutao-alive-sway 5.2s ease-in-out infinite;transform-origin:50% 85%}
+@media (prefers-reduced-motion:reduce){.plutao-avatar-live{animation:none!important}}

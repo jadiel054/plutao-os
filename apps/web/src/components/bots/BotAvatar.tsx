@@ -56,20 +56,20 @@ export function BotAvatar({
       <img
         src={avatarUrl}
         alt={`Avatar de ${name}`}
-        className={`inline-block shrink-0 rounded-xl border border-[var(--border)] object-cover ${className}`}
+        className={`plutao-avatar-live inline-block shrink-0 object-contain ${className}`}
         style={{ width: size, height: size }}
       />
     );
   }
 
   if (isBotAvatarId(glyph)) {
-    return <RobotAvatarGlyph avatarId={glyph} size={size} className={`rounded-xl ${className}`} />;
+    return <RobotAvatarGlyph avatarId={glyph} size={size} className={`plutao-avatar-live ${className}`} />;
   }
 
   return (
     <span
       aria-hidden
-      className={`inline-flex shrink-0 items-center justify-center rounded-xl border font-semibold ${botTone(
+      className={`plutao-avatar-live inline-flex shrink-0 items-center justify-center rounded-full font-semibold ${botTone(
         name
       )} ${className}`}
       style={{
