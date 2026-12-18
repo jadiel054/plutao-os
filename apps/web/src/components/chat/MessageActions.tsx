@@ -380,7 +380,7 @@ export function MessageActions({ content, messageId, conversationId, onRegenerat
               <div
                 role="menu"
                 aria-label="Mais ações da mensagem"
-                className="absolute bottom-full left-0 z-30 mb-2 w-72 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] py-1.5 shadow-2xl"
+                className="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] py-1.5 shadow-2xl"
               >
                 {VIEW_ACTIONS.map((action) => (
                   <button

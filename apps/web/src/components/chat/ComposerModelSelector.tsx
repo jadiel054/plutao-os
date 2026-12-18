@@ -1,9 +1,10 @@
 "use client";
 
 /**
- * Seletor de modelo + esforço de raciocínio, junto do "+" do compositor
- * (pedido do Jadiel, 2026-12-16 — substitui a barra "MODELO Nuvem·AUTO"
- * que encolhia o chat).
+ * Seletor de modelo + esforço de raciocínio. Nasceu junto do "+" do
+ * compositor (2026-12-16) e subiu para o topo do chat, perto do balão
+ * de nova conversa (Jadiel, 2026-12-17) — no compositor espremia o
+ * campo de digitação no mobile.
  *
  * - Pílula compacta: modelo atual · nível de esforço.
  * - Popover (mobile/app: linhas de toque ≥44px e rolagem própria;
@@ -43,6 +44,8 @@ type Props = {
   onSelectLocal: (id: string) => void;
   onEffortChange: (level: EffortLevel) => void;
   onManageModels: () => void;
+  /** "down" no topo do chat (dropdown abre para baixo); "up" no compositor. */
+  placement?: "up" | "down";
 };
 
 function Check() {
@@ -65,6 +68,7 @@ export function ComposerModelSelector({
   onSelectLocal,
   onEffortChange,
   onManageModels,
+  placement = "up",
 }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -107,7 +111,7 @@ export function ComposerModelSelector({
     }`;
 
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div ref={rootRef} className="relative min-w-0 shrink">
       <button
         type="button"
         disabled={disabled}
@@ -116,7 +120,7 @@ export function ComposerModelSelector({
         aria-label={`Modelo ${pillModel}, esforço ${effortLabel}. Trocar modelo ou esforço`}
         title={`Modelo: ${pillModel} · Esforço: ${effortLabel}`}
         onClick={() => setOpen((v) => !v)}
-        className="flex h-11 max-w-[11rem] items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--base)]/40 px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--selo)]/40 hover:text-[var(--text-primary)] disabled:opacity-40 sm:max-w-[13rem] sm:px-3 sm:text-xs"
+        className="flex h-11 max-w-[8.5rem] items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--base)]/40 px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--selo)]/40 hover:text-[var(--text-primary)] disabled:opacity-40 sm:max-w-[13rem] sm:px-3 sm:text-xs"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden className="shrink-0 text-[var(--selo)]">
           <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" />
@@ -134,7 +138,7 @@ export function ComposerModelSelector({
         <div
           role="dialog"
           aria-label="Modelo e esforço de raciocínio"
-          className="absolute bottom-full left-0 z-30 mb-2 max-h-[min(70dvh,34rem)] w-[min(24rem,calc(100vw-5.5rem))] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-2 shadow-2xl backdrop-blur-md animate-in fade-in slide-in-from-bottom-1 duration-150"
+          className={`absolute z-30 max-h-[min(70dvh,34rem)] w-[min(24rem,calc(100vw-2rem))] ${placement === "down" ? "right-0 top-full mt-2" : "bottom-full left-0 mb-2 sm:w-[min(24rem,calc(100vw-5.5rem))]"}` + " overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-2 shadow-2xl backdrop-blur-md animate-in fade-in slide-in-from-bottom-1 duration-150"}
         >
           <p className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
             Modelo

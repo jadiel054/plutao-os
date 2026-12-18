@@ -142,3 +142,4 @@ O Plutão prioriza **estado explícito**, **execução acompanhável**, **contro
 ## Licença
 
 Nenhuma licença foi adicionada ou escolhida neste trabalho. A definição de licença permanece uma decisão futura do projeto.
+
