@@ -90,6 +90,16 @@ const nextConfig: NextConfig = {
   // (skipWaiting + clients.claim) so Vercel deploys apply without reinstall.
   headers: async () => [
     {
+      // Manifest e SW sempre revalidados: é assim que o PWA instalado
+      // percebe identidade nova e regenera o splash de abertura.
+      source: "/manifest.webmanifest",
+      headers: [{ key: "Cache-Control", value: "public, max-age=0, must-revalidate" }],
+    },
+    {
+      source: "/sw.js",
+      headers: [{ key: "Cache-Control", value: "public, max-age=0, must-revalidate" }],
+    },
+    {
       source: "/(.*)",
       headers: [
         { key: "X-Content-Type-Options", value: "nosniff" },

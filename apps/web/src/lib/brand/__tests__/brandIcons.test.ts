@@ -61,6 +61,31 @@ describe("identidade Órbita", () => {
     expect(config).toContain('destination: "/brand/favicon.ico"');
   });
 
+  it("manifest do PWA força identidade nova no splash gerado pelo Android", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const path = await import("node:path");
+    const root = path.resolve(process.cwd(), "apps/web");
+    const manifest = JSON.parse(
+      await readFile(path.join(root, "public/manifest.webmanifest"), "utf8")
+    );
+    expect(manifest.background_color).toBe("#0A0E1F");
+    expect(manifest.theme_color).toBe("#0A0E1F");
+    // URL versionada: muda o src do ícone e dispara a atualização do
+    // WebAPK, que regenera o splash de abertura com a Órbita.
+    for (const icon of manifest.icons) {
+      expect(icon.src).toMatch(/^\/brand\/icon-(192|512)\.png\?v=orbita2$/);
+    }
+    const layout = await readFile(path.join(root, "src/app/layout.tsx"), "utf8");
+    expect(layout).toContain('manifest: "/manifest.webmanifest?v=orbita2"');
+    const sw = await readFile(path.join(root, "public/sw.js"), "utf8");
+    expect(sw).toContain("isIdentityRequest");
+    expect(sw).toContain('cache: "no-cache"');
+    expect(sw).not.toContain('"/manifest.webmanifest"]');
+    const config = await readFile(path.join(root, "next.config.ts"), "utf8");
+    expect(config).toContain('source: "/manifest.webmanifest"');
+    expect(config).toContain("must-revalidate");
+  });
+
   it("avatar padrão do agente é o Orbe", () => {
     expect(DEFAULT_PERSONA_AVATAR).toBe("orbe");
   });
