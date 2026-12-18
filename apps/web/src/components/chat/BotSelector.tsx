@@ -57,34 +57,34 @@ export function BotSelector({ bots, selectedBotId, onSelect, conversationHasBot 
 
   return (
     <div ref={rootRef} className="relative z-20 mx-auto -mb-11 w-full max-w-4xl px-3 sm:px-4">
-      {/* Faixa discreta (2026-12-16): uma linha fina, sem borda nem
-          rótulo gritando — o espaço é das mensagens. */}
-      <div className="flex items-center justify-between gap-2">
+      {/* Botão discreto (2026-12-18, prova no aparelho pós-#329): quem
+          apresenta o agente é a presença central — aqui nada de avatar
+          nem nome duplicados no canto. Só um ícone que abre o menu de
+          bots; avatar e nome aparecem dentro do menu, para escolher.
+          Toque (app/APK e navegador mobile): alvo de 44px. Desktop:
+          hover realça e o title nomeia o bot atual. */}
+      <div className="flex items-center">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
+          aria-haspopup="listbox"
           aria-controls="chat-bot-options"
           aria-label={`Bot da conversa: ${selected ? selected.name : agent.name}. Trocar`}
-          className="group flex min-h-11 min-w-0 items-center gap-1.5 rounded-full px-1.5 text-left text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
+          title={`Bot da conversa: ${selected ? selected.name : agent.name} — trocar`}
+          className="group flex h-11 items-center gap-0.5 rounded-full px-2 text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]"
         >
-          {selected ? (
-            <BotAvatar name={selected.name} avatar={selected.avatar} size={20} />
-          ) : (
-            <PersonaAvatar avatar={agent.avatar} size={20} state="idle" fallbackLabel={agent.name} />
-          )}
-          <span className="truncate text-xs font-medium">
-            {selected ? selected.name : agent.name}
-          </span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <rect x="4" y="8" width="16" height="12" rx="3" />
+            <path d="M12 8V4" />
+            <circle cx="12" cy="3" r="1" fill="currentColor" stroke="none" />
+            <circle cx="9" cy="14" r="1" fill="currentColor" stroke="none" />
+            <circle cx="15" cy="14" r="1" fill="currentColor" stroke="none" />
+          </svg>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
             <path d={open ? "m6 15 6-6 6 6" : "m6 9 6 6-6-6"} />
           </svg>
         </button>
-        {conversationHasBot ? (
-          <span className="hidden text-[10px] text-[var(--text-muted)] sm:inline">
-            Nova conversa ao trocar
-          </span>
-        ) : null}
       </div>
 
       {open && (
@@ -92,8 +92,13 @@ export function BotSelector({ bots, selectedBotId, onSelect, conversationHasBot 
           id="chat-bot-options"
           role="listbox"
           aria-label="Escolher bot"
-          className="absolute left-4 right-4 z-30 mt-1 space-y-1 rounded-xl border border-[var(--border)] bg-[var(--base)]/95 p-1.5 shadow-2xl backdrop-blur-md animate-in fade-in slide-in-from-top-1 duration-150"
+          className="absolute left-4 right-4 z-30 mt-1 space-y-1 rounded-xl border border-[var(--border)] bg-[var(--base)]/95 p-1.5 shadow-2xl backdrop-blur-md animate-in fade-in slide-in-from-top-1 duration-150 sm:right-auto sm:w-80"
         >
+          {conversationHasBot ? (
+            <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--text-muted)]">
+              Trocar de bot abre uma nova conversa.
+            </p>
+          ) : null}
           <button
             type="button"
             role="option"
