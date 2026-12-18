@@ -210,6 +210,25 @@ const BUILDERS: Record<string, DetailBuilder> = {
     account: input.target || "Seu serviço no Render",
     reversible: "Reversível salvando o valor anterior de volta; pode exigir redeploy.",
   }),
+  "system.bots.create": (input) => {
+    const payload = input.payload ?? {};
+    const name = str(payload.name) ?? input.target;
+    const purpose = str(payload.purpose);
+    return {
+      does: [
+        `Cria o bot "${name}"${purpose ? ` com a missão de ${purpose}` : ""}, com espaço, chat e memória próprios.`,
+        "Ele nasce com as ferramentas padrão e já aparece na sua lista de bots.",
+      ],
+      doesNot: [
+        "Não cria nenhum outro bot nem altera os que já existem.",
+        "Não guarda senhas nem logins: o cofre próprio dele chega numa próxima etapa.",
+        "Não publica, não compra e não envia nada para fora do Plutão.",
+      ],
+      account: `Novo bot: ${name}`,
+      reversible:
+        "Dá para arquivar ou excluir o bot depois, na tela dele — nada aqui é irreversível.",
+    };
+  },
   "mcp.tool_call_write": (input) => {
     const payload = input.payload ?? {};
     const serverName = str(payload.serverName) ?? "servidor MCP registrado";

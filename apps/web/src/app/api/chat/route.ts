@@ -60,6 +60,14 @@ import {
   detectAvatarRequestWithoutChoice,
 } from "@/lib/chat/avatarCommand";
 import {
+  botCreateDuplicateReply,
+  botCreateMissingNameReply,
+  botCreatePendingReply,
+  parseBotCreateRequest,
+} from "@/lib/chat/botCreateRequest";
+import { requestBotCreationGate } from "@/lib/chat/botCreateGate";
+import { describeWriteGate } from "@/lib/connectors/gateDetailView";
+import {
   buildTurnTrace,
   decideSimulation,
   simulationBlockedStep,
@@ -493,6 +501,105 @@ export async function POST(req: NextRequest) {
           .where(eq(users.id, user.id));
       } catch (err) {
         console.error("[chat manifest memory sync]", err);
+      }
+    }
+
+    // Criação de bot pelo chat (F3 do teste de fogo): "crie um bot
+    // chamado X para Y" abre o card de aprovação e nada nasce sem o sim
+    // dele — a criação real acontece na aprovação do gate. Vem antes do
+    // turno interno para o propósito ("para trocar avatar...") não ser
+    // confundido com outro comando. Mesmas guardas do turno interno.
+    if (!user.isGuest && !activeBot && !missionId) {
+      const botRequest = parseBotCreateRequest(lastUserText);
+      if (botRequest) {
+        let replyContent: string;
+        let evidence: string[] = [];
+        let narration: string;
+        let pendingGate: Record<string, unknown> | null = null;
+
+        if (botRequest.kind === "missing-name") {
+          replyContent = botCreateMissingNameReply(botRequest.purpose);
+          narration = "Você quer um bot novo, mas não disse o nome — vou perguntar antes de preparar qualquer coisa.";
+        } else {
+          const requested = await requestBotCreationGate({
+            userId: user.id,
+            conversationId: activeConversationId,
+            name: botRequest.name,
+            purpose: botRequest.purpose,
+          }).catch((err) => {
+            console.error("[chat bot create gate]", err);
+            return {
+              ok: false as const,
+              error: "o card de aprovação não abriu agora (falha ao registrar o pedido).",
+            };
+          });
+          if (!requested.ok) {
+            replyContent = `Não consegui preparar a criação desse bot: ${requested.error} Me diz o nome de outro jeito que eu tento de novo — nenhum card foi aberto.`;
+            narration = "O pedido de bot não passou na validação — vou explicar o que ajustar, sem abrir card.";
+          } else {
+            const gate = requested.gate;
+            evidence = [
+              requested.duplicate
+                ? "system.bots.create:gate_ja_pendente"
+                : "system.bots.create:gate_pendente",
+            ];
+            replyContent = requested.duplicate
+              ? botCreateDuplicateReply(requested.request)
+              : botCreatePendingReply(requested.request);
+            narration = requested.duplicate
+              ? "Já havia um card igual aguardando sua decisão — não dupliquei."
+              : "Preparei o bot e abri o card de aprovação; ele só nasce com o seu sim.";
+            pendingGate = {
+              id: gate.id,
+              provider: gate.provider,
+              capability: gate.capability,
+              target: gate.target,
+              summary: gate.summary,
+              contentPreview: gate.contentPreview,
+              status: gate.status,
+              missionId: gate.missionId,
+              createdAt: gate.createdAt ? new Date(gate.createdAt).toISOString() : undefined,
+              expiresAt: gate.expiresAt ? new Date(gate.expiresAt).toISOString() : null,
+              detail: describeWriteGate({
+                provider: gate.provider,
+                capability: gate.capability,
+                target: gate.target,
+                summary: gate.summary,
+                payload: (gate.payload ?? {}) as Record<string, unknown>,
+                missionId: gate.missionId,
+              }),
+            };
+          }
+        }
+
+        const decision = decideSimulation({
+          assistantText: replyContent,
+          executedEvidence: evidence,
+        });
+        const finalReply = decision.blocked ? decision.correction : replyContent;
+        const trace = buildTurnTrace({
+          manifestVersion: capabilityManifest.version,
+          executedEvidence: evidence,
+          decision,
+        });
+        await persistMessagePairLib(db, activeConversationId, lastUserText, finalReply, {
+          internalTool: "system.bots.create",
+          trace,
+        });
+        return NextResponse.json({
+          message: { role: "assistant", content: finalReply },
+          internalTool: {
+            name: "system.bots.create",
+            evidence: evidence[0] ?? "system.bots.create:sem_nome",
+            uiEffect: null,
+          },
+          pendingGate,
+          steps: [narration],
+          trace,
+          conversationId: activeConversationId,
+          missionId,
+          bot: null,
+        });
       }
     }
 

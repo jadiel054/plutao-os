@@ -27,6 +27,11 @@ import { releaseRuntimeJobAfterApproval as releaseDurableRuntimeJob } from "@/li
 import { MISSION_BATCH_CAPABILITY } from "@/lib/missions/missionApproval";
 import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { enqueueChatBuildJob, resumeChatBuildAfterGate } from "@/lib/chat/buildJobs";
+import {
+  announceBotCreateRejection,
+  executeBotCreateGate,
+  isBotCreateGate,
+} from "@/lib/chat/botCreateGate";
 import type { ChatBuildPlan } from "@/lib/chat/buildPlan";
 
 export const runtime = "nodejs";
@@ -214,6 +219,10 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     );
     if (gate.executionId) await releaseRuntimeJobAfterApproval(gate.executionId, user.id);
     await resumeChatBuildIfWaiting(gate, user.id, false, "usuário rejeitou a aprovação no card");
+    // F3: recusa de criação de bot avisa na conversa que nada nasceu.
+    if (updated && isBotCreateGate(gate)) {
+      await announceBotCreateRejection({ payload: gate.payload });
+    }
     return NextResponse.json({ ok: true, status: "rejected", gate: updated });
   }
 
@@ -297,6 +306,45 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       await failUnconsumedGate(id, user.id, "falha ao enfileirar a execução durável do plano de criação");
       return NextResponse.json({ ok: false, status: "failed", error: message }, { status: 502 });
     }
+  }
+
+  // F3 — criação de bot pelo chat (provider "system", capability
+  // "bots.create"): aprovado no card, o bot nasce de verdade pelo mesmo
+  // caminho de POST /api/bots e a conversa de origem recebe o anúncio
+  // com o link do espaço. O conversationId vive no payload (executionId
+  // null), então esta decisão nunca injeta numa criação de sistema.
+  if (isBotCreateGate(gate)) {
+    const approvedBot = await approveGate(id, user.id);
+    if (!approvedBot) {
+      return NextResponse.json({ error: "gate_not_pending", status: gate.status }, { status: 409 });
+    }
+    const created = await executeBotCreateGate({
+      userId: user.id,
+      gateId: gate.id,
+      payload: gate.payload,
+    });
+    await appendEvidence(
+      gate.missionId,
+      user.id,
+      created.ok
+        ? `gate aprovado e executado: system/bots.create\n${created.output}`
+        : `gate aprovado mas falhou: system/bots.create → ${created.error}`,
+      created.ok ? "tool_result" : "tool_error",
+      gate.executionId,
+      gate.id
+    );
+    if (!created.ok) {
+      return NextResponse.json(
+        { ok: false, status: "failed", error: sanitizeText(created.error) },
+        { status: 502 }
+      );
+    }
+    return NextResponse.json({
+      ok: true,
+      status: "executed",
+      output: created.output,
+      bot: { id: created.botId, name: created.botName, path: created.botPath },
+    });
   }
 
   const provider = String(gate.provider || "");

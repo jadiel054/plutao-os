@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, count, desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { agents } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/session";
-import { BOT_KIND, BOT_LIMITS } from "@/lib/bots/constants";
-import { allocateBotHandle } from "@/lib/bots/handle";
+import { BOT_KIND } from "@/lib/bots/constants";
+import { createBotForUser } from "@/lib/bots/createBot";
 import { parseBotTools } from "@/lib/bots/context";
-import { validateBotCreate } from "@/lib/bots/validation";
 import { getBotStatuses } from "@/lib/bots/status";
 
 export const runtime = "nodejs";
@@ -122,60 +121,16 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json().catch(() => null);
-    const parsed = validateBotCreate(body);
-    if (!parsed.ok) {
-      return NextResponse.json({ error: parsed.error, field: parsed.field }, { status: 400 });
-    }
-
-    const db = getDb();
-    const [total] = await db
-      .select({ total: count() })
-      .from(agents)
-      .where(and(eq(agents.userId, user.id), eq(agents.kind, BOT_KIND)));
-    if (Number(total?.total ?? 0) >= BOT_LIMITS.botsPerUser) {
+    // Criação compartilhada com o gate do chat (lib/bots/createBot):
+    // validação 400, limite 403 e sucesso 201 idênticos aos de antes.
+    const result = await createBotForUser(user.id, body);
+    if (!result.ok) {
       return NextResponse.json(
-        {
-          error: `Você atingiu o limite de ${BOT_LIMITS.botsPerUser} bots. Arquive bots que não usa mais para liberar espaço.`,
-        },
-        { status: 403 }
+        result.field ? { error: result.error, field: result.field } : { error: result.error },
+        { status: result.status }
       );
     }
-
-    // Endereço interno corporativo: derivado do nome e único por usuário.
-    const existingHandles = await db
-      .select({ handle: agents.handle })
-      .from(agents)
-      .where(and(eq(agents.userId, user.id), eq(agents.kind, BOT_KIND)));
-    const handle = allocateBotHandle(
-      parsed.value.name,
-      existingHandles.map((row) => row.handle ?? "").filter(Boolean)
-    );
-
-    const now = new Date();
-    const inserted = await db
-      .insert(agents)
-      .values({
-        userId: user.id,
-        kind: BOT_KIND,
-        name: parsed.value.name,
-        handle,
-        description: parsed.value.description,
-        avatar: parsed.value.avatar,
-        instructions: parsed.value.instructions,
-        tools: parsed.value.tools,
-        knowledge: parsed.value.knowledge,
-        model: parsed.value.model,
-        memoryEnabled: parsed.value.memoryEnabled,
-        welcomeMessage: parsed.value.welcomeMessage,
-        status: parsed.value.status,
-        isFavorite: false,
-        isArchived: parsed.value.status === "archived",
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning();
-
-    return NextResponse.json({ bot: inserted[0] }, { status: 201 });
+    return NextResponse.json({ bot: result.bot }, { status: 201 });
   } catch (err) {
     console.error("[POST /api/bots]", err);
     return NextResponse.json({ error: "Erro ao criar bot." }, { status: 500 });
