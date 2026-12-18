@@ -203,6 +203,7 @@ describe("login de site no cofre generalizado (F4 fogo)", () => {
       expect(result.input.label).toBe("shopee.com.br");
       expect(JSON.parse(result.input.secret)).toEqual({
         username: "jadiel@exemplo.com",
+        method: "email_password",
         password: "senha-secreta",
       });
       expect(JSON.stringify(result.input.metadata)).not.toContain("senha-secreta");
@@ -219,6 +220,25 @@ describe("login de site no cofre generalizado (F4 fogo)", () => {
         secret: "  ",
       }).ok
     ).toBe(false);
+  });
+
+  it("site_login email/código: guarda email+método, código nunca entra", () => {
+    const result = validateBotCredentialInput({
+      purpose: "site_login",
+      site: "shopee.com.br",
+      username: "jadiel@exemplo.com",
+      secret: "",
+      method: "email_code",
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(JSON.parse(result.input.secret)).toEqual({
+        username: "jadiel@exemplo.com",
+        password: null,
+        method: "email_code",
+      });
+      expect(result.input.metadata.method).toBe("email_code");
+    }
   });
 
   it("DTO de login: purpose site_login, sem accountHash nem senha", async () => {
