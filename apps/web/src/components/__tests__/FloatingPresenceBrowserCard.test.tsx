@@ -64,6 +64,13 @@ describe("FloatingAgentPresence", () => {
     expect(screen.getByText("Trabalhando…")).toBeTruthy();
   });
 
+  it("sem balão externo: nome e estado abaixo, computador orbital ao trabalhar", () => {
+    const presence = deriveFloatingPresence({sending:true,toolCalls:[{provider:"github",status:"executing",capability:"prs_get"}],hasContent:false,pendingApprovals:0,live:{status:"idle",phase:null,muted:false},browser:null});
+    const { container } = render(<FloatingAgentPresence agentName="Nix" agentAvatar="nix" presence={presence} />);
+    expect(container.querySelector("[data-testid='orbital-computer']")).toBeTruthy();
+    expect(container.innerHTML).not.toContain("backdrop-blur-md");
+  });
+
   it("conversa de bot mostra o nome do bot", () => {
     render(
       <FloatingAgentPresence

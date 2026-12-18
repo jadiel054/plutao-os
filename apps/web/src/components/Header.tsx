@@ -80,7 +80,7 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
     <>
       <GuestChatMigrate email={userEmail} />
       <header className="border-b border-[var(--border)] bg-[var(--surface)]/90 backdrop-blur-md sticky top-0 z-40">
-        <div className="mx-auto max-w-5xl px-4 h-14 flex items-center justify-between gap-2">
+        <div className={`mx-auto max-w-5xl px-3 ${isChat ? "h-11" : "h-14"} flex items-center justify-between gap-2`}>
           <div className="flex items-center gap-1 min-w-0">
             {isChat ? (
               <>

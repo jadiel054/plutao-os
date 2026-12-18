@@ -89,7 +89,7 @@ export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, lo
   const continuity = continuityTarget(context);
 
   return (
-    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden rounded-[2rem] px-4 py-10 text-center sm:py-14">
+    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-4 py-8 text-center sm:py-14">
       {/* Clima noite índigo + âmbar (tokens da paleta, sem cor fixa) */}
       <div
         aria-hidden
@@ -108,7 +108,7 @@ export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, lo
               "radial-gradient(circle, color-mix(in srgb, var(--selo) 32%, transparent) 0%, transparent 70%)",
           }}
         />
-        <PersonaAvatar avatar={agentAvatar} size={88} state="wave" fallbackLabel={agentName} className="relative" />
+        <PersonaAvatar avatar={agentAvatar} size={64} state="wave" fallbackLabel={agentName} className="relative" />
       </div>
 
       <h2 className="relative mt-5 max-w-md text-2xl font-semibold leading-snug text-[var(--text-primary)] sm:text-3xl">
@@ -125,8 +125,8 @@ export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, lo
         </button>
       ) : null}
 
-      <p className="relative mt-3 max-w-md text-sm text-[var(--text-secondary)]">{agentIdentity}</p>
-      <p className="relative mt-1 max-w-md text-xs text-[var(--text-muted)]">
+      <p className="hidden">{agentIdentity}</p>
+      <p className="hidden">
         {localMode
           ? "Modo Local Ativo: as respostas serão geradas diretamente no seu dispositivo."
           : "Conversa livre ou projeto: descubro a intenção, alinho o caminho e só então executo."}
@@ -139,7 +139,7 @@ export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, lo
               key={a.id}
               type="button"
               onClick={() => onSelectAction(a)}
-              className="group flex min-h-11 cursor-pointer items-start gap-3 rounded-2xl border border-[var(--border)]/60 bg-[var(--surface)]/85 px-4 py-3.5 text-left backdrop-blur-sm transition-colors hover:border-[var(--selo)]/40 hover:bg-[var(--surface-elevated)]/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)]/50"
+              className="group flex min-h-11 cursor-pointer items-start gap-3 rounded-2xl border border-transparent bg-transparent px-4 py-3.5 text-left backdrop-blur-sm transition-colors hover:bg-[var(--surface-elevated)]/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)]/50"
             >
               <span className="mt-0.5 shrink-0 text-[var(--selo)] transition-transform group-hover:scale-110" aria-hidden>
                 {KIND_ICONS[a.kind]}

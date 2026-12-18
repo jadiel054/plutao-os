@@ -107,19 +107,28 @@ export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, c
       <div className="plutao-presence__avatar">
         <div className="plutao-presence__avatar-scale">
           {bot ? (
-            <BotAvatar name={bot.name} avatar={bot.avatar} size={72} />
+            <BotAvatar name={bot.name} avatar={bot.avatar} size={56} />
           ) : (
             <PersonaAvatar
               avatar={agentAvatar}
-              size={72}
+              size={56}
               state={presence.avatarState}
               fallbackLabel={agentName}
             />
           )}
         </div>
       </div>
+      {presence.active && !minimized && ["thinking","tool","browser","connecting"].includes(presence.kind) ? (
+        <svg data-testid="orbital-computer" width="76" height="30" viewBox="0 0 76 30" aria-hidden className="-mt-2">
+          <rect x="8" y="3" width="26" height="17" rx="3" fill="var(--surface-elevated)" stroke="var(--selo)" />
+          <rect x="42" y="3" width="26" height="17" rx="3" fill="var(--surface-elevated)" stroke="var(--nucleo)" />
+          <path d="M12 8h14M12 12h10M46 8h14M46 12h10" stroke="var(--text-muted)" strokeWidth="1.6" strokeLinecap="round"/>
+          <path d="M4 26c12-5 56-5 68 0" fill="none" stroke="var(--selo)" strokeWidth="2.4" strokeLinecap="round"/>
+          <rect x="29" y="22" width="18" height="4" rx="2" fill="var(--surface-elevated)" stroke="var(--border-strong)"/>
+        </svg>
+      ) : null}
       <div
-        className="plutao-presence__pill -mt-3 flex max-w-[min(80vw,22rem)] flex-col items-center rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-elevated)]/90 px-4 py-1.5 text-center shadow-lg shadow-black/30 backdrop-blur-md"
+        className="plutao-presence__pill mt-0.5 flex min-h-10 max-w-[min(80vw,22rem)] flex-col items-center bg-transparent px-2 py-0 text-center"
         role="status"
         aria-live="polite"
         aria-label={label ? `${displayName}: ${label}` : displayName}
