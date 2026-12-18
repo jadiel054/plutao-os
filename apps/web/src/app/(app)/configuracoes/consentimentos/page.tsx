@@ -86,15 +86,15 @@ export default function ConsentimentosPage() {
         {loading ? <p className="text-sm text-[var(--text-muted)]">Carregando escolhas…</p> : (
           <div className="space-y-3">
             {CARDS.map((card) => (
-              <section key={card.scope} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+              <section key={card.scope} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5">
                 <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-2">
+                  <div className="min-w-0 flex-1 space-y-2">
                     <h2 className="text-base font-semibold">{card.title}</h2>
                     <p className="text-sm text-[var(--text-secondary)]">{card.description}</p>
                     <p className="text-xs leading-5 text-[var(--text-muted)]">{card.legal}</p>
                   </div>
                   <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-xs text-[var(--text-muted)]">
-                    <span>{consents[card.scope] ? "Ligado" : "Desligado"}</span>
+                    <span className="hidden min-[400px]:inline">{consents[card.scope] ? "Ligado" : "Desligado"}</span>
                     <input
                       type="checkbox"
                       role="switch"

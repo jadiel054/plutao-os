@@ -97,18 +97,18 @@ export default function SharedConversationPage({ params }: { params: Promise<{ t
         <div className="flex items-center gap-2">
           <BrandMark size={24} />
           <span className="text-sm font-semibold tracking-tight">Plut<span className="text-[var(--selo)]">ão</span></span>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--selo)]/15 text-[var(--selo)] border border-[var(--selo)]/30">Apenas Leitura</span>
+          <span className="hidden text-[10px] font-mono px-2 py-0.5 rounded-full min-[400px]:inline-block bg-[var(--selo)]/15 text-[var(--selo)] border border-[var(--selo)]/30">Apenas Leitura</span>
         </div>
-        <Link href="/chat" className="text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors">Entrar / Criar conta</Link>
+        <Link href="/chat" className="shrink-0 whitespace-nowrap text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors">Entrar / Criar conta</Link>
       </header>
 
       <main className="flex-1 mx-auto max-w-3xl w-full p-4 sm:p-6 space-y-6">
         <div className="space-y-2 border-b border-[var(--border)] pb-4">
           {data.projectName && (
-            <span className="inline-block text-[10px] font-mono uppercase tracking-wider text-[var(--selo)] bg-[var(--selo)]/10 px-2.5 py-1 rounded-lg border border-[var(--selo)]/20">Projeto: {data.projectName}</span>
+            <span className="inline-block max-w-full break-words text-[10px] font-mono uppercase tracking-wider text-[var(--selo)] bg-[var(--selo)]/10 px-2.5 py-1 rounded-lg border border-[var(--selo)]/20">Projeto: {data.projectName}</span>
           )}
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{isConversation ? data.title : data.objective}</h1>
-          <div className="flex items-center gap-3 text-xs text-[var(--text-muted)] font-mono">
+          <h1 className="break-words text-xl sm:text-2xl font-bold tracking-tight">{isConversation ? data.title : data.objective}</h1>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] font-mono">
             <span>{isConversation ? "Conversa compartilhada" : <>Status: <strong className="text-[var(--text-primary)]">{data.status}</strong></>}</span>
             <span>·</span>
             <span>Criada em: {new Date(data.createdAt).toLocaleDateString("pt-BR")}</span>
@@ -135,7 +135,7 @@ export default function SharedConversationPage({ params }: { params: Promise<{ t
                   {stepTitles.map((title, i) => (
                     <li key={i} className="flex items-start gap-2.5 p-2 rounded-xl bg-[var(--base)]/60 border border-[var(--border)]/50">
                       <span className="w-5 h-5 rounded-full bg-[var(--selo)]/15 text-[var(--selo)] flex items-center justify-center font-mono text-[10px] shrink-0">{i + 1}</span>
-                      <span className="pt-0.5">{title}</span>
+                      <span className="min-w-0 break-words pt-0.5">{title}</span>
                     </li>
                   ))}
                 </ol>
@@ -144,7 +144,7 @@ export default function SharedConversationPage({ params }: { params: Promise<{ t
             {data.definitionOfDone && (
               <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-2">
                 <h2 className="text-xs font-mono font-semibold text-[var(--text-muted)] uppercase tracking-wider">Definição de Conclusão (DoD)</h2>
-                <p className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed">{data.definitionOfDone}</p>
+                <p className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap break-words leading-relaxed">{data.definitionOfDone}</p>
               </section>
             )}
           </>

@@ -609,7 +609,7 @@ export function ConnectorsExperience({
                       <h2 className="min-w-0 text-sm font-semibold break-words text-[var(--text-primary)]">
                         {entry.displayName}
                       </h2>
-                      <span className="rounded-md border border-[var(--border)] bg-[var(--base)]/60 px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-muted)]">
+                      <span className="max-w-full break-all rounded-md border border-[var(--border)] bg-[var(--base)]/60 px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-muted)]">
                         {categoryLabel(entry.category)}
                       </span>
                       <span className="rounded-md border border-[var(--border)] px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-muted)]">
@@ -743,7 +743,7 @@ export function ConnectorsExperience({
                           key={cap.name}
                           className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--base)]/40 px-2 py-1.5"
                         >
-                          <code className="text-[11px] font-mono text-[var(--selo)]">{cap.name}</code>
+                          <code className="min-w-0 break-all text-[11px] font-mono text-[var(--selo)]">{cap.name}</code>
                           <span
                             className={`rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold uppercase ${
                               cap.mode === "write"

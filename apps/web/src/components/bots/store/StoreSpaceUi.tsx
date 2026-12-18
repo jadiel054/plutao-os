@@ -130,7 +130,7 @@ export function StoreTabBar({
               if (event.key === "ArrowRight") onChange(nextStoreTab(tab.id, 1));
               if (event.key === "ArrowLeft") onChange(nextStoreTab(tab.id, -1));
             }}
-            className={`relative z-10 flex min-h-11 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1.5 text-xs font-semibold transition-colors duration-300 motion-reduce:transition-none sm:flex-row sm:gap-1.5 sm:px-2 ${
+            className={`relative z-10 flex min-h-11 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1.5 text-[11px] font-semibold sm:text-xs transition-colors duration-300 motion-reduce:transition-none sm:flex-row sm:gap-1.5 sm:px-2 ${
               active
                 ? "text-[var(--base)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"

@@ -258,7 +258,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+          <div className="grid grid-cols-3 lg:grid-cols-6 gap-2">
             {(
               [
                 { key: "pending", label: "PENDING", color: "text-[var(--warning)]" },
@@ -271,7 +271,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
             ).map((item) => (
               <div
                 key={item.key}
-                className="rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2.5"
+                className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--base)] px-2 py-2.5 sm:px-3"
               >
                 <span className="block text-xs font-mono text-[var(--text-muted)]">{item.label}</span>
                 <span className={`text-lg font-bold tabular-nums ${item.color}`}>

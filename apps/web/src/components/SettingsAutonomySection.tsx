@@ -95,14 +95,14 @@ export function SettingsAutonomySection({ onNotify }: Props) {
 
   if (loading) {
     return (
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6">
         <p className="text-xs text-[var(--text-muted)] font-mono">Carregando autonomia…</p>
       </section>
     );
   }
 
   return (
-    <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-5 animate-in fade-in duration-200">
+    <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-5 animate-in fade-in duration-200">
       <div className="pb-3 border-b border-[var(--border)]">
         <h2 className="text-base font-semibold">
           Autonomia do agente

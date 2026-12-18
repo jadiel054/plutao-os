@@ -388,7 +388,7 @@ export function AuthExperience({
             <section className="space-y-5 plutao-stagger-in" aria-label="Código por e-mail">
               <p className="text-center text-sm text-[var(--text-secondary)]">
                 Código de 6 dígitos enviado para{" "}
-                <span className="font-medium text-[var(--text-primary)]">{email.trim()}</span>
+                <span className="break-all font-medium text-[var(--text-primary)]">{email.trim()}</span>
               </p>
               <div className="relative flex justify-center gap-2" key={shakeKey}>
                 {digits.map((digit, i) => (

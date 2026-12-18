@@ -20,7 +20,7 @@ export default function CockpitLayout({ children }: { children: React.ReactNode 
 
   return (
     <>
-      <div className="mx-auto max-w-4xl w-full px-4 pt-6 space-y-4">
+      <div className="mx-auto max-w-4xl w-full min-w-0 px-3 pt-4 space-y-4 sm:px-4 sm:pt-6">
         <CockpitWorkerQueuePanel onNotify={addToast} />
         <CockpitComputerSessionsPanel />
       </div>

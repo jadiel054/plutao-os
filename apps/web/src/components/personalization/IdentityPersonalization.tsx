@@ -104,7 +104,7 @@ export function IdentityPersonalization({ userEmail, onNotify }: Props) {
 
   if (loading) {
     return (
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6">
         <p className="text-xs font-mono text-[var(--text-muted)]">Carregando identidade…</p>
       </section>
     );
@@ -117,7 +117,7 @@ export function IdentityPersonalization({ userEmail, onNotify }: Props) {
 
   return (
     <div className="space-y-6">
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-4">
         <div className="border-b border-[var(--border)] pb-3">
           <h2 className="text-base font-semibold">Avatar do agente</h2>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -137,8 +137,8 @@ export function IdentityPersonalization({ userEmail, onNotify }: Props) {
         setAgentPersonality={setPersonality}
       />
 
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-3">
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
           <div>
             <h2 className="text-base font-semibold">Identidade efetiva</h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -149,7 +149,7 @@ export function IdentityPersonalization({ userEmail, onNotify }: Props) {
             type="button"
             disabled={saving}
             onClick={() => void save()}
-            className="rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
+            className="shrink-0 rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] disabled:opacity-50"
           >
             {saving ? "Salvando…" : "Salvar identidade"}
           </button>

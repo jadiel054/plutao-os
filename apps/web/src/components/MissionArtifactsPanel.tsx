@@ -72,11 +72,11 @@ export function MissionArtifactsPanel({ artifacts }: { artifacts: MissionArtifac
 
   return (
     <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xs font-mono font-semibold text-[var(--text-muted)]">
           ARTEFATOS GERADOS ({artifacts.length})
         </h2>
-        <span className="text-xs font-mono text-[var(--text-muted)]">download e preview privados</span>
+        <span className="hidden text-xs font-mono text-[var(--text-muted)] sm:inline">download e preview privados</span>
       </div>
 
       {artifacts.length === 0 ? (

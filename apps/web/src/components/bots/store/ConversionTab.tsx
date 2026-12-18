@@ -405,7 +405,7 @@ export function ConversionTab({
                   inputMode="decimal"
                 />
               </div>
-              <div>
+              <div className="col-span-2 min-[400px]:col-span-1">
                 <label className={labelClass} htmlFor="conversion-start">Período — início</label>
                 <input
                   id="conversion-start"
@@ -415,7 +415,7 @@ export function ConversionTab({
                   onChange={(event) => setPeriodStart(event.target.value)}
                 />
               </div>
-              <div>
+              <div className="col-span-2 min-[400px]:col-span-1">
                 <label className={labelClass} htmlFor="conversion-end">Período — fim</label>
                 <input
                   id="conversion-end"

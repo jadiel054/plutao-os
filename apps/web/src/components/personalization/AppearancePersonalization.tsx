@@ -118,7 +118,7 @@ export function AppearancePersonalization({ onNotify }: Props) {
 
   if (loading) {
     return (
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6">
         <p className="text-xs font-mono text-[var(--text-muted)]">Carregando aparência…</p>
       </section>
     );
@@ -126,7 +126,7 @@ export function AppearancePersonalization({ onNotify }: Props) {
 
   return (
     <div className="space-y-6">
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-5">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-5">
         <div className="border-b border-[var(--border)] pb-3">
           <h2 className="text-base font-semibold">Tema</h2>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -154,7 +154,7 @@ export function AppearancePersonalization({ onNotify }: Props) {
         </div>
       </section>
 
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-4">
         <div className="border-b border-[var(--border)] pb-3">
           <h2 className="text-base font-semibold">Cor de destaque</h2>
           <p className="mt-1 text-xs text-[var(--text-muted)]">

@@ -62,7 +62,16 @@ export function ComposerMicButton({ disabled = false }: { disabled?: boolean }) 
   );
 }
 
-export function ComposerLiveButton({ disabled = false }: { disabled?: boolean }) {
+export function ComposerLiveButton({
+  disabled = false,
+  variant = "waves",
+}: {
+  disabled?: boolean;
+  /** "call": botão de ligação no topo, ao lado de nova conversa
+   * (Jadiel, 2026-12-18) — inicia a conversa por voz real que já
+   * existe, sem fingir chamada telefônica. */
+  variant?: "waves" | "call";
+}) {
   const live = useLiveState();
   const [availability, setAvailability] = useState<Availability>(null);
 
@@ -90,7 +99,7 @@ export function ComposerLiveButton({ disabled = false }: { disabled?: boolean })
   const unavailable = availability !== null && !availability.available && live.status === "idle";
   const label =
     live.status === "live"
-      ? "Encerrar conversa por voz ao vivo"
+      ? "Encerrar ligação por voz"
       : live.status === "connecting"
         ? "Conectando conversa por voz…"
         : unavailable
@@ -113,7 +122,7 @@ export function ComposerLiveButton({ disabled = false }: { disabled?: boolean })
             ? "Voz grátis, por turnos"
             : "Voz ao vivo"
       }
-      className={`${buttonBase} ${
+      className={`${buttonBase} ${variant === "call" ? "rounded-full border-transparent" : ""} ${
         live.status === "live"
           ? "border-[var(--selo)] bg-[var(--selo)] text-[var(--base)]"
           : live.status === "error"
@@ -121,13 +130,19 @@ export function ComposerLiveButton({ disabled = false }: { disabled?: boolean })
             : "border-[var(--selo)]/50 text-[var(--selo)]"
       }`}
     >
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true" className={live.status === "live" || live.status === "connecting" ? "motion-safe:animate-pulse" : ""}>
-        <path d="M4 10v4" />
-        <path d="M8 7v10" />
-        <path d="M12 4v16" />
-        <path d="M16 7v10" />
-        <path d="M20 10v4" />
-      </svg>
+      {variant === "call" ? (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={live.status === "live" || live.status === "connecting" ? "motion-safe:animate-pulse" : ""}>
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.37 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.33 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />
+        </svg>
+      ) : (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true" className={live.status === "live" || live.status === "connecting" ? "motion-safe:animate-pulse" : ""}>
+          <path d="M4 10v4" />
+          <path d="M8 7v10" />
+          <path d="M12 4v16" />
+          <path d="M16 7v10" />
+          <path d="M20 10v4" />
+        </svg>
+      )}
     </button>
   );
 }

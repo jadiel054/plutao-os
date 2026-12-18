@@ -677,8 +677,8 @@ function MemoriesPanel({
           className={`mt-2 ${fieldClass}`}
           disabled={bot.isArchived}
         />
-        <div className="mt-2 flex items-center gap-2">
-          <select value={kind} onChange={(e) => setKind(e.target.value as "confirmed" | "inferred")} className={`${fieldClass} max-w-48`} disabled={bot.isArchived}>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <select value={kind} onChange={(e) => setKind(e.target.value as "confirmed" | "inferred")} className={`${fieldClass} min-w-0 flex-1 sm:max-w-48`} disabled={bot.isArchived}>
             <option value="confirmed">Confirmada (fato)</option>
             <option value="inferred">Inferida (conclusão)</option>
           </select>
