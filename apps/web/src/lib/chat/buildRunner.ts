@@ -24,7 +24,17 @@ import { runExportTool } from "@/lib/runtime/tools/export";
 import { runComputerAgentStep } from "./computerAgentTool";
 import { runGithub } from "@/lib/runtime/tools/github";
 import { runVercel } from "@/lib/runtime/tools/vercel";
-import { persistChatBuildArtifacts, restoreChatBuildArtifacts } from "./buildDelivery";
+import {
+  persistChatBuildArtifacts,
+  readChatBuildSandboxFiles,
+  restoreChatBuildArtifacts,
+} from "./buildDelivery";
+import {
+  formatVerifyReport,
+  verifyDeployUrl,
+  verifyGeneratedFiles,
+  type VerifyReport,
+} from "./buildVerify";
 import type { ToolResult } from "@/lib/runtime/tools/types";
 import { buildBrowserAgentSystemPrompt, buildChatBuildSystemPrompt } from "./buildPrompt";
 import {
@@ -348,6 +358,9 @@ export async function runChatBuildFlow(opts: {
   let pausedForHuman = false;
   let waitingGate: { gateId: string; provider: string; capability: string } | null = null;
   let nudgedEmptyResponse = false;
+  // F7: verificação do gerado — até 2 voltas de correção com o modelo.
+  let verifyRounds = 0;
+  let lastVerifyReport: VerifyReport | null = null;
 
   if (opts.conversationId && !tryAcquireConversationBuild(opts.conversationId)) {
     return {
@@ -482,6 +495,30 @@ export async function runChatBuildFlow(opts: {
             : "Você não propôs nenhuma ação. Proponha a próxima tool (JSON puro) ou responda o resultado final em texto.",
         });
         continue;
+      }
+      // F7: antes de aceitar o resultado final, verificar o código gerado
+      // (sintaxe/referências, sem executar). Problema encontrado volta ao
+      // modelo para corrigir no mesmo fluxo, até 2 voltas; o que restar é
+      // declarado na entrega, nunca escondido.
+      if (!browserMode && opts.conversationId && files.length > 0 && verifyRounds < 2) {
+        const generated = await readChatBuildSandboxFiles({
+          userId: opts.userId,
+          conversationId: opts.conversationId,
+        });
+        if (generated.length > 0) {
+          lastVerifyReport = verifyGeneratedFiles(generated);
+          if (lastVerifyReport.failures.length > 0) {
+            verifyRounds++;
+            toolContextMessages.push({
+              role: "user",
+              content:
+                "VERIFICAÇÃO DO CÓDIGO GERADO encontrou problema(s) real(is): " +
+                lastVerifyReport.failures.map((f) => `${f.path}: ${f.problem}`).join("; ") +
+                ". Corrija os arquivos com a tool filesystem antes de entregar o resultado final. Não declare sucesso com problema aberto.",
+            });
+            continue;
+          }
+        }
       }
       finalText = step.content;
       break;
@@ -621,6 +658,29 @@ export async function runChatBuildFlow(opts: {
   const deployUrl = !browserMode ? extractDeployUrl(toolContextMessages) : null;
   if (deployUrl && finalText && !finalText.includes(deployUrl)) {
     finalText = `${finalText.trim()}\n\nURL do deploy: ${deployUrl}`;
+  }
+
+  // F7: resultado da verificação chega à conversa — conferência dos
+  // arquivos e, havendo deploy, fetch real da URL. Sem fingir teste
+  // executado: o texto declara o papel do build da publicação.
+  if (!browserMode && !waitingGate && !pausedForHuman && finalText) {
+    if (!lastVerifyReport && opts.conversationId && files.length > 0) {
+      const generated = await readChatBuildSandboxFiles({
+        userId: opts.userId,
+        conversationId: opts.conversationId,
+      });
+      if (generated.length > 0) lastVerifyReport = verifyGeneratedFiles(generated);
+    }
+    const deployCheck = deployUrl ? await verifyDeployUrl(deployUrl).catch(() => null) : null;
+    if (lastVerifyReport || deployCheck) {
+      const reportText = formatVerifyReport(
+        lastVerifyReport ?? { checked: 0, failures: [], skipped: [] },
+        deployCheck
+      );
+      if (reportText && !finalText.includes("Verificação do código gerado")) {
+        finalText = `${finalText.trim()}\n\n${reportText}`;
+      }
+    }
   }
 
   const createdFiles = files.length
