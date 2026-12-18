@@ -103,13 +103,13 @@ describe("BotEnvironment — abas Computador e Cofre (F3)", () => {
     expect(link.getAttribute("href")).toBe("/escritorio/bot-9");
   });
 
-  it("aba Cofre é honesta: próxima etapa, sem campo de senha", () => {
+  it("aba Cofre é real (F4 fogo): formulário seguro de login, sem termos internos", () => {
     const { container } = renderEnvironment();
     fireEvent.click(screen.getByRole("button", { name: "Cofre" }));
     const panel = screen.getByTestId("bot-vault-panel");
-    expect(panel.textContent).toContain("próxima etapa");
-    expect(panel.textContent).toContain("nenhum login ou senha fica guardado aqui");
-    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(panel.textContent).toContain("Guardar login de site");
+    expect(panel.textContent).toContain("nunca passa pelo chat");
+    expect(container.querySelector('input[type="password"]')).not.toBeNull();
     expect(panel.textContent).not.toMatch(/gate|payload|provider|F4/i);
   });
 });

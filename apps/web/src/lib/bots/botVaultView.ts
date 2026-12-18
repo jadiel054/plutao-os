@@ -12,6 +12,7 @@
 export const BOT_CREDENTIAL_PURPOSES = [
   "instagram_publish",
   "youtube_publish",
+  "site_login",
   "generic",
 ] as const;
 export type BotCredentialPurpose = (typeof BOT_CREDENTIAL_PURPOSES)[number];
@@ -19,6 +20,7 @@ export type BotCredentialPurpose = (typeof BOT_CREDENTIAL_PURPOSES)[number];
 export const BOT_CREDENTIAL_PURPOSE_LABELS: Record<BotCredentialPurpose, string> = {
   instagram_publish: "Publicação no Instagram (token do Meta)",
   youtube_publish: "Publicação no YouTube (OAuth do canal)",
+  site_login: "Login em site (usuário e senha)",
   generic: "Outro uso",
 };
 
@@ -49,6 +51,26 @@ export function maskUsername(username: string | null | undefined): string | null
   if (!value) return null;
   if (value.length <= 2) return "***";
   return `${value[0]}***${value[value.length - 1]}`;
+}
+
+/**
+ * Normaliza site/URL para a origem canônica do login:
+ * "https://www.MercadoLivre.com.br/login?x=1" e "mercadolivre.com.br"
+ * viram "https://www.mercadolivre.com.br" — lookup por site não
+ * depende de como a URL foi digitada. Sem host válido: null. Pura.
+ */
+export function normalizeSiteOrigin(value: string | null | undefined): string | null {
+  const raw = value?.trim();
+  if (!raw) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const url = new URL(withScheme);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (!url.hostname.includes(".")) return null;
+    return url.origin.toLowerCase();
+  } catch {
+    return null;
+  }
 }
 
 export type BotCredentialInput = {
@@ -92,7 +114,7 @@ export function validateBotCredentialInput(body: unknown): BotCredentialInputRes
   if (!site || site.length > MAX_SITE_CHARS) {
     return { ok: false, message: "Informe o site/serviço da credencial." };
   }
-  if (!label || label.length > MAX_LABEL_CHARS) {
+  if ((purpose !== "site_login" && !label) || label.length > MAX_LABEL_CHARS) {
     return { ok: false, message: "Informe um rótulo para reconhecer a credencial." };
   }
   if (username && username.length > MAX_USERNAME_CHARS) {
@@ -103,6 +125,34 @@ export function validateBotCredentialInput(body: unknown): BotCredentialInputRes
   }
 
   const metadata: Record<string, unknown> = {};
+  if (purpose === "site_login") {
+    // Login de site (F4 fogo): usuário+senha vão JUNTOS no payload
+    // cifrado — o usuário inteiro nunca fica em coluna/metadata em
+    // claro. A origem normalizada identifica a plataforma; o servidor
+    // acrescenta o hash da conta para rotação/lookup sem expor o login.
+    const origin = normalizeSiteOrigin(site);
+    if (!origin) {
+      return { ok: false, message: "Informe o site do login (ex.: mercadolivre.com.br)." };
+    }
+    if (!username) {
+      return { ok: false, message: "Informe o usuário/email do login." };
+    }
+    const password = typeof raw.secret === "string" ? raw.secret : "";
+    if (!password.trim() || password.length > MAX_SECRET_CHARS) {
+      return { ok: false, message: "Informe a senha — ela não volta a aparecer depois de salva." };
+    }
+    return {
+      ok: true,
+      input: {
+        site: origin,
+        label: label || new URL(origin).hostname,
+        username,
+        purpose,
+        secret: JSON.stringify({ username, password }),
+        metadata: { kind: "site_login", origin },
+      },
+    };
+  }
   if (purpose === "youtube_publish") {
     const clientId = typeof raw.clientId === "string" ? raw.clientId.trim() : "";
     const clientSecret =
@@ -178,6 +228,10 @@ function parseCredential(value: unknown): BotCredentialRecord | null {
   // Defesa em profundidade: se um dia o servidor vazar campo de segredo
   // no DTO, o parser descarta a linha inteira em vez de exibir.
   if ("secret" in raw || "secretEncrypted" in raw || "secret_encrypted" in raw) return null;
+  const rawMetadata = asRecord(raw.metadata) ?? {};
+  // Senha vazada em metadata: descarta a linha inteira.
+  if ("password" in rawMetadata) return null;
+  const { accountHash: _accountHash, ...safeMetadata } = rawMetadata;
   const purpose = BOT_CREDENTIAL_PURPOSES.find((p) => p === raw.purpose) ?? "generic";
   return {
     id: raw.id,
@@ -185,7 +239,7 @@ function parseCredential(value: unknown): BotCredentialRecord | null {
     label: raw.label,
     usernameMasked: typeof raw.usernameMasked === "string" ? raw.usernameMasked : null,
     purpose,
-    metadata: asRecord(raw.metadata) ?? {},
+    metadata: safeMetadata,
     lastUsedAt: typeof raw.lastUsedAt === "string" ? raw.lastUsedAt : null,
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : "",
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",

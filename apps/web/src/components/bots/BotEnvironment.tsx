@@ -5,8 +5,7 @@
  * Áreas integradas pelo mesmo botId: Visão geral, Chat, Tarefas, Computador,
  * Workspace, Memória, Cofre, Comunicação interna, Integrações e Atividade.
  * O computador real do bot vive na sala dele no Escritório (a aba aponta
- * para lá) e o cofre por bot chega numa próxima etapa — as duas abas
- * declaram isso na tela, sem fingir funcionalidade. Todos os dados vêm
+ * para lá) e o cofre guarda os logins próprios do bot (F4 fogo). Todos os dados vêm
  * das APIs reais (workspace persistente, rede interna em bot_messages, missões
  * no runtime durável) — nenhum estado simulado.
  */
@@ -15,6 +14,11 @@ import { useRouter } from "next/navigation";
 import { BotAvatar } from "./BotAvatar";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
 import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
+import {
+  BOT_CREDENTIAL_PURPOSE_LABELS,
+  parseBotVaultBody,
+  type BotCredentialRecord,
+} from "@/lib/bots/botVaultView";
 
 export type EnvironmentTab =
   | "visao"
@@ -1042,25 +1046,205 @@ function ComputerPanel({ bot }: { bot: BotDetail }) {
 }
 
 /**
- * Cofre do bot: ainda não existe para bots em geral — chega numa próxima
- * etapa. A aba nasce declarando isso, sem campo de senha fingido e sem
- * pedir segredo no chat.
+ * Cofre do bot (F4 do teste de fogo): logins próprios do bot, isolados
+ * dos outros bots e dos seus. A senha entra neste formulário seguro,
+ * é cifrada no servidor e nunca volta à tela nem passa pelo chat — a
+ * listagem mostra só site, rótulo e usuário mascarado. Três
+ * superfícies: mesma barra/formulário por toque no app/APK e no
+ * navegador mobile; desktop usa o mesmo formulário com teclado.
  */
 function VaultPanel({ bot }: { bot: BotDetail }) {
+  const [credentials, setCredentials] = useState<BotCredentialRecord[] | null>(null);
+  const [tableExists, setTableExists] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [site, setSite] = useState("");
+  const [label, setLabel] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/bots/${encodeURIComponent(bot.id)}/vault`, {
+        cache: "no-store",
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.message || "Não consegui ler o cofre agora.");
+      const payload = parseBotVaultBody(body);
+      setCredentials(payload.credentials);
+      setTableExists(payload.tableExists);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não consegui ler o cofre agora.");
+    }
+  }, [bot.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/bots/${encodeURIComponent(bot.id)}/vault`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          purpose: "site_login",
+          site,
+          label,
+          username,
+          secret: password,
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.message || "Não consegui salvar no cofre agora.");
+      setSite("");
+      setLabel("");
+      setUsername("");
+      setPassword("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não consegui salvar no cofre agora.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove(credentialId: string) {
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/bots/${encodeURIComponent(bot.id)}/vault/${encodeURIComponent(credentialId)}`,
+        { method: "DELETE" }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.message || "Não consegui excluir agora.");
+      setConfirmDeleteId(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não consegui excluir agora.");
+    }
+  }
+
   return (
     <div className={panelClass} data-testid="bot-vault-panel">
       <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">
-        Cofre do bot
+        Cofre do {bot.name}
       </p>
       <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-        O cofre próprio do {bot.name} — onde os logins dele vão ficar guardados com segurança,
-        separados dos seus e dos outros bots — chega numa próxima etapa.
+        Logins guardados só para este bot. A senha é cifrada no servidor, nunca volta à
+        tela e nunca passa pelo chat — o {bot.name} usa sem ver o valor.
       </p>
-      <ul className="mt-3 space-y-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-        <li>Hoje nenhum login ou senha fica guardado aqui.</li>
-        <li>Não envie senha pelo chat: quando o cofre chegar, você vai preencher num card seguro, sem a senha aparecer na conversa.</li>
-        <li>Até lá, se o {bot.name} precisar entrar em algum site, ele vai parar e te chamar para você fazer o login.</li>
-      </ul>
+
+      {error ? (
+        <p className="mt-3 rounded-xl border border-[var(--border)] px-3 py-2 text-xs text-[var(--text-primary)]" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {!tableExists ? (
+        <p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+          Cofre ainda não ativado neste servidor. Nada foi guardado aqui.
+        </p>
+      ) : credentials === null ? (
+        <p className="mt-3 text-xs text-[var(--text-muted)]">Carregando o cofre…</p>
+      ) : credentials.length === 0 ? (
+        <p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+          Nenhum login guardado ainda. Adicione abaixo o primeiro site do {bot.name}.
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {credentials.map((credential) => (
+            <li
+              key={credential.id}
+              className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs"
+            >
+              <p className="font-medium text-[var(--text-primary)]">{credential.label}</p>
+              <p className="mt-0.5 text-[var(--text-secondary)]">
+                {credential.site}
+                {credential.usernameMasked ? ` · ${credential.usernameMasked}` : ""}
+                {` · ${BOT_CREDENTIAL_PURPOSE_LABELS[credential.purpose]}`}
+              </p>
+              {confirmDeleteId === credential.id ? (
+                <span className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void remove(credential.id)}
+                    className="min-h-[44px] rounded-xl border border-[var(--border)] px-3 py-2 font-medium text-[var(--text-primary)]"
+                  >
+                    Excluir de vez
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(null)}
+                    className="min-h-[44px] rounded-xl border border-[var(--border)] px-3 py-2 text-[var(--text-secondary)]"
+                  >
+                    Manter
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(credential.id)}
+                  className="mt-2 min-h-[44px] rounded-xl border border-[var(--border)] px-3 py-2 text-[var(--text-secondary)]"
+                >
+                  Excluir
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <form
+        className="mt-4 space-y-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <p className="text-xs font-medium text-[var(--text-primary)]">Guardar login de site</p>
+        <input
+          className={fieldClass}
+          value={site}
+          onChange={(event) => setSite(event.target.value)}
+          placeholder="Site (ex.: mercadolivre.com.br)"
+          autoComplete="off"
+          inputMode="url"
+        />
+        <input
+          className={fieldClass}
+          value={label}
+          onChange={(event) => setLabel(event.target.value)}
+          placeholder="Rótulo para reconhecer (opcional)"
+          autoComplete="off"
+        />
+        <input
+          className={fieldClass}
+          value={username}
+          onChange={(event) => setUsername(event.target.value)}
+          placeholder="Usuário ou email do login"
+          autoComplete="off"
+        />
+        <input
+          className={fieldClass}
+          type="password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          placeholder="Senha (não volta a aparecer)"
+          autoComplete="new-password"
+        />
+        <button
+          type="submit"
+          disabled={saving || !site.trim() || !username.trim() || !password}
+          className="min-h-[44px] w-full rounded-xl border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] disabled:opacity-50"
+        >
+          {saving ? "Guardando…" : "Guardar no cofre"}
+        </button>
+      </form>
     </div>
   );
 }
