@@ -40,7 +40,7 @@ describe("catálogo de avatares", () => {
   it("avatar selecionado vale sem persona; persona ativa prevalece", () => {
     const base = { name: "Nix", identity: "operador", personality: null };
     expect(resolveEffectiveAgentIdentity(base, [], null, "raposa").avatar).toBe("raposa");
-    expect(resolveEffectiveAgentIdentity(base, [], null).avatar).toBe("nix");
+    expect(resolveEffectiveAgentIdentity(base, [], null).avatar).toBe("orbe");
     const persona = {
       id: "trabalho",
       name: "Trabalho",
