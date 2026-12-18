@@ -52,6 +52,7 @@ export async function GET() {
         ok: true,
         reference,
         bot: state.bot,
+        conversationId: state.conversationId,
         messages: state.messages,
         cards: state.cards,
       },
