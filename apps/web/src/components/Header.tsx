@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useModelMode, getStatusColor } from "@/hooks/useModelMode";
 import { UserMenu } from "@/components/UserMenu";
 import { ModeControlModal, MODE_CONTROL_EVENT } from "@/components/ModeControlModal";
@@ -20,9 +20,11 @@ export interface HeaderProps {
   variant?: "default" | "chat";
   onOpenMenu?: () => void;
   onNewChat?: () => void;
+  /** Ações do topo do chat (seletor de modelo), ao lado do balão. */
+  chatTopActions?: ReactNode;
 }
 
-export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, onNewChat }: HeaderProps) {
+export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, onNewChat, chatTopActions }: HeaderProps) {
   const pathname = usePathname();
   const { mode, isOnline } = useModelMode();
   const [isModeModalOpen, setIsModeModalOpen] = useState(false);
@@ -92,21 +94,6 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
                     <path d="M4 7h16M4 12h16M4 17h10" strokeLinecap="round" />
                   </svg>
                 </button>
-                {onNewChat ? (
-                  <button
-                    type="button"
-                    onClick={onNewChat}
-                    className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--base)] hover:text-[var(--selo)]"
-                    aria-label="Nova conversa"
-                    title="Nova conversa"
-                  >
-                    {/* Balão de conversa com + dentro (não é "+" solto). */}
-                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-                      <path d="M12 8v7M8.5 11.5h7" />
-                    </svg>
-                  </button>
-                ) : null}
               </>
             ) : null}
             {/* Chat limpo: sem logo ocupando tela — só o essencial
@@ -130,6 +117,22 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
+            {isChat ? chatTopActions : null}
+            {onNewChat ? (
+              <button
+                type="button"
+                onClick={onNewChat}
+                className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--base)] hover:text-[var(--selo)]"
+                aria-label="Nova conversa"
+                title="Nova conversa"
+              >
+                {/* Balão de conversa com + dentro (não é "+" solto). */}
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+                  <path d="M12 8v7M8.5 11.5h7" />
+                </svg>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => window.dispatchEvent(new Event(GLOBAL_SEARCH_EVENT))}

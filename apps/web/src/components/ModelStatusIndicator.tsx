@@ -177,7 +177,7 @@ export function ModelStatusIndicator({
 
         {/* Tooltip com detalhes e seletor */}
         {showTooltip && (
-          <div className="absolute top-full right-0 mt-2 w-64 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-4 z-50">
+          <div className="absolute top-full right-0 mt-2 w-64 max-w-[calc(100vw-2rem)] bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-4 z-50">
             {/* Status detalhado */}
             {showDetailedStatus && (
               <div className="mb-3">

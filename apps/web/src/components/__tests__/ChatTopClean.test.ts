@@ -29,8 +29,9 @@ describe("topo do chat limpo", () => {
   it("nova conversa é balão com + dentro, ao lado do menu — não + solto", () => {
     expect(header).toContain("Balão de conversa com + dentro");
     expect(header).toContain('aria-label="Nova conversa"');
-    // O "+" solto antigo do lado direito sumiu.
-    expect(header).not.toContain("{isChat && onNewChat ? (");
+    // Balão do outro lado (direita), perto do seletor de modelo
+    // (Jadiel, 2026-12-17): esquerda fica só o hambúrguer.
+    expect(header).toContain("{isChat ? chatTopActions : null}");
   });
 
   it("nada essencial se perdeu: Modo de IA e Sair moram no drawer", () => {
@@ -49,13 +50,12 @@ describe("topo do chat limpo", () => {
     ).toBe(false);
   });
 
-  it("seletor de modelo+esforço junto do + do compositor, envio leva os dois", () => {
-    const attachAt = page.indexOf("<ChatAttachMenu");
+  it("seletor de modelo+esforço no topo (fora do compositor), envio leva os dois", () => {
     const selectorAt = page.indexOf("<ComposerModelSelector");
-    const textareaAt = page.indexOf("<textarea");
-    expect(attachAt).toBeGreaterThan(-1);
-    expect(selectorAt).toBeGreaterThan(attachAt);
-    expect(textareaAt).toBeGreaterThan(selectorAt);
+    const composerAt = page.indexOf("chat-composer");
+    expect(selectorAt).toBeGreaterThan(-1);
+    expect(selectorAt).toBeLessThan(composerAt);
+    expect(page).toContain('placement="down"');
     expect(page).toContain("modelId: selectedCloudModelId");
     expect(page).toContain("effort,");
     expect(page).toContain('fetch("/api/model/catalog"');

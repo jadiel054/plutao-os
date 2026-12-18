@@ -92,7 +92,7 @@ export function ChatAttachMenu({
         </svg>
       </button>
       {open ? (
-        <div className="absolute bottom-full left-0 mb-2 w-[15.5rem] rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl py-1.5 z-30 overflow-hidden backdrop-blur-md">
+        <div className="absolute bottom-full left-0 mb-2 w-[15.5rem] max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl py-1.5 z-30 overflow-hidden backdrop-blur-md">
           {items.map((item, idx) => (
             <div key={item.key}>
               {idx === items.length - 1 && items.length > 1 ? (

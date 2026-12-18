@@ -2098,6 +2098,26 @@ function ChatPageInner() {
           userEmail={userEmail}
           onNotify={(msg, type) => addToast(msg, type)}
           variant="chat"
+          chatTopActions={
+              <ComposerModelSelector
+                placement="down"
+                catalog={modelCatalog}
+                selectedCloudId={selectedCloudModelId}
+                selectedLocal={
+                  selectedLocalModel && selectedLocalModel !== "cloud"
+                    ? installedLocalModels.find((m) => m.id === selectedLocalModel) ?? null
+                    : null
+                }
+                installedModels={installedLocalModels}
+                botModelId={activeBot?.model ?? null}
+                effort={effort}
+                disabled={guestLimitReached}
+                onSelectCloud={handleSelectCloudModel}
+                onSelectLocal={(id) => handleSelectModelChoice(id)}
+                onEffortChange={handleEffortChange}
+                onManageModels={() => router.push("/modelos")}
+              />
+          }
           onOpenMenu={() => setIsChatMenuOpen(true)}
           onNewChat={() => {
             void selectConversation(null);
@@ -2109,8 +2129,8 @@ function ChatPageInner() {
         />
       </>
 
-      {/* Sem barra de modelo no topo: o seletor mora no compositor,
-          junto do "+" (2026-12-16). */}
+      {/* Seletor de modelo no topo, perto do balão de nova conversa
+          (Jadiel, 2026-12-17): no compositor espremia o campo. */}
 
       {/* Bot que conduz esta conversa (Nix por padrão) */}
       {!isGuest ? (
@@ -2640,7 +2660,7 @@ function ChatPageInner() {
           )}
           <ComposerLivePanel />
           <ComposerLiveError />
-          <div className="chat-composer flex flex-wrap items-end gap-1.5 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-2.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
+          <div className="chat-composer relative flex flex-wrap items-end gap-1.5 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-2.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
             <input
               type="file"
               ref={fileInputRef}
@@ -2654,23 +2674,6 @@ function ChatPageInner() {
               onOpenFiles={() => fileInputRef.current?.click()}
               onPasteLongText={() => setIsLongInputModalOpen(true)}
               onOpenConnectors={() => setIsConnectorsSheetOpen(true)}
-            />
-            <ComposerModelSelector
-              catalog={modelCatalog}
-              selectedCloudId={selectedCloudModelId}
-              selectedLocal={
-                selectedLocalModel && selectedLocalModel !== "cloud"
-                  ? installedLocalModels.find((m) => m.id === selectedLocalModel) ?? null
-                  : null
-              }
-              installedModels={installedLocalModels}
-              botModelId={activeBot?.model ?? null}
-              effort={effort}
-              disabled={guestLimitReached}
-              onSelectCloud={handleSelectCloudModel}
-              onSelectLocal={(id) => handleSelectModelChoice(id)}
-              onEffortChange={handleEffortChange}
-              onManageModels={() => router.push("/modelos")}
             />
             <textarea
               ref={textareaRef}
@@ -2691,7 +2694,7 @@ function ChatPageInner() {
                       : `Mensagem para ${activeBot?.name ?? agentName}…`
               }
               disabled={guestLimitReached || queue.length >= 3}
-              className="order-first min-h-[44px] w-full min-w-0 max-h-[320px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50 sm:order-none sm:w-auto"
+              className="order-first min-h-[44px] w-full min-w-0 max-h-[320px] basis-full flex-none resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50 sm:order-none sm:w-auto sm:basis-auto sm:flex-1"
             />
             <div className="ml-auto flex items-end gap-1.5 sm:contents">
               <ComposerMicButton disabled={guestLimitReached || queue.length >= 3} />
