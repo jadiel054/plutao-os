@@ -89,7 +89,7 @@ function PresenceIcon({ kind }: { kind: PresenceKind }) {
   }
 }
 
-export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, compact = false, topClassName = "top-2" }: Props) {
+export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, compact = false }: Props) {
   const minimized = compact || !presence.active;
   const displayName = bot?.name?.trim() || agentName;
   const label = presence.label
@@ -100,18 +100,18 @@ export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, c
 
   return (
     <div
-      className={`plutao-presence pointer-events-none absolute left-1/2 ${topClassName} z-20 flex -translate-x-1/2 flex-col items-center`}
+      className="plutao-presence pointer-events-none relative z-10 mx-auto flex shrink-0 flex-col items-center"
       data-minimized={minimized ? "true" : "false"}
       data-kind={presence.kind}
     >
       <div className="plutao-presence__avatar">
         <div className="plutao-presence__avatar-scale">
           {bot ? (
-            <BotAvatar name={bot.name} avatar={bot.avatar} size={56} />
+            <BotAvatar name={bot.name} avatar={bot.avatar} size={48} />
           ) : (
             <PersonaAvatar
               avatar={agentAvatar}
-              size={56}
+              size={48}
               state={presence.avatarState}
               fallbackLabel={agentName}
             />
@@ -128,7 +128,7 @@ export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, c
         </svg>
       ) : null}
       <div
-        className="plutao-presence__pill mt-0.5 flex min-h-10 max-w-[min(80vw,22rem)] flex-col items-center bg-transparent px-2 py-0 text-center"
+        className="plutao-presence__pill mt-0.5 flex min-h-9 max-w-[min(80vw,22rem)] flex-col items-center bg-transparent px-2 py-0 text-center"
         role="status"
         aria-live="polite"
         aria-label={label ? `${displayName}: ${label}` : displayName}

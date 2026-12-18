@@ -56,7 +56,7 @@ export function BotSelector({ bots, selectedBotId, onSelect, conversationHasBot 
   };
 
   return (
-    <div ref={rootRef} className="relative mx-auto w-full max-w-4xl px-4">
+    <div ref={rootRef} className="relative z-20 mx-auto -mb-11 w-full max-w-4xl px-3 sm:px-4">
       {/* Faixa discreta (2026-12-16): uma linha fina, sem borda nem
           rótulo gritando — o espaço é das mensagens. */}
       <div className="flex items-center justify-between gap-2">

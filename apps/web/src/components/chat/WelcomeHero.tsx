@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
 import type { PersonaAvatarId } from "@/lib/preferences/personalization";
 import {
   buildQuickActions,
-  continuityTarget,
   type ContinuityTarget,
   greetingFor,
   type QuickAction,
@@ -77,19 +75,18 @@ const KIND_ICONS: Record<QuickActionKind, ReactNode> = {
  * ações rápidas) com a caixa de mensagem como foco principal logo abaixo.
  * Cards sem bordas visíveis, superfícies discretas, responsivo.
  */
-export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, localMode = false, onSelectAction, onResume }: WelcomeHeroProps) {
+export function WelcomeHero({ agentName, context, onSelectAction }: WelcomeHeroProps) {
   // Saudação calculada no cliente (horário local) após a montagem para
   // evitar divergência de hidratação.
-  const [greeting, setGreeting] = useState("Olá! Eu sou " + agentName + ".");
+  const [greeting, setGreeting] = useState("O que vamos construir hoje?");
   useEffect(() => {
-    setGreeting(greetingFor(new Date().getHours(), agentName));
+    setGreeting(greetingFor(new Date().getHours(), agentName).replace(/ Eu sou .*\.$/, "") + " O que vamos construir hoje?");
   }, [agentName]);
 
   const actions: QuickAction[] = buildQuickActions(context);
-  const continuity = continuityTarget(context);
 
   return (
-    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-4 py-8 text-center sm:py-14">
+    <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-2 py-6 text-center sm:py-14">
       {/* Clima noite índigo + âmbar (tokens da paleta, sem cor fixa) */}
       <div
         aria-hidden
@@ -99,38 +96,11 @@ export function WelcomeHero({ agentName, agentAvatar, agentIdentity, context, lo
             "radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--selo) 16%, transparent) 0%, transparent 70%), radial-gradient(80% 60% at 50% 110%, color-mix(in srgb, var(--nucleo) 22%, transparent) 0%, transparent 70%)",
         }}
       />
-      <div className="relative flex items-center justify-center">
-        <div
-          className="nix-hero-glow absolute inset-0 rounded-full blur-2xl"
-          aria-hidden
-          style={{
-            background:
-              "radial-gradient(circle, color-mix(in srgb, var(--selo) 32%, transparent) 0%, transparent 70%)",
-          }}
-        />
-        <PersonaAvatar avatar={agentAvatar} size={64} state="wave" fallbackLabel={agentName} className="relative" />
-      </div>
-
-      <h2 className="relative mt-5 max-w-md text-2xl font-semibold leading-snug text-[var(--text-primary)] sm:text-3xl">
+      <h2 className="relative max-w-md text-xl font-semibold leading-snug text-[var(--text-primary)] sm:text-3xl">
         {greeting}
       </h2>
 
-      {continuity ? (
-        <button
-          type="button"
-          onClick={() => onResume?.(continuity)}
-          className="relative mt-3 flex min-h-11 max-w-md cursor-pointer items-center rounded-full border border-[var(--selo)]/30 bg-[var(--surface)]/70 px-4 py-1.5 text-xs text-[var(--selo)] transition hover:border-[var(--selo)]/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--selo)]/50"
-        >
-          {continuity.line}
-        </button>
-      ) : null}
 
-      <p className="hidden">{agentIdentity}</p>
-      <p className="hidden">
-        {localMode
-          ? "Modo Local Ativo: as respostas serão geradas diretamente no seu dispositivo."
-          : "Conversa livre ou projeto: descubro a intenção, alinho o caminho e só então executo."}
-      </p>
 
       {actions.length > 0 ? (
         <div className="relative mt-8 grid w-full max-w-xl grid-cols-1 gap-2.5 min-[420px]:grid-cols-2" aria-label="Ações rápidas">
