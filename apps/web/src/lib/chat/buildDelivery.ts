@@ -115,6 +115,32 @@ export async function persistChatBuildArtifacts(opts: {
 }
 
 /**
+ * F7: lê os arquivos atuais do sandbox da conversa (conteúdo) para a
+ * verificação do código gerado. Best-effort: falha devolve lista vazia.
+ */
+export async function readChatBuildSandboxFiles(opts: {
+  userId: string;
+  conversationId: string | null;
+}): Promise<Array<{ path: string; content: string }>> {
+  if (!opts.conversationId) return [];
+  try {
+    const namespace = sandboxNamespace(opts.userId, opts.conversationId);
+    const paths: string[] = [];
+    await collectFiles(namespace, ".", paths);
+    const files: Array<{ path: string; content: string }> = [];
+    for (const path of paths) {
+      const file = await storageRead(namespace, { path });
+      if (file && typeof file.content === "string" && file.content.length <= MAX_FILE_CHARS) {
+        files.push({ path, content: file.content });
+      }
+    }
+    return files;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * F2 — persistência do sandbox entre fatias/instâncias: o storage em memória
  * da função serverless não sobrevive à troca de instância, então cada fatia
  * de criação restaura no sandbox os arquivos do snapshot entregue

@@ -65,7 +65,9 @@ describe("runChatBuildFlow — estados da execução durável", () => {
     });
     if (!flow.executed) throw new Error("esperava fluxo executado");
     expect(flow.status).toBe("completed");
-    expect(flow.finalText).toBe("pronto");
+    // F7: a entrega carrega a verificação do código gerado.
+    expect(flow.finalText).toContain("pronto");
+    expect(flow.finalText).toContain("Verificação do código gerado");
     expect(flow.continuationState).toBeUndefined();
   });
 
