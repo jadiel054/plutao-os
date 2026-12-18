@@ -218,3 +218,33 @@ export async function revokeInstagramMandate(userId: string): Promise<boolean> {
 export async function revokeYoutubeMandate(userId: string): Promise<boolean> {
   return revokeBotMandate(userId, YOUTUBE_PUBLISH_CAPABILITY);
 }
+
+/** Mandato ativo de QUALQUER bot para a capability (F6). Fail-closed. */
+export async function hasActiveBotMandateForBot(
+  userId: string,
+  botId: string,
+  capability: string
+): Promise<boolean> {
+  try {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(botMandates)
+      .where(
+        and(
+          eq(botMandates.userId, userId),
+          eq(botMandates.botId, botId),
+          eq(botMandates.capability, capability),
+          isNull(botMandates.revokedAt)
+        )
+      )
+      .orderBy(desc(botMandates.updatedAt))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return false;
+    return !(row.expiresAt && row.expiresAt <= new Date());
+  } catch (error) {
+    if (isMissingTableError(error)) return false;
+    throw error;
+  }
+}

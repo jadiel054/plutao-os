@@ -18,6 +18,8 @@ export const MAX_INSTAGRAM_DAILY_CAP = 10;
 
 /** F5: mesmo desenho de mandato para o YouTube Shorts. */
 export const YOUTUBE_PUBLISH_CAPABILITY = "youtube.publish_short";
+/** F6: reusar login do cofre no navegador do bot sem pedir de novo. */
+export const ASSISTED_LOGIN_CAPABILITY = "browser.assisted_login";
 export const YOUTUBE_PUBLISH_PROVIDER = "youtube";
 export const YOUTUBE_PUBLISH_CAPABILITY_NAME = "publish_short";
 export const DEFAULT_YOUTUBE_DAILY_CAP = 3;
