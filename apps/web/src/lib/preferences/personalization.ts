@@ -102,7 +102,7 @@ export const PERSONA_AVATARS: Record<PersonaAvatarId, PersonaAvatarPreset> = {
 export const PERSONA_AVATAR_IDS = Object.keys(PERSONA_AVATARS) as PersonaAvatarId[];
 
 /** Avatar padrão quando nada foi selecionado. */
-export const DEFAULT_PERSONA_AVATAR: PersonaAvatarId = "nix";
+export const DEFAULT_PERSONA_AVATAR: PersonaAvatarId = "orbe"; // identidade Órbita (Jadiel, 2026-12-17)
 
 /**
  * Presets antigos (glifos) → avatar novo equivalente. Preferência gravada

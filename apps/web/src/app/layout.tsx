@@ -7,6 +7,7 @@ import { GuidedTour } from "@/components/GuidedTour";
 import { MobileOAuthBridge } from "@/components/MobileOAuthBridge";
 import { UpdateChecker } from "@/components/UpdateChecker";
 import { FontScaleBootstrap } from "@/components/FontScaleBootstrap";
+import { AppSplash } from "@/components/AppSplash";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -40,28 +41,27 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/favicon.ico", sizes: "any" },
-      { url: "/icon_192.png", sizes: "192x192", type: "image/png" },
-      { url: "/icon_512.png", sizes: "512x512", type: "image/png" },
-      { url: "/icon.png", sizes: "512x512", type: "image/png" },
+      { url: "/brand/favicon.ico", sizes: "any" },
+      { url: "/brand/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/brand/icon-512.png", sizes: "512x512", type: "image/png" },
       { url: "/brand/mark.svg", type: "image/svg+xml" },
     ],
-    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
-    shortcut: ["/favicon.ico"],
+    apple: [{ url: "/brand/apple-icon.png", sizes: "180x180", type: "image/png" }],
+    shortcut: ["/brand/favicon.ico"],
   },
   openGraph: {
     title: "Plutão",
     description: "Sistema Abraçado com o Esforço, Dedicação e Evolução.",
     url: APP_URL,
     siteName: "Plutão",
-    images: [{ url: "/icon_512.png", width: 512, height: 512, alt: "Plutão" }],
+    images: [{ url: "/brand/icon-512.png", width: 512, height: 512, alt: "Plutão" }],
     type: "website",
   },
   other: { google: "notranslate" },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0B0D0C",
+  themeColor: "#0A0E1F",
   colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
@@ -87,6 +87,7 @@ export default function RootLayout({
         <MobileOAuthBridge />
         <UpdateChecker />
         <FontScaleBootstrap />
+        <AppSplash />
         {children}
       </body>
     </html>

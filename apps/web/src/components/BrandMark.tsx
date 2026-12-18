@@ -1,4 +1,5 @@
-/** Plutão brand mark — planet + orbital ring + status (premium SVG) */
+/** Plutão brand mark — identidade Órbita (planeta índigo + anel âmbar + lua),
+ * escolhida pelo Jadiel em 2026-12-17 a partir das propostas de logo. */
 
 type BrandMarkProps = {
   size?: number;
@@ -9,6 +10,8 @@ type BrandMarkProps = {
 export function BrandMark({ size = 28, className = "", variant = "color" }: BrandMarkProps) {
   const id = `bm-${size}-${variant}`;
   const isMono = variant === "mono";
+  const ring = isMono ? "currentColor" : "#f6b73c";
+  const moon = isMono ? "currentColor" : "#ffd27a";
 
   return (
     <svg
@@ -21,57 +24,44 @@ export function BrandMark({ size = 28, className = "", variant = "color" }: Bran
       aria-hidden
     >
       <defs>
-        <radialGradient id={`${id}-planet`} cx="35%" cy="30%" r="70%">
-          <stop offset="0%" stopColor={isMono ? "#3a3f3c" : "#2a302c"} />
-          <stop offset="55%" stopColor={isMono ? "#1a1e1c" : "#141816"} />
-          <stop offset="100%" stopColor="#0a0c0b" />
+        <radialGradient id={`${id}-planet`} cx="35%" cy="30%" r="80%">
+          <stop offset="0%" stopColor={isMono ? "#c7cbff" : "#c7d2fe"} />
+          <stop offset="45%" stopColor={isMono ? "#818cf8" : "#6366f1"} />
+          <stop offset="100%" stopColor={isMono ? "#3730a3" : "#2e2a8f"} />
         </radialGradient>
-        <linearGradient id={`${id}-ring`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor={isMono ? "#e8ece9" : "#b8ffe0"} />
-          <stop offset="50%" stopColor={isMono ? "#f2f5f3" : "#7DFFB3"} />
-          <stop offset="100%" stopColor={isMono ? "#a8b0ac" : "#3ecf8e"} />
-        </linearGradient>
-        <filter id={`${id}-glow`} x="-40%" y="-40%" width="180%" height="180%">
-          <feGaussianBlur stdDeviation="1.2" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
       </defs>
 
-      <ellipse cx="32" cy="54" rx="16" ry="3" fill="#000" opacity="0.35" />
-
-      <circle cx="32" cy="32" r="15" fill={`url(#${id}-planet)`} />
-      <circle
-        cx="32"
-        cy="32"
-        r="15"
-        stroke={isMono ? "currentColor" : "#1E2421"}
-        strokeWidth="1"
-        opacity="0.9"
-      />
-      <ellipse cx="26" cy="26" rx="5" ry="3.5" fill="#fff" opacity="0.12" />
-
+      {/* anel atrás do planeta */}
       <ellipse
         cx="32"
         cy="32"
-        rx="24"
-        ry="7"
-        stroke={`url(#${id}-ring)`}
-        strokeWidth="2.25"
+        rx="27"
+        ry="11"
         transform="rotate(-18 32 32)"
-        filter={`url(#${id}-glow)`}
-        opacity="0.95"
+        fill="none"
+        stroke={ring}
+        strokeWidth="4"
       />
-
-      <circle
-        cx="52"
-        cy="27"
-        r="2.4"
-        fill={isMono ? "currentColor" : "#7DFFB3"}
-        filter={`url(#${id}-glow)`}
+      <circle cx="32" cy="32" r="14.5" fill={`url(#${id}-planet)`} />
+      <ellipse
+        cx="27"
+        cy="26.5"
+        rx="5.5"
+        ry="3.6"
+        transform="rotate(-24 27 26.5)"
+        fill="#ffffff"
+        opacity="0.38"
       />
+      {/* arco frontal do anel, na frente do planeta */}
+      <path
+        d="M9 43.4 A27 11 -18 0 0 57.3 27.7"
+        fill="none"
+        stroke={ring}
+        strokeWidth="4"
+        strokeLinecap="round"
+      />
+      {/* Caronte, a lua */}
+      <circle cx="45.9" cy="18.6" r="4.1" fill={moon} stroke="#0a0f30" strokeWidth="1.6" />
     </svg>
   );
 }
@@ -97,7 +87,7 @@ export function BrandLockup({
         <div className="relative flex items-center justify-center">
           <div
             className="absolute inset-0 rounded-full opacity-40 blur-2xl"
-            style={{ background: "radial-gradient(circle, rgba(125,255,179,0.25) 0%, transparent 70%)" }}
+            style={{ background: "radial-gradient(circle, rgba(246,183,60,0.25) 0%, transparent 70%)" }}
           />
           <BrandMark size={markSize} />
         </div>

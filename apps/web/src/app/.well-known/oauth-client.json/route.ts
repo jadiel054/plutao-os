@@ -20,6 +20,7 @@ export async function GET() {
     {
       client_id: mcpOAuthClientMetadataUrl(appUrl),
       client_name: "Plutão OS",
+      logo_uri: `${appUrl}/brand/icon-512.png`,
       redirect_uris: [mcpOAuthCallbackUrl(appUrl)],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],

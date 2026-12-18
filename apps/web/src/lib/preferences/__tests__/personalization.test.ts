@@ -56,7 +56,7 @@ describe("personas — sanitização", () => {
   it("normaliza id para minúsculo e aplica defaults seguros", () => {
     const p = sanitizePersona(persona({ id: "Pesquisa", avatar: "https://evil.example/x.png" }));
     expect(p?.id).toBe("pesquisa");
-    expect(p?.avatar).toBe("nix");
+    expect(p?.avatar).toBe("orbe"); // avatar inválido cai no padrão Órbita
   });
 
   it("exige id slug válido e nome não vazio", () => {
@@ -283,7 +283,7 @@ describe("identidade efetiva", () => {
     expect(resolveEffectiveAgentIdentity(base, [sanitizePersona(persona())!], null)).toEqual({
       ...base,
       personaId: null,
-      avatar: "nix", // padrão do catálogo sem seleção
+      avatar: "orbe", // padrão Órbita sem seleção
     });
   });
 
