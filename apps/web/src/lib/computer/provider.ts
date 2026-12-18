@@ -185,6 +185,27 @@ export type ComputerSession = {
    */
   fillLoginForm?(username: string, password: string): Promise<{ filled: boolean; submitted: boolean }>;
   /**
+   * Lê a tela como um humano: texto visível + elementos interativos
+   * numerados (botões/links/campos). É o que permite conhecer o site
+   * e descobrir o próximo passo após o login, sem coordenada às cegas.
+   */
+  readPage?(): Promise<import("./pageRead").PageSnapshot | null>;
+  /** Clica num elemento da leitura (índice ou rótulo). */
+  clickElement?(target: { index?: number; label?: string }): Promise<{
+    clicked: boolean;
+    label?: string;
+    error?: string;
+  }>;
+  /**
+   * Digita num campo da leitura (índice ou rótulo). Campo de senha é
+   * recusado sempre — credencial só pelo card seguro/cofre.
+   */
+  typeIntoElement?(
+    target: { index?: number; label?: string },
+    text: string,
+    options?: { submit?: boolean }
+  ): Promise<{ typed: boolean; label?: string; error?: string }>;
+  /**
    * CAS do controle agente × humano: só troca se o estado atual for `from`.
    * Exclusividade atômica — a chamada perdedora devolve false.
    */

@@ -30,6 +30,7 @@ import {
 import { isHumanInControl } from "./buildRunner";
 import { attemptAssistedLogin } from "./assistedLogin";
 import { classifyDomLogin } from "@/lib/computer/loginDetect";
+import { formatPageSnapshot, PAGE_TYPE_MAX_TEXT } from "@/lib/computer/pageRead";
 import { isLoginScreen } from "@/lib/computer/urlGuard";
 import { and, eq } from "drizzle-orm";
 import { conversations } from "@plutao/db";
@@ -60,6 +61,9 @@ type AgentComputerInput = Partial<{
   deltaY: number;
   button: string;
   text: string;
+  index: number;
+  label: string;
+  submit: boolean;
 }>;
 
 export const MAX_AGENT_INPUT_TEXT = 64;
@@ -71,7 +75,12 @@ export type ParsedAgentComputerInput = {
    * Sem ele o modelo tentava navigate sem URL/about:blank e caía em
    * INVALID_INPUT, pedindo a URL que já estava aberta na tela.
    */
-  action: ComputerBrowserAction | { kind: "inspect" };
+  action:
+    | ComputerBrowserAction
+    | { kind: "inspect" }
+    | { kind: "read" }
+    | { kind: "click"; index?: number; label?: string }
+    | { kind: "type"; index?: number; label?: string; text: string; submit?: boolean };
   objective?: string;
   currentStep?: string;
   nextAction?: string;
@@ -94,8 +103,17 @@ export function parseAgentComputerInput(raw: string): ParsedAgentComputerInput |
   };
   const num = (v: unknown): number | null =>
     typeof v === "number" && Number.isFinite(v) ? v : null;
-  if (p.kind === "inspect") {
-    return { action: { kind: "inspect" }, ...meta };
+  if (p.kind === "inspect" || p.kind === "read") {
+    return { action: { kind: p.kind }, ...meta };
+  }
+  if (p.kind === "click" || p.kind === "type") {
+    const index = num(p.index);
+    const label = typeof p.label === "string" && p.label.trim() ? p.label.trim().slice(0, 120) : undefined;
+    if (index === null && !label) return null;
+    const target = { ...(index !== null ? { index } : {}), ...(label ? { label } : {}) };
+    if (p.kind === "click") return { action: { kind: "click", ...target }, ...meta };
+    if (typeof p.text !== "string" || !p.text || p.text.length > PAGE_TYPE_MAX_TEXT) return null;
+    return { action: { kind: "type", ...target, text: p.text, submit: p.submit === true }, ...meta };
   }
   if (p.kind === "navigate") {
     if (typeof p.url !== "string") return null;
@@ -196,7 +214,7 @@ export async function runComputerAgentStep(opts: {
     return toolFailure(
       tool,
       "INVALID_INPUT",
-      "Use {\"kind\":\"navigate\"|\"inspect\"|\"mouse\"|\"key\"|\"scroll\", ...}. \"inspect\" lê URL/título da página atual sem navegar e sem exigir URL. Informe objective/currentStep/nextAction junto da ação para manter o checkpoint."
+      "Use {\"kind\":\"navigate\"|\"read\"|\"click\"|\"type\"|\"inspect\"|\"mouse\"|\"key\"|\"scroll\", ...}. \"read\" lê a tela (texto + botões/campos numerados); \"click\"/\"type\" agem pelo index ou label da leitura. Informe objective/currentStep/nextAction junto da ação para manter o checkpoint."
     );
   }
 
@@ -221,7 +239,7 @@ export async function runComputerAgentStep(opts: {
         () => null
       );
   const session =
-    parsed.action.kind === "inspect"
+    (parsed.action.kind === "inspect" || parsed.action.kind === "read" || parsed.action.kind === "click" || parsed.action.kind === "type")
       ? ((await attach()) ?? (await ensure()) ?? (await reserve()))
       : ((await ensure()) ?? (await attach()) ?? (await reserve()));
   if (!session) {
@@ -254,8 +272,66 @@ export async function runComputerAgentStep(opts: {
     // "inspect": lê a página atual sem navegar (refreshPageInfo vivo;
     // snapshot como fallback). about:blank = nenhuma página aberta —
     // declarado como tal, nunca como título inventado.
+    let pageSnapshotText: string | null = null;
+    let elementDetail: string | null = null;
+    const pageInfoAfter = async (): Promise<ComputerActionResult> => {
+      const info = session.refreshPageInfo
+        ? await session.refreshPageInfo().catch(() => null)
+        : null;
+      const pageUrl = info?.pageUrl ?? session.snapshot().pageUrl ?? null;
+      const pageTitle = info?.pageTitle ?? session.snapshot().pageTitle ?? null;
+      const dom = pageUrl && pageUrl !== "about:blank" && session.detectLoginDom
+        ? await session.detectLoginDom().catch(() => null) : null;
+      return {
+        pageUrl: pageUrl && pageUrl !== "about:blank" ? pageUrl : undefined,
+        pageTitle: pageTitle ?? undefined,
+        isLogin: Boolean(pageUrl && pageUrl !== "about:blank" &&
+          (isLoginScreen(pageUrl, pageTitle) || (dom ? classifyDomLogin(dom) : false))),
+      };
+    };
     const result: (ComputerActionResult & { pageBlank?: boolean }) | void =
-      parsed.action.kind === "inspect"
+      parsed.action.kind === "read" || parsed.action.kind === "click" || parsed.action.kind === "type"
+        ? await (async () => {
+            // Fluxo completo pós-login: ler a tela, identificar
+            // botões/campos, clicar/digitar pelo elemento — descobrir
+            // o site em vez de coordenada às cegas ou mandar manual.
+            const act = parsed.action;
+            if (act.kind === "read") {
+              const snapshot = session.readPage
+                ? await session.readPage().catch(() => null)
+                : null;
+              if (!snapshot) {
+                elementDetail = "leitura de tela indisponível nesta sessão — tente inspect/navigate";
+                return pageInfoAfter();
+              }
+              pageSnapshotText = formatPageSnapshot(snapshot);
+              const info = await pageInfoAfter();
+              return { ...info, pageUrl: snapshot.url ?? info.pageUrl, pageTitle: snapshot.title ?? info.pageTitle };
+            }
+            if (act.kind === "click") {
+              const outcome: { clicked: boolean; label?: string; error?: string } = session.clickElement
+                ? await session.clickElement({ index: act.index, label: act.label })
+                    .catch((e: unknown) => ({ clicked: false, error: e instanceof Error ? e.message : "clique falhou" }))
+                : { clicked: false, error: "clique por elemento indisponível nesta sessão" };
+              elementDetail = outcome.clicked
+                ? `clicou em "${outcome.label ?? act.label ?? act.index}"`
+                : `clique não executou: ${outcome.error ?? "elemento não encontrado"}`;
+              return pageInfoAfter();
+            }
+            if (act.kind !== "type") return pageInfoAfter();
+            const outcome: { typed: boolean; label?: string; error?: string } = session.typeIntoElement
+              ? await session.typeIntoElement(
+                  { index: act.index, label: act.label },
+                  act.text,
+                  { submit: act.submit }
+                ).catch((e: unknown) => ({ typed: false, error: e instanceof Error ? e.message : "digitação falhou" }))
+              : { typed: false, error: "digitação por elemento indisponível nesta sessão" };
+            elementDetail = outcome.typed
+              ? `digitou no campo "${outcome.label ?? act.label ?? act.index}"${act.submit ? " e enviou (Enter)" : ""}`
+              : `digitação não executou: ${outcome.error ?? "campo não encontrado"}`;
+            return pageInfoAfter();
+          })()
+        : parsed.action.kind === "inspect"
         ? await (async () => {
             const info = session.refreshPageInfo
               ? await session.refreshPageInfo().catch(() => null)
@@ -287,8 +363,10 @@ export async function runComputerAgentStep(opts: {
           ...updated.completedActions,
           (parsed.action.kind === "navigate"
             ? `navegou para ${parsed.action.url}`
-            : parsed.action.kind === "inspect"
-              ? `leu a página atual${result?.pageTitle ? ` (“${result.pageTitle}”)` : ""}`
+            : parsed.action.kind === "inspect" || parsed.action.kind === "read"
+              ? `leu a tela${result?.pageTitle ? ` (“${result.pageTitle}”)` : ""}`
+              : parsed.action.kind === "click" || parsed.action.kind === "type"
+                ? (elementDetail ?? parsed.action.kind)
               : `${parsed.action.kind} em (${parsed.action.kind === "mouse" || parsed.action.kind === "scroll" ? `${parsed.action.x},${parsed.action.y}` : "teclado"})`)
             + (result?.isLogin ? " → tela de login detectada" : ""),
         ].slice(-20);
@@ -345,6 +423,8 @@ export async function runComputerAgentStep(opts: {
         status: "ACTION_OK",
         pageUrl: result?.pageUrl ?? null,
         pageTitle: result?.pageTitle ?? null,
+        ...(elementDetail ? { detail: elementDetail } : {}),
+        ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
         ...(result?.pageBlank
           ? {
               pageBlank: true,

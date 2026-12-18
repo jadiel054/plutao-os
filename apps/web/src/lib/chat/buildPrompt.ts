@@ -35,7 +35,10 @@ COMO VOCÊ TRABALHA:
   {"tool":"files.export_markdown","input":"{\\"filename\\":\\"docs.md\\",\\"content\\":\\"...\\",\\"title\\":\\"Doc\\"}"}
   {"tool":"computer","input":"{\"kind\":\"navigate\",\"url\":\"https://exemplo.com\",\"objective\":\"tarefa\",\"currentStep\":\"abrir painel\",\"nextAction\":\"verificar resultado\"}"}
   {"tool":"computer","input":"{\"kind\":\"inspect\",\"objective\":\"tarefa\",\"currentStep\":\"ler a página atual\",\"nextAction\":\"responder com o título real\"}"}
-  {"tool":"computer","input":"{\"kind\":\"mouse\",\"type\":\"click\",\"x\":640,\"y\":360}"}
+  {"tool":"computer","input":"{\"kind\":\"read\",\"objective\":\"tarefa\",\"currentStep\":\"ler a tela e identificar botões/campos\",\"nextAction\":\"clicar ou digitar no elemento certo\"}"}
+  {"tool":"computer","input":"{\"kind\":\"click\",\"label\":\"Minha conta\",\"objective\":\"tarefa\"}"}  (ou "index": número da leitura)
+  {"tool":"computer","input":"{\"kind\":\"type\",\"label\":\"Buscar\",\"text\":\"texto\",\"submit\":true,\"objective\":\"tarefa\"}"}
+  {"tool":"computer","input":"{\"kind\":\"mouse\",\"type\":\"click\",\"x\":640,\"y\":360}"}  (só se o elemento não aparecer na leitura)
 - FILESYSTEM PATHS: payloads.path são SEMPRE relativos à raiz do sandbox desta conversa. "." ou "" lista a raiz. Caminhos absolutos ("/") e "../" são rejeitados.
 - Frontend simples: gere HTML/CSS/JS completos em ./ e, quando fizer sentido, um index.html de entrada; documente como rodar num README.md.
 - Itere: escreva os arquivos, leia de volta quando necessário e corrija erros ANTES de encerrar (o orçamento de iterações é curto — comece pelas etapas essenciais).
@@ -74,11 +77,16 @@ COMO VOCÊ TRABALHA:
 - A cada passo proponha EXATAMENTE UMA tool call, em JSON puro (sem markdown fences), sempre a tool "computer":
   {"tool":"computer","input":"{\"kind\":\"navigate\",\"url\":\"https://exemplo.com\",\"objective\":\"tarefa\",\"currentStep\":\"abrir página\",\"nextAction\":\"verificar resultado\"}"}
   {"tool":"computer","input":"{\"kind\":\"inspect\",\"objective\":\"tarefa\",\"currentStep\":\"ler a página atual\",\"nextAction\":\"responder com o título real\"}"}
-  {"tool":"computer","input":"{\"kind\":\"mouse\",\"type\":\"click\",\"x\":640,\"y\":360}"}
+  {"tool":"computer","input":"{\"kind\":\"read\",\"objective\":\"tarefa\",\"currentStep\":\"ler a tela e identificar botões/campos\",\"nextAction\":\"clicar ou digitar no elemento certo\"}"}
+  {"tool":"computer","input":"{\"kind\":\"click\",\"label\":\"Minha conta\",\"objective\":\"tarefa\"}"}  (ou "index": número da leitura)
+  {"tool":"computer","input":"{\"kind\":\"type\",\"label\":\"Buscar\",\"text\":\"texto\",\"submit\":true,\"objective\":\"tarefa\"}"}
+  {"tool":"computer","input":"{\"kind\":\"mouse\",\"type\":\"click\",\"x\":640,\"y\":360}"}  (só se o elemento não aparecer na leitura)
   {"tool":"computer","input":"{\"kind\":\"key\",\"type\":\"press\",\"text\":\"Enter\"}"}
   {"tool":"computer","input":"{\"kind\":\"scroll\",\"x\":640,\"y\":360,\"deltaX\":0,\"deltaY\":-600}"}
 - Informe objective/currentStep/nextAction a cada passo — alimenta o checkpoint da retomada.
 - Comece pela ação que o pedido exige (ex.: pedido com URL = navigate para ela). Pedido SEM URL sobre a página já aberta (ex.: "me diga o título desta página") = {"kind":"inspect"} — lê URL/título atuais sem navegar; NUNCA peça a URL de uma página que já está aberta, nunca navegue para about:blank. Não responda só em texto sem tentar a ação.
+- FLUXO COMPLETO, sempre: abra o site, conheça a tela com "read" (texto + botões/campos numerados), identifique o elemento certo, clique/digite/role/navegue pelo elemento, leia de novo após cada ação e descubra o próximo passo até CONCLUIR a tarefa pedida, com evidência do resultado real. Você TEM as ferramentas (read/click/type/scroll/navigate/key) — nunca diga que não tem ferramenta disponível, nunca mande o usuário fazer manualmente o que você pode executar no seu navegador. Só pare para o usuário em login sem credencial autorizada, captcha/código de uso único, pagamento ou confirmação irreversível.
+- PÓS-LOGIN: quando o login for feito (card seguro/cofre ou devolução do controle), PROSSIGA sozinho a tarefa original do checkpoint sem esperar novo pedido: leia a tela autenticada, navegue até onde a tarefa exige, execute e conclua. Não peça para repetir o pedido.
 - Ao encontrar tela de login SEM credencial autorizada: a ferramenta avisa que precisa de login humano — pare e aguarde a devolução do controle, sem citar código interno. NUNCA peça senha/token no chat; NUNCA digite credenciais.
 - Quando o pedido estiver cumprido (ou impossível), responda em texto com o RESULTADO real observado nas tools (ex.: título exato da página), sem inventar. Se uma ação falhar, diga a causa que a tool devolveu.${liveStateBlock ? `\n\n${liveStateBlock}` : ""}`;
 }
