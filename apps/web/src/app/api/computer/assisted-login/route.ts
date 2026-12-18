@@ -5,7 +5,7 @@ import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import { attemptAssistedLogin } from "@/lib/chat/assistedLogin";
-import { resolveHumanIntervention } from "@/lib/chat/computerFlow";
+import { getLatestCheckpoint, resolveHumanIntervention } from "@/lib/chat/computerFlow";
 import { resumeAfterHumanReturn } from "@/lib/chat/computerResume";
 
 export const runtime = "nodejs";
@@ -54,11 +54,17 @@ export async function POST(request: Request) {
     if (outcome.status !== "logged_in") {
       return NextResponse.json({ ok: false, status: outcome.status, message: outcome.detail });
     }
+    const checkpoint = await getLatestCheckpoint(conversationId).catch(() => null);
     await resolveHumanIntervention(conversationId, "login feito com o cofre pelo card seguro").catch(() => undefined);
+    // Pós-login: prossegue SOZINHO a tarefa original até concluir —
+    // lê a tela autenticada, clica/digita/navega e entrega evidência,
+    // sem o Jadiel pedir de novo nem fazer manual.
     const resumed = await resumeAfterHumanReturn({
       userId: user.id,
       conversationId,
-      context: "Login feito. Continue a tarefa do checkpoint.",
+      context: checkpoint?.objective?.trim()
+        ? `Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original: ${checkpoint.objective.trim()}. Leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.`
+        : "Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original desta conversa até concluir: leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.",
     }).catch(() => null);
     return NextResponse.json({
       ok: true,

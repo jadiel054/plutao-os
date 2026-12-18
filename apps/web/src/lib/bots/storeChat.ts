@@ -36,7 +36,9 @@ import {
   type StoreWorkCard,
 } from "./storeChatContext";
 import { pickStoreChatReaction } from "./storeChatReaction";
-import { detectChatBrowserRequest } from "@/lib/chat/browserRequest";
+import { detectChatBrowserRequest, detectContinueRequest } from "@/lib/chat/browserRequest";
+import { getLatestCheckpoint } from "@/lib/chat/computerFlow";
+import { resumeAfterHumanReturn } from "@/lib/chat/computerResume";
 import { runChatBuildFlow } from "@/lib/chat/buildRunner";
 import { listPendingStoreRunRequests, listStoreRuns } from "./storeRunHistory";
 import { listStoreConversionEntries } from "./storeConversion";
@@ -322,6 +324,24 @@ export async function sendStoreChatMessage(
   // chat era só modelo sem ferramenta: o bot respondia que não
   // consegue abrir navegador nem login e mandava o Jadiel fazer
   // manualmente (falha provada em 2026-12-18).
+  // "Continue/prossiga" com tarefa em andamento (ex.: acabou de fazer
+  // login): retoma do checkpoint e conclui sozinho, sem repetir pedido.
+  if (detectContinueRequest(message)) {
+    const checkpoint = await getLatestCheckpoint(conversation.id).catch(() => null);
+    if (checkpoint?.objective?.trim()) {
+      const resumed = await resumeAfterHumanReturn({
+        userId,
+        conversationId: conversation.id,
+        context: "Login feito / controle devolvido. Continue a tarefa original até concluir.",
+      }).catch(() => null);
+      if (resumed?.resumed) {
+        const history = await listStoreChatMessages(conversation.id, 5);
+        const last = [...history].reverse().find((entry) => entry.role === "assistant");
+        if (last) return { userMessage, reply: last, reaction };
+      }
+    }
+  }
+
   const browserRequest = detectChatBrowserRequest(message);
   if (browserRequest) {
     let replyContent: string;

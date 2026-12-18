@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import {
+  formatPageSnapshot,
+  isPasswordElement,
+  matchPageElement,
+  type PageElement,
+} from "../pageRead";
+import { parseAgentComputerInput } from "@/lib/chat/computerAgentTool";
+import {
+  detectChatBrowserRequest,
+  detectContinueRequest,
+} from "@/lib/chat/browserRequest";
+
+const elements: PageElement[] = [
+  { index: 0, tag: "a", role: "link", label: "Minha conta", href: "https://exemplo.com/conta" },
+  { index: 1, tag: "button", role: "button", label: "Gerar link de afiliado" },
+  { index: 2, tag: "input", role: "input", label: "Buscar produtos", inputType: "search", placeholder: "Buscar produtos" },
+  { index: 3, tag: "input", role: "input", label: "Senha", inputType: "password" },
+];
+
+describe("leitura de tela pós-login", () => {
+  it("casa elemento por índice e por rótulo (sem acento/caixa)", () => {
+    expect(matchPageElement(elements, { index: 1 })?.label).toContain("Gerar link");
+    expect(matchPageElement(elements, { label: "minha conta" })?.index).toBe(0);
+    expect(matchPageElement(elements, { label: "gerar link" })?.index).toBe(1);
+    expect(matchPageElement(elements, { label: "inexistente" })).toBeNull();
+  });
+
+  it("campo de senha é identificado para recusa de digitação", () => {
+    expect(isPasswordElement(elements[3]!)).toBe(true);
+    expect(isPasswordElement(elements[2]!)).toBe(false);
+  });
+
+  it("formata snapshot com elementos numerados para o modelo", () => {
+    const text = formatPageSnapshot({
+      url: "https://www.mercadolivre.com.br/",
+      title: "Mercado Livre",
+      text: "Olá, Jadiel",
+      elements,
+    });
+    expect(text).toContain("[1] button \"Gerar link de afiliado\"");
+    expect(text).toContain("Olá, Jadiel");
+  });
+});
+
+describe("tool computer: read/click/type", () => {
+  it("parseia read, click por label/index e type com submit", () => {
+    expect(parseAgentComputerInput('{"kind":"read","objective":"t"}')?.action).toEqual({ kind: "read" });
+    expect(parseAgentComputerInput('{"kind":"click","label":"Minha conta"}')?.action).toMatchObject({ kind: "click", label: "Minha conta" });
+    expect(parseAgentComputerInput('{"kind":"click","index":2}')?.action).toMatchObject({ kind: "click", index: 2 });
+    expect(parseAgentComputerInput('{"kind":"type","label":"Buscar","text":"fone","submit":true}')?.action)
+      .toMatchObject({ kind: "type", text: "fone", submit: true });
+  });
+
+  it("recusa click/type sem alvo e type sem texto", () => {
+    expect(parseAgentComputerInput('{"kind":"click"}')).toBeNull();
+    expect(parseAgentComputerInput('{"kind":"type","label":"Buscar"}')).toBeNull();
+  });
+});
+
+describe("fluxo completo: tarefa no site e continuar pós-login", () => {
+  it("tarefa em site nomeado dispara navegador", () => {
+    expect(detectChatBrowserRequest("Gere o link de afiliado no Mercado Livre")?.url)
+      .toContain("mercadolivre");
+    expect(detectChatBrowserRequest("Publique o produto na Shopee")?.url).toContain("shopee");
+  });
+
+  it("opinião sobre o site não dispara", () => {
+    expect(detectChatBrowserRequest("O que você acha do Mercado Livre?")).toBeNull();
+  });
+
+  it("continue/prossiga é detectado; negação não", () => {
+    expect(detectContinueRequest("Continue")).toBe(true);
+    expect(detectContinueRequest("prossiga aí")).toBe(true);
+    expect(detectContinueRequest("não continue")).toBe(false);
+  });
+});

@@ -23,6 +23,12 @@ import { randomUUID } from "node:crypto";
 import { normalizeEnvValue } from "../env";
 import { isForbiddenNavigateUrl, egressDecisionForUrl, isLoginScreen } from "../urlGuard";
 import { classifyDomLogin, type DomLoginSignals } from "../loginDetect";
+import {
+  PAGE_READ_MAX_ELEMENTS,
+  PAGE_READ_MAX_TEXT,
+  matchPageElement,
+  type PageSnapshot,
+} from "../pageRead";
 // Import apenas de TIPOS: o `playwright-core` em runtime é carregado por
 // import dinâmico dentro de open() (abaixo). Um import estático aqui faz o
 // Node carregar o pacote — e ler `browsers.json` — no import do módulo,
@@ -802,6 +808,152 @@ class BrowserlessSession implements ComputerSession {
     }
     this.renewLease();
     return result;
+  }
+
+  /**
+   * Coleta única (leitura/clique/digitação usam a MESMA ordem de
+   * elementos, então o índice da leitura aponta para o mesmo nó).
+   * Roda dentro da página via evaluate; devolve só dados, sem HTML cru.
+   */
+  private async collectInteractive(): Promise<
+    Array<{ index: number; tag: string; role: string; label: string; href: string | null; inputType: string | null; placeholder: string | null }>
+  > {
+    if (!this.page) return [];
+    return this.page.evaluate((maxElements) => {
+      const visible = (el: Element) => {
+        const r = (el as HTMLElement).getBoundingClientRect();
+        const st = getComputedStyle(el as HTMLElement);
+        return r.width > 0 && r.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+      };
+      const labelOf = (el: Element) => {
+        const h = el as HTMLElement;
+        const input = el as HTMLInputElement;
+        return (
+          h.getAttribute("aria-label") ||
+          (h.innerText || "").trim().split("\n")[0] ||
+          input.placeholder ||
+          input.value ||
+          h.getAttribute("title") ||
+          input.name ||
+          ""
+        ).trim().slice(0, 120);
+      };
+      const nodes = [...document.querySelectorAll(
+        'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="tab"],[role="menuitem"]'
+      )].filter(visible);
+      return nodes.slice(0, maxElements).map((el, index) => {
+        const h = el as HTMLElement;
+        const input = el as HTMLInputElement;
+        const tag = el.tagName.toLowerCase();
+        const role =
+          h.getAttribute("role") ||
+          (tag === "a" ? "link" : tag === "button" ? "button" : tag);
+        return {
+          index,
+          tag,
+          role,
+          label: labelOf(el) || "(sem rótulo)",
+          href: tag === "a" ? (el as HTMLAnchorElement).href : null,
+          inputType: tag === "input" ? input.type : null,
+          placeholder: input.placeholder || null,
+        };
+      });
+    }, PAGE_READ_MAX_ELEMENTS).catch(() => []);
+  }
+
+  /** Lê a tela: texto visível + elementos numerados (conhecer o site). */
+  async readPage(): Promise<PageSnapshot | null> {
+    if (!this.page) return null;
+    const [elements, text] = await Promise.all([
+      this.collectInteractive(),
+      this.page.evaluate((maxText) => {
+        const raw = document.body?.innerText ?? "";
+        return raw.replace(/\n{3,}/g, "\n\n").trim().slice(0, maxText);
+      }, PAGE_READ_MAX_TEXT).catch(() => ""),
+    ]);
+    const info = await this.refreshPageInfo().catch(() => null);
+    this.renewLease();
+    return {
+      url: info?.pageUrl ?? this.page.url() ?? null,
+      title: info?.pageTitle ?? null,
+      text,
+      elements,
+    };
+  }
+
+  private async resolveElementHandle(target: { index?: number; label?: string }) {
+    if (!this.page) return null;
+    const elements = await this.collectInteractive();
+    const matched = matchPageElement(elements, target);
+    if (!matched) return null;
+    // Reconsulta na mesma ordem e pega o nó pelo índice casado.
+    const handle = await this.page.evaluateHandle((idx) => {
+      const visible = (el: Element) => {
+        const r = (el as HTMLElement).getBoundingClientRect();
+        const st = getComputedStyle(el as HTMLElement);
+        return r.width > 0 && r.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+      };
+      const nodes = [...document.querySelectorAll(
+        'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="tab"],[role="menuitem"]'
+      )].filter(visible);
+      const node = nodes[idx] as HTMLElement | undefined;
+      if (node) node.scrollIntoView({ block: "center" });
+      return node ?? null;
+    }, matched.index).catch(() => null);
+    return { matched, handle };
+  }
+
+  async clickElement(target: { index?: number; label?: string }): Promise<{ clicked: boolean; label?: string; error?: string }> {
+    const resolved = await this.resolveElementHandle(target);
+    if (!resolved?.handle) return { clicked: false, error: "elemento não encontrado nesta tela — leia a página de novo (kind read) e escolha pelo índice/rótulo atual" };
+    const clicked = await resolved.handle.evaluate((node) => {
+      if (!node) return false;
+      (node as HTMLElement).click();
+      return true;
+    }).catch(() => false);
+    await resolved.handle.dispose().catch(() => undefined);
+    if (clicked) {
+      await this.page?.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => undefined);
+      await this.settlePageTitle().catch(() => undefined);
+      this.renewLease();
+    }
+    return clicked
+      ? { clicked: true, label: resolved.matched.label }
+      : { clicked: false, label: resolved.matched.label, error: "clique não executou neste elemento" };
+  }
+
+  async typeIntoElement(
+    target: { index?: number; label?: string },
+    text: string,
+    options?: { submit?: boolean }
+  ): Promise<{ typed: boolean; label?: string; error?: string }> {
+    const resolved = await this.resolveElementHandle(target);
+    if (!resolved?.handle) return { typed: false, error: "campo não encontrado nesta tela — leia a página de novo (kind read)" };
+    if ((resolved.matched.inputType ?? "").toLowerCase() === "password") {
+      await resolved.handle.dispose().catch(() => undefined);
+      return { typed: false, label: resolved.matched.label, error: "campo de senha nunca recebe digitação do agente — credencial só pelo card seguro/cofre" };
+    }
+    const typed = await resolved.handle.evaluate((node, value) => {
+      if (!node) return false;
+      const el = node as unknown as HTMLInputElement | HTMLTextAreaElement;
+      el.focus();
+      const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(el, value); else el.value = value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }, text).catch(() => false);
+    if (typed && options?.submit) {
+      await this.page?.keyboard.press("Enter").catch(() => undefined);
+      await this.page?.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => undefined);
+      await this.settlePageTitle().catch(() => undefined);
+    }
+    await resolved.handle.dispose().catch(() => undefined);
+    if (typed) this.renewLease();
+    return typed
+      ? { typed: true, label: resolved.matched.label }
+      : { typed: false, label: resolved.matched.label, error: "digitação não executou neste campo" };
   }
 
   async captureFrame(): Promise<ComputerScreenFrame | null> {

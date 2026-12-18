@@ -39,6 +39,11 @@ const NAMED_SITES: Array<{ pattern: RegExp; url: string }> = [
   { pattern: /\binstagram\b/i, url: "https://www.instagram.com/" },
 ];
 const LOGIN_WORD = /\b(login|logar|logue|entrar na conta|acessar a conta|minha conta)\b/i;
+/** Tarefa no site nomeado ("gere o link de afiliado no Mercado Livre",
+ * "publique na Shopee"): também é fluxo de navegador completo, não
+ * conversa — sem isto o bot respondia texto e mandava fazer manual. */
+const SITE_TASK_VERB =
+  /\b(gere|gerar|cria|crie|criar|publique|publicar|poste|postar|anuncie|anunciar|venda|vender|compre|comprar|baixe|baixar|envie|enviar|atualize|atualizar|edite|editar|exclua|excluir|apague|apagar|cadastre|cadastrar|configure|configurar|verifique|verificar|confira|conferir|consulte|consultar|pegue|pegar|copie|copiar)\b/i;
 
 export function detectChatBrowserRequest(text: string): { url: string } | null {
   const clean = (text ?? "").trim();
@@ -49,7 +54,7 @@ export function detectChatBrowserRequest(text: string): { url: string } | null {
     if (!ACTION_VERB.test(clean) && !BROWSER_WORD.test(clean)) return null;
     return { url };
   }
-  if (!ACTION_VERB.test(clean) && !LOGIN_WORD.test(clean)) return null;
+  if (!ACTION_VERB.test(clean) && !LOGIN_WORD.test(clean) && !SITE_TASK_VERB.test(clean)) return null;
   const site = NAMED_SITES.find((entry) => entry.pattern.test(clean));
   return site ? { url: site.url } : null;
 }
@@ -73,4 +78,18 @@ export function detectCurrentPageRequest(text: string): boolean {
   if (NEGATION.test(clean) || NEGATED_BROWSER.test(clean)) return false;
   if (extractBrowserRequestUrl(clean)) return false;
   return CURRENT_PAGE.test(clean) && READ_VERB.test(clean);
+}
+
+const CONTINUE_WORD =
+  /^\s*(continue|continua|continuar|prossiga|prossegue|segue|seguir|vai|pode continuar|continua aí|continua ai)\b/i;
+
+/**
+ * "Continue/prossiga" após login ou devolução: retoma a tarefa do
+ * checkpoint sem o usuário repetir o pedido. Quem chama só retoma se
+ * houver checkpoint/sessão; sem isso, conversa normal.
+ */
+export function detectContinueRequest(text: string): boolean {
+  const clean = (text ?? "").trim();
+  if (!clean || NEGATION.test(clean)) return false;
+  return CONTINUE_WORD.test(clean);
 }
