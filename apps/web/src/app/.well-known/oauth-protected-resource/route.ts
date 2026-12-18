@@ -13,7 +13,7 @@ export async function GET() {
     scopes_supported: [...MCP_SCOPES],
     bearer_methods_supported: ["header"],
     resource_documentation: `${issuer}/ajuda`,
-    logo_uri: `${issuer}/icon.png`,
+    logo_uri: `${issuer}/brand/icon-512.png`,
   };
 
   return Response.json(body, {

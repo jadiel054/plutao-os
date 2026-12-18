@@ -39,6 +39,28 @@ describe("identidade Órbita", () => {
     expect(missing.status).toBe(404);
   });
 
+  it("nenhuma referência web aponta para o asset antigo em public/", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const path = await import("node:path");
+    const root = path.resolve(process.cwd(), "apps/web");
+    const files = [
+      "src/app/.well-known/oauth-authorization-server/route.ts",
+      "src/app/.well-known/oauth-protected-resource/route.ts",
+      "src/lib/notifications/notifyService.ts",
+      "src/app/layout.tsx",
+      "public/manifest.webmanifest",
+    ];
+    for (const file of files) {
+      const text = await readFile(path.join(root, file), "utf8");
+      expect(text).not.toContain("/icon.png");
+      expect(text).not.toContain("/icons/icon_192.png");
+      expect(text).not.toContain("apple-touch-icon.png");
+    }
+    const config = await readFile(path.join(root, "next.config.ts"), "utf8");
+    expect(config).toContain('source: "/favicon.ico"');
+    expect(config).toContain('destination: "/brand/favicon.ico"');
+  });
+
   it("avatar padrão do agente é o Orbe", () => {
     expect(DEFAULT_PERSONA_AVATAR).toBe("orbe");
   });
