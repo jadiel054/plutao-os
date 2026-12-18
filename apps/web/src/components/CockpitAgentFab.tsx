@@ -65,20 +65,20 @@ export function CockpitAgentFab({ missionId, missionObjective }: Props) {
             </div>
             {missionId && (
               <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-                <input type="checkbox" checked={linked} onChange={(event) => setLinked(event.target.checked)} className="mt-0.5 accent-[var(--selo)]" />
-                <span><strong className="text-[var(--text-primary)]">Ajudar a missão aberta</strong><br />{missionObjective || "Contexto da missão selecionada"}</span>
+                <input type="checkbox" checked={linked} onChange={(event) => setLinked(event.target.checked)} className="mt-0.5 shrink-0 accent-[var(--selo)]" />
+                <span className="min-w-0 break-words"><strong className="text-[var(--text-primary)]">Ajudar a missão aberta</strong><br />{missionObjective || "Contexto da missão selecionada"}</span>
               </label>
             )}
           </header>
           <div className="max-h-72 space-y-2 overflow-y-auto px-3 py-3" aria-live="polite">
             {messages.length === 0 && <p className="rounded-2xl bg-[var(--base)] px-3 py-2 text-xs text-[var(--text-muted)]">Pergunte sobre evidências, próximos passos ou uma decisão da operação.</p>}
             {messages.map((message, index) => (
-              <div key={`${message.role}-${index}`} className={`max-w-[92%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${message.role === "user" ? "ml-auto bg-[var(--selo)] text-[var(--base)]" : "bg-[var(--base)] text-[var(--text-primary)]"}`}>
+              <div key={`${message.role}-${index}`} className={`max-w-[92%] whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-xs leading-relaxed ${message.role === "user" ? "ml-auto bg-[var(--selo)] text-[var(--base)]" : "bg-[var(--base)] text-[var(--text-primary)]"}`}>
                 {message.content}
               </div>
             ))}
             {busy && <p className="text-xs text-[var(--nucleo)]">Agente pensando…</p>}
-            {error && <p className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">{error}</p>}
+            {error && <p className="rounded-xl break-words border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]" role="alert">{error}</p>}
           </div>
           <form onSubmit={send} className="flex gap-2 border-t border-[var(--border)] p-3">
             <input value={input} onChange={(event) => setInput(event.target.value)} disabled={busy} placeholder="Fale com o agente…" className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-xs outline-none focus:border-[var(--selo)]" aria-label="Mensagem para o agente" />

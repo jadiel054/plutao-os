@@ -145,12 +145,12 @@ export function ConversationEventsPanel({
             </div>
           )}
           {(status === "reconnecting" || status === "error") && (
-            <div className="flex items-center gap-2 px-1 py-1.5 text-amber-400">
+            <div className="flex flex-wrap items-center gap-2 px-1 py-1.5 text-amber-400">
               <span>{status === "reconnecting" ? "Reconexão em andamento; histórico preservado." : "Conexão perdida."}</span>
               <button
                 type="button"
                 onClick={() => setRetryToken((t) => t + 1)}
-                className="rounded border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-300 hover:border-zinc-500"
+                className="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-300 hover:border-zinc-500"
               >
                 Reconectar agora
               </button>
@@ -168,10 +168,10 @@ export function ConversationEventsPanel({
                   : "border-zinc-800/60 bg-zinc-900/60 text-zinc-300")
               }
             >
-              <div className="flex gap-2 text-[10px] text-zinc-500 mb-0.5">
+              <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-zinc-500 mb-0.5">
                 <span>#{ev.seq}</span>
-                <span className="text-zinc-400">{ev.type}</span>
-                <span>{ev.source}</span>
+                <span className="min-w-0 truncate text-zinc-400">{ev.type}</span>
+                <span className="min-w-0 truncate">{ev.source}</span>
                 {ev.artifactId ? <span className="text-amber-600">artifact</span> : null}
                 <span className="ml-auto">
                   {ev.createdAt ? new Date(ev.createdAt).toLocaleTimeString("pt-BR") : ""}

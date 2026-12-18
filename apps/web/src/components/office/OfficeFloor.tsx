@@ -170,7 +170,7 @@ export function OfficeFloor() {
   return (
     <div className="space-y-6" data-testid="office-floor">
       {/* Supervisão geral — resumo real da equipe. */}
-      <div className="grid gap-3 sm:grid-cols-4" data-testid="office-summary">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="office-summary">
         {[
           { label: "Profissionais ativos", value: `${data.team.active}` },
           { label: "Trabalhando agora", value: `${data.team.busy}` },

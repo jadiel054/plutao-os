@@ -129,7 +129,7 @@ export default function CockpitPage() {
     <div className="min-h-dvh flex flex-col bg-[var(--base)] text-[var(--text-primary)] pb-20 sm:pb-8">
       <Header userEmail={userEmail} onNotify={(msg, type) => addToast(msg, type)} />
       <PullToRefresh onRefresh={refreshMissions}>
-      <main className="flex-1 mx-auto max-w-4xl w-full px-4 py-8 space-y-6">
+      <main className="flex-1 mx-auto max-w-4xl w-full min-w-0 px-3 py-5 space-y-5 sm:px-4 sm:py-8 sm:space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border)] pb-4">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Cockpit de Operações</h1>
@@ -148,13 +148,13 @@ export default function CockpitPage() {
           ].map(([label, value]) => (
             <div
               key={label}
-              className={`rounded-xl border p-3 ${
+              className={`min-w-0 rounded-xl border p-3 ${
                 label === "Precisa de você" && counts.attention > 0
                   ? "border-[var(--warning)]/60 bg-[var(--warning)]/10"
                   : "border-[var(--border)] bg-[var(--surface)]"
               }`}
             >
-              <p className="text-xs uppercase tracking-wide text-[var(--text-muted)]">{label}</p>
+              <p className="break-words text-[11px] uppercase leading-tight tracking-wide text-[var(--text-muted)] sm:text-xs">{label}</p>
               <p className="mt-1 text-xl font-bold text-[var(--text-primary)]">
                 <RollingNumber value={Number(value)} />
               </p>
@@ -194,7 +194,7 @@ export default function CockpitPage() {
 
         <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 shadow-xs">
           <div className="text-xs font-mono font-semibold text-[var(--text-muted)]">MODELO</div>
-          <p className="text-xs font-mono text-[var(--selo)]">
+          <p className="break-all text-xs font-mono text-[var(--selo)]">
             {modelConfigured ? modelInfo || "configurado" : "não configurado — defina MODEL_API_KEY"}
           </p>
         </section>

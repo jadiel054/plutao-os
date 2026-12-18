@@ -80,7 +80,7 @@ export function ChatPreferencesSection({ onNotify }: Props) {
 
   if (loading) {
     return (
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6">
         <p className="text-xs font-mono text-[var(--text-muted)]">Carregando preferências de Chat…</p>
       </section>
     );
@@ -91,7 +91,7 @@ export function ChatPreferencesSection({ onNotify }: Props) {
 
   return (
     <div className="space-y-6">
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-5">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-5">
         <div className="border-b border-[var(--border)] pb-3">
           <h2 className="text-base font-semibold">Mensagem de abertura</h2>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -163,7 +163,7 @@ export function ChatPreferencesSection({ onNotify }: Props) {
         </button>
       </section>
 
-      <section className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--base)] p-6" aria-live="polite">
+      <section className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--base)] p-4 sm:p-6" aria-live="polite">
         <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
           Prévia (somente nesta tela)
         </p>

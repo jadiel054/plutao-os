@@ -933,7 +933,7 @@ export default function BotLojaPanelPage() {
                                 }`}
                                 style={{ animationDelay: `${Math.min(index, 8) * 60}ms` }}
                               >
-                                <div className="flex items-start gap-3">
+                                <div className="flex flex-wrap items-start gap-3">
                                   {item.imageUrl && (
                                     <ZoomableImage
                                       src={item.imageUrl}
@@ -941,8 +941,8 @@ export default function BotLojaPanelPage() {
                                       className="h-16 w-16 shrink-0 rounded-lg border border-[var(--border)] object-cover bg-[var(--surface)]"
                                     />
                                   )}
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-sm font-medium leading-snug">
+                                  <div className="min-w-[11rem] flex-1">
+                                    <p className="break-words text-sm font-medium leading-snug">
                                       {index + 1}.{" "}
                                       {item.url ? (
                                         <a
@@ -1003,15 +1003,15 @@ export default function BotLojaPanelPage() {
                                     )}
                                   </div>
                                   {isReadyToAnnounce(status) ? (
-                                    <span className="shrink-0 text-xs font-mono font-bold text-[var(--base)] border border-[var(--success)] bg-[var(--success)] rounded-lg px-2 py-1">
+                                    <span className="shrink-0 whitespace-nowrap text-xs font-mono font-bold text-[var(--base)] border border-[var(--success)] bg-[var(--success)] rounded-lg px-2 py-1">
                                       ★ PRONTO PARA ANUNCIAR
                                     </span>
                                   ) : status.executionState === "approved" ? (
-                                    <span className="shrink-0 text-xs font-mono font-semibold text-[var(--selo)] border border-[var(--selo)]/50 rounded-lg px-2 py-1">
+                                    <span className="shrink-0 whitespace-nowrap text-xs font-mono font-semibold text-[var(--selo)] border border-[var(--selo)]/50 rounded-lg px-2 py-1">
                                       APROVADO
                                     </span>
                                   ) : status.executionState === "rejected" ? (
-                                    <span className="shrink-0 text-xs font-mono font-semibold text-[var(--danger)] border border-[var(--danger)] rounded-lg px-2 py-1">
+                                    <span className="shrink-0 whitespace-nowrap text-xs font-mono font-semibold text-[var(--danger)] border border-[var(--danger)] rounded-lg px-2 py-1">
                                       DESCARTADO
                                     </span>
                                   ) : null}

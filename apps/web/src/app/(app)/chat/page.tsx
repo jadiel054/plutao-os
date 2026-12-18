@@ -2100,6 +2100,7 @@ function ChatPageInner() {
           onNotify={(msg, type) => addToast(msg, type)}
           variant="chat"
           chatTopActions={
+            <>
               <ComposerModelSelector
                 placement="down"
                 catalog={modelCatalog}
@@ -2118,6 +2119,11 @@ function ChatPageInner() {
                 onEffortChange={handleEffortChange}
                 onManageModels={() => router.push("/modelos")}
               />
+              <ComposerLiveButton
+                variant="call"
+                disabled={guestLimitReached || queue.length >= 3}
+              />
+            </>
           }
           onOpenMenu={() => setIsChatMenuOpen(true)}
           onNewChat={() => {
@@ -2673,7 +2679,7 @@ function ChatPageInner() {
           )}
           <ComposerLivePanel />
           <ComposerLiveError />
-          <div className="chat-composer relative flex flex-wrap items-end gap-1.5 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-2.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
+          <div className="chat-composer relative flex flex-nowrap items-end gap-1.5 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-1.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
             <input
               type="file"
               ref={fileInputRef}
@@ -2707,20 +2713,20 @@ function ChatPageInner() {
                       : `Mensagem para ${activeBot?.name ?? agentName}…`
               }
               disabled={guestLimitReached || queue.length >= 3}
-              className="order-first min-h-[44px] w-full min-w-0 max-h-[320px] basis-full flex-none resize-none bg-transparent px-2 py-1.5 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50 sm:order-none sm:w-auto sm:basis-auto sm:flex-1"
+              className="min-h-[44px] min-w-0 max-h-[320px] flex-1 resize-none bg-transparent px-1 py-2 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
             />
-            <div className="ml-auto flex items-end gap-1.5 sm:contents">
+            {/* Botão único à direita (Jadiel, 2026-12-18): vazio grava
+                (ditado real), digitando envia, executando para. Sem
+                microfone separado; ligação por voz fica no topo. */}
+            {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending ? (
               <ComposerMicButton disabled={guestLimitReached || queue.length >= 3} />
-              {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending ? (
-                <ComposerLiveButton disabled={guestLimitReached || queue.length >= 3} />
-              ) : (
-                <SendMessageButton
-                  isProcessing={sending}
-                  onStop={() => void stopAgentExecution()}
-                  disabled={guestLimitReached || queue.length >= 3 || (!inputMessage.trim() && pendingArtifacts.length === 0)}
-                />
-              )}
-            </div>
+            ) : (
+              <SendMessageButton
+                isProcessing={sending}
+                onStop={() => void stopAgentExecution()}
+                disabled={guestLimitReached || queue.length >= 3 || (!inputMessage.trim() && pendingArtifacts.length === 0)}
+              />
+            )}
           </div>
           {showLongInputHint && (
             <div className="flex items-center justify-between gap-2 p-2 rounded-xl border border-[var(--selo)]/30 bg-[var(--selo)]/10 text-xs">

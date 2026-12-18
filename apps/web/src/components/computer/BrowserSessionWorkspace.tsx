@@ -566,7 +566,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   const active = status === "ready";
 
   return (
-    <section className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+    <section className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-3">
         <div>
           <h2 className="text-base font-semibold">Sessão do navegador</h2>
@@ -743,7 +743,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                     prev === `${evidence.at}-${index}` ? null : `${evidence.at}-${index}`
                   )
                 }
-                className="flex min-h-11 w-full gap-3 text-left cursor-zoom-in"
+                className="flex min-h-11 w-full flex-col gap-3 text-left cursor-zoom-in min-[420px]:flex-row"
                >
                 {evidence.thumbnail ? (
                   <img
@@ -752,15 +752,15 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                       e.currentTarget.style.display = "none";
                     }}
                     alt={`Captura da página em ${new Date(evidence.at).toLocaleTimeString("pt-BR")}`}
-                    className="h-[72px] w-[128px] shrink-0 rounded-lg border border-[var(--border)] object-cover"
+                    className="h-auto w-full shrink-0 rounded-lg border border-[var(--border)] object-cover min-[420px]:h-[72px] min-[420px]:w-[128px]"
                   />
                 ) : (
-                  <span className="flex h-[72px] w-[128px] shrink-0 items-center justify-center rounded-lg border border-dashed border-[var(--border)] px-2 text-center text-[11px] text-[var(--text-muted)]">
+                  <span className="flex h-[72px] w-full shrink-0 items-center min-[420px]:w-[128px] justify-center rounded-lg border border-dashed border-[var(--border)] px-2 text-center text-[11px] text-[var(--text-muted)]">
                     sem captura
                   </span>
                 )}
                 <div className="min-w-0 space-y-1">
-                  <p className="text-xs text-[var(--text-primary)]">{evidence.summary}</p>
+                  <p className="break-words text-xs text-[var(--text-primary)]">{evidence.summary}</p>
                   <p className="text-[10px] font-mono text-[var(--text-muted)]">
                     {new Date(evidence.at).toLocaleString("pt-BR")} ·{" "}
                     {evidence.controller === "human" ? "controle com você" : "controle com o agente"}

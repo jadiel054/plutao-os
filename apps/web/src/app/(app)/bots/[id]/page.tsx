@@ -317,12 +317,12 @@ export default function BotEditorPage() {
       <Header />
       <main className="mx-auto max-w-5xl space-y-5 px-4 py-8 sm:px-8">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
+          <div className="flex min-w-0 items-start gap-3">
             <BotAvatar name={bot.name} avatar={bot.avatar} avatarUrl={bot.avatarUrl} size={52} />
-            <div>
+            <div className="min-w-0">
               <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">AMBIENTE DO BOT</p>
-              <h1 className="text-2xl font-black tracking-tight sm:text-3xl">{bot.name || "Bot sem nome"}</h1>
-              <p className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">{bot.handle ?? "endereço interno pendente"}</p>
+              <h1 className="break-words text-2xl font-black tracking-tight sm:text-3xl">{bot.name || "Bot sem nome"}</h1>
+              <p className="mt-1 break-all font-mono text-[11px] text-[var(--text-muted)]">{bot.handle ?? "endereço interno pendente"}</p>
               <p className="text-xs text-[var(--text-muted)]">
                 {bot.isArchived ? "Arquivado — restaure para usar no Chat." : "Disponível no seletor de bot do Chat."}
               </p>
@@ -457,7 +457,7 @@ export default function BotEditorPage() {
               className={fieldClass}
             />
           </label>
-          <p className="font-mono text-[11px] text-[var(--text-muted)]">
+          <p className="break-all font-mono text-[11px] text-[var(--text-muted)]">
             Endereço interno: {bot.handle ?? "será atribuído ao salvar"}
           </p>
           <label className="block space-y-1">

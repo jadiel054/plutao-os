@@ -46,7 +46,7 @@ export function BehaviorPersonalization({ onNotify }: Props) {
     <div className="space-y-6">
       <SettingsAutonomySection onNotify={onNotify} />
 
-      <section className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+      <section className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
           <div>
             <h2 className="text-base font-semibold">Confirmações pendentes</h2>

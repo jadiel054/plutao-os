@@ -103,7 +103,7 @@ export function SettingsNotificationsSection({
   };
 
   return (
-    <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-6 animate-in fade-in duration-200">
+    <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-6 animate-in fade-in duration-200">
       <div className="pb-3 border-b border-[var(--border)]">
         <h2 className="text-base font-semibold">Notificações por Categoria</h2>
         <p className="text-xs text-[var(--text-muted)] mt-1">

@@ -80,11 +80,11 @@ export default async function OAuthConsentPage({ searchParams }: Props) {
       <div className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
         <div>
           <div className="text-xs text-[var(--text-muted)]">Conta</div>
-          <div className="font-medium">{user.email}</div>
+          <div className="break-all font-medium">{user.email}</div>
         </div>
         <div>
           <div className="text-xs text-[var(--text-muted)]">Cliente</div>
-          {clientName && <div className="font-medium">{clientName}</div>}
+          {clientName && <div className="break-words font-medium">{clientName}</div>}
           {clientName && <div className="text-xs text-[var(--text-muted)]">Nome declarado pelo aplicativo; não verificado.</div>}
           <div className="break-all font-mono text-xs">{clientId}</div>
         </div>

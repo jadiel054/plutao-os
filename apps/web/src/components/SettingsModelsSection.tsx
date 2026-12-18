@@ -87,7 +87,7 @@ export function SettingsModelsSection({ onNotify }: Props) {
 
   return (
     <section className="space-y-6 animate-in fade-in duration-200">
-      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border)] pb-4">
           <div>
             <h2 className="text-lg font-bold">Modelos de IA</h2>
@@ -133,7 +133,7 @@ export function SettingsModelsSection({ onNotify }: Props) {
 
       {/* Auto Fallback Toggle */}
       <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] space-y-3">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="text-sm font-bold text-[var(--text-primary)]">Substituição automática de modelo</h3>
             <p className="text-xs text-[var(--text-muted)]">
@@ -166,7 +166,7 @@ export function SettingsModelsSection({ onNotify }: Props) {
 
       {/* Local Failure Log */}
       <div className="p-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] space-y-3">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="text-sm font-bold text-[var(--text-primary)]">Log local de falhas por modelo</h3>
             <p className="text-xs text-[var(--text-muted)]">

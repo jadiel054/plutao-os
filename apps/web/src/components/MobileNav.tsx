@@ -80,7 +80,7 @@ function NavButton({
         {ICONS[item.href]?.()}
       </span>
       <span
-        className={`max-w-full truncate text-xs leading-none ${
+        className={`max-w-full truncate text-[11px] leading-none tracking-tight ${
           active ? "font-semibold text-[var(--selo)]" : "font-medium text-[var(--text-muted)]"
         }`}
       >

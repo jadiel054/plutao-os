@@ -124,7 +124,7 @@ export function PersonasSection({ onNotify, onChanged }: Props) {
 
   if (loading) {
     return (
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6">
         <p className="text-xs font-mono text-[var(--text-muted)]">Carregando personas…</p>
       </section>
     );
@@ -132,7 +132,7 @@ export function PersonasSection({ onNotify, onChanged }: Props) {
 
   return (
     <div className="space-y-6">
-      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-3">
           <div>
             <h2 className="text-base font-semibold">Personas</h2>
@@ -184,7 +184,7 @@ export function PersonasSection({ onNotify, onChanged }: Props) {
                   }`}
                 >
                   <PersonaAvatar avatar={persona.avatar} size={36} fallbackLabel={persona.name} />
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-[10rem] flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm font-semibold text-[var(--text-primary)]">{persona.name}</p>
                       {isActive ? (
@@ -246,7 +246,7 @@ export function PersonasSection({ onNotify, onChanged }: Props) {
       </section>
 
       {draft ? (
-        <section className="space-y-4 rounded-2xl border border-[var(--selo)]/40 bg-[var(--surface)] p-6">
+        <section className="space-y-4 rounded-2xl border border-[var(--selo)]/40 bg-[var(--surface)] p-4 sm:p-6">
           <h3 className="text-sm font-semibold">{draft.id ? "Editar persona" : "Nova persona"}</h3>
           <label className="block space-y-1.5">
             <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Nome</span>

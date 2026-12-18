@@ -25,12 +25,12 @@ export function ModelFilterMenu({
 
   return (
     <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-5 animate-in fade-in slide-in-from-top-2 duration-200">
-      <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
         <div className="flex items-center gap-2">
           <span className="text-base">🎛️</span>
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">Filtros & Ordenação de Modelos</h3>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={onReset}
