@@ -135,7 +135,7 @@ export async function dispatchAppNotification(options: DispatchNotificationOptio
     try {
       new Notification(options.title, {
         body: options.body,
-        icon: "/icons/icon_192.png",
+        icon: "/brand/icon-192.png",
         data: options.data,
       });
     } catch (err) {

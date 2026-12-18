@@ -7,7 +7,7 @@
  * - skipWaiting + clients.claim for fast deploys
  */
 
-const CACHE_VERSION = "plutao-v0.2.0";
+const CACHE_VERSION = "plutao-v0.3.0";
 const SHELL_CACHE = `shell-${CACHE_VERSION}`;
 
 const SHELL_ASSETS = ["/", "/manifest.webmanifest"];

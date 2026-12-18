@@ -125,6 +125,17 @@ const nextConfig: NextConfig = {
     },
   ],
 
+  // Identidade Órbita: assets antigos em public/ (losango verde) nunca mais
+  // são servidos — redirects rodam antes do filesystem e apontam para /brand.
+  redirects: async () => [
+    { source: "/favicon.ico", destination: "/brand/favicon.ico", permanent: false },
+    { source: "/icon.png", destination: "/brand/icon-512.png", permanent: false },
+    { source: "/icon_192.png", destination: "/brand/icon-192.png", permanent: false },
+    { source: "/icon_512.png", destination: "/brand/icon-512.png", permanent: false },
+    { source: "/apple-touch-icon.png", destination: "/brand/apple-icon.png", permanent: false },
+    { source: "/icons/icon_192.png", destination: "/brand/icon-192.png", permanent: false },
+  ],
+
   // Build: warnings de ESLint não bloqueiam; errors (ex: no-explicit-any) ainda falham
   eslint: {
     ignoreDuringBuilds: false,

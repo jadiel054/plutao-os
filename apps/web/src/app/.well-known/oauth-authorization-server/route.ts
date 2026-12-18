@@ -20,7 +20,7 @@ export async function GET() {
     scopes_supported: [...MCP_SCOPES],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true,
-    logo_uri: `${issuer}/icon.png`,
+    logo_uri: `${issuer}/brand/icon-512.png`,
   };
 
   return Response.json(body, {
