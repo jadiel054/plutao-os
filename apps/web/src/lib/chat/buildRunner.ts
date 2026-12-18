@@ -24,7 +24,7 @@ import { runExportTool } from "@/lib/runtime/tools/export";
 import { runComputerAgentStep } from "./computerAgentTool";
 import { runGithub } from "@/lib/runtime/tools/github";
 import { runVercel } from "@/lib/runtime/tools/vercel";
-import { persistChatBuildArtifacts } from "./buildDelivery";
+import { persistChatBuildArtifacts, restoreChatBuildArtifacts } from "./buildDelivery";
 import type { ToolResult } from "@/lib/runtime/tools/types";
 import { buildBrowserAgentSystemPrompt, buildChatBuildSystemPrompt } from "./buildPrompt";
 import {
@@ -359,6 +359,12 @@ export async function runChatBuildFlow(opts: {
   }
 
   try {
+  // F2: sandbox em memória não sobrevive à troca de instância serverless —
+  // restaura os arquivos entregues (artifacts) antes de criar/continuar,
+  // para "corrija este sistema" e retomadas de gate acharem o código.
+  if (!browserMode && opts.conversationId) {
+    await restoreChatBuildArtifacts({ userId: opts.userId, conversationId: opts.conversationId }).catch(() => null);
+  }
   if (opts.conversationId) {
     await emitComputerState(opts.conversationId, "working", browserMode ? "agente executando no navegador" : "fluxo de criação iniciado");
   }
