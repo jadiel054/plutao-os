@@ -2154,7 +2154,7 @@ function ChatPageInner() {
         />
       ) : null}
 
-      <main className="relative mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden p-4">
+      <main className="relative mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden px-3 pb-3 pt-1 sm:px-4 sm:pb-4">
         {/* Avatar flutuante + pílula de atividade (só com conversa em
             andamento; na tela inicial quem apresenta é o WelcomeHero).
             Minimiza no ocioso, ao rolar para reler e ao digitar. */}
@@ -2163,12 +2163,7 @@ function ChatPageInner() {
           agentAvatar={agentAvatar}
           bot={activeBot ? { name: activeBot.name, avatar: activeBot.avatar } : null}
           presence={floatingPresence}
-          compact={
-            messages.length === 0 || showJumpToLatest || inputMessage.length > 0
-          }
-          topClassName={
-            messages.length === 0 && !activeConversationId ? "top-2" : "top-14"
-          }
+          compact={showJumpToLatest || inputMessage.length > 0}
         />
         {messages.length === 0 && !activeConversationId ? (
           <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -2246,7 +2241,7 @@ function ChatPageInner() {
                 <button type="button" onClick={() => setIsClearModalOpen(true)} className="min-h-11 rounded-lg px-3 text-xs transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)]">Limpar</button>
               </div>
           </div>
-          <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5 pt-28 sm:pt-32">
+          <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5 pt-3">
             {messages.length === 0 ? (
               <p className="px-2 pt-2 text-center text-sm text-[var(--text-muted)]">
                 Esta conversa ainda não tem mensagens — o computador do bot
@@ -2259,7 +2254,7 @@ function ChatPageInner() {
               if (m.role === "user") {
                 return (
                   <div key={m.id} className="group chat-bubble chat-bubble-user flex gap-2.5 justify-end" style={{ "--chat-enter-delay": `${messageEntranceDelayMs(messageIndex)}ms` } as React.CSSProperties}>
-                    <div className="relative min-w-0 max-w-[min(88%,42rem)] rounded-[1.35rem] rounded-br-md bg-gradient-to-br from-[var(--user-gradient-start)] to-[var(--user-gradient-end)] px-4 py-3 text-[15px] leading-relaxed text-[var(--base)] sm:max-w-[78%]">
+                    <div className="relative min-w-0 max-w-[min(92%,42rem)] bg-transparent px-1 py-1 text-right text-[15px] leading-relaxed text-[var(--text-primary)] sm:max-w-[78%]">
                       {!sending && (
                         <button
                           type="button"
@@ -2679,7 +2674,7 @@ function ChatPageInner() {
           )}
           <ComposerLivePanel />
           <ComposerLiveError />
-          <div className="chat-composer relative flex flex-nowrap items-end gap-1.5 rounded-[1.6rem] border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 p-1.5 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
+          <div className="chat-composer relative flex flex-nowrap items-end gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface-elevated)]/80 px-1.5 py-1 backdrop-blur-xl transition-colors focus-within:border-[var(--selo)]/50">
             <input
               type="file"
               ref={fileInputRef}
