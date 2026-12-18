@@ -13,20 +13,45 @@
 import { extractBrowserRequestUrl } from "./buildRunner";
 
 const ACTION_VERB =
-  /\b(abra|abrir|acesse|acessar|entre|entrar|visite|visitar|navegue|navegar|veja|verifique|confira|pesquise|busque|procure|leia|mostre)\b/i;
+  /\b(abra|abre|abrir|acesse|acessa|acessar|entre|entra|entrar|visite|visita|visitar|navegue|navega|navegar|veja|verifique|confira|pesquise|busque|procure|leia|mostre)\b/i;
 const BROWSER_WORD = /\bnavegador\b/i;
 const NEGATION =
   /\b(n[ãa]o|nunca|sem)\s+(abra|abrir|acesse|acessar|entre|entrar|visite|navegue|navegar|use|usar|mexa|toque)\b/i;
 const NEGATED_BROWSER = /\b(n[ãa]o|nunca|sem)\b[^.!?]{0,40}\bnavegador\b/i;
+
+/**
+ * Sites nomeados sem URL ("abra o Mercado Livre e faça login"): o
+ * Jadiel pede pelo nome da plataforma, não cola endereço — sem isto o
+ * pedido caía em conversa comum e o bot respondia que não consegue
+ * abrir navegador nem login, mandando ele fazer manualmente (falha
+ * provada no Bot Loja em 2026-12-18). URL é a home oficial; o fluxo
+ * de navegador navega, para na tela de login e pede método/card
+ * seguro (F5/F6) — Mercado Livre nunca tem sessão logada automatizada.
+ */
+const NAMED_SITES: Array<{ pattern: RegExp; url: string }> = [
+  { pattern: /\bmercado\s*livre\b/i, url: "https://www.mercadolivre.com.br/" },
+  { pattern: /\bshopee\b/i, url: "https://shopee.com.br/" },
+  { pattern: /\btiktok\s*shop\b|\btiktok\b/i, url: "https://www.tiktok.com/" },
+  { pattern: /\bkiwify\b/i, url: "https://kiwify.com.br/" },
+  { pattern: /\bcakto\b/i, url: "https://cakto.com.br/" },
+  { pattern: /\bamazon\b/i, url: "https://www.amazon.com.br/" },
+  { pattern: /\byoutube\b/i, url: "https://www.youtube.com/" },
+  { pattern: /\binstagram\b/i, url: "https://www.instagram.com/" },
+];
+const LOGIN_WORD = /\b(login|logar|logue|entrar na conta|acessar a conta|minha conta)\b/i;
 
 export function detectChatBrowserRequest(text: string): { url: string } | null {
   const clean = (text ?? "").trim();
   if (!clean) return null;
   if (NEGATION.test(clean) || NEGATED_BROWSER.test(clean)) return null;
   const url = extractBrowserRequestUrl(clean);
-  if (!url) return null;
-  if (!ACTION_VERB.test(clean) && !BROWSER_WORD.test(clean)) return null;
-  return { url };
+  if (url) {
+    if (!ACTION_VERB.test(clean) && !BROWSER_WORD.test(clean)) return null;
+    return { url };
+  }
+  if (!ACTION_VERB.test(clean) && !LOGIN_WORD.test(clean)) return null;
+  const site = NAMED_SITES.find((entry) => entry.pattern.test(clean));
+  return site ? { url: site.url } : null;
 }
 
 const CURRENT_PAGE =

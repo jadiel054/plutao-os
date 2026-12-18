@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PendingApprovalBar } from "@/components/PendingApprovalBar";
+import { SecureCredentialCard } from "@/components/SecureCredentialCard";
 import { OPEN_APPROVAL_REVIEW_EVENT } from "@/components/ApprovalReview";
 import { EmptyState, SkeletonList } from "@/components/ui/foundation";
 
@@ -38,6 +39,8 @@ type StoreWorkCard = {
 
 type ChatPayload = {
   ok: true;
+  conversationId?: string;
+  bot?: { id?: string };
   messages: StoreChatMessage[];
   cards: StoreWorkCard[];
 };
@@ -87,6 +90,9 @@ export function ChatTab({
   const [pendingLocalId, setPendingLocalId] = useState<string | null>(null);
   // Aprovações pendentes (barra acima do campo de mensagem).
   const [pendingApprovals, setPendingApprovals] = useState(0);
+  // Conversa/bot para o card seguro de login (F5/F6) nesta tela.
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [botId, setBotId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const shouldScrollRef = useRef(true);
   const mountedRef = useRef(true);
@@ -108,6 +114,8 @@ export function ChatTab({
         return;
       }
       setLoadError(null);
+      if (body.conversationId) setConversationId(body.conversationId);
+      if (body.bot?.id) setBotId(body.bot.id);
       setCards(Array.isArray(body.cards) ? body.cards : []);
       setMessages((current) => {
         // Preserva mensagens locais ainda não confirmadas pelo servidor
@@ -438,6 +446,11 @@ export function ChatTab({
 
       {/* Barra é a única entrada: Analisar abre a folha de revisão da
           caixa de aprovações do espaço (card nunca fica solto aqui). */}
+      {/* Card seguro: bot parou numa tela de login, pede o método aqui. */}
+      {conversationId && (
+        <SecureCredentialCard conversationId={conversationId} preferredBotId={botId} />
+      )}
+
       <PendingApprovalBar
         count={pendingApprovals}
         onAnalyze={() =>

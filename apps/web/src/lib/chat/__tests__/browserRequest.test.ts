@@ -22,6 +22,17 @@ describe("detectChatBrowserRequest", () => {
     expect(detectChatBrowserRequest("sem abrir o navegador, o que é https://example.com?")).toBeNull();
   });
 
+  it("site nomeado sem URL dispara (abra o Mercado Livre e faça login)", () => {
+    expect(detectChatBrowserRequest("abra o Mercado Livre e faça login")).toEqual({
+      url: "https://www.mercadolivre.com.br/",
+    });
+    expect(detectChatBrowserRequest("entra na Shopee pra mim")).toEqual({
+      url: "https://shopee.com.br/",
+    });
+    expect(detectChatBrowserRequest("o que você acha do Mercado Livre?")).toBeNull();
+    expect(detectChatBrowserRequest("não abra o Mercado Livre")).toBeNull();
+  });
+
   it("URL solta sem pedido de ação não dispara", () => {
     expect(detectChatBrowserRequest("o que você acha de https://example.com?")).toBeNull();
     expect(detectChatBrowserRequest("abra o navegador")).toBeNull();

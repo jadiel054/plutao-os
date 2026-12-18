@@ -693,6 +693,7 @@ export async function POST(req: NextRequest) {
         userId: user.id,
         conversationId: activeConversationId,
         userText: lastUserText,
+        targetUrl: detectChatBrowserRequest(lastUserText)?.url ?? null,
         history: history.slice(-6),
         modelConfig: getModelConfig(),
         mode: "browser",

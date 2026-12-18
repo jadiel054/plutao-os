@@ -306,6 +306,8 @@ export async function runChatBuildFlow(opts: {
   onHeartbeat?: () => unknown;
   /** "browser" = handoff do navegador (prompt próprio, sem fluxo de criação). */
   mode?: "creation" | "browser";
+  /** URL alvo resolvida pelo detector (site nomeado sem URL no texto). */
+  targetUrl?: string | null;
 }): Promise<ChatBuildResult | ChatBuildSkip> {
   const startedAt = Date.now();
   const deadlineMs = opts.budgetMs ?? CHAT_BUILD_MAX_DURATION_MS;
@@ -390,7 +392,7 @@ export async function runChatBuildFlow(opts: {
   let deterministicDetail: string | null = null;
   let deterministicTitle: string | null = null;
   if (browserMode && loopConversationId) {
-    const targetUrl = extractBrowserRequestUrl(opts.userText);
+    const targetUrl = extractBrowserRequestUrl(opts.userText) ?? opts.targetUrl ?? null;
     if (!(await isHumanInControl(loopConversationId, opts.userId))) {
       // Com URL: navega. SEM URL (pedido do balão sobre a página já
       // aberta, ex.: "me diga o título exato desta página"): lê a

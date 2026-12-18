@@ -36,6 +36,8 @@ import {
   type StoreWorkCard,
 } from "./storeChatContext";
 import { pickStoreChatReaction } from "./storeChatReaction";
+import { detectChatBrowserRequest } from "@/lib/chat/browserRequest";
+import { runChatBuildFlow } from "@/lib/chat/buildRunner";
 import { listPendingStoreRunRequests, listStoreRuns } from "./storeRunHistory";
 import { listStoreConversionEntries } from "./storeConversion";
 import {
@@ -68,7 +70,8 @@ export type StoreChatMessage = {
 };
 
 export type StoreChatState = {
-  bot: { name: string; avatar: string; handle: string | null };
+  bot: { id: string; name: string; avatar: string; handle: string | null };
+  conversationId: string;
   messages: StoreChatMessage[];
   cards: StoreWorkCard[];
 };
@@ -276,7 +279,9 @@ export async function getStoreChatState(userId: string): Promise<StoreChatState>
   }
 
   return {
+    conversationId: conversation.id,
     bot: {
+      id: agent.id,
       name: agent.name,
       avatar: agent.avatar ?? STORE_BOT_AVATAR,
       handle: agent.handle,
@@ -309,6 +314,44 @@ export async function sendStoreChatMessage(
     message,
     reaction
   );
+
+  // Pedido de navegador/login ("abra o Mercado Livre e faça login"):
+  // executa de verdade pela mesma rota determinística do chat
+  // principal — abre o navegador do bot, para na tela de login e o
+  // card seguro (F5/F6) pede o método nesta conversa. Antes este
+  // chat era só modelo sem ferramenta: o bot respondia que não
+  // consegue abrir navegador nem login e mandava o Jadiel fazer
+  // manualmente (falha provada em 2026-12-18).
+  const browserRequest = detectChatBrowserRequest(message);
+  if (browserRequest) {
+    let replyContent: string;
+    try {
+      const flow = await runChatBuildFlow({
+        userId,
+        conversationId: conversation.id,
+        userText: message,
+        targetUrl: browserRequest.url,
+        history: priorHistory.map((entry) => ({
+          role: entry.role,
+          content: entry.content,
+        })),
+        modelConfig: groqChatConfig(),
+        mode: "browser",
+      });
+      replyContent =
+        flow.executed && flow.finalText.trim()
+          ? flow.finalText.trim()
+          : "Abri o navegador, mas a execução não concluiu agora. Seu pedido ficou registrado; tente de novo em instantes.";
+    } catch (error) {
+      throw new StoreChatModelUnavailableError(
+        userMessage,
+        reaction,
+        error instanceof Error ? error.message : "unknown"
+      );
+    }
+    const reply = await appendStoreChatMessage(conversation.id, "assistant", replyContent);
+    return { userMessage, reply, reaction };
+  }
 
   let replyContent: string;
   try {
