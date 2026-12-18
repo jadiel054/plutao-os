@@ -28,6 +28,24 @@ import {
   type ComputerCheckpoint,
 } from "./computerFlow";
 import { isHumanInControl } from "./buildRunner";
+import { attemptAssistedLogin } from "./assistedLogin";
+import { classifyDomLogin } from "@/lib/computer/loginDetect";
+import { isLoginScreen } from "@/lib/computer/urlGuard";
+import { and, eq } from "drizzle-orm";
+import { conversations } from "@plutao/db";
+import { getDb } from "@/lib/db";
+
+/** Bot da conversa (cofre/mandato da F6); null no chat principal sem bot. */
+async function resolveConversationBotId(userId: string, conversationId: string): Promise<string | null> {
+  try {
+    const rows = await getDb()
+      .select({ botId: conversations.botId })
+      .from(conversations)
+      .where(and(eq(conversations.id, conversationId), eq(conversations.userId, userId)))
+      .limit(1);
+    return rows[0]?.botId ?? null;
+  } catch { return null; }
+}
 
 type AgentComputerInput = Partial<{
   objective: string;
@@ -142,6 +160,8 @@ export async function runComputerAgentStep(opts: {
   conversationId: string | null;
   input: string;
   tool?: ToolName;
+  /** Bot dono do cofre (F6); ausente = bot da conversa. */
+  botId?: string | null;
 }): Promise<ToolResult> {
   const tool: ToolName = opts.tool ?? "computer";
   if (!opts.conversationId) {
@@ -243,10 +263,12 @@ export async function runComputerAgentStep(opts: {
             const pageUrl = info?.pageUrl ?? snap.pageUrl ?? null;
             const pageTitle = info?.pageTitle ?? snap.pageTitle ?? null;
             const blank = !pageUrl || pageUrl === "about:blank";
+            const dom = !blank && session.detectLoginDom
+              ? await session.detectLoginDom().catch(() => null) : null;
             return {
               pageUrl: blank ? undefined : pageUrl,
               pageTitle: blank ? undefined : pageTitle ?? undefined,
-              isLogin: false,
+              isLogin: !blank && (isLoginScreen(pageUrl, pageTitle) || (dom ? classifyDomLogin(dom) : false)),
               pageBlank: blank,
             };
           })()
@@ -275,11 +297,24 @@ export async function runComputerAgentStep(opts: {
     }
 
     if (result?.isLogin && result.pageUrl) {
-      // Cofre do runtime: não há credencial autorizada de site → intervenção.
+      // F6: consulta o cofre do bot ANTES do handoff. Com mandato,
+      // loga sozinho server-side e continua; sem, card seguro na
+      // conversa atual pergunta o método (F5) — nunca senha no chat.
+      const botId = opts.botId ?? await resolveConversationBotId(opts.userId, opts.conversationId);
+      const attempt = await attemptAssistedLogin({
+        userId: opts.userId, botId, session, pageUrl: result.pageUrl,
+      }).catch(() => null);
+      if (attempt?.status === "logged_in") {
+        return {
+          ok: true, tool, input: "",
+          output: JSON.stringify({ status: "ACTION_OK", loginAssisted: true, pageUrl: attempt.pageUrl, detail: attempt.detail + " Continue a tarefa." }),
+          durationMs: 0,
+        } satisfies ToolResult;
+      }
       await requestHumanIntervention(opts.conversationId, {
-        reason: `Tela de login detectada (${result.pageUrl}) — sem credencial autorizada no cofre do runtime.`,
+        reason: `Parei numa tela de login (${result.pageUrl}). ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`,
         instruction:
-          "Assuma o controle e faça o login DIRETO no navegador isolado. NUNCA cole senha ou token no chat — só ali, na tela real.",
+          "Use o card seguro nesta conversa (email/senha ou email/código) ou assuma o controle e faça o login DIRETO no navegador isolado. NUNCA cole senha ou token no chat.",
         checkpoint: mergeCheckpoint(
           await getLatestCheckpoint(opts.conversationId).catch(() => null),
           { ...parsed, currentStep: "aguardando login do usuário na página de login", nextAction: "continuar a tarefa após o login (sessão autenticada viva no navegador)" },
@@ -296,7 +331,7 @@ export async function runComputerAgentStep(opts: {
           status: "WAITING_HUMAN_LOGIN",
           pageUrl: result.pageUrl,
           detail:
-            "Tela de login detectada. O usuário foi convidado a assumir o controle e fazer login no navegador isolado; a tarefa será retomada do checkpoint após a devolução.",
+            "Tela de login detectada e cofre consultado. Card seguro na conversa atual pergunta o método; após salvar, o login é feito e a tarefa continua do checkpoint.",
         }),
         durationMs: 0,
       } satisfies ToolResult;

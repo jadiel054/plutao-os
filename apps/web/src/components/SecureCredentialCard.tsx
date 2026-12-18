@@ -112,12 +112,24 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         // O valor sai da tela na hora; fica só a identificação.
         setPassword("");
         setSaved(true);
-        setFeedback(
-          `Guardado no cofre: ${data.credential?.label ?? state.host} (${data.credential?.usernameMasked ?? "conta identificada"}). ` +
-            (method === "email_code"
-              ? "O código chega no seu email quando for entrar — ele nunca fica guardado."
-              : "A senha não aparece no chat nem para o agente.")
-        );
+        const savedMsg =
+          `Guardado no cofre: ${data.credential?.label ?? state.host} (${data.credential?.usernameMasked ?? "conta identificada"}). `;
+        if (method === "email_code") {
+          setFeedback(savedMsg + "O código chega no seu email quando for entrar — ele nunca fica guardado.");
+        } else {
+          // F6: salvar no card é o consentimento — loga e continua daí.
+          setFeedback(savedMsg + "Entrando com o cofre e continuando a tarefa…");
+          const loginRes = await fetch("/api/computer/assisted-login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ conversationId, botId }),
+          }).catch(() => null);
+          const loginData = loginRes
+            ? ((await loginRes.json().catch(() => ({}))) as { ok?: boolean; message?: string })
+            : {};
+          setFeedback(savedMsg + (loginData.message ??
+            "Login guardado; se a tela de login continuar, assuma o controle no card ao lado."));
+        }
       } else {
         setFeedback(data.message ?? "Não consegui salvar no cofre agora. Tente de novo.");
       }
@@ -126,7 +138,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
     } finally {
       setBusy(false);
     }
-  }, [method, state.origin, state.host, username, password, botId]);
+  }, [method, state.origin, state.host, username, password, botId, conversationId]);
 
   if (!state.visible) return null;
 

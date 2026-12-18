@@ -22,6 +22,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeEnvValue } from "../env";
 import { isForbiddenNavigateUrl, egressDecisionForUrl, isLoginScreen } from "../urlGuard";
+import { classifyDomLogin, type DomLoginSignals } from "../loginDetect";
 // Import apenas de TIPOS: o `playwright-core` em runtime é carregado por
 // import dinâmico dentro de open() (abaixo). Um import estático aqui faz o
 // Node carregar o pacote — e ler `browsers.json` — no import do módulo,
@@ -552,10 +553,11 @@ class BrowserlessSession implements ComputerSession {
       } catch {
         pageTitle = null;
       }
+      const dom = await this.detectLoginDom().catch(() => null);
       return {
         pageUrl: pageUrl ?? undefined,
         pageTitle: pageTitle ?? undefined,
-        isLogin: isLoginScreen(pageUrl, pageTitle),
+        isLogin: isLoginScreen(pageUrl, pageTitle) || (dom ? classifyDomLogin(dom) : false),
       };
     };
     if (action.kind === "navigate") {
@@ -736,6 +738,70 @@ class BrowserlessSession implements ComputerSession {
   async refreshPageInfo(): Promise<{ pageUrl: string | null; pageTitle: string | null }> {
     await this.settlePageTitle();
     return { pageUrl: this.page?.url() ?? null, pageTitle: this.lastKnownTitle };
+  }
+
+  /** Sinais de login no DOM visível (modal incluso) — F6. */
+  async detectLoginDom(): Promise<DomLoginSignals | null> {
+    if (!this.page) return null;
+    return this.page.evaluate(() => {
+      const visible = (el: Element) => {
+        const r = (el as HTMLElement).getBoundingClientRect();
+        const st = getComputedStyle(el as HTMLElement);
+        return r.width > 0 && r.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+      };
+      const inputs = [...document.querySelectorAll("input")].filter(visible) as HTMLInputElement[];
+      const pw = inputs.filter((i) => i.type === "password");
+      const user = inputs.filter((i) =>
+        ["email", "text", "tel"].includes(i.type) &&
+        /user|email|login|conta|cpf/i.test(`${i.name} ${i.id} ${i.autocomplete} ${i.placeholder}`)
+      );
+      const code = inputs.filter((i) => /code|codigo|otp|token/i.test(`${i.name} ${i.id} ${i.autocomplete}`));
+      const submit = [...document.querySelectorAll('button[type="submit"],input[type="submit"],button')]
+        .filter(visible)
+        .some((b) => /entrar|login|acessar|continuar|sign in/i.test((b as HTMLElement).innerText || (b as HTMLInputElement).value || ""));
+      return { visiblePasswordInputs: pw.length, visibleUsernameInputs: user.length, visibleCodeInputs: code.length, hasSubmit: submit };
+    }).catch(() => null);
+  }
+
+  /**
+   * Preenche usuário+senha e submete (F6). Valores só entram na página;
+   * resultado nunca os ecoa. Setter nativo + eventos p/ frameworks.
+   */
+  async fillLoginForm(username: string, password: string): Promise<{ filled: boolean; submitted: boolean }> {
+    if (!this.page) return { filled: false, submitted: false };
+    const result = await this.page.evaluate(([u, pw]) => {
+      const visible = (el: Element) => {
+        const r = (el as HTMLElement).getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const inputs = [...document.querySelectorAll("input")].filter(visible) as HTMLInputElement[];
+      const pass = inputs.find((i) => i.type === "password");
+      if (!pass) return { filled: false, submitted: false };
+      const form = pass.form;
+      const scope = form ? [...form.querySelectorAll("input")] as HTMLInputElement[] : inputs;
+      const user = scope.find((i) => i !== pass && ["email", "text", "tel"].includes(i.type));
+      const set = (el: HTMLInputElement, v: string) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        if (setter) setter.call(el, v); else el.value = v;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      if (user) set(user, u);
+      set(pass, pw);
+      let submitted = false;
+      const btn = (form ? [...form.querySelectorAll('button[type="submit"],input[type="submit"],button')] : [...document.querySelectorAll("button")])
+        .filter(visible)
+        .find((b) => /entrar|login|acessar|continuar|sign in/i.test((b as HTMLElement).innerText || (b as HTMLInputElement).value || ""));
+      if (btn) { (btn as HTMLElement).click(); submitted = true; }
+      else if (form) { form.requestSubmit(); submitted = true; }
+      return { filled: true, submitted };
+    }, [username, password] as const).catch(() => ({ filled: false, submitted: false }));
+    if (result.submitted) {
+      await this.page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => undefined);
+      await this.settlePageTitle().catch(() => undefined);
+    }
+    this.renewLease();
+    return result;
   }
 
   async captureFrame(): Promise<ComputerScreenFrame | null> {

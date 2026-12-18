@@ -177,6 +177,13 @@ export type ComputerSession = {
   captureFrame?(): Promise<ComputerScreenFrame | null>;
   /** URL/título vivos da página atual, quando suportado. */
   refreshPageInfo?(): Promise<{ pageUrl: string | null; pageTitle: string | null }>;
+  /** Sinais de login no DOM (modal incluso), quando suportado. */
+  detectLoginDom?(): Promise<import("./loginDetect").DomLoginSignals | null>;
+  /**
+   * Preenche login server-side (F6): valores nunca voltam no resultado.
+   * Só o executor chama, com mandato/consentimento já conferidos.
+   */
+  fillLoginForm?(username: string, password: string): Promise<{ filled: boolean; submitted: boolean }>;
   /**
    * CAS do controle agente × humano: só troca se o estado atual for `from`.
    * Exclusividade atômica — a chamada perdedora devolve false.
