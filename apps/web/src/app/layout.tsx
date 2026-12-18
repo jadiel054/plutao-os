@@ -30,7 +30,7 @@ export const metadata: Metadata = {
   },
   description: "Sistema Abraçado com o Esforço, Dedicação e Evolução.",
   applicationName: "Plutão",
-  manifest: "/manifest.webmanifest",
+  manifest: "/manifest.webmanifest?v=orbita2",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",

@@ -7,10 +7,22 @@
  * - skipWaiting + clients.claim for fast deploys
  */
 
-const CACHE_VERSION = "plutao-v0.3.0";
+const CACHE_VERSION = "plutao-v0.4.0";
 const SHELL_CACHE = `shell-${CACHE_VERSION}`;
 
-const SHELL_ASSETS = ["/", "/manifest.webmanifest"];
+const SHELL_ASSETS = ["/"];
+
+// Identidade (manifest + ícones): nunca cache-first. O Android gera o
+// splash do PWA a partir do manifest/ícone da instalação; servir manifest
+// velho do cache congela a identidade antiga na abertura.
+function isIdentityRequest(url) {
+  try {
+    const u = new URL(url);
+    return u.pathname === "/manifest.webmanifest" || u.pathname.startsWith("/brand/");
+  } catch {
+    return false;
+  }
+}
 
 function isApiRequest(url) {
   try {
@@ -72,6 +84,15 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() => caches.match(request).then((r) => r || caches.match("/")))
+    );
+    return;
+  }
+
+  // Identity assets: network-first so a new manifest/icon reaches the
+  // installed PWA (Android regenerates its splash from them).
+  if (isIdentityRequest(request.url)) {
+    event.respondWith(
+      fetch(request, { cache: "no-cache" }).catch(() => caches.match(request))
     );
     return;
   }
