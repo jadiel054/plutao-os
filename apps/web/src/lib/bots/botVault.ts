@@ -374,8 +374,9 @@ export type BotSiteLoginForUse = {
   label: string;
   /** Usuário decifrado — só para o executor, no momento do uso. */
   username: string;
-  /** Senha decifrada — só para o executor, no momento do uso. */
-  password: string;
+  /** Senha decifrada — só para o executor. Null no método email/código. */
+  password: string | null;
+  method: "email_password" | "email_code";
 };
 
 /**
@@ -415,8 +416,13 @@ export async function findBotSiteLoginForUse(
     const parsed = JSON.parse(decryptToken(row.secretEncrypted)) as {
       username?: unknown;
       password?: unknown;
+      method?: unknown;
     };
-    if (typeof parsed.username !== "string" || typeof parsed.password !== "string") {
+    const method = parsed.method === "email_code" ? "email_code" : "email_password";
+    if (
+      typeof parsed.username !== "string" ||
+      (method === "email_password" && typeof parsed.password !== "string")
+    ) {
       return null;
     }
     await db
@@ -428,7 +434,8 @@ export async function findBotSiteLoginForUse(
       origin,
       label: row.label,
       username: parsed.username,
-      password: parsed.password,
+      password: typeof parsed.password === "string" ? parsed.password : null,
+      method,
     };
   } catch (error) {
     if (isMissingTableError(error)) return null;

@@ -138,7 +138,11 @@ export function validateBotCredentialInput(body: unknown): BotCredentialInputRes
       return { ok: false, message: "Informe o usuário/email do login." };
     }
     const password = typeof raw.secret === "string" ? raw.secret : "";
-    if (!password.trim() || password.length > MAX_SECRET_CHARS) {
+    // Método email/código (F5 fogo): código é de uso único e NUNCA é
+    // guardado — o cofre guarda só o email identificado + o método,
+    // para o agente saber como entrar da próxima vez.
+    const method = raw.method === "email_code" ? "email_code" : "email_password";
+    if (method === "email_password" && (!password.trim() || password.length > MAX_SECRET_CHARS)) {
       return { ok: false, message: "Informe a senha — ela não volta a aparecer depois de salva." };
     }
     return {
@@ -148,8 +152,12 @@ export function validateBotCredentialInput(body: unknown): BotCredentialInputRes
         label: label || new URL(origin).hostname,
         username,
         purpose,
-        secret: JSON.stringify({ username, password }),
-        metadata: { kind: "site_login", origin },
+        secret: JSON.stringify({
+          username,
+          password: method === "email_password" ? password : null,
+          method,
+        }),
+        metadata: { kind: "site_login", origin, method },
       },
     };
   }

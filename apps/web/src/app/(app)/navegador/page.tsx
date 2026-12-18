@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
 import { BrowserSessionWorkspace } from "@/components/computer/BrowserSessionWorkspace";
+import { SecureCredentialCard } from "@/components/SecureCredentialCard";
 import { sendComputerInput } from "@/lib/computer/client";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
 import { WORKSPACE_STATUS_LABELS } from "@/lib/computer/workspace";
@@ -459,6 +460,10 @@ export default function NavigatorPage() {
             </div>
           </section>
         )}
+
+        {activeConversationId && !blocked ? (
+          <SecureCredentialCard conversationId={activeConversationId} />
+        ) : null}
 
         {activeConversationId && !blocked ? (
           <BrowserSessionWorkspace

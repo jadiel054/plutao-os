@@ -12,6 +12,7 @@ import { LongInputModal, type ArtifactRef } from "@/components/LongInputModal";
 import { MissionWorkspaceBar } from "@/components/MissionWorkspaceBar";
 import { AgentComputerPanel } from "@/components/AgentComputerPanel";
 import { ComputerInterventionCard } from "@/components/ComputerInterventionCard";
+import { SecureCredentialCard } from "@/components/SecureCredentialCard";
 import { ComposerModelSelector } from "@/components/chat/ComposerModelSelector";
 import {
   DEFAULT_EFFORT,
@@ -2358,7 +2359,19 @@ function ChatPageInner() {
             {(() => {
               const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
               return lastAssistant && activeConversationId ? (
-                <ComputerInterventionCard conversationId={activeConversationId} />
+                <>
+                  {/* F5: parou no login → card seguro na conversa atual
+                      (chat principal e chat do bot, mesmo componente). */}
+                  <SecureCredentialCard
+                    conversationId={activeConversationId}
+                    preferredBotId={
+                      selectedBotId ??
+                      serverConversations.find((c) => c.id === activeConversationId)?.botId ??
+                      null
+                    }
+                  />
+                  <ComputerInterventionCard conversationId={activeConversationId} />
+                </>
               ) : null;
             })()}
             {/* Card do navegador: sessão viva ou ação de navegador no
