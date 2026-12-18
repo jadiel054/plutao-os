@@ -358,10 +358,47 @@ function ChatPageInner() {
     // folha; a barra some se não sobrar nenhuma pendência.
     approvalReview.advanceAfter(g.id);
     setPendingGates((prev) => prev.filter((x) => x.id !== g.id));
+    // Criação de bot decidida no card: o anúncio já foi gravado na
+    // conversa pelo servidor; aqui ele aparece na hora, sem recarregar.
+    if (g.provider === "system" && g.capability === "bots.create") {
+      const botPath = result.output?.match(/\/bots\/[\w-]+/)?.[0];
+      const announcement =
+        result.status === "executed" && botPath
+          ? `Pronto: o bot **${g.target}** nasceu com espaço, chat e memória próprios.\n\n[Abrir o espaço do ${g.target}](${botPath})`
+          : result.status === "rejected"
+            ? `Você recusou a criação do bot **${g.target}** no card — nada foi criado.`
+            : result.status === "failed"
+              ? `Não consegui criar o bot **${g.target}**${result.error ? `: ${result.error}` : "."} Nenhum bot novo foi criado.`
+              : null;
+      if (announcement) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: crypto.randomUUID(),
+            role: "assistant" as const,
+            content: announcement,
+            timestamp: new Date().toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+          },
+        ]);
+      }
+    }
     if (result.status === "executed") {
-      addToast("Escrita aprovada e executada.", "success");
+      addToast(
+        g.provider === "system" && g.capability === "bots.create"
+          ? "Bot criado. O link do espaço dele está na conversa."
+          : "Escrita aprovada e executada.",
+        "success"
+      );
     } else if (result.status === "rejected") {
-      addToast("Escrita rejeitada. Nada foi alterado no provedor.", "info");
+      addToast(
+        g.provider === "system" && g.capability === "bots.create"
+          ? "Criação recusada. Nenhum bot foi criado."
+          : "Escrita rejeitada. Nada foi alterado no provedor.",
+        "info"
+      );
     } else if (result.error) {
       addToast(result.error, "error");
     }
@@ -1690,6 +1727,22 @@ function ChatPageInner() {
             writeAppearancePrefs({ palette: uiEffect.palette as never });
           } else if (uiEffect?.type === "navigate" && uiEffect.route?.startsWith("/")) {
             router.push(uiEffect.route);
+          }
+          // Card de aprovação aberto neste turno (ex.: criar bot pelo
+          // chat): entra na barra de pendências na hora, sem recarregar.
+          const openedGate = data.pendingGate as PendingWriteGate | null | undefined;
+          if (openedGate?.id) {
+            setPendingGates((prev) =>
+              prev.some((g) => g.id === openedGate.id)
+                ? prev
+                : [
+                    ...prev,
+                    {
+                      ...openedGate,
+                      detail: parseWriteGateDetail(openedGate.detail),
+                    },
+                  ]
+            );
           }
           // Chat v2: avisa só se a aba estiver oculta (som + título da aba).
           notifyResponseReady(reply.slice(0, 80) + (reply.length > 80 ? "…" : ""));

@@ -2,8 +2,11 @@
 /**
  * Ambiente de trabalho do bot (0037).
  *
- * Áreas integradas pelo mesmo botId: Visão geral, Chat, Tarefas, Workspace,
- * Memória, Comunicação interna, Integrações e Atividade. Todos os dados vêm
+ * Áreas integradas pelo mesmo botId: Visão geral, Chat, Tarefas, Computador,
+ * Workspace, Memória, Cofre, Comunicação interna, Integrações e Atividade.
+ * O computador real do bot vive na sala dele no Escritório (a aba aponta
+ * para lá) e o cofre por bot chega numa próxima etapa — as duas abas
+ * declaram isso na tela, sem fingir funcionalidade. Todos os dados vêm
  * das APIs reais (workspace persistente, rede interna em bot_messages, missões
  * no runtime durável) — nenhum estado simulado.
  */
@@ -17,8 +20,10 @@ export type EnvironmentTab =
   | "visao"
   | "chat"
   | "tarefas"
+  | "computador"
   | "workspace"
   | "memoria"
+  | "cofre"
   | "comunicacao"
   | "integracoes"
   | "atividade";
@@ -27,8 +32,10 @@ export const BOT_ENVIRONMENT_TABS: Array<{ id: EnvironmentTab; label: string }> 
   { id: "visao", label: "Visão geral" },
   { id: "chat", label: "Chat" },
   { id: "tarefas", label: "Tarefas" },
+  { id: "computador", label: "Computador" },
   { id: "workspace", label: "Workspace" },
   { id: "memoria", label: "Memória" },
+  { id: "cofre", label: "Cofre" },
   { id: "comunicacao", label: "Comunicação" },
   { id: "integracoes", label: "Integrações" },
   { id: "atividade", label: "Atividade" },
@@ -137,7 +144,7 @@ export function BotEnvironment({
     <div className="space-y-4">
       <nav
         aria-label="Áreas do bot"
-        className="flex flex-wrap gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5"
+        className="flex flex-nowrap gap-1.5 overflow-x-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5"
       >
         {BOT_ENVIRONMENT_TABS.map((entry) => (
           <button
@@ -145,7 +152,7 @@ export function BotEnvironment({
             type="button"
             onClick={() => setTab(entry.id)}
             aria-current={tab === entry.id}
-            className={`rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+            className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
               tab === entry.id
                 ? "bg-[var(--selo)]/15 text-[var(--selo)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -161,8 +168,10 @@ export function BotEnvironment({
       {tab === "tarefas" ? (
         <TasksPanel bot={bot} notify={notify} onBotChanged={onBotChanged} onOpenTab={setTab} />
       ) : null}
+      {tab === "computador" ? <ComputerPanel bot={bot} /> : null}
       {tab === "workspace" ? <WorkspacePanel bot={bot} notify={notify} /> : null}
       {tab === "memoria" ? <MemoriesPanel bot={bot} notify={notify} /> : null}
+      {tab === "cofre" ? <VaultPanel bot={bot} /> : null}
       {tab === "comunicacao" ? <NetworkPanel bot={bot} notify={notify} /> : null}
       {tab === "integracoes" ? <IntegrationsPanel bot={bot} /> : null}
       {tab === "atividade" ? <ActivityPanel bot={bot} /> : null}
@@ -998,6 +1007,60 @@ function ActivityPanel({ bot }: { bot: BotDetail }) {
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+/**
+ * Computador do bot: a tela real dele (navegador ao vivo, assumir o
+ * controle, evidências) vive na sala do bot no Escritório. Esta aba
+ * aponta para lá com o estado honesto — não desenha uma tela fingida.
+ */
+function ComputerPanel({ bot }: { bot: BotDetail }) {
+  return (
+    <div className={panelClass} data-testid="bot-computer-panel">
+      <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">
+        Computador do bot
+      </p>
+      <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+        O computador do {bot.name} — a tela do navegador dele, onde você vê o que ele está
+        fazendo e pode assumir o controle — fica na sala dele no Escritório. É lá que a tela
+        real aparece; aqui eu não desenho uma cópia fingida.
+      </p>
+      <a
+        href={`/escritorio/${encodeURIComponent(bot.id)}`}
+        className="mt-3 inline-flex min-h-[44px] items-center rounded-xl border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--text-primary)]"
+      >
+        Abrir a sala do {bot.name} no Escritório
+      </a>
+      <p className="mt-3 text-[11px] leading-relaxed text-[var(--text-muted)]">
+        Se ele ainda não ligou o computador, a sala mostra isso e você pode pedir uma tarefa
+        no chat dele para ele começar a trabalhar.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Cofre do bot: ainda não existe para bots em geral — chega numa próxima
+ * etapa. A aba nasce declarando isso, sem campo de senha fingido e sem
+ * pedir segredo no chat.
+ */
+function VaultPanel({ bot }: { bot: BotDetail }) {
+  return (
+    <div className={panelClass} data-testid="bot-vault-panel">
+      <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[var(--selo)]">
+        Cofre do bot
+      </p>
+      <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+        O cofre próprio do {bot.name} — onde os logins dele vão ficar guardados com segurança,
+        separados dos seus e dos outros bots — chega numa próxima etapa.
+      </p>
+      <ul className="mt-3 space-y-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+        <li>Hoje nenhum login ou senha fica guardado aqui.</li>
+        <li>Não envie senha pelo chat: quando o cofre chegar, você vai preencher num card seguro, sem a senha aparecer na conversa.</li>
+        <li>Até lá, se o {bot.name} precisar entrar em algum site, ele vai parar e te chamar para você fazer o login.</li>
+      </ul>
     </div>
   );
 }
