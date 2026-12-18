@@ -92,3 +92,4 @@ export function formatPageSnapshot(snapshot: PageSnapshot): string {
   }
   return lines.join("\n");
 }
+
