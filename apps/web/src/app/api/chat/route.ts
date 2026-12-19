@@ -678,8 +678,9 @@ export async function POST(req: NextRequest) {
       !missionId &&
       activeConversationId &&
       detectCurrentPageRequest(lastUserText)
-        ? await computerSessions
-            .durableView(activeConversationId, user.id)
+        ? await (activeBot
+            ? computerSessions.durableViewForBot(user.id, activeBot.id)
+            : computerSessions.durableView(activeConversationId, user.id))
             .then((view) => Boolean(view.sessionId) && view.status !== "offline")
             .catch(() => false)
         : false;
@@ -697,6 +698,7 @@ export async function POST(req: NextRequest) {
         history: history.slice(-6),
         modelConfig: getModelConfig(),
         mode: "browser",
+        botId: activeBot?.id ?? null,
       });
       const replyContent = flow.executed
         ? flow.finalText

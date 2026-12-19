@@ -186,8 +186,36 @@ export async function runComputerAgentStep(opts: {
     return toolFailure(tool, "NO_CONVERSATION", "O computador remoto opera dentro de uma conversa.");
   }
 
-  // CONTROLE HUMANO ATIVO → o agente NÃO executa nada (pausa real).
-  if (await isHumanInControl(opts.conversationId, opts.userId)) {
+  // DONO DA SESSÃO (PR1 Sala do Bot): conversa de bot reserva/usa a sessão
+  // DO BOT (computer_sessions.bot_id), nunca uma sessão genérica. Antes a
+  // reserva saía sem botId: a sala/monitor do bot (durableViewForBot) não
+  // enxergava o computador que o chat do bot tinha ligado, e o bot podia
+  // disputar a política genérica em vez da dele. Bot explícito do chamador
+  // vence; ausente, resolve pelo bot persistido na conversa. Chat principal
+  // sem bot segue genérico (botId null — política intacta).
+  const botId =
+    opts.botId ?? (await resolveConversationBotId(opts.userId, opts.conversationId));
+  // Sessão viva DESTE bot pode estar vinculada a outra conversa dele (ex.:
+  // ligada pela sala /escritorio/[id]): operar NELA, pela conversationId da
+  // sessão — attach/ensure/reserva e o gate durável leem essa conversa.
+  // Sem sessão viva, a conversa atual é a de trabalho e a reserva nasce nela
+  // já com bot_id. Checkpoint/card de login continuam na conversa atual,
+  // onde o usuário está falando.
+  const botView = botId
+    ? await computerSessions.durableViewForBot(opts.userId, botId).catch(() => null)
+    : null;
+  const sessionConversationId =
+    botView?.sessionId && botView.conversationId
+      ? botView.conversationId
+      : opts.conversationId;
+
+  // CONTROLE HUMANO ATIVO → o agente NÃO executa nada (pausa real). Vale
+  // para a conversa atual E para a conversa da sessão do bot, se diferirem.
+  if (
+    (await isHumanInControl(opts.conversationId, opts.userId)) ||
+    (sessionConversationId !== opts.conversationId &&
+      (await isHumanInControl(sessionConversationId, opts.userId)))
+  ) {
     return toolFailure(
       tool,
       "HUMAN_IN_CONTROL",
@@ -203,7 +231,7 @@ export async function runComputerAgentStep(opts: {
   // durável definitiva roda DEPOIS de garantir a sessão (a reserva nasce
   // com controller "agent" no store) e ANTES de qualquer comando CDP.
   const durableBefore = await computerSessions
-    .durableControllerState(opts.conversationId, opts.userId)
+    .durableControllerState(sessionConversationId, opts.userId)
     .catch(() => "unknown" as const);
   if (durableBefore === "human") {
     return toolFailure(tool, "HUMAN_IN_CONTROL", "Controle humano ativo (durável) — agente pausado.");
@@ -227,13 +255,13 @@ export async function runComputerAgentStep(opts: {
   const ephemeralRef: { current: ComputerSession | null } = { current: null };
   const attach = async () =>
     (ephemeralRef.current = await computerSessions
-      .attachForAction(opts.conversationId!, opts.userId)
+      .attachForAction(sessionConversationId, opts.userId)
       .catch(() => null));
   const ensure = async () =>
-    computerSessions.ensureSession(opts.conversationId!, opts.userId).catch(() => null);
+    computerSessions.ensureSession(sessionConversationId, opts.userId).catch(() => null);
   const reserve = async () =>
     computerSessions
-      .reserve({ conversationId: opts.conversationId!, userId: opts.userId })
+      .reserve({ conversationId: sessionConversationId, userId: opts.userId, botId })
       .then(
         (r) => (r.ok ? r.session : null),
         () => null
@@ -254,7 +282,7 @@ export async function runComputerAgentStep(opts: {
   // CONFIRMAÇÃO DURÁVEL definitiva, com a sessão já garantida e ANTES de
   // qualquer comando: humano → pausa; não confirmado → nenhum CDP.
   const durable = await computerSessions
-    .durableControllerState(opts.conversationId, opts.userId)
+    .durableControllerState(sessionConversationId, opts.userId)
     .catch(() => "unknown" as const);
   if (durable !== "agent") {
     await ephemeralRef.current?.close().catch(() => undefined);
@@ -372,13 +400,18 @@ export async function runComputerAgentStep(opts: {
         ].slice(-20);
       }
       await saveComputerCheckpoint(opts.conversationId, updated).catch(() => undefined);
+      // Sessão do bot vinculada a outra conversa: o mesmo checkpoint vai
+      // para lá também, para a retomada pela sala/conversa da sessão não
+      // partir de um objetivo velho.
+      if (sessionConversationId !== opts.conversationId) {
+        await saveComputerCheckpoint(sessionConversationId, updated).catch(() => undefined);
+      }
     }
 
     if (result?.isLogin && result.pageUrl) {
       // F6: consulta o cofre do bot ANTES do handoff. Com mandato,
       // loga sozinho server-side e continua; sem, card seguro na
       // conversa atual pergunta o método (F5) — nunca senha no chat.
-      const botId = opts.botId ?? await resolveConversationBotId(opts.userId, opts.conversationId);
       const attempt = await attemptAssistedLogin({
         userId: opts.userId, botId, session, pageUrl: result.pageUrl,
       }).catch(() => null);

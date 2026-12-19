@@ -87,6 +87,7 @@ import { dispatchAppNotification } from "@/lib/notifications/notifyService";
 import { applyMessageView, type MessageViewMode } from "@/lib/chat/messageView";
 import { deriveAgentActivity } from "@/lib/chat/activityState";
 import { providerDisplayName } from "@/lib/chat/toolLogos";
+import { resolveBotDeepLinkConversation } from "@/lib/chat/botDeepLink";
 
 type PendingWriteGate = {
   id: string;
@@ -849,6 +850,13 @@ function ChatPageInner() {
 
   const init = useCallback(async () => {
     setError(null);
+    // /chat?bot=<id>: conversa de trabalho do bot a abrir (resolvida abaixo,
+    // depois que bots e conversas carregarem).
+    let botDeepLink: {
+      botId: string;
+      liveSessionConversationId: string | null;
+      workConversationId: string | null;
+    } | null = null;
     try {
       void refreshLocalModelsList();
       const me = await fetch("/api/auth/me", { cache: "no-store" });
@@ -920,10 +928,37 @@ function ChatPageInner() {
             if (Array.isArray(bData.bots)) {
               const list = bData.bots as BotListItem[];
               setBots(list);
-              // Deep link vindo do hub: /chat?bot=<id>
+              // Deep link vindo do hub: /chat?bot=<id> abre a conversa de
+              // TRABALHO do bot (sessão viva dele manda) — não só troca o
+              // seletor numa conversa nova/genérica, onde painel e card do
+              // computador (por conversationId) não veem a sessão do bot.
               const fromBotQuery = searchParams.get("bot");
               if (fromBotQuery && list.some((bot) => bot.id === fromBotQuery)) {
                 setSelectedBotId(fromBotQuery);
+                botDeepLink = {
+                  botId: fromBotQuery,
+                  liveSessionConversationId: null,
+                  workConversationId: null,
+                };
+                try {
+                  const compRes = await fetch(
+                    `/api/bots/${encodeURIComponent(fromBotQuery)}/computer`,
+                    { cache: "no-store" }
+                  );
+                  if (compRes.ok) {
+                    const comp = (await compRes.json()) as {
+                      chat?: { id?: unknown } | null;
+                      computer?: { conversationId?: unknown; sessionId?: unknown } | null;
+                    };
+                    botDeepLink.workConversationId =
+                      typeof comp.chat?.id === "string" ? comp.chat.id : null;
+                    botDeepLink.liveSessionConversationId =
+                      comp.computer?.sessionId &&
+                      typeof comp.computer.conversationId === "string"
+                        ? comp.computer.conversationId
+                        : null;
+                  }
+                } catch { /* sem API: cai na conversa mais recente do bot */ }
               }
             }
           }
@@ -977,7 +1012,18 @@ function ChatPageInner() {
           // conversa nova e limpa, sem restaurar histórico.
           const wantsNew = searchParams.get("new") === "1";
           const fromConvQuery = wantsNew ? null : searchParams.get("conversation");
-          if (fromConvQuery && convs.some((c) => c.id === fromConvQuery)) {
+          const botConversationId =
+            !wantsNew && botDeepLink
+              ? resolveBotDeepLinkConversation({
+                  botId: botDeepLink.botId,
+                  conversations: convs,
+                  liveSessionConversationId: botDeepLink.liveSessionConversationId,
+                  workConversationId: botDeepLink.workConversationId,
+                })
+              : null;
+          if (botConversationId) {
+            await selectConversation(botConversationId);
+          } else if (fromConvQuery && convs.some((c) => c.id === fromConvQuery)) {
             await selectConversation(fromConvQuery);
           }
           // Sem ?conversation= na URL: abre um Chat novo e limpo.

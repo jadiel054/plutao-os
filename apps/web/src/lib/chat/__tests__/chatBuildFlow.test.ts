@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   dispatchChatBuildTool,
   extractBuildFiles,
+  humanizeComputerToolOutput,
   runChatBuildFlow,
+  scrubRawComputerJson,
 } from "../buildRunner";
 import { InMemoryStorage, setStorageBackend, resetStorage } from "@/lib/runtime/tools/storage";
 
@@ -108,5 +110,43 @@ describe("Chat Build Runtime (criação na conversa, sem missão)", () => {
       expect(typeof flow.notice).toBe("string");
       expect(flow.notice).toContain("Nenhuma missão foi criada");
     }
+  });
+});
+
+describe("humanizeComputerToolOutput — JSON interno nunca vai para a tela", () => {
+  it("ACTION_OK vira frase PT-BR com URL/título reais, sem status cru", () => {
+    const text = humanizeComputerToolOutput(
+      JSON.stringify({ status: "ACTION_OK", pageUrl: "https://kiwify.com.br/", pageTitle: "Kiwify" })
+    );
+    expect(text).toContain("https://kiwify.com.br/");
+    expect(text).toContain("Kiwify");
+    expect(text).not.toContain("ACTION_OK");
+    expect(text).not.toContain("{");
+  });
+
+  it("WAITING_HUMAN_LOGIN explica o card seguro e a continuação", () => {
+    const text = humanizeComputerToolOutput(
+      JSON.stringify({ status: "WAITING_HUMAN_LOGIN", pageUrl: "https://kiwify.com.br/login", detail: "interno" })
+    );
+    expect(text).toContain("tela de login");
+    expect(text).toContain("card seguro");
+    expect(text).not.toContain("WAITING_HUMAN_LOGIN");
+  });
+
+  it("saída ilegível não vaza texto cru", () => {
+    expect(humanizeComputerToolOutput("lixo {")).toBe("Executei a ação no navegador.");
+  });
+
+  it("scrub remove eco do JSON e mantém frase boa do modelo", () => {
+    const fallback = "Executei no navegador e a página atual é a Kiwify.";
+    expect(
+      scrubRawComputerJson('{"status":"ACTION_OK","pageUrl":"https://kiwify.com.br/"}', fallback)
+    ).toBe(fallback);
+    const good =
+      'Abri a Kiwify para você e já li a tela inicial. {"status":"ACTION_OK"}';
+    const scrubbed = scrubRawComputerJson(good, fallback);
+    expect(scrubbed).toContain("Abri a Kiwify");
+    expect(scrubbed).not.toContain("ACTION_OK");
+    expect(scrubRawComputerJson("Resposta normal.", fallback)).toBe("Resposta normal.");
   });
 });
