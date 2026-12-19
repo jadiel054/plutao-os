@@ -3,7 +3,9 @@
  *
  * É a ferramenta que torna o fluxo funcional REAL: Nix recebe a tarefa,
  * localiza o sistema (GitHub/Vercel/contexto) e opera o site no Chromium
- * remoto como um usuário — mouse, teclado, navegação — sempre com:
+ * remoto como um usuário — navegação e clique/digitação por elemento
+ * numerado (mouse/tecla por coordenada NÃO existem para o agente;
+ * takeover humano usa rota própria) — sempre com:
  *  - controller DURÁVEL confirmado como "agent" ANTES de cada comando
  *    (não confirmado → nenhum comando CDP é enviado — fail-safe);
  *  - controle humano ATIVO → a recusa é imediata (pausa real do agente);
@@ -23,6 +25,7 @@ import type { ComputerActionResult, ComputerBrowserAction, ComputerSession } fro
 import type { ToolName, ToolResult } from "@/lib/runtime/tools/types";
 import {
   getLatestCheckpoint,
+  getPendingLoginIntervention,
   requestHumanIntervention,
   saveComputerCheckpoint,
   type ComputerCheckpoint,
@@ -74,8 +77,6 @@ type AgentComputerInput = Partial<{
   label: string;
   submit: boolean;
 }>;
-
-export const MAX_AGENT_INPUT_TEXT = 64;
 
 export type ParsedAgentComputerInput = {
   /**
@@ -129,17 +130,6 @@ export function parseAgentComputerInput(raw: string): ParsedAgentComputerInput |
     const url = assertPublicHttpUrl(p.url);
     if (!url.ok) return null;
     return { action: { kind: "navigate", url: url.url }, ...meta };
-  }
-  if (p.kind === "mouse") {
-    const x = num(p.x); const y = num(p.y);
-    if (x === null || y === null) return null;
-    const type = p.type === "move" || p.type === "down" || p.type === "up" || p.type === "click" ? p.type : null;
-    if (!type) return null;
-    return { action: { kind: "mouse", type, x, y, button: "left", clickCount: 1 }, ...meta };
-  }
-  if (p.kind === "key") {
-    if (typeof p.text !== "string" || !p.text || p.text.length > MAX_AGENT_INPUT_TEXT) return null;
-    return { action: { kind: "key", type: "press", text: p.text }, ...meta };
   }
   if (p.kind === "scroll") {
     const x = num(p.x); const y = num(p.y); const dx = num(p.deltaX); const dy = num(p.deltaY);
@@ -259,12 +249,36 @@ export async function runComputerAgentStep(opts: {
     return toolFailure(tool, "HUMAN_IN_CONTROL", "Controle humano ativo (durável) — agente pausado.");
   }
 
+  // PARADA DURA NO SERVIDOR: intervenção de login pendente (card seguro
+  // aguardando) → nenhum passo do agente executa ação, em nenhuma
+  // superfície. Só resolve pelo card/login assistido ou devolução do
+  // controle humano. Vale para a conversa atual e a da sessão do bot.
+  const pendingLogin =
+    (await getPendingLoginIntervention(opts.conversationId).catch(() => null)) ??
+    (sessionConversationId !== opts.conversationId
+      ? await getPendingLoginIntervention(sessionConversationId).catch(() => null)
+      : null);
+  if (pendingLogin) {
+    return {
+      ok: true,
+      tool,
+      input: "",
+      output: JSON.stringify({
+        status: "WAITING_HUMAN_LOGIN",
+        pageUrl: pendingLogin.pageUrl,
+        detail:
+          "Login aguardando você no card seguro/conversa — nenhuma ação executada. Após o login, a tarefa continua do checkpoint.",
+      }),
+      durationMs: 0,
+    } satisfies ToolResult;
+  }
+
   const parsed = parseAgentComputerInput(opts.input);
   if (!parsed) {
     return toolFailure(
       tool,
       "INVALID_INPUT",
-      "Use {\"kind\":\"navigate\"|\"read\"|\"click\"|\"type\"|\"inspect\"|\"mouse\"|\"key\"|\"scroll\", ...}. \"read\" lê a tela (texto + botões/campos numerados); \"click\"/\"type\" agem pelo index ou label da leitura. Informe objective/currentStep/nextAction junto da ação para manter o checkpoint."
+      "Use {\"kind\":\"navigate\"|\"read\"|\"click\"|\"type\"|\"inspect\"|\"scroll\", ...}. \"read\" lê a tela (texto + botões/campos numerados); \"click\"/\"type\" agem pelo index ou label da leitura — mouse/tecla por coordenada não existem para o agente. Informe objective/currentStep/nextAction junto da ação para manter o checkpoint."
     );
   }
 
@@ -376,6 +390,7 @@ export async function runComputerAgentStep(opts: {
       const check = checkDestructiveAction({ label: targetLabel, objective: parsed.objective });
       if (check.destructive && !check.authorized) {
         await requestHumanIntervention(opts.conversationId, {
+          kind: "confirmation",
           reason: `Parei antes de uma ação de ${check.kind} ("${targetLabel}") que não estava autorizada no objetivo.`,
           instruction:
             "Assuma o navegador para fazer você mesmo, ou peça de novo autorizando essa ação explicitamente. Nada foi executado.",
@@ -512,7 +527,7 @@ export async function runComputerAgentStep(opts: {
               ? `leu a tela${result?.pageTitle ? ` (“${result.pageTitle}”)` : ""}`
               : parsed.action.kind === "click" || parsed.action.kind === "type"
                 ? (elementDetail ?? parsed.action.kind)
-              : `${parsed.action.kind} em (${parsed.action.kind === "mouse" || parsed.action.kind === "scroll" ? `${parsed.action.x},${parsed.action.y}` : "teclado"})`)
+              : `rolou a tela em (${parsed.action.kind === "scroll" ? `${parsed.action.x},${parsed.action.y}` : "página"})`)
             + (result?.isLogin ? " → tela de login detectada" : ""),
         ].slice(-20);
       }
@@ -527,6 +542,7 @@ export async function runComputerAgentStep(opts: {
 
     if (challenge && !result?.isLogin) {
       await requestHumanIntervention(opts.conversationId, {
+        kind: "challenge",
         reason: `Parei porque a página pediu ${challenge}.`,
         instruction:
           "Assuma o navegador, resolva a verificação e devolva o controle — eu retomo o objetivo daqui. Nunca cole código/senha no chat.",
@@ -570,6 +586,7 @@ export async function runComputerAgentStep(opts: {
         } satisfies ToolResult;
       }
       await requestHumanIntervention(opts.conversationId, {
+        kind: "login",
         reason: `Parei numa tela de login (${result.pageUrl}). ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`,
         instruction:
           "Use o card seguro nesta conversa (email/senha ou email/código) ou assuma o controle e faça o login DIRETO no navegador isolado. NUNCA cole senha ou token no chat.",

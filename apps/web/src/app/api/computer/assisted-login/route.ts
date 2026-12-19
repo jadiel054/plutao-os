@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   const user = await getAuthOrGuestUser().catch(() => null);
   if (!user) return NextResponse.json({ ok: false, message: "Não autorizado" }, { status: 401 });
   const body = (await request.json().catch(() => ({}))) as {
-    conversationId?: unknown; botId?: unknown;
+    conversationId?: unknown; botId?: unknown; credentialId?: unknown; username?: unknown;
   };
   const conversationId = typeof body.conversationId === "string" ? body.conversationId : "";
   const botId = typeof body.botId === "string" && body.botId ? body.botId : null;
@@ -49,7 +49,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, status: "no_page", message: "Nenhuma página de login aberta; login guardado no cofre." });
     }
     const outcome = await attemptAssistedLogin({
-      userId: user.id, botId, session, pageUrl, consentNow: true,
+      userId: user.id,
+      botId,
+      session,
+      pageUrl,
+      consentNow: true,
+      credentialId: typeof body.credentialId === "string" ? body.credentialId : null,
+      username: typeof body.username === "string" ? body.username : null,
     });
     if (outcome.status !== "logged_in") {
       return NextResponse.json({ ok: false, status: outcome.status, message: outcome.detail });

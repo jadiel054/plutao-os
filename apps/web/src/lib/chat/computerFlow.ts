@@ -35,6 +35,7 @@ import { appendConversationEvent } from "@/lib/events/appendConversationEvent";
 import { emitComputerState } from "./computer";
 import {
   COMPUTER_SOURCE,
+  readInterventionStateFromEvents,
   emptyCheckpoint,
   normalizeCheckpoint,
   type ComputerCheckpoint,
@@ -147,6 +148,7 @@ export async function requestHumanIntervention(
   };
   await emitComputerState(conversationId, "waiting_human", request.reason, {
     intervention: {
+      kind: request.kind ?? null,
       reason: request.reason,
       instruction:
         request.instruction ??
@@ -209,3 +211,21 @@ export function hasAuthorizedCredentialKnownFor(
 }
 
 /** Evento mínimo para ler o estado da intervenção — pura e testável. */
+
+/**
+ * Intervenção de LOGIN pendente (parada dura no servidor): último evento
+ * do computador em waiting_human com kind login (ou inferido de eventos
+ * antigos). Enquanto pendente, passo do agente não executa ação.
+ */
+export async function getPendingLoginIntervention(
+  conversationId: string
+): Promise<{ reason: string | null; pageUrl: string | null } | null> {
+  try {
+    const events = await recentComputerEvents(conversationId, 30);
+    const view = readInterventionStateFromEvents([...events].reverse());
+    if (!view.waiting || view.kind !== "login") return null;
+    return { reason: view.reason, pageUrl: view.checkpoint?.pageUrl ?? null };
+  } catch {
+    return null;
+  }
+}
