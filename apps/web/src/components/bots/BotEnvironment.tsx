@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import { BotAvatar } from "./BotAvatar";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
 import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
+import { COMPUTER_VAULT_PLATFORMS, computerVaultLabel, resolveIntegrationState, vaultLoginSaved } from "@/lib/connectors/integrationState";
 import {
   BOT_CREDENTIAL_PURPOSE_LABELS,
   parseBotVaultBody,
@@ -119,6 +120,7 @@ type ConnectorView = {
   accountLogin?: string | null;
   lastError?: string | null;
   tokenExpiresAt?: string | null;
+  displayState?: string | null;
 };
 
 function partyLabel(kind: string, label: string | null): string {
@@ -876,6 +878,7 @@ function NetworkPanel({
 
 function IntegrationsPanel({ bot }: { bot: BotDetail }) {
   const [connectors, setConnectors] = useState<ConnectorView[]>([]);
+  const [vaultCreds, setVaultCreds] = useState<BotCredentialRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -889,10 +892,14 @@ function IntegrationsPanel({ bot }: { bot: BotDetail }) {
         if (alive) setError(err instanceof Error ? err.message : "Falha ao carregar conectores.");
       })
       .finally(() => alive && setLoading(false));
+    fetch(`/api/bots/${encodeURIComponent(bot.id)}/vault`, { cache: "no-store" })
+      .then(async (res) => (res.ok ? parseBotVaultBody(await res.json().catch(() => null)).credentials : []))
+      .then((creds) => { if (alive) setVaultCreds(creds); })
+      .catch(() => { if (alive) setVaultCreds([]); });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [bot.id]);
 
   const connectorForTool = useMemo(() => {
     const map = new Map<string, ConnectorView | undefined>();
@@ -915,7 +922,8 @@ function IntegrationsPanel({ bot }: { bot: BotDetail }) {
         {BOT_TOOL_CATALOG.map((tool) => {
           const enabled = bot.tools.includes(tool.id);
           const connector = connectorForTool.get(tool.id);
-          const connected = connector?.status === "connected";
+          const integration = resolveIntegrationState(connector);
+          const connected = integration.connected;
           return (
             <li key={tool.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -934,7 +942,7 @@ function IntegrationsPanel({ bot }: { bot: BotDetail }) {
                         connected ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"
                       }`}
                     >
-                      {connected ? `conectado${connector?.accountLogin ? `: ${connector.accountLogin}` : ""}` : "desconectado"}
+                      {connected ? `conectado${connector?.accountLogin ? `: ${connector.accountLogin}` : ""}` : integration.label}
                     </span>
                   ) : null}
                 </span>
@@ -943,6 +951,20 @@ function IntegrationsPanel({ bot }: { bot: BotDetail }) {
               {connector?.lastError ? (
                 <p className="mt-1 text-[10px] text-rose-300">Erro do conector: {connector.lastError}</p>
               ) : null}
+            </li>
+          );
+        })}
+        {COMPUTER_VAULT_PLATFORMS.map((platform) => {
+          const saved = vaultCreds === null ? null : vaultLoginSaved(vaultCreds, platform.hostIncludes);
+          return (
+            <li key={platform.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">{platform.label}</span>
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${saved ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
+                  {computerVaultLabel(saved)}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">Sem conector: o bot abre no computador dele e usa o login do cofre, parando no card seguro quando precisar.</p>
             </li>
           );
         })}

@@ -17,6 +17,7 @@ import {
   type ConnectorListingEntry,
 } from "@/lib/connectors/listing";
 import { ConfirmDialog, EmptyState, SkeletonList } from "@/components/ui/foundation";
+import { resolveIntegrationState } from "@/lib/connectors/integrationState";
 import { CustomMcpServers } from "@/components/connectors/CustomMcpServers";
 
 type UserPlan = { id: string; label: string; connectorsMax: number };
@@ -581,8 +582,9 @@ export function ConnectorsExperience({
                   <ul className="grid grid-cols-1 gap-3 border-t border-[var(--border)] p-3 lg:grid-cols-2">
           {group.entries.map((entry, entryIndex) => {
             const manifest = manifestByProvider.get(entry.provider);
-            const style = STATE_STYLE[entry.displayState];
-            const isConnected = entry.status === "connected";
+            const integration = resolveIntegrationState(entry);
+            const style = STATE_STYLE[integration.state];
+            const isConnected = integration.connected;
             const oauthConfigured =
               entry.authMode === "oauth" ? oauthProviders[entry.provider] ?? null : null;
             const tokenOpen = tokenProvider === entry.provider;
