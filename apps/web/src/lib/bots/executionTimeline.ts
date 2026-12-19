@@ -1,0 +1,62 @@
+/**
+ * Timeline humana da Execução (Sala do Bot, PR3).
+ * JSON cru de ferramenta nunca vai para a tela: ACTION_OK,
+ * WAITING_HUMAN_LOGIN e erros viram frases em PT-BR com a evidência real.
+ */
+export type TimelineItem = { when: string | null; label: string; detail: string };
+
+export function humanizeExecutionText(content: string): string {
+  const trimmed = content.trim();
+  if (!trimmed.startsWith("{")) {
+    return trimmed.replace(/\b(ACTION_OK|WAITING_HUMAN_LOGIN)\b/g, "ação registrada");
+  }
+  try {
+    const p = JSON.parse(trimmed) as Record<string, unknown>;
+    const status = typeof p.status === "string" ? p.status : "";
+    const url = typeof p.pageUrl === "string" ? p.pageUrl : null;
+    const title = typeof p.pageTitle === "string" ? p.pageTitle : null;
+    const detail = typeof p.detail === "string" ? p.detail : null;
+    if (status === "ACTION_OK") {
+      const where = title && url ? `“${title}” (${url})` : (title ?? url);
+      return where ? `Abriu ${where} e leu a tela.` : "Executou a ação no computador.";
+    }
+    if (status === "WAITING_HUMAN_LOGIN") {
+      return `Parou numa tela de login${url ? ` em ${url}` : ""} e pediu o método pelo card seguro.`;
+    }
+    if (status) return detail ?? "Registrou o resultado da ação.";
+  } catch { /* texto comum */ }
+  return "Registrou uma ação.";
+}
+
+const MISSION_LABELS: Record<string, string> = {
+  CREATED: "Missão criada", RUNNING: "Missão em andamento", COMPLETED: "Missão concluída",
+  FAILED: "Missão falhou", WAITING_APPROVAL: "Missão aguardando sua análise",
+  PENDING: "Missão aguardando", CANCELLED: "Missão cancelada",
+};
+
+export function buildExecutionTimeline(input: {
+  missions?: Array<{ objective: string; status: string; currentState?: string | null; evidenceCount?: number; errorCount?: number; updatedAt?: string | null }>;
+  graphTasks?: Array<{ title: string; status: string; startedAt?: string | null; completedAt?: string | null }>;
+  computerStatus?: string | null;
+  messages?: Array<{ role: string; content: string; createdAt?: string | null }>;
+}): TimelineItem[] {
+  const items: TimelineItem[] = [];
+  for (const m of input.missions ?? []) {
+    const evidence = m.evidenceCount ? ` · ${m.evidenceCount} evidência(s)` : "";
+    const errors = m.errorCount ? ` · ${m.errorCount} erro(s) registrado(s)` : "";
+    items.push({ when: m.updatedAt ?? null, label: MISSION_LABELS[m.status] ?? "Missão", detail: `${m.objective}${evidence}${errors}` });
+  }
+  for (const t of input.graphTasks ?? []) {
+    items.push({ when: t.completedAt ?? t.startedAt ?? null, label: "Etapa", detail: `${t.title} — ${t.status === "COMPLETED" ? "concluída" : t.status === "RUNNING" ? "em andamento" : "aguardando"}` });
+  }
+  if (input.computerStatus) {
+    const label = input.computerStatus === "ready" ? "Computador ligado" : input.computerStatus === "reconnecting" ? "Computador reconectando" : "Computador desligado";
+    items.push({ when: null, label, detail: "Veja a tela ao vivo na aba Computador." });
+  }
+  for (const msg of input.messages ?? []) {
+    if (msg.role !== "assistant") continue;
+    const detail = humanizeExecutionText(msg.content);
+    if (detail) items.push({ when: msg.createdAt ?? null, label: "Ação do bot", detail: detail.slice(0, 240) });
+  }
+  return items.sort((a, b) => new Date(b.when ?? 0).getTime() - new Date(a.when ?? 0).getTime()).slice(0, 40);
+}
