@@ -201,7 +201,11 @@ export function formatPageSnapshotDiff(
     if (diff.added.length > 0) {
       lines.push("Elementos novos na tela:");
       for (const el of diff.added.slice(0, DIFF_MAX_ELEMENTS)) {
-        lines.push(`[${el.index}] ${el.role} "${safeElementLabel(el)}"`);
+        const extra = [
+          el.inputType ? `type=${el.inputType}` : null,
+          el.placeholder ? `placeholder="${el.placeholder}"` : null,
+        ].filter(Boolean).join(" ");
+        lines.push(`[${el.index}] ${el.role} "${safeElementLabel(el)}"${extra ? ` (${extra})` : ""}`);
       }
     }
     if (diff.removed.length > 0) {
@@ -216,7 +220,11 @@ export function formatPageSnapshotDiff(
   if (next.elements.length > 0) {
     lines.push("Elementos atuais (use kind click/type com index ou label):");
     for (const el of next.elements.slice(0, 50)) {
-      lines.push(`[${el.index}] ${el.role} "${safeElementLabel(el)}"`);
+      const extra = [
+        el.inputType ? `type=${el.inputType}` : null,
+        el.placeholder ? `placeholder="${el.placeholder}"` : null,
+      ].filter(Boolean).join(" ");
+      lines.push(`[${el.index}] ${el.role} "${safeElementLabel(el)}"${extra ? ` (${extra})` : ""}`);
     }
   }
   return lines.join("\n");
