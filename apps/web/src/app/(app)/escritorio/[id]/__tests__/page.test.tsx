@@ -22,6 +22,9 @@ vi.mock("@/components/Header", () => ({ Header: () => null }));
 vi.mock("@/components/office/BotMonitor", () => ({
   BotMonitor: ({ bot }: { bot: { name: string } }) => <div>monitor:{bot.name}</div>,
 }));
+vi.mock("@/components/chat/BotConversation", () => ({
+  BotConversation: ({ botName }: { botName?: string }) => <div>chat:{botName}</div>,
+}));
 vi.mock("@/components/bots/BotEnvironment", () => ({
   BotEnvironment: ({ bot }: { bot: { name: string } }) => {
     if (bot.name === "Bot Quebra") throw new Error("falha simulada da seção");
@@ -73,6 +76,11 @@ describe("sala do bot (/escritorio/[id])", () => {
     expect(await screen.findByRole("heading", { name: "Bot Loja" })).toBeTruthy();
     expect(screen.getByText("monitor:Bot Loja")).toBeTruthy();
     expect(screen.getByText("ambiente:Bot Loja")).toBeTruthy();
+    // Sala do Bot PR2: chat próprio + abas Chat|Computador|Execução.
+    expect(screen.getByText("chat:Bot Loja")).toBeTruthy();
+    expect(screen.getByTestId("room-tab-chat")).toBeTruthy();
+    expect(screen.getByTestId("room-tab-computador")).toBeTruthy();
+    expect(screen.getByTestId("room-tab-execucao")).toBeTruthy();
   });
 
   it("resposta fora do formato vira erro honesto com retry, não crash", async () => {

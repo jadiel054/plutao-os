@@ -281,10 +281,10 @@ function ChatPanel({ bot }: { bot: BotDetail }) {
       </p>
       <button
         type="button"
-        onClick={() => router.push(`/chat?bot=${encodeURIComponent(bot.id)}`)}
+        onClick={() => router.push(`/escritorio/${encodeURIComponent(bot.id)}`)}
         className="mt-3 rounded-xl bg-[var(--selo)] px-4 py-2 text-xs font-semibold text-[var(--base)] cursor-pointer"
       >
-        Abrir conversa com {bot.name}
+        Abrir a sala e conversar com {bot.name}
       </button>
       <div className="mt-4 space-y-1.5">
         <p className="text-[11px] text-[var(--text-secondary)]">Conversas recentes deste bot:</p>
@@ -296,7 +296,7 @@ function ChatPanel({ bot }: { bot: BotDetail }) {
           <button
             key={conversation.id}
             type="button"
-            onClick={() => router.push(`/chat?c=${encodeURIComponent(conversation.id)}`)}
+            onClick={() => router.push(`/escritorio/${encodeURIComponent(bot.id)}`)}
             className="block w-full rounded-xl border border-[var(--border)] px-3 py-2 text-left text-xs hover:border-[var(--selo)]/50 cursor-pointer"
           >
             <span className="block truncate font-medium">{conversation.title}</span>
