@@ -29,6 +29,8 @@ export type ComputerCheckpoint = {
 };
 
 export type HumanInterventionRequest = {
+  /** Tipo da espera; login tem parada dura no servidor. */
+  kind?: "login" | "challenge" | "confirmation";
   /** Motivo — ex.: "tela de login sem credencial autorizada". */
   reason: string;
   /** Instrução para o usuário (ex.: faça o login no navegador, não no chat). */
@@ -39,6 +41,7 @@ export type HumanInterventionRequest = {
 
 export type HumanInterventionState = {
   waiting: boolean;
+  kind: "login" | "challenge" | "confirmation" | null;
   reason: string | null;
   instruction: string | null;
   checkpoint: ComputerCheckpoint | null;
@@ -95,6 +98,7 @@ export type InterventionEventLike = {
 
 export type InterventionView = {
   waiting: boolean;
+  kind: "login" | "challenge" | "confirmation" | null;
   reason: string | null;
   instruction: string | null;
   checkpoint: ComputerCheckpoint | null;
@@ -115,6 +119,7 @@ export function readInterventionStateFromEvents(
 ): InterventionView {
   const empty: InterventionView = {
     waiting: false,
+    kind: null,
     reason: null,
     instruction: null,
     checkpoint: null,
@@ -132,6 +137,19 @@ export function readInterventionStateFromEvents(
       const intervention = (payload.intervention ?? null) as Record<string, unknown> | null;
       empty.waiting = true;
       empty.stale = false;
+      const rawKind = intervention?.kind;
+      empty.kind =
+        rawKind === "login" || rawKind === "challenge" || rawKind === "confirmation"
+          ? rawKind
+          : /login|card seguro/i.test(
+                `${typeof intervention?.reason === "string" ? intervention.reason : ""} ${
+                  typeof (payload.checkpoint as Record<string, unknown> | undefined)?.currentStep === "string"
+                    ? ((payload.checkpoint as Record<string, unknown>).currentStep as string)
+                    : ""
+                }`
+              )
+            ? "login"
+            : null;
       empty.reason = typeof intervention?.reason === "string" ? intervention.reason : null;
       empty.instruction =
         typeof intervention?.instruction === "string" ? intervention.instruction : null;

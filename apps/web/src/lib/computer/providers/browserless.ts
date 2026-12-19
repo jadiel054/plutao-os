@@ -761,11 +761,29 @@ class BrowserlessSession implements ComputerSession {
         ["email", "text", "tel"].includes(i.type) &&
         /user|email|login|conta|cpf/i.test(`${i.name} ${i.id} ${i.autocomplete} ${i.placeholder}`)
       );
-      const code = inputs.filter((i) => /code|codigo|otp|token/i.test(`${i.name} ${i.id} ${i.autocomplete}`));
+      const code = inputs.filter((i) =>
+        i.autocomplete === "one-time-code" ||
+        /code|codigo|otp|token/i.test(`${i.name} ${i.id} ${i.autocomplete} ${i.placeholder}`)
+      );
+      const email = inputs.filter((i) =>
+        i.type === "email" || ["email", "username"].includes(i.autocomplete)
+      );
       const submit = [...document.querySelectorAll('button[type="submit"],input[type="submit"],button')]
         .filter(visible)
         .some((b) => /entrar|login|acessar|continuar|sign in/i.test((b as HTMLElement).innerText || (b as HTMLInputElement).value || ""));
-      return { visiblePasswordInputs: pw.length, visibleUsernameInputs: user.length, visibleCodeInputs: code.length, hasSubmit: submit };
+      const contextText = [...document.querySelectorAll("h1,h2,h3,button,label")]
+        .filter(visible)
+        .map((el) => (el as HTMLElement).innerText || "")
+        .join(" ");
+      const hasLoginContext = /entrar|faça login|fazer login|acessar (sua )?conta|sign in|bem-vindo de volta/i.test(contextText);
+      return {
+        visiblePasswordInputs: pw.length,
+        visibleUsernameInputs: user.length,
+        visibleCodeInputs: code.length,
+        hasSubmit: submit,
+        visibleEmailInputs: email.length,
+        hasLoginContext,
+      };
     }).catch(() => null);
   }
 
@@ -816,7 +834,7 @@ class BrowserlessSession implements ComputerSession {
    * Roda dentro da página via evaluate; devolve só dados, sem HTML cru.
    */
   private async collectInteractive(): Promise<
-    Array<{ index: number; tag: string; role: string; label: string; href: string | null; inputType: string | null; placeholder: string | null }>
+    Array<{ index: number; tag: string; role: string; label: string; href: string | null; inputType: string | null; placeholder: string | null; labelSource: "aria" | "placeholder" | "title" | "name" | "text" | null }>
   > {
     if (!this.page) return [];
     return this.page.evaluate((maxElements) => {
@@ -828,13 +846,27 @@ class BrowserlessSession implements ComputerSession {
       const labelOf = (el: Element) => {
         const h = el as HTMLElement;
         const input = el as HTMLInputElement;
+        const tag = el.tagName.toLowerCase();
+        // Valor de campo NUNCA vira rótulo do snapshot/modelo. Em
+        // input/textarea/select só metadados descrevem o campo; o
+        // `value` de botão submit é o texto do botão, não dado digitado.
+        if (tag === "input" && ["submit", "button", "reset"].includes(input.type)) {
+          return (h.getAttribute("aria-label") || input.value || h.getAttribute("title") || "")
+            .trim().slice(0, 120);
+        }
+        if (tag === "input" || tag === "textarea" || tag === "select") {
+          return (
+            h.getAttribute("aria-label") ||
+            input.placeholder ||
+            h.getAttribute("title") ||
+            input.name ||
+            ""
+          ).trim().slice(0, 120);
+        }
         return (
           h.getAttribute("aria-label") ||
           (h.innerText || "").trim().split("\n")[0] ||
-          input.placeholder ||
-          input.value ||
           h.getAttribute("title") ||
-          input.name ||
           ""
         ).trim().slice(0, 120);
       };
@@ -856,6 +888,17 @@ class BrowserlessSession implements ComputerSession {
           href: tag === "a" ? (el as HTMLAnchorElement).href : null,
           inputType: tag === "input" ? input.type : null,
           placeholder: input.placeholder || null,
+          labelSource: h.getAttribute("aria-label")
+            ? ("aria" as const)
+            : tag === "input" || tag === "textarea" || tag === "select"
+              ? input.placeholder
+                ? ("placeholder" as const)
+                : h.getAttribute("title")
+                  ? ("title" as const)
+                  : input.name
+                    ? ("name" as const)
+                    : null
+              : ("text" as const),
         };
       });
     }, PAGE_READ_MAX_ELEMENTS).catch(() => []);

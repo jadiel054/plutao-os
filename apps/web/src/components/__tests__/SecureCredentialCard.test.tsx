@@ -42,6 +42,8 @@ beforeEach(() => {
       const reply = (body: unknown) => ({ ok: true, json: async () => body });
       if (url.includes("/events")) return reply({ events: [waitingEvent] });
       if (url.includes("/api/bots?")) return reply({ bots: [{ id: "bot-1", name: "Loja" }] });
+      if (method === "GET" && url.includes("/vault")) return reply({ credentials: [] });
+      if (url.includes("/api/computer/assisted-login")) return reply({ ok: true, message: "Login feito." });
       if (method === "POST" && url.includes("/vault")) {
         vaultBodies.push(String(init?.body ?? ""));
         return reply({
@@ -98,5 +100,93 @@ describe("SecureCredentialCard", () => {
     const body = JSON.parse(vaultBodies[0]);
     expect(body.method).toBe("email_code");
     expect(body.secret).toBe("");
+  });
+});
+
+describe("SecureCredentialCard — gate de segurança", () => {
+  it("Mercado Livre: variante manual sem guardar, sem método/senha/cofre", async () => {
+    const mlEvent = {
+      ...waitingEvent,
+      payload: {
+        ...waitingEvent.payload,
+        checkpoint: {
+          ...waitingEvent.payload.checkpoint,
+          pageUrl: "https://www.mercadolivre.com.br/login",
+        },
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const reply = (body: unknown) => ({ ok: true, json: async () => body });
+        if (url.includes("/events")) return reply({ events: [mlEvent] });
+        return reply({});
+      })
+    );
+    render(<SecureCredentialCard conversationId="conv-1" preferredBotId="bot-1" />);
+    expect(await screen.findByTestId("credential-manual-only")).toBeTruthy();
+    expect(screen.queryByTestId("credential-method-password")).toBeNull();
+    expect(screen.queryByTestId("credential-password")).toBeNull();
+    expect(screen.queryByTestId("credential-save")).toBeNull();
+    expect(vaultBodies).toHaveLength(0);
+  });
+
+  it("sem bot preferido e vários bots: não assume o primeiro", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        const reply = (body: unknown) => ({ ok: true, json: async () => body });
+        if (url.includes("/events")) return reply({ events: [waitingEvent] });
+        if (url.includes("/api/bots?"))
+          return reply({ bots: [{ id: "bot-1", name: "Loja" }, { id: "bot-2", name: "Conteúdo" }] });
+        if (method === "GET" && url.includes("/vault")) return reply({ credentials: [] });
+        return reply({});
+      })
+    );
+    render(<SecureCredentialCard conversationId="conv-1" />);
+    const select = (await screen.findByTestId("credential-bot")) as HTMLSelectElement;
+    expect(select.value).toBe("");
+    fireEvent.click(screen.getByTestId("credential-method-password"));
+    fireEvent.change(await screen.findByTestId("credential-username"), {
+      target: { value: "jadiel@exemplo.com" },
+    });
+    fireEvent.change(screen.getByTestId("credential-password"), {
+      target: { value: "minha-senha" },
+    });
+    expect((screen.getByTestId("credential-save") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(select, { target: { value: "bot-2" } });
+    expect((screen.getByTestId("credential-save") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("várias contas guardadas: pergunta e usa a escolhida pelo id", async () => {
+    const assistedBodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        const reply = (body: unknown) => ({ ok: true, json: async () => body });
+        if (url.includes("/events")) return reply({ events: [waitingEvent] });
+        if (url.includes("/api/bots?")) return reply({ bots: [{ id: "bot-1", name: "Loja" }] });
+        if (method === "GET" && url.includes("/vault"))
+          return reply({
+            credentials: [
+              { id: "cred-a", site: "https://www.shopee.com.br", label: "shopee", usernameMasked: "a***m", purpose: "site_login" },
+              { id: "cred-b", site: "https://www.shopee.com.br", label: "shopee", usernameMasked: "b***m", purpose: "site_login" },
+            ],
+          });
+        if (url.includes("/api/computer/assisted-login")) {
+          assistedBodies.push(String(init?.body ?? ""));
+          return reply({ ok: true, message: "Login feito com o cofre — tarefa retomada." });
+        }
+        return reply({});
+      })
+    );
+    render(<SecureCredentialCard conversationId="conv-1" preferredBotId="bot-1" />);
+    const buttons = await screen.findAllByTestId("credential-use-account");
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1]!);
+    await waitFor(() => expect(assistedBodies).toHaveLength(1));
+    expect(JSON.parse(assistedBodies[0]!)).toMatchObject({ credentialId: "cred-b", botId: "bot-1" });
   });
 });

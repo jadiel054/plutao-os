@@ -1,21 +1,35 @@
 /**
  * F6 — login assistido completo (servidor).
- * Consulta o cofre ANTES do handoff; com mandato (reuso) ou
- * consentimento agora (card seguro recém-salvo), preenche server-side
- * sem o valor passar pelo modelo/chat e confirma se saiu do login.
- * Plataforma que proíbe automatizar sessão logada: nunca preenche.
+ * A decisão manual/mandato/consentimento usa PEEK do cofre (metadados
+ * mascarados, sem decifrar e sem marcar uso). Só o caminho "fill"
+ * decifra, no servidor, sem o valor passar pelo modelo/chat, e
+ * confirma se saiu do login. Plataforma que proíbe automatizar sessão
+ * logada: nunca preenche nem consulta o cofre. Várias contas no mesmo
+ * site sem escolha explícita: pergunta, nunca pega a mais recente.
  */
-import { findBotSiteLoginForUse } from "@/lib/bots/botVault";
+import {
+  findBotSiteLoginForUse,
+  peekBotSiteLogins,
+  siteLoginAccountHash,
+} from "@/lib/bots/botVault";
 import { hasActiveBotMandateForBot } from "@/lib/bots/botMandate";
 import { ASSISTED_LOGIN_CAPABILITY } from "@/lib/bots/botMandateView";
-import { decideAssistedLogin, classifyDomLogin } from "@/lib/computer/loginDetect";
+import {
+  decideAssistedLogin,
+  classifyDomLogin,
+  isAutomatedLoginForbiddenHost,
+} from "@/lib/computer/loginDetect";
 import { isLoginScreen } from "@/lib/computer/urlGuard";
 import type { ComputerSession } from "@/lib/computer/provider";
 
 export type AssistedLoginOutcome =
   | { status: "logged_in"; pageUrl: string | null; detail: string }
   | { status: "still_login"; pageUrl: string | null; detail: string }
-  | { status: "ask_card" | "manual_only" | "email_code" | "no_bot"; pageUrl: string; detail: string };
+  | {
+      status: "ask_card" | "manual_only" | "email_code" | "no_bot" | "choose_account";
+      pageUrl: string;
+      detail: string;
+    };
 
 export async function attemptAssistedLogin(opts: {
   userId: string;
@@ -23,29 +37,65 @@ export async function attemptAssistedLogin(opts: {
   session: ComputerSession;
   pageUrl: string;
   consentNow?: boolean;
+  /** Conta escolhida explicitamente (card seguro); sem ela, várias contas perguntam. */
+  credentialId?: string | null;
+  username?: string | null;
 }): Promise<AssistedLoginOutcome> {
+  // Manual_only decide ANTES de bot/cofre: nada é consultado nem decifrado.
+  if (isAutomatedLoginForbiddenHost(opts.pageUrl)) {
+    return {
+      status: "manual_only",
+      pageUrl: opts.pageUrl,
+      detail: "plataforma proíbe automatizar a sessão logada — login manual direto no navegador, sem guardar",
+    };
+  }
   if (!opts.botId) {
     return { status: "no_bot", pageUrl: opts.pageUrl, detail: "sem bot da conversa — card seguro pede o bot do cofre" };
   }
-  const login = await findBotSiteLoginForUse(opts.userId, opts.botId, opts.pageUrl).catch(() => null);
-  const hasMandate = login
+  const peeks = await peekBotSiteLogins(opts.userId, opts.botId, opts.pageUrl).catch(() => []);
+  const selected = opts.credentialId
+    ? peeks.find((p) => p.id === opts.credentialId) ?? null
+    : opts.username
+      ? peeks.find((p) => p.accountHash === siteLoginAccountHash(opts.username!)) ?? null
+      : peeks.length === 1
+        ? peeks[0]!
+        : null;
+  if (peeks.length > 1 && !opts.credentialId && !opts.username) {
+    const accounts = peeks
+      .map((p) => p.usernameMasked ?? p.label)
+      .join(", ");
+    return {
+      status: "choose_account",
+      pageUrl: opts.pageUrl,
+      detail: `há ${peeks.length} contas guardadas para este site (${accounts}) — escolha qual usar no card seguro; nenhuma foi usada`,
+    };
+  }
+  const hasMandate = peeks.length > 0
     ? await hasActiveBotMandateForBot(opts.userId, opts.botId, ASSISTED_LOGIN_CAPABILITY).catch(() => false)
     : false;
   const decision = decideAssistedLogin({
     pageUrl: opts.pageUrl,
-    hasVaultLogin: Boolean(login),
-    method: login?.method ?? null,
+    hasVaultLogin: peeks.length > 0,
+    method: selected?.method ?? null,
     hasMandate,
     consentNow: opts.consentNow,
   });
-  if (decision.action !== "fill" || !login?.password || !opts.session.fillLoginForm) {
-    const status = decision.action === "fill" ? "ask_card" : decision.action;
+  if (decision.action !== "fill") {
+    return { status: decision.action, pageUrl: opts.pageUrl, detail: decision.reason };
+  }
+  // Só agora decifra — decisão de preencher já tomada.
+  const login = await findBotSiteLoginForUse(
+    opts.userId,
+    opts.botId,
+    opts.pageUrl,
+    opts.username ?? null,
+    opts.credentialId ?? selected?.id ?? null
+  ).catch(() => null);
+  if (!login?.password || !opts.session.fillLoginForm) {
     return {
-      status,
+      status: "ask_card",
       pageUrl: opts.pageUrl,
-      detail: decision.action === "fill"
-        ? "preenchimento indisponível nesta sessão — card seguro/login manual"
-        : decision.reason,
+      detail: "preenchimento indisponível nesta sessão — card seguro/login manual",
     };
   }
   const filled = await opts.session.fillLoginForm(login.username, login.password).catch(() => null);

@@ -21,6 +21,7 @@ const h = vi.hoisted(() => {
     getLatestCheckpoint: vi.fn(),
     saveComputerCheckpoint: vi.fn(),
     requestHumanIntervention: vi.fn(),
+    getPendingLoginIntervention: vi.fn(),
   };
 });
 
@@ -53,6 +54,7 @@ vi.mock("@/lib/db", () => ({
 
 vi.mock("../computerFlow", () => ({
   getLatestCheckpoint: h.getLatestCheckpoint,
+  getPendingLoginIntervention: h.getPendingLoginIntervention,
   saveComputerCheckpoint: h.saveComputerCheckpoint,
   requestHumanIntervention: h.requestHumanIntervention,
 }));
@@ -101,6 +103,8 @@ beforeEach(() => {
   h.getLatestCheckpoint.mockResolvedValue(null);
   h.saveComputerCheckpoint.mockResolvedValue(undefined);
   h.requestHumanIntervention.mockResolvedValue(undefined);
+  h.getPendingLoginIntervention.mockReset();
+  h.getPendingLoginIntervention.mockResolvedValue(null);
   h.executeAction.mockReset();
   h.ensureSession.mockReset();
   h.reserve.mockReset();
@@ -349,5 +353,40 @@ describe("runComputerAgentStep — sessão do bot (PR1 Sala do Bot)", () => {
     const checkpointConvs = h.saveComputerCheckpoint.mock.calls.map((c) => c[0]);
     expect(checkpointConvs).toContain("conv-1");
     expect(checkpointConvs).toContain("conv-sala");
+  });
+});
+
+describe("gate de segurança — mouse/key do agente e parada dura", () => {
+  it("mouse/key por coordenada não existem para o agente (bypass de senha fechado)", async () => {
+    expect(parseAgentComputerInput(JSON.stringify({ kind: "mouse", type: "click", x: 10, y: 10 }))).toBeNull();
+    expect(parseAgentComputerInput(JSON.stringify({ kind: "key", text: "Enter" }))).toBeNull();
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "key", text: "minha-senha" }),
+    });
+    expect(result).toMatchObject({ ok: false, error: "INVALID_INPUT" });
+    expect(h.ensureSession).not.toHaveBeenCalled();
+    expect(h.executeAction).not.toHaveBeenCalled();
+  });
+
+  it("intervenção de login pendente → WAITING_HUMAN_LOGIN sem executar nada", async () => {
+    h.getPendingLoginIntervention.mockResolvedValue({
+      reason: "Parei numa tela de login",
+      pageUrl: "https://kiwify.com.br/login",
+    });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "navigate", url: "https://kiwify.com.br/produtos" }),
+    });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(result.ok ? result.output : "")).toMatchObject({
+      status: "WAITING_HUMAN_LOGIN",
+      pageUrl: "https://kiwify.com.br/login",
+    });
+    expect(h.ensureSession).not.toHaveBeenCalled();
+    expect(h.reserve).not.toHaveBeenCalled();
+    expect(h.executeAction).not.toHaveBeenCalled();
+    expect(h.saveComputerCheckpoint).not.toHaveBeenCalled();
+    expect(h.requestHumanIntervention).not.toHaveBeenCalled();
   });
 });

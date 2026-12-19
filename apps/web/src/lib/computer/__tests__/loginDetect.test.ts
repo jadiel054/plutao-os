@@ -8,8 +8,16 @@ describe("F6 detecção de login por DOM", () => {
   it("senha sozinha sem usuário nem submit não dispara", () => {
     expect(classifyDomLogin({ visiblePasswordInputs: 1, visibleUsernameInputs: 0, visibleCodeInputs: 0, hasSubmit: false })).toBe(false);
   });
-  it("sem senha não é login", () => {
+  it("sem senha, sem código e sem contexto não é login", () => {
     expect(classifyDomLogin({ visiblePasswordInputs: 0, visibleUsernameInputs: 1, visibleCodeInputs: 0, hasSubmit: true })).toBe(false);
+  });
+  it("etapa OTP sem /login na URL é login (para para humano)", () => {
+    expect(classifyDomLogin({ visiblePasswordInputs: 0, visibleUsernameInputs: 0, visibleCodeInputs: 1, hasSubmit: true })).toBe(true);
+    expect(classifyDomLogin({ visiblePasswordInputs: 0, visibleUsernameInputs: 0, visibleCodeInputs: 1, hasSubmit: false, hasLoginContext: true })).toBe(true);
+  });
+  it("etapa só-email com contexto de acesso é login; newsletter não", () => {
+    expect(classifyDomLogin({ visiblePasswordInputs: 0, visibleUsernameInputs: 1, visibleCodeInputs: 0, hasSubmit: true, visibleEmailInputs: 1, hasLoginContext: true })).toBe(true);
+    expect(classifyDomLogin({ visiblePasswordInputs: 0, visibleUsernameInputs: 1, visibleCodeInputs: 0, hasSubmit: true, visibleEmailInputs: 1, hasLoginContext: false })).toBe(false);
   });
 });
 

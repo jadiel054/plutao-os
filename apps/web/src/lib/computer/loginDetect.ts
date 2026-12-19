@@ -7,10 +7,22 @@ export type DomLoginSignals = {
   visibleUsernameInputs: number;
   visibleCodeInputs: number;
   hasSubmit: boolean;
+  /** Etapa só-email (sem senha ainda): campo de email/usuário visível. */
+  visibleEmailInputs?: number;
+  /** Contexto textual de acesso ao redor do formulário (entrar/login/conta). */
+  hasLoginContext?: boolean;
 };
 
 export function classifyDomLogin(s: DomLoginSignals): boolean {
-  return s.visiblePasswordInputs > 0 && (s.visibleUsernameInputs > 0 || s.hasSubmit);
+  if (s.visiblePasswordInputs > 0 && (s.visibleUsernameInputs > 0 || s.hasSubmit)) return true;
+  // OTP/código de uso único: mesmo sem /login na URL e sem senha, é
+  // etapa de autenticação e precisa parar para humano.
+  if (s.visibleCodeInputs > 0 && (s.hasSubmit || s.hasLoginContext)) return true;
+  // Etapa só-email: exige contexto de acesso + submit para não confundir
+  // newsletter/busca com login.
+  return Boolean(
+    (s.visibleEmailInputs ?? 0) > 0 && s.hasSubmit && s.hasLoginContext
+  );
 }
 
 /** Plataformas cuja regra proíbe automatizar a sessão logada do dono. */
