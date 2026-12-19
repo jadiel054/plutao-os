@@ -113,3 +113,31 @@ describe("snapshot enxuto com diff (reforço D)", () => {
     expect(formatPageSnapshotDiff(null, base)).toContain("Login");
   });
 });
+
+describe("snapshot nunca vaza valor de input como rótulo", () => {
+  const secret = "senha-super-secreta-123";
+  const snap: PageSnapshot = {
+    url: "https://kiwify.com.br/login",
+    title: "Entrar",
+    text: "Entre na sua conta",
+    elements: [
+      { index: 0, tag: "input", role: "input", label: "jadiel@exemplo.com", inputType: "email" },
+      { index: 1, tag: "input", role: "input", label: secret, inputType: "password" },
+      { index: 2, tag: "input", role: "input", label: "Entrar", inputType: "submit" },
+      { index: 3, tag: "input", role: "input", label: "Email", inputType: "email", labelSource: "aria" },
+    ],
+  };
+  it("senha e email preenchidos não aparecem no snapshot nem no diff", () => {
+    const text = formatPageSnapshot(snap);
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain("jadiel@exemplo.com");
+    expect(text).toContain("campo de senha");
+    expect(text).toContain('[2] input "Entrar"');
+    expect(text).toContain('[3] input "Email"');
+    const diff = formatPageSnapshotDiff({ ...snap, elements: [] }, snap);
+    expect(diff).not.toContain(secret);
+    expect(diff).not.toContain("jadiel@exemplo.com");
+    expect(matchPageElement(snap.elements, { label: secret })).toBeNull();
+    expect(matchPageElement(snap.elements, { label: "Email" })?.index).toBe(3);
+  });
+});

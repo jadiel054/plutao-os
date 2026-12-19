@@ -18,6 +18,8 @@ export type PageElement = {
   href?: string | null;
   inputType?: string | null;
   placeholder?: string | null;
+  /** Origem do rótulo; sem origem confiável, campo não expõe label cru. */
+  labelSource?: "aria" | "placeholder" | "title" | "name" | "text" | null;
 };
 
 export type PageSnapshot = {
@@ -50,14 +52,15 @@ export function matchPageElement(
   elements: PageElement[],
   target: { index?: number; label?: string }
 ): PageElement | null {
+  const safe = elements.map((el) => ({ ...el, label: safeElementLabel(el) }));
   if (typeof target.index === "number") {
-    return elements.find((el) => el.index === target.index) ?? null;
+    return safe.find((el) => el.index === target.index) ?? null;
   }
   const wanted = normalizeLabel(target.label ?? "");
   if (!wanted) return null;
-  const exact = elements.filter((el) => normalizeLabel(el.label) === wanted);
+  const exact = safe.filter((el) => normalizeLabel(el.label) === wanted);
   if (exact.length > 0) return exact[0] ?? null;
-  const containing = elements
+  const containing = safe
     .filter((el) => normalizeLabel(el.label).includes(wanted))
     .sort((a, b) => a.label.length - b.label.length);
   return containing[0] ?? null;
@@ -66,6 +69,35 @@ export function matchPageElement(
 /** Campo de senha nunca recebe digitação do agente (só card seguro/cofre). */
 export function isPasswordElement(el: PageElement): boolean {
   return (el.inputType ?? "").toLowerCase() === "password";
+}
+
+/**
+ * Rótulo seguro para snapshot/modelo. Valor de input NUNCA é rótulo:
+ * provedores antigos podiam preencher `label` com `input.value`, então a
+ * formatação também falha fechado para campos de formulário. Só
+ * placeholder/tipo descrevem o campo; senha vira descrição genérica.
+ */
+export function safeElementLabel(el: PageElement): string {
+  if (isPasswordElement(el)) return "campo de senha";
+  const tag = el.tag.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") {
+    // value de submit/button/reset é a legenda do botão, não dado digitado.
+    if (["submit", "button", "reset"].includes((el.inputType ?? "").toLowerCase())) {
+      return el.label.trim().slice(0, 120) || "botão";
+    }
+    if (
+      el.labelSource &&
+      ["aria", "placeholder", "title", "name"].includes(el.labelSource) &&
+      el.label.trim()
+    ) {
+      return el.label.trim().slice(0, 120);
+    }
+    const placeholder = el.placeholder?.trim();
+    if (placeholder) return placeholder.slice(0, 120);
+    const type = (el.inputType ?? "").trim().toLowerCase();
+    return type ? `campo ${type}` : "campo";
+  }
+  return el.label;
 }
 
 /**
@@ -94,7 +126,7 @@ export function formatPageSnapshot(
       ]
         .filter(Boolean)
         .join(" ");
-      lines.push(`[${el.index}] ${el.role} "${el.label}"${extra ? ` (${extra})` : ""}`);
+      lines.push(`[${el.index}] ${el.role} "${safeElementLabel(el)}"${extra ? ` (${extra})` : ""}`);
     }
   } else {
     lines.push("Nenhum elemento interativo visível nesta tela.");
@@ -117,7 +149,7 @@ export type PageSnapshotDiff = {
 };
 
 function elementKey(el: PageElement): string {
-  return `${el.role}|${normalizeLabel(el.label)}|${el.href ?? ""}|${el.inputType ?? ""}`;
+  return `${el.role}|${normalizeLabel(safeElementLabel(el))}|${el.href ?? ""}|${el.inputType ?? ""}`;
 }
 
 export function diffPageSnapshots(
@@ -169,12 +201,16 @@ export function formatPageSnapshotDiff(
     if (diff.added.length > 0) {
       lines.push("Elementos novos na tela:");
       for (const el of diff.added.slice(0, DIFF_MAX_ELEMENTS)) {
-        lines.push(`[${el.index}] ${el.role} "${el.label}"`);
+        const extra = [
+          el.inputType ? `type=${el.inputType}` : null,
+          el.placeholder ? `placeholder="${el.placeholder}"` : null,
+        ].filter(Boolean).join(" ");
+        lines.push(`[${el.index}] ${el.role} "${safeElementLabel(el)}"${extra ? ` (${extra})` : ""}`);
       }
     }
     if (diff.removed.length > 0) {
       lines.push(
-        `Saíram da tela: ${diff.removed.slice(0, DIFF_MAX_ELEMENTS).map((el) => `"${el.label}"`).join(", ")}`
+        `Saíram da tela: ${diff.removed.slice(0, DIFF_MAX_ELEMENTS).map((el) => `"${safeElementLabel(el)}"`).join(", ")}`
       );
     }
     if (diff.textChanged) {
@@ -184,7 +220,11 @@ export function formatPageSnapshotDiff(
   if (next.elements.length > 0) {
     lines.push("Elementos atuais (use kind click/type com index ou label):");
     for (const el of next.elements.slice(0, 50)) {
-      lines.push(`[${el.index}] ${el.role} "${el.label}"`);
+      const extra = [
+        el.inputType ? `type=${el.inputType}` : null,
+        el.placeholder ? `placeholder="${el.placeholder}"` : null,
+      ].filter(Boolean).join(" ");
+      lines.push(`[${el.index}] ${el.role} "${safeElementLabel(el)}"${extra ? ` (${extra})` : ""}`);
     }
   }
   return lines.join("\n");

@@ -39,6 +39,7 @@ import {
   type BotVaultPayload,
 } from "./botVaultView";
 import { getOrCreateStoreBotAgent } from "./storeChat";
+import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 
 function isMissingTableError(error: unknown): boolean {
   if (extractSqlState(error) === "42P01") return true;
@@ -115,7 +116,11 @@ export async function listBotCredentials(userId: string): Promise<BotVaultPayloa
 
 export type SaveBotCredentialResult =
   | { ok: true; credential: BotCredentialRecord; rotated: boolean }
-  | { ok: false; code: "TABLE_MISSING" | "ENCRYPTION_UNAVAILABLE"; message: string };
+  | {
+      ok: false;
+      code: "TABLE_MISSING" | "ENCRYPTION_UNAVAILABLE" | "MANUAL_ONLY";
+      message: string;
+    };
 
 /**
  * Salva (ou rotaciona) uma credencial no cofre de QUALQUER bot (F4
@@ -132,6 +137,16 @@ export async function saveBotCredentialForBot(
   botId: string,
   input: BotCredentialInput
 ): Promise<SaveBotCredentialResult> {
+  // Host manual_only (ex.: Mercado Livre): login é direto no navegador,
+  // sem guardar senha no cofre — nem pelo card, nem pela aba Cofre.
+  if (input.purpose === "site_login" && isAutomatedLoginForbiddenHost(input.site)) {
+    return {
+      ok: false,
+      code: "MANUAL_ONLY",
+      message:
+        "Esta plataforma exige login manual direto no navegador — nada foi guardado no cofre.",
+    };
+  }
   if (!canEncryptTokens()) {
     return {
       ok: false,
@@ -391,7 +406,8 @@ export async function findBotSiteLoginForUse(
   userId: string,
   botId: string,
   siteOrUrl: string,
-  username?: string | null
+  username?: string | null,
+  credentialId?: string | null
 ): Promise<BotSiteLoginForUse | null> {
   const origin = normalizeSiteOrigin(siteOrUrl);
   if (!origin) return null;
@@ -409,9 +425,13 @@ export async function findBotSiteLoginForUse(
       )
       .orderBy(desc(botCredentials.updatedAt));
     const logins = rows.filter(isSiteLoginRow);
-    const row = username
-      ? logins.find((r) => rowMetadata(r).accountHash === siteLoginAccountHash(username))
-      : logins[0];
+    const row = credentialId
+      ? logins.find((r) => r.id === credentialId)
+      : username
+        ? logins.find((r) => rowMetadata(r).accountHash === siteLoginAccountHash(username))
+        : logins.length === 1
+          ? logins[0]
+          : undefined;
     if (!row) return null;
     const parsed = JSON.parse(decryptToken(row.secretEncrypted)) as {
       username?: unknown;
@@ -439,6 +459,59 @@ export async function findBotSiteLoginForUse(
     };
   } catch (error) {
     if (isMissingTableError(error)) return null;
+    throw error;
+  }
+}
+
+export type BotSiteLoginPeek = {
+  id: string;
+  origin: string;
+  label: string;
+  usernameMasked: string | null;
+  method: "email_password" | "email_code";
+  /** Hash da conta (servidor) para casar a escolha sem decifrar. */
+  accountHash: string | null;
+};
+
+/**
+ * Peek do cofre para DECIDIR o login assistido: metadados mascarados,
+ * sem decifrar segredo e sem marcar último uso. A decisão
+ * manual/mandato/consentimento acontece sobre isto; só o caminho
+ * "fill" chama findBotSiteLoginForUse e decifra.
+ */
+export async function peekBotSiteLogins(
+  userId: string,
+  botId: string,
+  siteOrUrl: string
+): Promise<BotSiteLoginPeek[]> {
+  const origin = normalizeSiteOrigin(siteOrUrl);
+  if (!origin) return [];
+  try {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(botCredentials)
+      .where(
+        and(
+          eq(botCredentials.userId, userId),
+          eq(botCredentials.botId, botId),
+          eq(botCredentials.site, origin)
+        )
+      )
+      .orderBy(desc(botCredentials.updatedAt));
+    return rows.filter(isSiteLoginRow).map((row) => ({
+      id: row.id,
+      origin,
+      label: row.label,
+      usernameMasked: row.usernameMasked,
+      method: rowMetadata(row).method === "email_code" ? "email_code" : "email_password",
+      accountHash:
+        typeof rowMetadata(row).accountHash === "string"
+          ? (rowMetadata(row).accountHash as string)
+          : null,
+    }));
+  } catch (error) {
+    if (isMissingTableError(error)) return [];
     throw error;
   }
 }

@@ -21,8 +21,10 @@ import {
   type CredentialLoginMethod,
 } from "@/lib/chat/credentialCardView";
 import type { InterventionEventLike } from "@/lib/chat/computerFlowView";
+import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 
 type BotOption = { id: string; name: string };
+type SavedAccount = { id: string; usernameMasked: string | null; label: string };
 
 type Props = {
   conversationId: string;
@@ -40,6 +42,10 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [accounts, setAccounts] = useState<SavedAccount[]>([]);
+  // Host manual_only (ex.: Mercado Livre): login direto no navegador,
+  // sem guardar senha — o card nem oferece método/cofre.
+  const manualOnly = Boolean(state.origin && isAutomatedLoginForbiddenHost(state.origin));
 
   const refresh = useCallback(async () => {
     try {
@@ -64,7 +70,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
   }, [conversationId, refresh]);
 
   useEffect(() => {
-    if (!state.visible || bots.length > 0) return;
+    if (!state.visible || manualOnly || bots.length > 0) return;
     void (async () => {
       try {
         const res = await fetch("/api/bots?archived=none", { cache: "no-store" });
@@ -72,17 +78,86 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         const data = (await res.json()) as { bots?: Array<{ id: string; name: string }> };
         const list = (data.bots ?? []).map((b) => ({ id: b.id, name: b.name }));
         setBots(list);
+        // Sem bot preferido e com vários bots, NÃO assume o primeiro
+        // (cofre errado): a escolha é explícita no seletor. Um único
+        // bot é inequívoco.
         setBotId((current) =>
           current ||
           (preferredBotId && list.some((b) => b.id === preferredBotId)
             ? preferredBotId
-            : list[0]?.id ?? "")
+            : list.length === 1
+              ? list[0]!.id
+              : "")
         );
       } catch {
         /* sem lista, o card declara abaixo */
       }
     })();
-  }, [state.visible, bots.length, preferredBotId]);
+  }, [state.visible, manualOnly, bots.length, preferredBotId]);
+
+  // Contas já guardadas para este site no cofre do bot escolhido:
+  // várias contas perguntam qual usar, nunca a mais recente sozinha.
+  useEffect(() => {
+    if (!state.visible || manualOnly || !botId || !state.origin) {
+      setAccounts([]);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/vault`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          credentials?: Array<{
+            id: string;
+            site: string | null;
+            label: string;
+            usernameMasked: string | null;
+            purpose: string;
+          }>;
+        };
+        if (cancelled) return;
+        setAccounts(
+          (data.credentials ?? [])
+            .filter((c) => c.purpose === "site_login" && c.site === state.origin)
+            .map((c) => ({ id: c.id, usernameMasked: c.usernameMasked, label: c.label }))
+        );
+      } catch {
+        /* sem lista, o formulário de guardar segue disponível */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [state.visible, manualOnly, botId, state.origin]);
+
+  const chooseSavedAccount = useCallback(
+    async (account: SavedAccount) => {
+      if (!botId) return;
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const loginRes = await fetch("/api/computer/assisted-login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversationId, botId, credentialId: account.id }),
+        }).catch(() => null);
+        const loginData = loginRes
+          ? ((await loginRes.json().catch(() => ({}))) as { ok?: boolean; message?: string })
+          : {};
+        if (loginData.ok) setSaved(true);
+        setFeedback(
+          loginData.message ??
+            "Não consegui entrar com a conta guardada — assuma o controle no card ao lado."
+        );
+      } finally {
+        setBusy(false);
+      }
+    },
+    [botId, conversationId]
+  );
 
   const save = useCallback(async () => {
     if (!method) return;
@@ -122,7 +197,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
           const loginRes = await fetch("/api/computer/assisted-login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ conversationId, botId }),
+            body: JSON.stringify({ conversationId, botId, username }),
           }).catch(() => null);
           const loginData = loginRes
             ? ((await loginRes.json().catch(() => ({}))) as { ok?: boolean; message?: string })
@@ -160,7 +235,10 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         Login necessário — card seguro
       </p>
       <p className="text-xs text-[var(--text-primary)]">
-        Parei numa tela de login em <strong>{state.host}</strong>. Como você entra lá?
+        Parei numa tela de login em <strong>{state.host}</strong>.{" "}
+        {manualOnly
+          ? "Esta plataforma exige login manual direto no navegador — assuma o controle no card ao lado e entre você mesmo. Nada é guardado no cofre."
+          : "Como você entra lá?"}
       </p>
       {state.objective ? (
         <p className="text-[10px] font-mono text-[var(--text-muted)]">
@@ -168,8 +246,56 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         </p>
       ) : null}
 
-      {!saved ? (
+      {manualOnly ? (
+        <p className="text-[11px] text-[var(--text-secondary)]" data-testid="credential-manual-only">
+          Login manual direto, sem guardar: sua senha não é salva nem digitada pelo agente.
+          Depois de entrar, devolva o controle que eu continuo a tarefa.
+        </p>
+      ) : !saved ? (
         <>
+          {bots.length > 1 ? (
+            <label className="block space-y-1">
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                Cofre de qual bot?
+              </span>
+              <select
+                value={botId}
+                onChange={(e) => setBotId(e.target.value)}
+                className={inputClass}
+                data-testid="credential-bot"
+              >
+                <option value="">Escolha o bot do cofre</option>
+                {bots.map((bot) => (
+                  <option key={bot.id} value={bot.id}>
+                    {bot.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {accounts.length > 0 ? (
+            <div className="space-y-1.5" data-testid="credential-saved-accounts">
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                {accounts.length > 1
+                  ? "Há mais de uma conta guardada para este site — escolha qual usar:"
+                  : "Conta já guardada para este site:"}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {accounts.map((account) => (
+                  <button
+                    key={account.id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void chooseSavedAccount(account)}
+                    className="min-h-11 rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-40"
+                    data-testid="credential-use-account"
+                  >
+                    Usar {account.usernameMasked ?? account.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <div className="flex gap-1.5" role="group" aria-label="Método de login">
             <button
               type="button"
@@ -221,25 +347,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
                   Guardo só o email e o método — o código é de uso único e nunca fica no cofre.
                 </p>
               )}
-              {bots.length > 1 ? (
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-[var(--text-secondary)]">
-                    Guardar no cofre de
-                  </span>
-                  <select
-                    value={botId}
-                    onChange={(e) => setBotId(e.target.value)}
-                    className={inputClass}
-                    data-testid="credential-bot"
-                  >
-                    {bots.map((bot) => (
-                      <option key={bot.id} value={bot.id}>
-                        {bot.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : bots.length === 1 ? (
+              {bots.length === 1 ? (
                 <p className="text-[11px] text-[var(--text-muted)]">
                   Guardar no cofre de {bots[0].name}.
                 </p>
@@ -251,7 +359,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
               )}
               <button
                 type="button"
-                disabled={busy || bots.length === 0}
+                disabled={busy || bots.length === 0 || !botId}
                 onClick={() => void save()}
                 className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-xs font-semibold disabled:opacity-40"
                 data-testid="credential-save"

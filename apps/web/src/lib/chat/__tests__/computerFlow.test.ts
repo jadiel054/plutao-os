@@ -48,6 +48,7 @@ import { emitComputerState } from "@/lib/chat/computer";
 import {
   buildResumeDirective,
   getLatestCheckpoint,
+  getPendingLoginIntervention,
   hasAuthorizedCredentialKnownFor,
   normalizeCheckpoint,
   readInterventionStateFromEvents,
@@ -228,5 +229,37 @@ describe("cofre de credenciais — só EXISTÊNCIA, host exato", () => {
     expect(hasAuthorizedCredentialKnownFor([], "https://portal.test/login")).toBe(false);
     expect(hasAuthorizedCredentialKnownFor(["portal.test"], "ftp://portal.test")).toBe(false);
     expect(hasAuthorizedCredentialKnownFor(["portal.test"], "sem url")).toBe(false);
+  });
+});
+
+describe("parada dura — intervenção de login pendente no servidor", () => {
+  const waiting = (kind: string | null, reason = "Parei numa tela de login") =>
+    fakeEvent("state_update", {
+      computer: true,
+      state: "waiting_human",
+      intervention: { kind, reason, instruction: "card seguro" },
+      checkpoint: checkpointPart(),
+    });
+
+  it("kind login pendente → retorna pendência com URL do checkpoint", async () => {
+    h.rows = [waiting("login")];
+    const pending = await getPendingLoginIntervention("conv-1");
+    expect(pending?.pageUrl).toBe("https://portal.test/login");
+  });
+
+  it("legado sem kind mas motivo de login → pendente (fail-closed)", async () => {
+    h.rows = [waiting(null)];
+    expect(await getPendingLoginIntervention("conv-1")).not.toBeNull();
+  });
+
+  it("challenge pendente não é login; resolvido (working depois) → null", async () => {
+    h.rows = [waiting("challenge", "Parei porque a página pediu captcha")];
+    expect(await getPendingLoginIntervention("conv-1")).toBeNull();
+    // DB devolve DESC: working (mais novo) primeiro, waiting depois.
+    h.rows = [
+      fakeEvent("state_update", { computer: true, state: "working" }),
+      waiting("login"),
+    ];
+    expect(await getPendingLoginIntervention("conv-1")).toBeNull();
   });
 });

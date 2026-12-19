@@ -8,7 +8,7 @@ import {
   parseBotVaultBody,
   validateBotCredentialInput,
 } from "../botVaultView";
-import { toBotCredentialRecord } from "../botVault";
+import { saveBotCredentialForBot, toBotCredentialRecord } from "../botVault";
 import { decryptToken, encryptToken } from "@/lib/connectors/crypto";
 
 describe("maskUsername", () => {
@@ -297,5 +297,19 @@ describe("login de site no cofre generalizado (F4 fogo)", () => {
     expect(payload.credentials).toHaveLength(1);
     expect(JSON.stringify(payload)).not.toContain("abc");
     expect(JSON.stringify(payload)).not.toContain("vazou");
+  });
+});
+
+describe("host manual_only nunca guarda login no cofre", () => {
+  it("Mercado Livre → MANUAL_ONLY antes de cifrar/salvar", async () => {
+    const result = await saveBotCredentialForBot("user-1", "bot-1", {
+      site: "https://www.mercadolivre.com.br",
+      label: "mercadolivre.com.br",
+      username: "jadiel@exemplo.com",
+      purpose: "site_login",
+      secret: "nao-guardar",
+      metadata: { kind: "site_login", origin: "https://www.mercadolivre.com.br", method: "email_password" },
+    });
+    expect(result).toMatchObject({ ok: false, code: "MANUAL_ONLY" });
   });
 });

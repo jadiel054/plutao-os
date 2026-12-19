@@ -22,6 +22,7 @@ import { runFilesystem } from "@/lib/runtime/tools/filesystem";
 import { runProcess } from "@/lib/runtime/tools/process";
 import { runExportTool } from "@/lib/runtime/tools/export";
 import { runComputerAgentStep } from "./computerAgentTool";
+import { getPendingLoginIntervention } from "./computerFlow";
 import { runGithub } from "@/lib/runtime/tools/github";
 import { runVercel } from "@/lib/runtime/tools/vercel";
 import {
@@ -518,7 +519,16 @@ export async function runChatBuildFlow(opts: {
     await restoreChatBuildArtifacts({ userId: opts.userId, conversationId: opts.conversationId }).catch(() => null);
   }
   if (opts.conversationId) {
-    await emitComputerState(opts.conversationId, "working", browserMode ? "agente executando no navegador" : "fluxo de criação iniciado");
+    // Parada dura: intervenção de login pendente não pode ser apagada
+    // por um "working" de turno novo — o gate do servidor lê o último
+    // evento. Com pendência, o passo determinístico retorna
+    // WAITING_HUMAN_LOGIN sem executar e o loop para esperando login.
+    const pendingLogin = browserMode
+      ? await getPendingLoginIntervention(opts.conversationId).catch(() => null)
+      : null;
+    if (!pendingLogin) {
+      await emitComputerState(opts.conversationId, "working", browserMode ? "agente executando no navegador" : "fluxo de criação iniciado");
+    }
   }
 
   const loopConversationId = opts.conversationId;
