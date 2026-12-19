@@ -13,6 +13,7 @@ import { useParams } from "next/navigation";
 import { Header } from "@/components/Header";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { BotEnvironment } from "@/components/bots/BotEnvironment";
+import { BotExecutionTimeline } from "@/components/bots/BotExecutionTimeline";
 import { BotMonitor } from "@/components/office/BotMonitor";
 import { BotConversation } from "@/components/chat/BotConversation";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
@@ -308,8 +309,11 @@ export default function BotRoomPage() {
                       : "hidden"
                 }
               >
-                <RoomSectionBoundary label="do ambiente de trabalho">
-                  <BotEnvironment bot={bot} onBotChanged={() => void loadBot()} notify={notify} />
+                <RoomSectionBoundary label="da execução">
+                  <div className="space-y-4">
+                    <BotExecutionTimeline botId={bot.id} />
+                    <BotEnvironment bot={bot} onBotChanged={() => void loadBot()} notify={notify} />
+                  </div>
                 </RoomSectionBoundary>
               </div>
             </div>
