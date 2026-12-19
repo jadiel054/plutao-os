@@ -333,6 +333,7 @@ export async function sendStoreChatMessage(
         userId,
         conversationId: conversation.id,
         context: "Login feito / controle devolvido. Continue a tarefa original até concluir.",
+        botId: agent.id,
       }).catch(() => null);
       if (resumed?.resumed) {
         const history = await listStoreChatMessages(conversation.id, 5);

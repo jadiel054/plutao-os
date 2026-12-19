@@ -65,6 +65,7 @@ export async function POST(request: Request) {
       context: checkpoint?.objective?.trim()
         ? `Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original: ${checkpoint.objective.trim()}. Leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.`
         : "Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original desta conversa até concluir: leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.",
+      botId,
     }).catch(() => null);
     return NextResponse.json({
       ok: true,

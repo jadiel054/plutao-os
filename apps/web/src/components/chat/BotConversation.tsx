@@ -13,10 +13,13 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SecureCredentialCard } from "@/components/SecureCredentialCard";
+import { BotAvatar } from "@/components/bots/BotAvatar";
 
 export type BotConversationProps = {
   botId: string;
   botName?: string;
+  botAvatar?: string | null;
+  botAvatarUrl?: string | null;
   /** Conversa de trabalho já conhecida; sem ela, resolve pelo bot. */
   conversationId?: string | null;
   /** Dentro da sala (composer fixo embaixo) vs. página cheia. */
@@ -53,6 +56,8 @@ export function humanizeAssistantContent(content: string): string {
 export function BotConversation({
   botId,
   botName,
+  botAvatar,
+  botAvatarUrl,
   conversationId: givenConversationId,
   embedded = true,
 }: BotConversationProps) {
@@ -64,6 +69,12 @@ export function BotConversation({
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Raciocínio vivo + timeline (padrão Kimi): passos reais do loop em
+  // pt-BR enquanto executa; fila de mensagens durante a execução; stop.
+  const [liveSteps, setLiveSteps] = useState<string[]>([]);
+  const [liveState, setLiveState] = useState<string | null>(null);
+  const [queue, setQueue] = useState<string[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const loadMessages = useCallback(async (id: string) => {
@@ -121,18 +132,29 @@ export function BotConversation({
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, sending]);
 
-  async function send() {
-    const text = draft.trim();
-    if (!text || sending) return;
+  async function send(queuedText?: string) {
+    const text = (queuedText ?? draft).trim();
+    if (!text) return;
+    if (sending) {
+      // Compositor aceita mensagem durante a execução: entra na fila e
+      // sai sozinha quando o passo atual terminar (padrão Kimi).
+      setQueue((prev) => [...prev, text]);
+      if (!queuedText) setDraft("");
+      return;
+    }
     setSending(true);
     setError(null);
-    setDraft("");
+    setLiveSteps([]);
+    setLiveState("executando");
+    if (!queuedText) setDraft("");
     const userMsg: ChatMessage = {
       id: `local-${Date.now()}`,
       role: "user",
       content: text,
     };
     setMessages((prev) => [...prev, userMsg]);
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       let id = conversationId;
       if (!id) {
@@ -153,6 +175,7 @@ export function BotConversation({
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           messages: [...messages, userMsg].slice(-32).map((m) => ({
             role: m.role,
@@ -160,23 +183,73 @@ export function BotConversation({
           })),
           conversationId: id,
           botId,
-          stream: false,
+          stream: true,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        message?: { content?: string };
-        conversationId?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(
-          typeof data.error === "string" && data.error
-            ? data.error
-            : "Não consegui enviar agora. Tente de novo."
-        );
+
+      let reply = "";
+      const isSse = res.headers?.get("content-type")?.includes("text/event-stream");
+      if (isSse && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop() ?? "";
+          for (const part of parts) {
+            let eventName = "message";
+            let dataStr = "";
+            for (const line of part.split("\n")) {
+              if (line.startsWith("event: ")) eventName = line.slice(7).trim();
+              else if (line.startsWith("data: ")) dataStr = line.slice(6).trim();
+            }
+            if (!dataStr) continue;
+            try {
+              const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+              if (eventName === "reasoning_step" && typeof parsed.text === "string") {
+                const stepText = humanizeAssistantContent(parsed.text);
+                setLiveSteps((prev) =>
+                  prev[prev.length - 1] === stepText ? prev : [...prev.slice(-11), stepText]
+                );
+                setLiveState(stepText);
+              } else if (eventName === "content_delta" && typeof parsed.text === "string") {
+                reply += parsed.text;
+              } else if (eventName === "done") {
+                if (typeof parsed.full === "string" && parsed.full) reply = parsed.full;
+                if (typeof parsed.conversationId === "string") {
+                  setConversationId(parsed.conversationId);
+                }
+                if (typeof parsed.loopState === "string") setLiveState(parsed.loopState);
+              } else if (eventName === "error") {
+                throw new Error(
+                  typeof parsed.error === "string" ? parsed.error : "Falha ao executar."
+                );
+              }
+            } catch (err) {
+              if (err instanceof Error && eventName === "error") throw err;
+              /* evento parcial: ignora */
+            }
+          }
+        }
+      } else {
+        const data = (await res.json().catch(() => ({}))) as {
+          message?: { content?: string };
+          conversationId?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(
+            typeof data.error === "string" && data.error
+              ? data.error
+              : "Não consegui enviar agora. Tente de novo."
+          );
+        }
+        if (data.conversationId) setConversationId(data.conversationId);
+        reply = data.message?.content ?? "";
       }
-      if (data.conversationId) setConversationId(data.conversationId);
-      const reply = data.message?.content ?? "";
       setMessages((prev) => [
         ...prev,
         {
@@ -186,10 +259,37 @@ export function BotConversation({
         },
       ]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao enviar.");
+      if (err instanceof Error && err.name === "AbortError") {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `reply-${Date.now()}`,
+            role: "assistant",
+            content:
+              "Parei de acompanhar aqui. Se eu já estava executando, o passo atual pode concluir — me peça para continuar que eu retomo do checkpoint.",
+          },
+        ]);
+      } else {
+        setError(err instanceof Error ? err.message : "Falha ao enviar.");
+      }
     } finally {
+      abortRef.current = null;
       setSending(false);
+      setLiveState(null);
     }
+  }
+
+  // Fila: terminou o passo atual, a próxima mensagem sai sozinha.
+  useEffect(() => {
+    if (sending || queue.length === 0) return;
+    const [next, ...rest] = queue;
+    setQueue(rest);
+    if (next) void send(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sending, queue]);
+
+  function stop() {
+    abortRef.current?.abort();
   }
 
   return (
@@ -200,6 +300,33 @@ export function BotConversation({
         embedded ? "h-[calc(100dvh-16rem)] min-h-[24rem] lg:h-[calc(100dvh-14rem)]" : "h-full"
       }`}
     >
+      <div className="flex items-center gap-3 border-b border-[var(--border)] px-4 py-3">
+        <BotAvatar
+          name={botName ?? "Bot"}
+          avatar={botAvatar}
+          avatarUrl={botAvatarUrl ?? null}
+          size={44}
+          state={
+            sending
+              ? liveState === "esperando_login" || liveState === "esperando_humano"
+                ? "waiting"
+                : "working"
+              : "idle"
+          }
+        />
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+            {botName ?? "Bot"}
+          </p>
+          <p className="truncate text-xs text-[var(--text-muted)]" aria-live="polite">
+            {sending
+              ? (liveSteps[liveSteps.length - 1] ?? "executando…")
+              : queue.length > 0
+                ? `${queue.length} mensagem(ns) na fila`
+                : "pronto para trabalhar"}
+          </p>
+        </div>
+      </div>
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {loading ? (
           <p className="text-sm text-[var(--text-muted)]">Abrindo a conversa…</p>
@@ -228,9 +355,21 @@ export function BotConversation({
               </div>
             ))}
             {sending ? (
-              <p className="text-sm text-[var(--text-muted)]">
-                {botName ?? "O bot"} está trabalhando…
-              </p>
+              <ol aria-label="Passos da execução" className="space-y-1.5">
+                {(liveSteps.length > 0 ? liveSteps : ["executando…"]).map((step, i) => (
+                  <li key={`${i}-${step}`} className="flex items-start gap-2 text-sm text-[var(--text-muted)]">
+                    <span
+                      aria-hidden
+                      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                        i === liveSteps.length - 1
+                          ? "animate-pulse bg-[var(--selo)]"
+                          : "bg-[var(--selo)]/50"
+                      }`}
+                    />
+                    <span className="min-w-0 break-words">{step}</span>
+                  </li>
+                ))}
+              </ol>
             ) : null}
           </div>
         )}
@@ -253,6 +392,18 @@ export function BotConversation({
           void send();
         }}
       >
+        {queue.length > 0 ? (
+          <ul aria-label="Mensagens na fila" className="mb-2 flex flex-wrap gap-1.5">
+            {queue.map((queued, i) => (
+              <li
+                key={`${i}-${queued}`}
+                className="max-w-full truncate rounded-full border border-[var(--border)] px-3 py-1 text-xs text-[var(--text-muted)]"
+              >
+                na fila: {queued}
+              </li>
+            ))}
+          </ul>
+        ) : null}
         <div className="flex items-end gap-2">
           <textarea
             value={draft}
@@ -268,12 +419,22 @@ export function BotConversation({
             aria-label={`Mensagem para ${botName ?? "o bot"}`}
             className="max-h-32 min-h-11 flex-1 resize-none rounded-full border border-[var(--border)] bg-[var(--base)] px-4 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--selo)] focus:outline-none"
           />
+          {sending ? (
+            <button
+              type="button"
+              onClick={stop}
+              data-testid="bot-conversation-stop"
+              className="min-h-11 shrink-0 rounded-full border border-red-500/50 px-4 py-2 text-sm font-semibold text-red-300"
+            >
+              Parar
+            </button>
+          ) : null}
           <button
             type="submit"
-            disabled={sending || !draft.trim()}
+            disabled={!draft.trim()}
             className="min-h-11 shrink-0 rounded-full bg-[var(--selo)] px-4 py-2 text-sm font-semibold text-[var(--base)] disabled:opacity-40"
           >
-            {sending ? "…" : "Enviar"}
+            {sending ? "Enfileirar" : "Enviar"}
           </button>
         </div>
       </form>

@@ -46,6 +46,7 @@ describe("BotConversation (Sala do Bot)", () => {
         }
         return {
           ok: true,
+          headers: { get: () => "application/json" },
           json: async () => ({
             message: { content: "Li a tela e encontrei produtos." },
             conversationId: "conv-1",
@@ -70,5 +71,65 @@ describe("BotConversation (Sala do Bot)", () => {
         )
       ).toBe(true)
     );
+  });
+});
+
+describe("BotConversation — raciocínio vivo, fila e stop", () => {
+  it("stream SSE mostra timeline, enfileira durante execução e tem Parar", async () => {
+    const releaseRef: { current: (() => void) | null } = { current: null };
+    const encoder = new TextEncoder();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (String(url).includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (String(url).includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: reasoning_step\ndata: {"text":"Abrindo a Kiwify e lendo a tela…"}\n\n'
+              )
+            );
+            releaseRef.current = () => {
+              controller.enqueue(
+                encoder.encode(
+                  'event: done\ndata: {"full":"Parei no login, card seguro na conversa.","conversationId":"conv-1","loopState":"esperando_login"}\n\n'
+                )
+              );
+              controller.close();
+            };
+          },
+        });
+        return {
+          ok: true,
+          headers: { get: () => "text/event-stream" },
+          body: stream,
+          json: async () => ({}),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "abra a Kiwify e faça login" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+
+    // Timeline viva + stop visível durante a execução.
+    expect((await screen.findAllByText("Abrindo a Kiwify e lendo a tela…")).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Parar" })).toBeTruthy();
+
+    // Compositor aceita mensagem durante a execução (fila visível).
+    fireEvent.change(input, { target: { value: "depois liste os produtos" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enfileirar" }));
+    expect(await screen.findByText(/na fila: depois liste os produtos/)).toBeTruthy();
+
+    releaseRef.current?.();
+    expect(
+      await screen.findByText("Parei no login, card seguro na conversa.")
+    ).toBeTruthy();
   });
 });

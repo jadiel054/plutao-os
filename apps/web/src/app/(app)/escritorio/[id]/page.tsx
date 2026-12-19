@@ -248,7 +248,7 @@ export default function BotRoomPage() {
             {/* Chat próprio do bot, separado do chat principal. */}
             <div className={roomTab === "chat" ? "block" : "hidden lg:block"}>
               <RoomSectionBoundary label="do chat">
-                <BotConversation botId={bot.id} botName={bot.name} embedded />
+                <BotConversation botId={bot.id} botName={bot.name} botAvatar={bot.avatar} botAvatarUrl={bot.avatarUrl ?? null} embedded />
               </RoomSectionBoundary>
             </div>
 

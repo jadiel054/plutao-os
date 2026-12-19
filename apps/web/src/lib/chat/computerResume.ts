@@ -152,6 +152,8 @@ export async function resumeAfterHumanReturn(opts: {
   context: string | null;
   /** null = sem seleção: sem pedido do balão, não inventa nem reusa contexto. */
   contextConversationId?: string | null;
+  /** Bot dono do computador/cofre, quando o chamador sabe (sala/Bot Loja). */
+  botId?: string | null;
 }): Promise<ResumeOutcome> {
   const [checkpoint, conversation] = await Promise.all([
     getLatestCheckpoint(opts.conversationId).catch(() => null),
@@ -211,6 +213,10 @@ export async function resumeAfterHumanReturn(opts: {
       modelConfig,
       mode: "browser",
       onStep: undefined,
+      botId: opts.botId ?? null,
+      // Retomada lê a tela viva autenticada em vez de re-navegar para a
+      // URL do checkpoint (que podia cair de novo no login).
+      resumeLivePage: true,
     });
     // Pedido e resultado VISÍVEIS na conversa: antes a retomada rodava
     // (ou falhava) sem deixar mensagem nenhuma — conversa com 0
