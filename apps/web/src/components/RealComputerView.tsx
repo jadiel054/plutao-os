@@ -65,6 +65,37 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
   const [busy, setBusy] = useState(false);
   const [frameTimedOut, setFrameTimedOut] = useState(false);
   const [confirmingClose, setConfirmingClose] = useState(false);
+  // Controle local após assumir/devolver aqui (a fonte durável confirma
+  // no próximo poll do pai; sem isto a tela ficava só leitura na sala).
+  const [localController, setLocalController] = useState<"agent" | "human" | null>(null);
+  const [controlBusy, setControlBusy] = useState(false);
+  useEffect(() => {
+    setLocalController(null);
+  }, [controller, conversationId]);
+  const changeControl = useCallback(
+    async (action: "takeover" | "release") => {
+      if (controlBusy) return;
+      setControlBusy(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+          throw new Error(data.message ?? data.error ?? "Não foi possível mudar o controle.");
+        }
+        setLocalController(action === "takeover" ? "human" : "agent");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Não foi possível mudar o controle.");
+      } finally {
+        setControlBusy(false);
+      }
+    },
+    [controlBusy, conversationId]
+  );
   const esRef = useRef<EventSource | null>(null);
   const statusRef = useRef<ComputerViewStatus>("offline");
   const retryTimerRef = useRef<number | null>(null);
@@ -286,7 +317,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
     void loadStatus(conversationId);
   }, [conversationId, loadStatus, startStream]);
 
-  const humanControlled = controller === "human";
+  const humanControlled = (localController ?? controller) === "human";
   // Uma fonte só na tela: se o card já sabe que a sessão está viva, o
   // interior não diz "desligado" esperando o próprio poll (nem mostra
   // Ligar). Antes da primeira leitura, "verificando…" — nunca desligado.
@@ -430,10 +461,33 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
             </button>
           )
         ) : null}
-        {humanControlled && active ? (
-          <span className="text-[11px] text-[var(--text-muted)]">
-            Toque/clique na tela, arraste para rolar e digite — tudo vai para o navegador do bot.
-          </span>
+        {active && !humanControlled ? (
+          <button
+            type="button"
+            disabled={controlBusy}
+            onClick={() => void changeControl("takeover")}
+            data-testid="computer-takeover"
+            className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+          >
+            {controlBusy ? "Assumindo…" : "Assumir navegador"}
+          </button>
+        ) : null}
+        {active && humanControlled ? (
+          <>
+            <button
+              type="button"
+              disabled={controlBusy}
+              onClick={() => void changeControl("release")}
+              data-testid="computer-release"
+              className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              {controlBusy ? "Devolvendo…" : "Devolver controle ao bot"}
+            </button>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Você está no controle: toque/clique na tela, arraste para rolar e digite direto
+              no site. Ao devolver, o bot retoma o objetivo sozinho.
+            </span>
+          </>
         ) : null}
       </div>
     </div>

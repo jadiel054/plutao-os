@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  diffPageSnapshots,
   formatPageSnapshot,
+  formatPageSnapshotDiff,
+  type PageSnapshot,
   isPasswordElement,
   matchPageElement,
   type PageElement,
@@ -73,5 +76,40 @@ describe("fluxo completo: tarefa no site e continuar pós-login", () => {
     expect(detectContinueRequest("Continue")).toBe(true);
     expect(detectContinueRequest("prossiga aí")).toBe(true);
     expect(detectContinueRequest("não continue")).toBe(false);
+  });
+});
+
+describe("snapshot enxuto com diff (reforço D)", () => {
+  const base: PageSnapshot = {
+    url: "https://kiwify.com.br",
+    title: "Kiwify",
+    text: "Bem-vindo",
+    elements: [
+      { index: 0, tag: "a", role: "link", label: "Login", href: "/login" },
+      { index: 1, tag: "a", role: "link", label: "Preços", href: "/precos" },
+    ],
+  };
+  it("diff marca elemento novo e removido sem repetir a página inteira", () => {
+    const next: PageSnapshot = {
+      ...base,
+      text: "Bem-vindo de volta",
+      elements: [
+        { index: 0, tag: "a", role: "link", label: "Login", href: "/login" },
+        { index: 1, tag: "button", role: "button", label: "Meus produtos" },
+      ],
+    };
+    const diff = diffPageSnapshots(base, next);
+    expect(diff.added.map((e) => e.label)).toEqual(["Meus produtos"]);
+    expect(diff.removed.map((e) => e.label)).toEqual(["Preços"]);
+    const text = formatPageSnapshotDiff(base, next);
+    expect(text).toContain("Elementos novos");
+    expect(text).toContain("Meus produtos");
+    expect(text.length).toBeLessThan(formatPageSnapshot(next).length + 400);
+  });
+  it("sem mudança declara tela igual; página nova devolve snapshot enxuto", () => {
+    expect(formatPageSnapshotDiff(base, base)).toContain("não mudou");
+    const other = { ...base, url: "https://kiwify.com.br/login", title: "Entrar" };
+    expect(formatPageSnapshotDiff(base, other)).toContain("Entrar");
+    expect(formatPageSnapshotDiff(null, base)).toContain("Login");
   });
 });

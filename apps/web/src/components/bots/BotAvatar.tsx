@@ -34,19 +34,30 @@ export function botInitials(name: string | null | undefined): string {
   return `${words[0][0] ?? ""}${words[1][0] ?? ""}`.toUpperCase();
 }
 
+export type BotAvatarState = "idle" | "working" | "waiting";
+
 export function BotAvatar({
   name,
   avatar,
   avatarUrl,
   size = 36,
   className = "",
+  state = "idle",
 }: {
   name: string;
   avatar?: string | null;
   avatarUrl?: string | null;
   size?: number;
   className?: string;
+  /** Estado vivo: parado acenando, trabalhando no computador, esperando você. */
+  state?: BotAvatarState;
 }) {
+  const stateClass =
+    state === "working"
+      ? "plutao-avatar--working"
+      : state === "waiting"
+        ? "plutao-avatar--waiting"
+        : "plutao-avatar-live";
   const glyph = avatar?.trim() || botInitials(name) || BOT_AVATAR_FALLBACK;
   const isEmoji = Array.from(glyph).length <= 2 && /\p{Extended_Pictographic}/u.test(glyph);
 
@@ -56,20 +67,20 @@ export function BotAvatar({
       <img
         src={avatarUrl}
         alt={`Avatar de ${name}`}
-        className={`plutao-avatar-live inline-block shrink-0 object-contain ${className}`}
+        className={`${stateClass} inline-block shrink-0 object-contain ${className}`}
         style={{ width: size, height: size }}
       />
     );
   }
 
   if (isBotAvatarId(glyph)) {
-    return <RobotAvatarGlyph avatarId={glyph} size={size} className={`plutao-avatar-live ${className}`} />;
+    return <RobotAvatarGlyph avatarId={glyph} size={size} className={`${stateClass} ${className}`} />;
   }
 
   return (
     <span
       aria-hidden
-      className={`plutao-avatar-live inline-flex shrink-0 items-center justify-center rounded-full font-semibold ${botTone(
+      className={`${stateClass} inline-flex shrink-0 items-center justify-center rounded-full font-semibold ${botTone(
         name
       )} ${className}`}
       style={{

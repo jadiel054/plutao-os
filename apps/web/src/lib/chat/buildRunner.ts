@@ -44,6 +44,15 @@ import {
   releaseConversationBuild,
 } from "./computer";
 import { computerSessions } from "@/lib/computer/sessionManager";
+import {
+  chooseCheapStepModel,
+  classifyRecovery,
+  evaluateBrowserObjective,
+  failureFingerprint,
+  loopContinueInstruction,
+  type AgentLoopState,
+  type LoopEvidence,
+} from "./agentLoopState";
 import { buildLiveStateBlock } from "@/lib/agente/nixPrompt";
 import {
   emitAction,
@@ -104,7 +113,19 @@ export type ChatBuildResult = {
    *  - paused_for_human: usuário assumiu o controle;
    *  - failed: falha terminal reportada pelo worker.
    */
-  status?: "completed" | "continuing" | "paused_for_human" | "waiting_approval" | "failed";
+  status?:
+    | "completed"
+    | "continuing"
+    | "paused_for_human"
+    | "waiting_approval"
+    | "waiting_login"
+    | "waiting_human"
+    | "blocked"
+    | "failed";
+  /** Estado fino do loop do agente (máquina de estados aprovada). */
+  loopState?: AgentLoopState;
+  /** Evidência verificável observada (URL/título/snapshot), quando houver. */
+  evidence?: LoopEvidence;
   pendingGate?: { gateId: string; provider: string; capability: string } | null;
   /** Checkpoint para retomada automática quando status === "continuing". */
   continuationState?: PersistedChatBuildState | null;
@@ -126,6 +147,32 @@ export function parseGatePending(output: string): { gateId: string; capability: 
   const gateId = output.match(/gate_id:\s*(\S+)/)?.[1] ?? "";
   const capability = output.match(/capability:\s*(\S+)/)?.[1] ?? "";
   return gateId ? { gateId, capability } : null;
+}
+
+/** Status interno da tool computer (parada dura do loop, igual ao gate). */
+export function parseComputerToolStatus(output: string): string | null {
+  try {
+    const parsed = JSON.parse(output) as unknown;
+    if (isRecord(parsed) && typeof parsed.status === "string") return parsed.status;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Evidência observada de um output da tool computer (nunca invenção). */
+export function evidenceFromComputerOutput(output: string): LoopEvidence {
+  try {
+    const parsed = JSON.parse(output) as unknown;
+    if (!isRecord(parsed)) return {};
+    return {
+      pageUrl: typeof parsed.pageUrl === "string" ? parsed.pageUrl : null,
+      pageTitle: typeof parsed.pageTitle === "string" ? parsed.pageTitle : null,
+      snapshotText: typeof parsed.page === "string" ? parsed.page : null,
+    };
+  } catch {
+    return {};
+  }
 }
 
 /** Última URL de deploy observada no contexto (evidência, não invenção). */
@@ -298,6 +345,13 @@ export function humanizeComputerToolOutput(output: string): string {
   const pageTitle =
     typeof parsed.pageTitle === "string" && parsed.pageTitle.trim() ? parsed.pageTitle.trim() : null;
   const detail = typeof parsed.detail === "string" && parsed.detail.trim() ? parsed.detail.trim() : null;
+  if (parsed.status === "WAITING_HUMAN_CHALLENGE" || parsed.status === "WAITING_HUMAN_CONFIRMATION") {
+    const detailText = typeof parsed.detail === "string" && parsed.detail.trim() ? parsed.detail.trim() : null;
+    return (
+      (detailText ?? "Parei esperando você no navegador.") +
+      " Assuma o navegador, resolva e devolva o controle que eu retomo o objetivo daqui."
+    );
+  }
   if (parsed.status === "WAITING_HUMAN_LOGIN") {
     return (
       `Parei numa tela de login${pageUrl ? ` em ${pageUrl}` : ""}. ` +
@@ -325,10 +379,10 @@ export function humanizeComputerToolOutput(output: string): string {
  * resposta é a frase humanizada do resultado real.
  */
 export function scrubRawComputerJson(text: string, fallback: string): string {
-  if (!/ACTION_OK|WAITING_HUMAN_LOGIN/.test(text)) return text;
+  if (!/ACTION_OK|WAITING_HUMAN_(LOGIN|CHALLENGE|CONFIRMATION)/.test(text)) return text;
   const cleaned = text
-    .replace(/\{[^{}]*"(?:ACTION_OK|WAITING_HUMAN_LOGIN)"[^{}]*\}/g, " ")
-    .replace(/\b(?:ACTION_OK|WAITING_HUMAN_LOGIN)\b/g, " ")
+    .replace(/\{[^{}]*"(?:ACTION_OK|WAITING_HUMAN_(?:LOGIN|CHALLENGE|CONFIRMATION))"[^{}]*\}/g, " ")
+    .replace(/\b(?:ACTION_OK|WAITING_HUMAN_(?:LOGIN|CHALLENGE|CONFIRMATION))\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned.length >= 24 ? cleaned : fallback;
@@ -372,6 +426,8 @@ export async function runChatBuildFlow(opts: {
   targetUrl?: string | null;
   /** Bot dono do computador; ausente = resolvido pela conversa na tool. */
   botId?: string | null;
+  /** Retomada pós-login/takeover: ler a tela viva em vez de re-navegar. */
+  resumeLivePage?: boolean;
 }): Promise<ChatBuildResult | ChatBuildSkip> {
   const startedAt = Date.now();
   const deadlineMs = opts.budgetMs ?? CHAT_BUILD_MAX_DURATION_MS;
@@ -425,6 +481,22 @@ export async function runChatBuildFlow(opts: {
   let pausedForHuman = false;
   let waitingGate: { gateId: string; provider: string; capability: string } | null = null;
   let nudgedEmptyResponse = false;
+  // Máquina de estados do loop (browser): parada dura em login/humano,
+  // DoD verificável e recuperação com limite — garantidos por código.
+  let loopState: AgentLoopState = opts.resumeLivePage ? "retomando" : "executando";
+  let waitingLogin = false;
+  let waitingHuman = false;
+  let blockedReason: string | null = null;
+  let loopNudges = 0;
+  const failureCounts = new Map<string, number>();
+  const loopEvidence: LoopEvidence = { successfulSteps: 0 };
+  let lastComputerOutput: string | null = null;
+  const absorbEvidence = (output: string) => {
+    const ev = evidenceFromComputerOutput(output);
+    if (ev.pageUrl) loopEvidence.pageUrl = ev.pageUrl;
+    if (ev.pageTitle) loopEvidence.pageTitle = ev.pageTitle;
+    if (ev.snapshotText) loopEvidence.snapshotText = ev.snapshotText;
+  };
   // F7: verificação do gerado — até 2 voltas de correção com o modelo.
   let verifyRounds = 0;
   let lastVerifyReport: VerifyReport | null = null;
@@ -465,19 +537,21 @@ export async function runChatBuildFlow(opts: {
       // antes o modelo tentava navigate sem URL/about:blank, caía em
       // INVALID_INPUT e pedia a URL que já estava na tela.
       const input = JSON.stringify(
-        targetUrl
+        targetUrl && !opts.resumeLivePage
           ? {
               kind: "navigate",
               url: targetUrl,
               objective: opts.userText.slice(0, 200),
-              currentStep: "abrir a URL pedida",
-              nextAction: "verificar o resultado e responder ao usuário",
+              currentStep: "abrir a URL pedida e ler a tela",
+              nextAction: "executar o objetivo a partir do snapshot da tela",
             }
           : {
-              kind: "inspect",
+              kind: "read",
               objective: opts.userText.slice(0, 200),
-              currentStep: "ler a página atual aberta",
-              nextAction: "responder ao usuário com o resultado real",
+              currentStep: opts.resumeLivePage
+                ? "retomando: ler a tela viva após login/devolução"
+                : "ler a página atual aberta",
+              nextAction: "executar o objetivo a partir do snapshot da tela",
             }
       );
       const result = await dispatchChatBuildTool({
@@ -502,17 +576,36 @@ export async function runChatBuildFlow(opts: {
           deterministicTitle = null;
         }
       }
+      if (result.ok) {
+        absorbEvidence(result.output || "");
+        lastComputerOutput = result.output || null;
+        loopEvidence.successfulSteps = (loopEvidence.successfulSteps ?? 0) + 1;
+        const status = parseComputerToolStatus(result.output || "");
+        if (status === "WAITING_HUMAN_LOGIN") {
+          waitingLogin = true;
+          loopState = "esperando_login";
+        } else if (status === "WAITING_HUMAN_CHALLENGE" || status === "WAITING_HUMAN_CONFIRMATION") {
+          waitingHuman = true;
+          loopState = "esperando_humano";
+        }
+      }
       toolContextMessages.push({
         role: "user",
         content: result.ok
-          ? `Tool computer result (${targetUrl ? "navegação já executada" : "página atual já lida, sem navegar"}): ${result.output || "(ok)"}. Responda ao usuário com o resultado real (ex.: título exato da página) ou proponha a próxima ação se o pedido exigir mais. Nunca peça uma URL que já está aberta.`
-          : `Tool computer error: ${result.error}${(result as { message?: string }).message ? ` — ${(result as { message?: string }).message}` : ""}. Informe a causa ao usuário ou tente outra ação.`,
+          ? `Tool computer result (${targetUrl && !opts.resumeLivePage ? "navegação já executada, tela lida no snapshot" : "página atual já lida, sem navegar"}): ${result.output || "(ok)"}. O objetivo continua aberto até o critério ser verificado na tela: execute o próximo passo com a tool "computer" usando os elementos numerados do snapshot (se houver botão de login e o objetivo exigir conta, clique nele). Só responda em texto quando o resultado estiver observado na tela. Nunca anuncie o próximo passo sem executar, nunca peça uma URL que já está aberta.`
+          : `Tool computer error: ${result.error}${(result as { message?: string }).message ? ` — ${(result as { message?: string }).message}` : ""}. Tente uma alternativa (reler a tela, outro elemento) antes de desistir; só declare bloqueio se não houver caminho.`,
       });
     }
   }
 
   const loopModelConfig = opts.modelConfig;
-  while (loopModelConfig && iterations < maxIterations) {
+  while (
+    loopModelConfig &&
+    iterations < maxIterations &&
+    !waitingLogin &&
+    !waitingHuman &&
+    !blockedReason
+  ) {
     if (Date.now() - startedAt > deadlineMs) break;
     await opts.onHeartbeat?.();
     if (loopConversationId && (await isHumanInControl(loopConversationId, opts.userId))) {
@@ -528,12 +621,17 @@ export async function runChatBuildFlow(opts: {
 
     let step;
     try {
-      step = await chatCompletion(loopModelConfig, [
+      step = await chatCompletion(
+        browserMode && steps.length >= 1
+          ? chooseCheapStepModel(loopModelConfig)
+          : loopModelConfig,
+        [
         { role: "system", content: systemPrompt },
         ...seedMessages,
         ...historyMessages,
-        ...toolContextMessages,
-      ]);
+          ...toolContextMessages,
+        ]
+      );
     } catch (error) {
       if (opts.conversationId) {
         await emitComputerState(
@@ -587,6 +685,40 @@ export async function runChatBuildFlow(opts: {
             continue;
           }
         }
+      }
+      // LOOP GARANTIDO POR CÓDIGO (browser): texto sem ferramenta NÃO
+      // encerra objetivo aberto. O avaliador DoD decide com evidência
+      // observada; anunciar "próximo passo" força executar; insistências
+      // esgotadas viram bloqueio nomeado, nunca conclusão fingida.
+      if (browserMode) {
+        loopEvidence.files = files.length;
+        loopEvidence.artifacts = 0;
+        const evaluation = evaluateBrowserObjective({
+          objective: opts.userText,
+          finalText: step.content ?? "",
+          evidence: loopEvidence,
+          nudges: loopNudges,
+          maxNudges: 3,
+        });
+        if (evaluation.decision === "continue") {
+          loopNudges++;
+          loopState = "executando";
+          toolContextMessages.push({
+            role: "user",
+            content: loopContinueInstruction(evaluation),
+          });
+          continue;
+        }
+        if (evaluation.decision === "blocked") {
+          blockedReason = evaluation.reason;
+          loopState = "bloqueado_nomeado";
+          finalText =
+            `Travei aqui e vou nomear o bloqueio em vez de fingir conclusão: ${evaluation.reason}` +
+            (loopEvidence.pageUrl ? ` Última página observada: ${loopEvidence.pageUrl}.` : "") +
+            " O objetivo ficou salvo no checkpoint — assuma o navegador ou me peça para continuar que eu retomo daqui.";
+          break;
+        }
+        loopState = "concluido_evidencia";
       }
       finalText = step.content;
       break;
@@ -658,6 +790,12 @@ export async function runChatBuildFlow(opts: {
 
     if (result.ok) {
       files.push(...extractBuildFiles(result));
+      if (step.toolProposal.name === "computer") {
+        absorbEvidence(result.output || "");
+        lastComputerOutput = result.output || null;
+        loopEvidence.successfulSteps = (loopEvidence.successfulSteps ?? 0) + 1;
+        if (loopState === "retomando") loopState = "executando";
+      }
     }
 
     toolContextMessages.push({
@@ -682,23 +820,91 @@ export async function runChatBuildFlow(opts: {
       });
       break;
     }
+
+    // PARADA DURA do loop (igual ao gate de escrita): login/captcha/
+    // confirmação não voltam ao modelo como resultado comum — o estado
+    // muda, o card/intervenção já está na conversa e a retomada reentra
+    // pelo checkpoint quando a parte humana terminar.
+    if (browserMode && result.ok && step.toolProposal.name === "computer") {
+      const status = parseComputerToolStatus(result.output || "");
+      if (status === "WAITING_HUMAN_LOGIN") {
+        waitingLogin = true;
+        loopState = "esperando_login";
+        break;
+      }
+      if (status === "WAITING_HUMAN_CHALLENGE" || status === "WAITING_HUMAN_CONFIRMATION") {
+        waitingHuman = true;
+        loopState = "esperando_humano";
+        break;
+      }
+    }
+
+    // RECUPERAÇÃO DE ERRO: falha recuperável tenta alternativa sozinho;
+    // mesma falha repetida vira bloqueio nomeado (anti-loop-infinito);
+    // controle humano/login espera você, sem insistência cega.
+    if (browserMode && !result.ok) {
+      const fingerprint = failureFingerprint(result.error, step.toolProposal.name);
+      const repeats = (failureCounts.get(fingerprint) ?? 0) + 1;
+      failureCounts.set(fingerprint, repeats);
+      const recovery = classifyRecovery({
+        error: result.error,
+        message: (result as { message?: string }).message,
+        snapshotText: loopEvidence.snapshotText,
+        pageUrl: loopEvidence.pageUrl,
+        pageTitle: loopEvidence.pageTitle,
+        repeatCount: repeats,
+        maxRepeats: 3,
+      });
+      if (recovery.action === "waiting_human") {
+        waitingHuman = true;
+        loopState = "esperando_humano";
+        break;
+      }
+      if (recovery.action === "blocked") {
+        blockedReason = recovery.reason;
+        loopState = "bloqueado_nomeado";
+        break;
+      }
+      toolContextMessages.push({
+        role: "user",
+        content:
+          `Recuperação: ${recovery.reason}. Não repita a mesma ação do mesmo jeito: ` +
+          "releia a tela (kind read) se precisar, escolha outro elemento/rótulo ou outro caminho e execute agora com a tool computer.",
+      });
+    }
   }
 
-  if (!pausedForHuman && opts.conversationId) {
+  // Nunca sobrescrever waiting_human (card de login/intervenção): o
+  // último evento é o que a UI lê. Estado fino vai no payload.
+  if (!pausedForHuman && !waitingLogin && !waitingHuman && opts.conversationId) {
     await emitComputerState(
       opts.conversationId,
-      steps.some((st) => !st.ok) ? "error" : "completed",
-      `${steps.length} etapa(s) executada(s)`
+      blockedReason || (steps.some((st) => !st.ok) && loopState !== "concluido_evidencia")
+        ? "error"
+        : "completed",
+      blockedReason ?? `${steps.length} etapa(s) executada(s)`,
+      { loopState }
     );
   }
 
   // Orçamento esgotado com trabalho pendente, calculado ANTES do fallback de
   // finalText (que preenche o texto de "em andamento"): não é conclusão — é
   // continuação automática com checkpoint no job durável.
-  const budgetExhausted = !pausedForHuman && !waitingGate && !finalText && iterations > 0;
+  const budgetExhausted =
+    !pausedForHuman && !waitingGate && !waitingLogin && !waitingHuman && !finalText && iterations > 0;
+  if (browserMode && budgetExhausted && !blockedReason) {
+    blockedReason = "orçamento de passos/tempo deste turno esgotado com o objetivo ainda aberto";
+    loopState = "bloqueado_nomeado";
+  }
 
   if (!finalText) {
-    finalText = waitingGate
+    finalText = waitingLogin
+      ? humanizeComputerToolOutput(lastComputerOutput ?? deterministicDetail ?? JSON.stringify({ status: "WAITING_HUMAN_LOGIN", pageUrl: loopEvidence.pageUrl }))
+      : waitingHuman
+      ? "Parei esperando você no navegador (verificação/confirmação). Assuma o navegador, resolva e devolva o controle que eu retomo o objetivo daqui, sem repetir o pedido."
+      : blockedReason
+      ? `Travei aqui e vou nomear o bloqueio: ${blockedReason}. O objetivo ficou salvo no checkpoint — assuma o navegador ou me peça para continuar que eu retomo daqui.`
+      : waitingGate
       ? "Preciso da sua aprovação no card para continuar (repositório/publicação). Aprovando, eu retomo daqui e te trago o resultado — inclusive a URL, se houver deploy."
       : pausedForHuman
       ? "Controle assumido por você — o agente pausou. Devolva o controle e peça para continuar a criação."
@@ -719,9 +925,11 @@ export async function runChatBuildFlow(opts: {
   if (browserMode && finalText) {
     finalText = scrubRawComputerJson(
       finalText,
-      deterministicDetail
-        ? humanizeComputerToolOutput(deterministicDetail)
-        : "Executei a ação no navegador."
+      lastComputerOutput
+        ? humanizeComputerToolOutput(lastComputerOutput)
+        : deterministicDetail
+          ? humanizeComputerToolOutput(deterministicDetail)
+          : "Executei a ação no navegador."
     );
   }
 
@@ -782,13 +990,16 @@ export async function runChatBuildFlow(opts: {
       artifactsPersisted = 0;
     }
   }
-  const continuing = budgetExhausted;
+  const continuing = budgetExhausted && !browserMode;
   // "completed" exige evidência real: pelo menos um arquivo no sandbox
   // (novo ou vindo do checkpoint — arquivos só existem após um passo ok) ou
   // entregue como artifact. Um modelo que só responde em texto, sem arquivo
   // e sem artifact, NÃO concluiu nada — é "failed", nunca "completed"
   // (antes virava SUCCEEDED no job durável).
-  const hasEvidence = files.length > 0 || artifactsPersisted > 0;
+  const hasEvidence =
+    files.length > 0 ||
+    artifactsPersisted > 0 ||
+    (browserMode && loopState === "concluido_evidencia");
 
   return {
     executed: true,
@@ -797,15 +1008,23 @@ export async function runChatBuildFlow(opts: {
     files,
     finalText,
     ...(pausedForHuman ? { pausedForHuman: true } : {}),
-    status: waitingGate
-      ? ("waiting_approval" as const)
-      : pausedForHuman
-        ? ("paused_for_human" as const)
-        : continuing
-        ? ("continuing" as const)
-        : hasEvidence
-          ? ("completed" as const)
-          : ("failed" as const),
+    status: waitingLogin
+      ? ("waiting_login" as const)
+      : waitingHuman
+        ? ("waiting_human" as const)
+        : blockedReason
+          ? ("blocked" as const)
+          : waitingGate
+            ? ("waiting_approval" as const)
+            : pausedForHuman
+              ? ("paused_for_human" as const)
+              : continuing
+                ? ("continuing" as const)
+                : hasEvidence
+                  ? ("completed" as const)
+                  : ("failed" as const),
+    loopState,
+    evidence: loopEvidence,
     ...(waitingGate ? { pendingGate: waitingGate } : {}),
     ...(continuing || waitingGate
       ? {

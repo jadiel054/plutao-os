@@ -30,7 +30,16 @@ import {
 import { isHumanInControl } from "./buildRunner";
 import { attemptAssistedLogin } from "./assistedLogin";
 import { classifyDomLogin } from "@/lib/computer/loginDetect";
-import { formatPageSnapshot, PAGE_TYPE_MAX_TEXT } from "@/lib/computer/pageRead";
+import {
+  formatPageSnapshotDiff,
+  isPasswordElement,
+  matchPageElement,
+  PAGE_TYPE_MAX_TEXT,
+  type PageSnapshot,
+} from "@/lib/computer/pageRead";
+import { checkDestructiveAction, destructiveAuditLine } from "./destructiveAction";
+import { detectHumanChallenge } from "./agentLoopState";
+import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { isLoginScreen } from "@/lib/computer/urlGuard";
 import { and, eq } from "drizzle-orm";
 import { conversations } from "@plutao/db";
@@ -138,6 +147,19 @@ export function parseAgentComputerInput(raw: string): ParsedAgentComputerInput |
     return { action: { kind: "scroll", x, y, deltaX: dx, deltaY: dy }, ...meta };
   }
   return null;
+}
+
+const lastSnapshotBySession = new Map<string, PageSnapshot>();
+const SNAPSHOT_CACHE_MAX = 50;
+
+function rememberSnapshot(key: string, snapshot: PageSnapshot): PageSnapshot | null {
+  const previous = lastSnapshotBySession.get(key) ?? null;
+  lastSnapshotBySession.set(key, snapshot);
+  if (lastSnapshotBySession.size > SNAPSHOT_CACHE_MAX) {
+    const oldest = lastSnapshotBySession.keys().next().value;
+    if (oldest) lastSnapshotBySession.delete(oldest);
+  }
+  return previous;
 }
 
 function toolFailure(tool: string, error: string, message: string): ToolResult {
@@ -302,6 +324,19 @@ export async function runComputerAgentStep(opts: {
     // declarado como tal, nunca como título inventado.
     let pageSnapshotText: string | null = null;
     let elementDetail: string | null = null;
+    const actionFailureRef: { current: { error: string; message: string } | null } = { current: null };
+    let destructiveAudit: string | null = null;
+    const snapshotKey = `${opts.conversationId}:${snap.sessionId ?? sessionConversationId}`;
+    // Snapshot enxuto com diff após TODA ação (fecha Ler Tela → Loop):
+    // navigate/click/type/scroll devolvem a tela, não só URL/título.
+    const collectSnapshot = async (): Promise<PageSnapshot | null> => {
+      if (!session.readPage) return null;
+      const snapshot = await session.readPage().catch(() => null);
+      if (!snapshot) return null;
+      const previous = rememberSnapshot(snapshotKey, snapshot);
+      pageSnapshotText = formatPageSnapshotDiff(previous, snapshot);
+      return snapshot;
+    };
     const pageInfoAfter = async (): Promise<ComputerActionResult> => {
       const info = session.refreshPageInfo
         ? await session.refreshPageInfo().catch(() => null)
@@ -317,6 +352,61 @@ export async function runComputerAgentStep(opts: {
           (isLoginScreen(pageUrl, pageTitle) || (dom ? classifyDomLogin(dom) : false))),
       };
     };
+    if (parsed.action.kind === "click" || parsed.action.kind === "type") {
+      const act = parsed.action;
+      let targetLabel = act.label ?? null;
+      if ((!targetLabel || act.kind === "type") && session.readPage) {
+        const pre = await session.readPage().catch(() => null);
+        const target = pre ? matchPageElement(pre.elements, { index: act.index, label: act.label }) : null;
+        if (target) {
+          targetLabel = target.label;
+          if (act.kind === "type" && isPasswordElement(target)) {
+            return toolFailure(
+              tool,
+              "PASSWORD_FIELD",
+              "Campo de senha nunca recebe digitação do agente — login só pelo card seguro/cofre ou você assumindo o navegador."
+            );
+          }
+        }
+        if (pre) {
+          const previous = rememberSnapshot(snapshotKey, pre);
+          pageSnapshotText = formatPageSnapshotDiff(previous, pre);
+        }
+      }
+      const check = checkDestructiveAction({ label: targetLabel, objective: parsed.objective });
+      if (check.destructive && !check.authorized) {
+        await requestHumanIntervention(opts.conversationId, {
+          reason: `Parei antes de uma ação de ${check.kind} ("${targetLabel}") que não estava autorizada no objetivo.`,
+          instruction:
+            "Assuma o navegador para fazer você mesmo, ou peça de novo autorizando essa ação explicitamente. Nada foi executado.",
+          checkpoint: mergeCheckpoint(
+            await getLatestCheckpoint(opts.conversationId).catch(() => null),
+            { ...parsed, currentStep: `aguardando confirmação para ${check.kind}`, nextAction: "continuar após confirmação humana" },
+            session.snapshot().pageUrl ?? null,
+            snap.sessionId,
+            session.snapshot().status
+          ),
+        }).catch(() => undefined);
+        return {
+          ok: true, tool, input: "",
+          output: JSON.stringify({
+            status: "WAITING_HUMAN_CONFIRMATION",
+            pageUrl: session.snapshot().pageUrl ?? null,
+            detail: `Ação de ${check.kind} ("${targetLabel}") sem autorização no objetivo — nada executado; aguardando sua confirmação.`,
+            ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
+          }),
+          durationMs: 0,
+        } satisfies ToolResult;
+      }
+      if (check.destructive && check.authorized && targetLabel) {
+        destructiveAudit = destructiveAuditLine({
+          kind: check.kind ?? "ação",
+          label: targetLabel,
+          pageUrl: session.snapshot().pageUrl ?? null,
+          botId,
+        });
+      }
+    }
     const result: (ComputerActionResult & { pageBlank?: boolean }) | void =
       parsed.action.kind === "read" || parsed.action.kind === "click" || parsed.action.kind === "type"
         ? await (async () => {
@@ -332,7 +422,7 @@ export async function runComputerAgentStep(opts: {
                 elementDetail = "leitura de tela indisponível nesta sessão — tente inspect/navigate";
                 return pageInfoAfter();
               }
-              pageSnapshotText = formatPageSnapshot(snapshot);
+              pageSnapshotText = formatPageSnapshotDiff(rememberSnapshot(snapshotKey, snapshot), snapshot);
               const info = await pageInfoAfter();
               return { ...info, pageUrl: snapshot.url ?? info.pageUrl, pageTitle: snapshot.title ?? info.pageTitle };
             }
@@ -344,6 +434,12 @@ export async function runComputerAgentStep(opts: {
               elementDetail = outcome.clicked
                 ? `clicou em "${outcome.label ?? act.label ?? act.index}"`
                 : `clique não executou: ${outcome.error ?? "elemento não encontrado"}`;
+              if (!outcome.clicked) {
+                actionFailureRef.current = {
+                  error: "ELEMENT_NOT_FOUND",
+                  message: `clique não executou: ${outcome.error ?? "elemento não encontrado"} — reler a tela e tentar outro elemento/rótulo`,
+                };
+              }
               return pageInfoAfter();
             }
             if (act.kind !== "type") return pageInfoAfter();
@@ -357,6 +453,12 @@ export async function runComputerAgentStep(opts: {
             elementDetail = outcome.typed
               ? `digitou no campo "${outcome.label ?? act.label ?? act.index}"${act.submit ? " e enviou (Enter)" : ""}`
               : `digitação não executou: ${outcome.error ?? "campo não encontrado"}`;
+            if (!outcome.typed) {
+              actionFailureRef.current = {
+                error: "ELEMENT_NOT_FOUND",
+                message: `digitação não executou: ${outcome.error ?? "campo não encontrado"} — reler a tela e tentar outro campo/rótulo`,
+              };
+            }
             return pageInfoAfter();
           })()
         : parsed.action.kind === "inspect"
@@ -378,6 +480,21 @@ export async function runComputerAgentStep(opts: {
           })()
         : await session.executeAction(parsed.action);
     const sessionId = snap.sessionId;
+    const afterSnapshot = await collectSnapshot();
+    const challenge = detectHumanChallenge({
+      text: afterSnapshot?.text ?? pageSnapshotText,
+      pageUrl: result?.pageUrl ?? afterSnapshot?.url,
+      pageTitle: result?.pageTitle ?? afterSnapshot?.title,
+    });
+    if (destructiveAudit && !actionFailureRef.current) {
+      await emitObservation({
+        conversationId: opts.conversationId,
+        tool: "computer",
+        ok: true,
+        outputOrError: destructiveAudit,
+        source: "computer_audit",
+      }).catch(() => undefined);
+    }
     if (opts.conversationId) {
       const updated = mergeCheckpoint(
         await getLatestCheckpoint(opts.conversationId).catch(() => null),
@@ -408,6 +525,31 @@ export async function runComputerAgentStep(opts: {
       }
     }
 
+    if (challenge && !result?.isLogin) {
+      await requestHumanIntervention(opts.conversationId, {
+        reason: `Parei porque a página pediu ${challenge}.`,
+        instruction:
+          "Assuma o navegador, resolva a verificação e devolva o controle — eu retomo o objetivo daqui. Nunca cole código/senha no chat.",
+        checkpoint: mergeCheckpoint(
+          await getLatestCheckpoint(opts.conversationId).catch(() => null),
+          { ...parsed, currentStep: `aguardando você resolver: ${challenge}`, nextAction: "continuar a tarefa após a devolução do controle" },
+          result?.pageUrl ?? afterSnapshot?.url ?? null,
+          sessionId,
+          session.snapshot().status
+        ),
+      }).catch(() => undefined);
+      return {
+        ok: true, tool, input: "",
+        output: JSON.stringify({
+          status: "WAITING_HUMAN_CHALLENGE",
+          pageUrl: result?.pageUrl ?? afterSnapshot?.url ?? null,
+          detail: `A página pediu ${challenge} — aguardando você no navegador; depois eu retomo sozinho.`,
+          ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
+        }),
+        durationMs: 0,
+      } satisfies ToolResult;
+    }
+
     if (result?.isLogin && result.pageUrl) {
       // F6: consulta o cofre do bot ANTES do handoff. Com mandato,
       // loga sozinho server-side e continua; sem, card seguro na
@@ -416,9 +558,14 @@ export async function runComputerAgentStep(opts: {
         userId: opts.userId, botId, session, pageUrl: result.pageUrl,
       }).catch(() => null);
       if (attempt?.status === "logged_in") {
+        await collectSnapshot();
         return {
           ok: true, tool, input: "",
-          output: JSON.stringify({ status: "ACTION_OK", loginAssisted: true, pageUrl: attempt.pageUrl, detail: attempt.detail + " Continue a tarefa." }),
+          output: JSON.stringify({
+            status: "ACTION_OK", loginAssisted: true, pageUrl: attempt.pageUrl,
+            detail: attempt.detail + " Continue a tarefa.",
+            ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
+          }),
           durationMs: 0,
         } satisfies ToolResult;
       }
@@ -443,9 +590,20 @@ export async function runComputerAgentStep(opts: {
           pageUrl: result.pageUrl,
           detail:
             "Tela de login detectada e cofre consultado. Card seguro na conversa atual pergunta o método; após salvar, o login é feito e a tarefa continua do checkpoint.",
+          ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
         }),
         durationMs: 0,
       } satisfies ToolResult;
+    }
+
+    if (actionFailureRef.current) {
+      return toolFailure(
+        tool,
+        actionFailureRef.current.error,
+        pageSnapshotText
+          ? `${actionFailureRef.current.message}\nTela atual:\n${pageSnapshotText}`
+          : actionFailureRef.current.message
+      );
     }
 
     return {

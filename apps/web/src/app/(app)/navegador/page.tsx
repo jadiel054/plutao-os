@@ -121,6 +121,12 @@ export default function NavigatorPage() {
           typeof window !== "undefined"
             ? new URLSearchParams(window.location.search).get("conversa")
             : null;
+        if (requested && !data.live.some((s) => s.conversationId === requested)) {
+          // Pedida pelo card e sem sessão viva: dizer, nunca abrir a
+          // sessão de outra conversa/bot em silêncio.
+          setTargetConversationId(requested);
+          return null;
+        }
         if (requested && data.live.some((s) => s.conversationId === requested)) {
           // O seletor de contexto acompanha a conversa do card — antes
           // ficava em "Nova conversa Navegador" mesmo com sessão daquela
@@ -195,6 +201,32 @@ export default function NavigatorPage() {
   const openSession = useCallback(async () => {
     setOpening(true);
     try {
+      // Sessão já viva nesta conversa: abrir = mostrar a tela ao vivo e
+      // assumir o controle nela. Reservar outra era a armadilha que
+      // recusava (limite) e o takeover nunca acontecia.
+      if (
+        targetConversationId &&
+        workspace?.live.some((session) => session.conversationId === targetConversationId)
+      ) {
+        setActiveConversationId(targetConversationId);
+        const control = await fetch(
+          `/api/computer/${encodeURIComponent(targetConversationId)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "takeover" }),
+          }
+        );
+        addToast(
+          control.ok
+            ? "Você assumiu o navegador ao vivo — toque, digite e role direto no site"
+            : "Sessão viva em foco, mas o controle não foi confirmado",
+          control.ok ? "success" : "warning",
+          "Navegador"
+        );
+        await loadWorkspace();
+        return;
+      }
       let conversationId = targetConversationId;
       if (!conversationId) {
         const convRes = await fetch("/api/conversations", {
@@ -259,7 +291,7 @@ export default function NavigatorPage() {
     } finally {
       setOpening(false);
     }
-  }, [addToast, initialUrl, loadWorkspace, targetConversationId]);
+  }, [addToast, initialUrl, loadWorkspace, targetConversationId, workspace]);
 
   if (loading) {
     return (
@@ -309,6 +341,26 @@ export default function NavigatorPage() {
         {workspaceError ? (
           <p className="rounded-xl border border-red-500/40 bg-red-500/5 px-4 py-3 text-xs text-red-400">
             {workspaceError}
+          </p>
+        ) : null}
+
+        {!blocked && activeConversationId ? (
+          <>
+            <BrowserSessionWorkspace
+              key={activeConversationId}
+              conversationId={activeConversationId}
+              selectedContextId={targetConversationId || null}
+              onNotify={addToast}
+              onClosed={() => void loadWorkspace()}
+            />
+            <SecureCredentialCard conversationId={activeConversationId} />
+          </>
+        ) : null}
+
+        {!blocked && !activeConversationId && workspace ? (
+          <p className="rounded-xl border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-xs text-amber-200">
+            Nenhuma sessão viva para esta conversa agora. Abra uma abaixo ou peça ao bot no
+            chat — quando ele abrir o site, a tela ao vivo aparece aqui e na conversa.
           </p>
         ) : null}
 
@@ -402,7 +454,9 @@ export default function NavigatorPage() {
         ) : (
           <section className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
             <div className="border-b border-[var(--border)] pb-3">
-              <h2 className="text-base font-semibold">Abrir sessão</h2>
+              <h2 className="text-base font-semibold">
+                {activeConversationId ? "Gestão da sessão" : "Abrir sessão"}
+              </h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
                 Limite de{" "}
                 {provider ? Math.round(provider.limits.maxSessionMs / 60000) : "—"} min por conexão ·{" "}
@@ -460,20 +514,6 @@ export default function NavigatorPage() {
             </div>
           </section>
         )}
-
-        {activeConversationId && !blocked ? (
-          <SecureCredentialCard conversationId={activeConversationId} />
-        ) : null}
-
-        {activeConversationId && !blocked ? (
-          <BrowserSessionWorkspace
-            key={activeConversationId}
-            conversationId={activeConversationId}
-            selectedContextId={targetConversationId || null}
-            onNotify={addToast}
-            onClosed={() => void loadWorkspace()}
-          />
-        ) : null}
 
         <section className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
           <div className="border-b border-[var(--border)] pb-3">

@@ -68,16 +68,25 @@ export function isPasswordElement(el: PageElement): boolean {
   return (el.inputType ?? "").toLowerCase() === "password";
 }
 
-/** Snapshot em texto compacto para o modelo decidir o próximo passo. */
-export function formatPageSnapshot(snapshot: PageSnapshot): string {
+/**
+ * Snapshot em texto compacto para o modelo decidir o próximo passo.
+ * Enxuto por padrão no loop (custo zero): teto menor de texto/elementos;
+ * quem precisa da leitura completa pede os tetos máximos.
+ */
+export function formatPageSnapshot(
+  snapshot: PageSnapshot,
+  opts?: { maxText?: number; maxElements?: number }
+): string {
+  const maxText = opts?.maxText ?? PAGE_READ_MAX_TEXT;
+  const maxElements = opts?.maxElements ?? PAGE_READ_MAX_ELEMENTS;
   const lines: string[] = [
     `Página: ${snapshot.title ?? "(sem título)"} — ${snapshot.url ?? "(sem URL)"}`,
   ];
-  const text = snapshot.text.trim().slice(0, PAGE_READ_MAX_TEXT);
+  const text = snapshot.text.trim().slice(0, maxText);
   if (text) lines.push(`Texto visível:\n${text}`);
   if (snapshot.elements.length > 0) {
     lines.push("Elementos interativos (use kind click/type com index ou label):");
-    for (const el of snapshot.elements.slice(0, PAGE_READ_MAX_ELEMENTS)) {
+    for (const el of snapshot.elements.slice(0, maxElements)) {
       const extra = [
         el.inputType ? `type=${el.inputType}` : null,
         el.placeholder ? `placeholder="${el.placeholder}"` : null,
@@ -93,3 +102,90 @@ export function formatPageSnapshot(snapshot: PageSnapshot): string {
   return lines.join("\n");
 }
 
+/**
+ * DIFF DE TELA (reforço D — snapshot enxuto): depois da primeira leitura,
+ * cada ação devolve só o que mudou (URL/título, elementos que entraram/
+ * saíram, texto novo resumido), não a página inteira de novo. É o que
+ * fecha Ler Tela → Loop sem pesar custo/latência a cada passo.
+ */
+export type PageSnapshotDiff = {
+  urlChanged: boolean;
+  titleChanged: boolean;
+  added: PageElement[];
+  removed: PageElement[];
+  textChanged: boolean;
+};
+
+function elementKey(el: PageElement): string {
+  return `${el.role}|${normalizeLabel(el.label)}|${el.href ?? ""}|${el.inputType ?? ""}`;
+}
+
+export function diffPageSnapshots(
+  previous: PageSnapshot | null,
+  next: PageSnapshot
+): PageSnapshotDiff {
+  if (!previous) {
+    return {
+      urlChanged: true,
+      titleChanged: true,
+      added: next.elements,
+      removed: [],
+      textChanged: true,
+    };
+  }
+  const prevKeys = new Map(previous.elements.map((el) => [elementKey(el), el]));
+  const nextKeys = new Map(next.elements.map((el) => [elementKey(el), el]));
+  return {
+    urlChanged: previous.url !== next.url,
+    titleChanged: previous.title !== next.title,
+    added: next.elements.filter((el) => !prevKeys.has(elementKey(el))),
+    removed: previous.elements.filter((el) => !nextKeys.has(elementKey(el))),
+    textChanged: previous.text.trim() !== next.text.trim(),
+  };
+}
+
+const DIFF_MAX_ELEMENTS = 30;
+const DIFF_MAX_TEXT = 1200;
+
+/**
+ * Texto do diff para o modelo. Sem leitura anterior (ou página nova),
+ * devolve o snapshot enxuto completo; com anterior, só as mudanças +
+ * os elementos atuais numerados que importam para o próximo passo.
+ */
+export function formatPageSnapshotDiff(
+  previous: PageSnapshot | null,
+  next: PageSnapshot
+): string {
+  if (!previous || previous.url !== next.url) {
+    return formatPageSnapshot(next, { maxText: 2000, maxElements: 50 });
+  }
+  const diff = diffPageSnapshots(previous, next);
+  const lines: string[] = [
+    `Página: ${next.title ?? "(sem título)"} — ${next.url ?? "(sem URL)"}`,
+  ];
+  if (!diff.titleChanged && !diff.textChanged && diff.added.length === 0 && diff.removed.length === 0) {
+    lines.push("A tela não mudou desde a última leitura.");
+  } else {
+    if (diff.added.length > 0) {
+      lines.push("Elementos novos na tela:");
+      for (const el of diff.added.slice(0, DIFF_MAX_ELEMENTS)) {
+        lines.push(`[${el.index}] ${el.role} "${el.label}"`);
+      }
+    }
+    if (diff.removed.length > 0) {
+      lines.push(
+        `Saíram da tela: ${diff.removed.slice(0, DIFF_MAX_ELEMENTS).map((el) => `"${el.label}"`).join(", ")}`
+      );
+    }
+    if (diff.textChanged) {
+      lines.push(`Texto visível agora:\n${next.text.trim().slice(0, DIFF_MAX_TEXT)}`);
+    }
+  }
+  if (next.elements.length > 0) {
+    lines.push("Elementos atuais (use kind click/type com index ou label):");
+    for (const el of next.elements.slice(0, 50)) {
+      lines.push(`[${el.index}] ${el.role} "${el.label}"`);
+    }
+  }
+  return lines.join("\n");
+}

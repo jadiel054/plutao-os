@@ -1,0 +1,182 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const chatCompletionMock = vi.fn();
+const computerStepMock = vi.fn();
+
+vi.mock("@/lib/runtime/model/client", () => ({
+  chatCompletion: (...args: unknown[]) => chatCompletionMock(...args),
+}));
+vi.mock("../computerAgentTool", () => ({
+  runComputerAgentStep: (...args: unknown[]) => computerStepMock(...args),
+}));
+vi.mock("@/lib/computer/sessionManager", () => ({
+  computerSessions: {
+    durableView: async () => ({ status: "live", sessionId: "s1", controller: "agent" }),
+    durableViewForBot: async () => ({ status: "live", sessionId: "s1", controller: "agent" }),
+    durableControllerState: async () => "agent",
+    activeFor: () => null,
+  },
+}));
+vi.mock("../computer", () => ({
+  emitComputerState: async () => undefined,
+  getComputerController: async () => "agent",
+  tryAcquireConversationBuild: () => true,
+  releaseConversationBuild: () => undefined,
+}));
+vi.mock("@/lib/events/appendConversationEvent", () => ({
+  emitAction: async () => undefined,
+  emitObservation: async () => undefined,
+}));
+
+import { runChatBuildFlow } from "../buildRunner";
+
+const MODEL = { provider: "gemini" as const, apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:9" };
+
+function computerOk(output: Record<string, unknown>) {
+  return { ok: true, tool: "computer", input: "", output: JSON.stringify(output), durationMs: 0 };
+}
+
+describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
+  beforeEach(() => {
+    chatCompletionMock.mockReset();
+    computerStepMock.mockReset();
+  });
+
+  it("anunciar 'próximo passo' não encerra: loop força executar e para no login", async () => {
+    // Passo determinístico: abre a Kiwify e lê a tela (snapshot com Login).
+    computerStepMock
+      .mockResolvedValueOnce(
+        computerOk({
+          status: "ACTION_OK",
+          pageUrl: "https://kiwify.com.br/",
+          pageTitle: "Kiwify",
+          page: "[0] link \"Login\" [1] link \"Preços\"",
+        })
+      )
+      // Modelo clica em Login → tela de login → parada dura.
+      .mockResolvedValueOnce(
+        computerOk({
+          status: "WAITING_HUMAN_LOGIN",
+          pageUrl: "https://dashboard.kiwify.com.br/login",
+          pageTitle: "Entrar",
+          page: "[0] input \"Email\" [1] input \"Senha\"",
+        })
+      );
+    chatCompletionMock
+      // A frase exata da falha no aparelho.
+      .mockResolvedValueOnce({
+        content: "Próximo passo: ler o conteúdo da tela para localizar o botão de login",
+        toolProposal: null,
+      })
+      .mockResolvedValueOnce({
+        content: "",
+        toolProposal: {
+          name: "computer",
+          input: JSON.stringify({ kind: "click", label: "Login", objective: "entrar na Kiwify e listar produtos" }),
+        },
+      });
+
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra a Kiwify, faça login e liste meus produtos",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      targetUrl: "https://kiwify.com.br/",
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    // Não parou no anúncio: chamou o modelo de novo, executou o clique e
+    // parou DURO no login (sem nova chamada ao modelo depois do gate).
+    expect(chatCompletionMock).toHaveBeenCalledTimes(2);
+    expect(computerStepMock).toHaveBeenCalledTimes(2);
+    expect(flow.status).toBe("waiting_login");
+    expect(flow.loopState).toBe("esperando_login");
+    expect(flow.finalText).toContain("card seguro");
+    expect(flow.finalText).not.toContain("WAITING_HUMAN_LOGIN");
+  });
+
+  it("login já no passo determinístico nem chama o modelo", async () => {
+    computerStepMock.mockResolvedValueOnce(
+      computerOk({
+        status: "WAITING_HUMAN_LOGIN",
+        pageUrl: "https://dashboard.kiwify.com.br/login",
+        page: "[0] input \"Email\"",
+      })
+    );
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra a Kiwify e faça login",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      targetUrl: "https://dashboard.kiwify.com.br/login",
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+    expect(flow.status).toBe("waiting_login");
+  });
+
+  it("conclusão com evidência observada encerra como completed", async () => {
+    computerStepMock.mockResolvedValueOnce(
+      computerOk({
+        status: "ACTION_OK",
+        pageUrl: "https://example.com/",
+        pageTitle: "Example Domain",
+        page: "[0] link \"More information\"",
+      })
+    );
+    chatCompletionMock.mockResolvedValueOnce({
+      content: "A página é “Example Domain” (https://example.com/).",
+      toolProposal: null,
+    });
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra https://example.com e me diga o título",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(flow.status).toBe("completed");
+    expect(flow.loopState).toBe("concluido_evidencia");
+    expect(flow.evidence?.pageTitle).toBe("Example Domain");
+  });
+
+  it("falha repetida vira bloqueio nomeado (anti-loop), não sucesso", async () => {
+    computerStepMock
+      .mockResolvedValueOnce(
+        computerOk({ status: "ACTION_OK", pageUrl: "https://kiwify.com.br/", page: "[0] link \"Login\"" })
+      )
+      .mockResolvedValue({
+        ok: false,
+        tool: "computer",
+        input: "",
+        error: "ELEMENT_NOT_FOUND",
+        message: "elemento não encontrado",
+        durationMs: 0,
+      });
+    chatCompletionMock.mockResolvedValue({
+      content: "",
+      toolProposal: {
+        name: "computer",
+        input: JSON.stringify({ kind: "click", label: "Inexistente" }),
+      },
+    });
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra a Kiwify e liste meus produtos",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      targetUrl: "https://kiwify.com.br/",
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(flow.status).toBe("blocked");
+    expect(flow.loopState).toBe("bloqueado_nomeado");
+    expect(flow.finalText).toContain("bloqueio");
+  });
+});

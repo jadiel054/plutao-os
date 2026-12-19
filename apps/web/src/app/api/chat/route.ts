@@ -22,7 +22,13 @@ import {
 } from "@/lib/missions/autoMissionRules";
 import { classifyChatIntent } from "@/lib/chat/intent";
 import { runChatBuildFlow, type ChatBuildResult } from "@/lib/chat/buildRunner";
-import { detectChatBrowserRequest, detectCurrentPageRequest } from "@/lib/chat/browserRequest";
+import {
+  detectChatBrowserRequest,
+  detectContinueRequest,
+  detectCurrentPageRequest,
+} from "@/lib/chat/browserRequest";
+import { getLatestCheckpoint } from "@/lib/chat/computerFlow";
+import { resumeAfterHumanReturn } from "@/lib/chat/computerResume";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import { buildLiveStateBlock } from "@/lib/agente/nixPrompt";
 import { handleChatBuildRequest } from "@/lib/chat/buildJobs";
@@ -673,6 +679,38 @@ export async function POST(req: NextRequest) {
     // página") com sessão viva: mesma rota determinística (inspect
     // lê URL/título atuais) — antes caía no modelo comum, que pedia
     // a URL de uma página já aberta na tela.
+    // "Continue/prossiga" no chat principal com tarefa em andamento
+    // (ex.: acabou de fazer login ou devolver o controle): retoma do
+    // checkpoint lendo a tela viva, sem repetir o pedido. Antes só o
+    // chat do Bot Loja tinha essa rota.
+    if (
+      !user.isGuest &&
+      !missionId &&
+      activeConversationId &&
+      detectContinueRequest(lastUserText)
+    ) {
+      const checkpoint = await getLatestCheckpoint(activeConversationId).catch(() => null);
+      if (checkpoint?.objective?.trim()) {
+        const resumed = await resumeAfterHumanReturn({
+          userId: user.id,
+          conversationId: activeConversationId,
+          context: "Login feito / controle devolvido. Continue a tarefa original até concluir.",
+          botId: activeBot?.id ?? null,
+        }).catch(() => null);
+        if (resumed?.resumed) {
+          return NextResponse.json({
+            message: {
+              role: "assistant",
+              content: "Retomei a tarefa do ponto onde parou — o resultado está na conversa.",
+            },
+            conversationId: activeConversationId,
+            missionId,
+            bot: activeBot ? { id: activeBot.id, name: activeBot.name } : null,
+          });
+        }
+      }
+    }
+
     const currentPageRequest =
       !user.isGuest &&
       !missionId &&
@@ -690,37 +728,111 @@ export async function POST(req: NextRequest) {
       activeConversationId &&
       (detectChatBrowserRequest(lastUserText) || currentPageRequest)
     ) {
-      const flow = await runChatBuildFlow({
-        userId: user.id,
-        conversationId: activeConversationId,
-        userText: lastUserText,
-        targetUrl: detectChatBrowserRequest(lastUserText)?.url ?? null,
-        history: history.slice(-6),
-        modelConfig: getModelConfig(),
-        mode: "browser",
-        botId: activeBot?.id ?? null,
-      });
-      const replyContent = flow.executed
-        ? flow.finalText
-        : "Não consegui executar no navegador agora: o modelo não respondeu. Seu pedido ficou registrado; tente de novo em instantes.";
-      const executedEvidence = flow.executed && flow.steps.some((st) => st.ok) ? ["computer"] : [];
-      const decision = decideSimulation({ assistantText: replyContent, executedEvidence });
-      const finalReply = decision.blocked ? decision.correction : replyContent;
-      const trace = buildTurnTrace({
-        manifestVersion: capabilityManifest.version,
-        executedEvidence,
-        decision,
-      });
-      await persistMessagePairLib(db, activeConversationId, lastUserText, finalReply, { trace });
+      const executeBrowserFlow = async (
+        onStep?: (step: { tool: string; ok: boolean; detail: string }) => void
+      ) => {
+        const flow = await runChatBuildFlow({
+          userId: user.id,
+          conversationId: activeConversationId,
+          userText: lastUserText,
+          targetUrl: detectChatBrowserRequest(lastUserText)?.url ?? null,
+          history: history.slice(-6),
+          modelConfig: getModelConfig(),
+          mode: "browser",
+          botId: activeBot?.id ?? null,
+          onStep,
+        });
+        const replyContent = flow.executed
+          ? flow.finalText
+          : "Não consegui executar no navegador agora: o modelo não respondeu. Seu pedido ficou registrado; tente de novo em instantes.";
+        const executedEvidence = flow.executed && flow.steps.some((st) => st.ok) ? ["computer"] : [];
+        const decision = decideSimulation({ assistantText: replyContent, executedEvidence });
+        const finalReply = decision.blocked ? decision.correction : replyContent;
+        const trace = buildTurnTrace({
+          manifestVersion: capabilityManifest.version,
+          executedEvidence,
+          decision,
+        });
+        await persistMessagePairLib(db, activeConversationId, lastUserText, finalReply, { trace });
+        return { flow, finalReply, trace };
+      };
+
+      // Raciocínio vivo (padrão Kimi): com stream pedido, cada passo do
+      // loop vira evento legível em pt-BR enquanto executa — timeline de
+      // ferramentas de verdade, nunca JSON cru nem "trabalhando…" genérico.
+      const wantsStream =
+        Boolean(body.stream) || req.headers.get("accept")?.includes("text/event-stream");
+      if (wantsStream) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          async start(controller) {
+            const emit = (event: string, data: Record<string, unknown>) => {
+              try {
+                controller.enqueue(
+                  encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+                );
+              } catch {
+                /* cliente fechou */
+              }
+            };
+            let stepIndex = 0;
+            emit("reasoning_step", {
+              id: `browser-${stepIndex}`,
+              index: stepIndex++,
+              text: currentPageRequest
+                ? "Lendo a página aberta no navegador e executando seu pedido…"
+                : "Abrindo o site no navegador, lendo a tela e executando seu pedido…",
+            });
+            try {
+              const { flow, finalReply, trace } = await executeBrowserFlow((step) => {
+                emit("tool_result", {
+                  id: `browser-step-${stepIndex}`,
+                  provider: "computer",
+                  capability: step.tool,
+                  status: step.ok ? "success" : "error",
+                  summaryOutput: step.detail,
+                });
+                emit("reasoning_step", {
+                  id: `browser-${stepIndex}`,
+                  index: stepIndex++,
+                  text: step.detail,
+                });
+              });
+              emit("done", {
+                full: finalReply,
+                conversationId: activeConversationId,
+                missionId,
+                bot: activeBot ? { id: activeBot.id, name: activeBot.name } : null,
+                loopState: flow.executed ? flow.loopState : undefined,
+                loopStatus: flow.executed ? flow.status : undefined,
+                steps: flow.executed ? flow.steps.map((st) => st.detail) : undefined,
+                trace,
+              });
+            } catch (err) {
+              console.error("[api/chat] browser stream error", err);
+              emit("error", { error: "Falha ao executar no navegador. Tente de novo." });
+            } finally {
+              controller.close();
+            }
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+          },
+        });
+      }
+
+      const { flow, finalReply, trace } = await executeBrowserFlow();
       return NextResponse.json({
         message: { role: "assistant", content: finalReply },
-        steps: [
-          flow.executed && flow.steps.some((st) => st.ok)
-            ? currentPageRequest
-              ? "Li a página atual aberta no navegador do bot."
-              : "Abri a página no navegador do bot e li o resultado real."
-            : "Tentei usar o navegador do bot, mas a execução não concluiu.",
-        ],
+        steps: flow.executed
+          ? flow.steps.map((st) => st.detail)
+          : ["Tentei usar o navegador do bot, mas a execução não concluiu."],
+        loopState: flow.executed ? flow.loopState : undefined,
+        loopStatus: flow.executed ? flow.status : undefined,
         trace,
         conversationId: activeConversationId,
         missionId,
