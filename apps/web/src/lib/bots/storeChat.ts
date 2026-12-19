@@ -357,6 +357,7 @@ export async function sendStoreChatMessage(
         })),
         modelConfig: groqChatConfig(),
         mode: "browser",
+        botId: agent.id,
       });
       replyContent =
         flow.executed && flow.finalText.trim()

@@ -15,6 +15,8 @@ const h = vi.hoisted(() => {
     ensureSession: vi.fn(),
     attachForAction: vi.fn(async () => null),
     reserve: vi.fn(),
+    durableViewForBot: vi.fn(),
+    conversationBotRows: [] as Array<{ botId: string | null }>,
     executeAction: vi.fn(),
     getLatestCheckpoint: vi.fn(),
     saveComputerCheckpoint: vi.fn(),
@@ -32,7 +34,21 @@ vi.mock("@/lib/computer/sessionManager", () => ({
     ensureSession: h.ensureSession,
     attachForAction: h.attachForAction,
     reserve: h.reserve,
+    durableViewForBot: h.durableViewForBot,
   },
+}));
+
+// Bot da conversa (resolveConversationBotId lê conversations.botId).
+vi.mock("@/lib/db", () => ({
+  getDb: () => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => h.conversationBotRows,
+        }),
+      }),
+    }),
+  }),
 }));
 
 vi.mock("../computerFlow", () => ({
@@ -90,6 +106,14 @@ beforeEach(() => {
   h.reserve.mockReset();
   h.attachForAction.mockReset();
   h.attachForAction.mockResolvedValue(null);
+  h.durableViewForBot.mockReset();
+  h.durableViewForBot.mockResolvedValue({
+    sessionId: null,
+    conversationId: null,
+    status: "offline",
+    controller: "agent",
+  });
+  h.conversationBotRows = [];
 });
 
 describe("parseAgentComputerInput — guard de URLs na borda (SSRF)", () => {
@@ -175,6 +199,13 @@ describe("runComputerAgentStep — pausa e fail-safe do controle", () => {
       pageTitle: "Example Domain",
     });
     expect(h.reserve).toHaveBeenCalledTimes(1);
+    // Chat principal sem bot: reserva genérica (botId null), política intacta.
+    expect(h.reserve).toHaveBeenCalledWith({
+      conversationId: "conv-1",
+      userId: "user-1",
+      botId: null,
+    });
+    expect(h.durableViewForBot).not.toHaveBeenCalled();
     expect(h.executeAction).toHaveBeenCalledTimes(1);
   });
 
@@ -243,5 +274,80 @@ describe("runComputerAgentStep — pausa e fail-safe do controle", () => {
     expect(String(request.reason)).toContain("login");
     expect(String(request.instruction)).toContain("NUNCA");
     expect((request.checkpoint as Record<string, unknown>).pageUrl).toBe("https://portal.test/login");
+  });
+});
+
+describe("runComputerAgentStep — sessão do bot (PR1 Sala do Bot)", () => {
+  it("conversa de bot SEM sessão viva reserva com bot_id (nunca genérica)", async () => {
+    h.conversationBotRows = [{ botId: "bot-loja" }];
+    h.ensureSession.mockResolvedValue(null);
+    h.reserve.mockResolvedValue({ ok: true, session: fakeSession() });
+    h.executeAction.mockResolvedValue({
+      pageUrl: "https://kiwify.com.br/",
+      pageTitle: "Kiwify",
+      isLogin: false,
+    });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "navigate", url: "https://kiwify.com.br/", objective: "abrir a Kiwify" }),
+    });
+    expect(result.ok).toBe(true);
+    expect(h.durableViewForBot).toHaveBeenCalledWith("user-1", "bot-loja");
+    expect(h.reserve).toHaveBeenCalledTimes(1);
+    expect(h.reserve).toHaveBeenCalledWith({
+      conversationId: "conv-1",
+      userId: "user-1",
+      botId: "bot-loja",
+    });
+  });
+
+  it("botId explícito do chamador vence o bot da conversa", async () => {
+    h.conversationBotRows = [{ botId: "bot-da-conversa" }];
+    h.ensureSession.mockResolvedValue(null);
+    h.reserve.mockResolvedValue({ ok: true, session: fakeSession() });
+    h.executeAction.mockResolvedValue({ pageUrl: "https://portal.test/", pageTitle: "Portal", isLogin: false });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      botId: "bot-explicito",
+      input: JSON.stringify({ kind: "navigate", url: "https://portal.test/" }),
+    });
+    expect(result.ok).toBe(true);
+    expect(h.reserve).toHaveBeenCalledWith({
+      conversationId: "conv-1",
+      userId: "user-1",
+      botId: "bot-explicito",
+    });
+  });
+
+  it("sessão viva do bot em outra conversa: opera nela (conversationId da sessão)", async () => {
+    h.conversationBotRows = [{ botId: "bot-loja" }];
+    h.durableViewForBot.mockResolvedValue({
+      sessionId: "s-sala",
+      conversationId: "conv-sala",
+      status: "ready",
+      controller: "agent",
+    });
+    h.ensureSession.mockResolvedValue(null);
+    h.attachForAction.mockResolvedValue(fakeSession() as never);
+    h.executeAction.mockResolvedValue({
+      pageUrl: "https://kiwify.com.br/",
+      pageTitle: "Kiwify",
+      isLogin: false,
+    });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "navigate", url: "https://kiwify.com.br/" }),
+    });
+    expect(result.ok).toBe(true);
+    // Attach/ensure/gate durável leem a conversa DA SESSÃO, não a do chat.
+    expect(h.ensureSession).toHaveBeenCalledWith("conv-sala", "user-1");
+    expect(h.attachForAction).toHaveBeenCalledWith("conv-sala", "user-1");
+    expect(h.durableControllerState).toHaveBeenCalledWith("conv-sala", "user-1");
+    // Sessão viva reaproveitada: nenhuma reserva nova (nem genérica).
+    expect(h.reserve).not.toHaveBeenCalled();
+    // Checkpoint nas duas conversas: a atual e a da sessão.
+    const checkpointConvs = h.saveComputerCheckpoint.mock.calls.map((c) => c[0]);
+    expect(checkpointConvs).toContain("conv-1");
+    expect(checkpointConvs).toContain("conv-sala");
   });
 });

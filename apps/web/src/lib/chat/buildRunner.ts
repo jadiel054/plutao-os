@@ -211,6 +211,8 @@ export async function dispatchChatBuildTool(opts: {
   input: string;
   userId: string;
   conversationId: string | null;
+  /** Bot dono do computador/cofre; ausente = resolvido pela conversa. */
+  botId?: string | null;
 }): Promise<ToolResult> {
   const executionId = opts.conversationId || "chat";
   switch (opts.name) {
@@ -224,7 +226,7 @@ export async function dispatchChatBuildTool(opts: {
     case "files.export_html":
       return await runExportTool(opts.name, opts.input, executionId, opts.userId);
     case "computer":
-      return await runComputerAgentStep({ userId: opts.userId, conversationId: opts.conversationId, input: opts.input, tool: opts.name });
+      return await runComputerAgentStep({ userId: opts.userId, conversationId: opts.conversationId, input: opts.input, tool: opts.name, botId: opts.botId });
     case "github":
     case "vercel": {
       // Escritas externas dentro do escopo aprovado: runGithub/runVercel
@@ -276,8 +278,68 @@ export function extractBrowserRequestUrl(text: string): string | null {
   }
 }
 
+/**
+ * Saída da tool "computer" é JSON interno para o modelo (status/pageUrl/
+ * pageTitle/detail/page). Na tela ela NUNCA aparece crua — na prova da
+ * Kiwify (2026-12-18) o fallback do fluxo entregou o JSON com ACTION_OK
+ * como se fosse a resposta do bot. Aqui o mesmo dado vira frase PT-BR com
+ * a evidência real (URL/título/detalhe observados), sem inventar nada.
+ */
+export function humanizeComputerToolOutput(output: string): string {
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const value = JSON.parse(output) as unknown;
+    if (isRecord(value)) parsed = value;
+  } catch {
+    parsed = null;
+  }
+  if (!parsed) return "Executei a ação no navegador.";
+  const pageUrl = typeof parsed.pageUrl === "string" && parsed.pageUrl ? parsed.pageUrl : null;
+  const pageTitle =
+    typeof parsed.pageTitle === "string" && parsed.pageTitle.trim() ? parsed.pageTitle.trim() : null;
+  const detail = typeof parsed.detail === "string" && parsed.detail.trim() ? parsed.detail.trim() : null;
+  if (parsed.status === "WAITING_HUMAN_LOGIN") {
+    return (
+      `Parei numa tela de login${pageUrl ? ` em ${pageUrl}` : ""}. ` +
+      "Use o card seguro nesta conversa para guardar o login (email/senha ou email/código); " +
+      "depois eu continuo a tarefa daqui, sem você precisar repetir o pedido."
+    );
+  }
+  if (parsed.pageBlank === true) {
+    return "O navegador está aberto, mas nenhuma página foi carregada ainda — me diga qual site abrir.";
+  }
+  const where = pageTitle
+    ? `“${pageTitle}”${pageUrl ? ` (${pageUrl})` : ""}`
+    : pageUrl;
+  const base = where
+    ? `Executei no navegador e a página atual é ${where}.`
+    : "Executei a ação no navegador.";
+  // detail já é frase do executor (ex.: clicou em "Entrar"); login assistido
+  // traz a continuação. Não repetir se já estiver contido na base.
+  return detail && !base.includes(detail) ? `${base} ${detail}` : base;
+}
+
+/**
+ * O modelo às vezes ecoa o JSON interno da tool na resposta final. Se o
+ * texto carrega o status interno, o trecho cru sai; sobrando só o eco, a
+ * resposta é a frase humanizada do resultado real.
+ */
+export function scrubRawComputerJson(text: string, fallback: string): string {
+  if (!/ACTION_OK|WAITING_HUMAN_LOGIN/.test(text)) return text;
+  const cleaned = text
+    .replace(/\{[^{}]*"(?:ACTION_OK|WAITING_HUMAN_LOGIN)"[^{}]*\}/g, " ")
+    .replace(/\b(?:ACTION_OK|WAITING_HUMAN_LOGIN)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length >= 24 ? cleaned : fallback;
+}
+
 function stepDetail(result: ToolResult): string {
-  if (result.ok) return (result.output || "(ok)").slice(0, 200);
+  if (result.ok) {
+    // Detalhe de etapa é exibido (eventos/painel): computer vai humanizado.
+    if (result.tool === "computer") return humanizeComputerToolOutput(result.output || "").slice(0, 200);
+    return (result.output || "(ok)").slice(0, 200);
+  }
   const message = (result as { message?: string }).message;
   return `${result.error}${message ? ` — ${message}` : ""}`.slice(0, 200);
 }
@@ -308,6 +370,8 @@ export async function runChatBuildFlow(opts: {
   mode?: "creation" | "browser";
   /** URL alvo resolvida pelo detector (site nomeado sem URL no texto). */
   targetUrl?: string | null;
+  /** Bot dono do computador; ausente = resolvido pela conversa na tool. */
+  botId?: string | null;
 }): Promise<ChatBuildResult | ChatBuildSkip> {
   const startedAt = Date.now();
   const deadlineMs = opts.budgetMs ?? CHAT_BUILD_MAX_DURATION_MS;
@@ -321,9 +385,10 @@ export async function runChatBuildFlow(opts: {
   // Sem conversa ou com a fonte falhando, o bloco declara o que se sabe —
   // nunca inventa página nem afirma ligado/desligado por chute.
   const liveBrowserState = opts.conversationId
-    ? await computerSessions
-        .durableView(opts.conversationId, opts.userId)
-        .catch(() => null)
+    ? await (opts.botId
+        ? computerSessions.durableViewForBot(opts.userId, opts.botId)
+        : computerSessions.durableView(opts.conversationId, opts.userId)
+      ).catch(() => null)
     : { status: "offline", sessionId: null, controller: "agent" as const };
   const liveStateBlock = buildLiveStateBlock(liveBrowserState);
   const systemPrompt = browserMode
@@ -420,6 +485,7 @@ export async function runChatBuildFlow(opts: {
         input,
         userId: opts.userId,
         conversationId: loopConversationId,
+        botId: opts.botId,
       });
       const stepResult: BuildStep = { tool: "computer", ok: result.ok, detail: stepDetail(result) };
       steps.push(stepResult);
@@ -560,6 +626,7 @@ export async function runChatBuildFlow(opts: {
       input: step.toolProposal.input,
       userId: opts.userId,
       conversationId: opts.conversationId,
+      botId: opts.botId,
     });
 
     if (opts.conversationId) {
@@ -569,7 +636,10 @@ export async function runChatBuildFlow(opts: {
           tool: step.toolProposal.name,
           ok: result.ok,
           outputOrError: result.ok
-            ? (result.output || "(ok)").slice(0, 500)
+            ? (result.tool === "computer"
+                ? humanizeComputerToolOutput(result.output || "")
+                : result.output || "(ok)"
+              ).slice(0, 500)
             : `${result.error}${(result as { message?: string }).message ? ` — ${(result as { message?: string }).message}` : ""}`,
           source: "chat_build",
         });
@@ -634,13 +704,25 @@ export async function runChatBuildFlow(opts: {
       ? "Controle assumido por você — o agente pausou. Devolva o controle e peça para continuar a criação."
       : browserMode
         ? deterministicDetail
-          ? `Executei no navegador. Resultado observado: ${deterministicDetail.slice(0, 300)}`
+          ? humanizeComputerToolOutput(deterministicDetail)
           : steps.some((st) => st.ok)
             ? `Executei no navegador (${steps.filter((st) => st.ok).length} de ${steps.length} passo(s) concluído(s)).`
             : "Não consegui executar no navegador: o modelo não propôs nenhuma ação. Seu pedido ficou registrado; tente de novo em instantes."
         : steps.length
           ? `Criação em andamento (execução durável com checkpoint): ${steps.filter((st) => st.ok).length}/${steps.length} etapas concluídas. A execução continua automaticamente — isto NÃO é o resultado final.`
           : "Não foi possível iniciar a criação agora.";
+  }
+
+  // JSON interno da tool computer nunca vai para a tela, nem ecoado pelo
+  // modelo: status cru sai e, se só restar o eco, vale a frase humanizada
+  // do resultado real observado.
+  if (browserMode && finalText) {
+    finalText = scrubRawComputerJson(
+      finalText,
+      deterministicDetail
+        ? humanizeComputerToolOutput(deterministicDetail)
+        : "Executei a ação no navegador."
+    );
   }
 
   // Título pedido e título REAL lido: a resposta carrega o título mesmo
