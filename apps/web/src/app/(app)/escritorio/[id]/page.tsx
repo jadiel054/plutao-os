@@ -14,6 +14,7 @@ import { Header } from "@/components/Header";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { BotEnvironment } from "@/components/bots/BotEnvironment";
 import { BotMonitor } from "@/components/office/BotMonitor";
+import { BotConversation } from "@/components/chat/BotConversation";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
 
 type Toast = { id: string; message: string; type: "info" | "success" | "error" };
@@ -78,6 +79,10 @@ export default function BotRoomPage() {
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  // Sala do Bot (PR2): no celular, abas Chat | Computador | Execução;
+  // no desktop, chat à esquerda e Computador/Execução à direita.
+  const [roomTab, setRoomTab] = useState<"chat" | "computador" | "execucao">("chat");
+  const [sideTab, setSideTab] = useState<"computador" | "execucao">("computador");
 
   const notify = useCallback((message: string, type: Toast["type"] = "info") => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -205,15 +210,110 @@ export default function BotRoomPage() {
             </Link>
           </div>
 
-          {/* Computador individual: sessão real da conversa de chat do bot. */}
-          <RoomSectionBoundary label="do computador">
-            <BotMonitor bot={bot} />
-          </RoomSectionBoundary>
+          {/* Abas da sala no celular/app: Chat | Computador | Execução.
+              No desktop as duas colunas ficam visíveis e as abas da
+              direita alternam Computador/Execução. Nada desmonta ao
+              trocar de aba (só esconde), para a tela do computador e a
+              conversa não perderem estado. */}
+          <nav
+            aria-label="Áreas da sala do bot"
+            className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 lg:hidden"
+          >
+            {(
+              [
+                ["chat", "Chat"],
+                ["computador", "Computador"],
+                ["execucao", "Execução"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setRoomTab(id)}
+                aria-current={roomTab === id}
+                data-testid={`room-tab-${id}`}
+                className={`min-h-11 rounded-xl px-3 py-2 text-sm font-medium ${
+                  roomTab === id
+                    ? "bg-[var(--selo)]/15 text-[var(--selo)]"
+                    : "text-[var(--text-secondary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
 
-          {/* Ambiente completo do bot (reutilizado da PR #217). */}
-          <RoomSectionBoundary label="do ambiente de trabalho">
-            <BotEnvironment bot={bot} onBotChanged={() => void loadBot()} notify={notify} />
-          </RoomSectionBoundary>
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+            {/* Chat próprio do bot, separado do chat principal. */}
+            <div className={roomTab === "chat" ? "block" : "hidden lg:block"}>
+              <RoomSectionBoundary label="do chat">
+                <BotConversation botId={bot.id} botName={bot.name} embedded />
+              </RoomSectionBoundary>
+            </div>
+
+            <div className="min-w-0 space-y-4">
+              <nav
+                aria-label="Computador ou execução"
+                className="hidden grid-cols-2 gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 lg:grid"
+              >
+                {(
+                  [
+                    ["computador", "Computador"],
+                    ["execucao", "Execução"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSideTab(id)}
+                    aria-current={sideTab === id}
+                    className={`min-h-11 rounded-xl px-3 py-2 text-sm font-medium ${
+                      sideTab === id
+                        ? "bg-[var(--selo)]/15 text-[var(--selo)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </nav>
+
+              {/* Computador individual: RealComputerView sempre visível
+                  nesta aba, inclusive no celular (nunca hidden sm:block). */}
+              <div
+                className={
+                  roomTab === "computador"
+                    ? sideTab === "computador"
+                      ? "block"
+                      : "block lg:hidden"
+                    : sideTab === "computador"
+                      ? "hidden lg:block"
+                      : "hidden"
+                }
+              >
+                <RoomSectionBoundary label="do computador">
+                  <BotMonitor bot={bot} />
+                </RoomSectionBoundary>
+              </div>
+
+              {/* Execução + ambiente completo do bot (PR #217). */}
+              <div
+                className={
+                  roomTab === "execucao"
+                    ? sideTab === "execucao"
+                      ? "block"
+                      : "block lg:hidden"
+                    : sideTab === "execucao"
+                      ? "hidden lg:block"
+                      : "hidden"
+                }
+              >
+                <RoomSectionBoundary label="do ambiente de trabalho">
+                  <BotEnvironment bot={bot} onBotChanged={() => void loadBot()} notify={notify} />
+                </RoomSectionBoundary>
+              </div>
+            </div>
+          </div>
         </div>
       ) : null}
 
