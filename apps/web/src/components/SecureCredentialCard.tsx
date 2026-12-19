@@ -133,7 +133,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
     };
   }, [state.visible, manualOnly, botId, state.origin]);
 
-  const useSavedAccount = useCallback(
+  const chooseSavedAccount = useCallback(
     async (account: SavedAccount) => {
       if (!botId) return;
       setBusy(true);
@@ -286,7 +286,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
                     key={account.id}
                     type="button"
                     disabled={busy}
-                    onClick={() => void useSavedAccount(account)}
+                    onClick={() => void chooseSavedAccount(account)}
                     className="min-h-11 rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-40"
                     data-testid="credential-use-account"
                   >
