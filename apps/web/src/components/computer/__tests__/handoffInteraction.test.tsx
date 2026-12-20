@@ -97,6 +97,45 @@ describe("InteractiveBrowserScreen — input chega ao navegador do bot", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(inputs.length).toBe(0);
   });
+
+  it("clique sem controle dá feedback visível, não silêncio (bateria 2026-12-20)", async () => {
+    const { inputs, img } = setup(false);
+    fireEvent.pointerDown(img, { clientX: 320, clientY: 180, pointerType: "touch" });
+    expect(await screen.findByText(/Assuma o controle para interagir/)).toBeTruthy();
+    expect(inputs.length).toBe(0);
+    // Barra de endereço desabilitada sem controle humano.
+    expect((screen.getByLabelText("Endereço do site") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Ir" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("barra de endereço navega com guard: domínio vira https, interno é recusado", async () => {
+    const { inputs } = setup();
+    const field = screen.getByLabelText("Endereço do site");
+    fireEvent.change(field, { target: { value: "kiwify.com.br/produtos" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ir" }));
+    await waitFor(() => expect(inputs.length).toBe(1));
+    expect(inputs[0]?.payload).toEqual({
+      kind: "navigate",
+      url: "https://kiwify.com.br/produtos",
+    });
+    expect(inputs[0]?.label).toContain("kiwify.com.br/produtos");
+
+    fireEvent.change(field, { target: { value: "http://127.0.0.1/admin" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ir" }));
+    expect(await screen.findByText(/Endereço não permitido/)).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(inputs.length).toBe(1);
+  });
+
+  it("soltar o mouse fora da imagem ainda entrega o up (clampado)", async () => {
+    const { inputs, img } = setup();
+    fireEvent.pointerDown(img, { clientX: 320, clientY: 180, pointerType: "mouse", button: 0, pointerId: 7 });
+    // Up bem fora do quadro 640×360: antes sumia e o clique morria.
+    fireEvent.pointerUp(img, { clientX: 2000, clientY: 900, pointerType: "mouse", button: 0, pointerId: 7 });
+    await waitFor(() => expect(inputs.length).toBe(2));
+    expect(inputs[0]?.payload).toMatchObject({ kind: "mouse", type: "down", x: 640, y: 360 });
+    expect(inputs[1]?.payload).toMatchObject({ kind: "mouse", type: "up", x: 1280, y: 720 });
+  });
 });
 
 describe("BrowserSessionWorkspace — sem seleção no seletor, balão pergunta", () => {

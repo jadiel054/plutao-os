@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computerSessionPhase,
+  deriveComputerPresence,
   formatRemaining,
   plainComputerError,
 } from "../sessionPhase";
@@ -96,5 +97,44 @@ describe("plainComputerError — sem termo interno (bateria 2026-12-19)", () => 
     expect(plainComputerError("Navigation timeout of 30000 ms exceeded")).toContain("demorou demais");
     expect(plainComputerError("canal vivo em outra instância")).toContain("reconectando");
     expect(plainComputerError("network error")).toContain("demorou demais");
+  });
+});
+
+describe("deriveComputerPresence + erro claro (bateria 3)", () => {
+  it("quadro recente vence poll offline: nunca desligado falso", () => {
+    const presence = deriveComputerPresence({
+      status: "offline",
+      frameAt: 10_000,
+      now: 12_000,
+      controller: "agent",
+    });
+    expect(presence.live).toBe(true);
+    expect(presence.label).toContain("ao vivo");
+    expect(presence.agentInControl).toBe(true);
+  });
+
+  it("executando sem missão não vira nenhuma missão nem pronto", () => {
+    const presence = deriveComputerPresence({
+      status: "ready",
+      executing: true,
+      hasMission: false,
+      controller: "agent",
+    });
+    expect(presence.label).toBe("trabalhando no navegador");
+    expect(presence.missionLabel).toBe("Tarefa desta conversa");
+  });
+
+  it("sem sessão viva, agente não está no controle", () => {
+    const presence = deriveComputerPresence({ status: "offline", controller: "agent" });
+    expect(presence.agentInControl).toBe(false);
+    expect(presence.label).toBe("pronto para trabalhar");
+  });
+
+  it("erro de modelo cru vira frase clara sem termo interno", () => {
+    const plain = plainComputerError(
+      "error — falha na chamada ao modelo: Tool choice is none, but model called a tool"
+    );
+    expect(plain).toContain("modelo não respondeu");
+    expect(plain).not.toContain("Tool choice");
   });
 });

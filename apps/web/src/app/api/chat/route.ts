@@ -7,6 +7,7 @@ import { formatFileSize } from "@/lib/artifacts";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { incrementGuestMessageCount, GuestRateLimitError } from "@/lib/auth/guest";
 import { loadConnectorRuntime, runConnectedConnectorTools, type ConnectorRuntimeSnapshot } from "@/lib/chat/connectorRuntime";
+import { buildConnectedConnectorSummary } from "@/lib/chat/connectorSummary";
 import { detectSuggestedConnectors } from "@/lib/chat/suggestConnectors";
 import { buildFollowUps } from "@/lib/chat/buildFollowUps";
 import { getModelConfig } from "@/lib/runtime/model/config";
@@ -739,6 +740,9 @@ export async function POST(req: NextRequest) {
       const executeBrowserFlow = async (
         onStep?: (step: { tool: string; ok: boolean; detail: string }) => void
       ) => {
+        // Resumo compacto de conectores conectados (incl. MCP/Kiwify)
+        // para a narrativa do navegador não agir como se não existissem.
+        const connectorSummary = buildConnectedConnectorSummary(connectorSnap.connectors);
         let flow = await runChatBuildFlow({
           userId: user.id,
           conversationId: activeConversationId,
@@ -747,6 +751,7 @@ export async function POST(req: NextRequest) {
           history: history.slice(-6),
           modelConfig: getModelConfig(),
           mode: "browser",
+          connectorBlock: connectorSummary,
           botId: activeBot?.id ?? null,
           onStep,
         });
@@ -761,6 +766,7 @@ export async function POST(req: NextRequest) {
             history: [],
             modelConfig: getModelConfig(),
             mode: "browser",
+            connectorBlock: connectorSummary,
             botId: activeBot?.id ?? null,
             onStep,
             initialState: flow.continuationState,

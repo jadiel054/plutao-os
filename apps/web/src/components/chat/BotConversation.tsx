@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SecureCredentialCard } from "@/components/SecureCredentialCard";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { isStopAbort, STOP_RESUME_MESSAGE } from "@/lib/chat/stopAbort";
+import { shortUrlForDisplay } from "@/lib/chat/shortUrl";
 
 export type BotConversationProps = {
   botId: string;
@@ -38,7 +39,7 @@ export function humanizeAssistantContent(content: string): string {
     const status = typeof parsed.status === "string" ? parsed.status : "";
     if (status === "ACTION_OK") {
       const title = typeof parsed.pageTitle === "string" ? parsed.pageTitle : null;
-      const url = typeof parsed.pageUrl === "string" ? parsed.pageUrl : null;
+      const url = typeof parsed.pageUrl === "string" ? shortUrlForDisplay(parsed.pageUrl) : null;
       const where = title && url ? `${title} (${url})` : (title ?? url);
       return where
         ? `Abri ${where} no meu computador. Veja na aba Computador.`
@@ -74,7 +75,9 @@ export function BotConversation({
   // pt-BR enquanto executa; fila de mensagens durante a execução; stop.
   const [liveSteps, setLiveSteps] = useState<string[]>([]);
   const [liveState, setLiveState] = useState<string | null>(null);
-  const [queue, setQueue] = useState<string[]>([]);
+  // Item da fila captura a conversa de origem ao enfileirar — o
+  // despacho não pode cair numa conversa trocada no meio da execução.
+  const [queue, setQueue] = useState<Array<{ text: string; conversationId: string | null }>>([]);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -133,21 +136,21 @@ export function BotConversation({
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, sending]);
 
-  async function send(queuedText?: string) {
-    const text = (queuedText ?? draft).trim();
+  async function send(queued?: { text: string; conversationId: string | null }) {
+    const text = (queued?.text ?? draft).trim();
     if (!text) return;
     if (sending) {
       // Compositor aceita mensagem durante a execução: entra na fila e
       // sai sozinha quando o passo atual terminar (padrão Kimi).
-      setQueue((prev) => [...prev, text]);
-      if (!queuedText) setDraft("");
+      setQueue((prev) => [...prev, { text, conversationId }]);
+      if (!queued) setDraft("");
       return;
     }
     setSending(true);
     setError(null);
     setLiveSteps([]);
     setLiveState("executando");
-    if (!queuedText) setDraft("");
+    if (!queued) setDraft("");
     const userMsg: ChatMessage = {
       id: `local-${Date.now()}`,
       role: "user",
@@ -157,7 +160,8 @@ export function BotConversation({
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      let id = conversationId;
+      // Despacho da fila vai para a conversa de origem capturada.
+      let id = queued?.conversationId ?? conversationId;
       if (!id) {
         const createRes = await fetch("/api/conversations", {
           method: "POST",
@@ -398,7 +402,7 @@ export function BotConversation({
                           : "bg-[var(--selo)]/50"
                       }`}
                     />
-                    <span className="min-w-0 break-words">{step}</span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{step}</span>
                   </li>
                 ))}
               </ol>
@@ -428,15 +432,17 @@ export function BotConversation({
           <ul aria-label="Mensagens na fila" className="mb-2 flex flex-wrap gap-1.5">
             {queue.map((queued, i) => (
               <li
-                key={`${i}-${queued}`}
+                key={`${i}-${queued.text}`}
                 className="max-w-full truncate rounded-full border border-[var(--border)] px-3 py-1 text-xs text-[var(--text-muted)]"
               >
-                na fila: {queued}
+                na fila: {queued.text}
               </li>
             ))}
           </ul>
         ) : null}
-        <div className="flex items-end gap-2">
+        {/* min-w-0 no textarea: sem ele o flex estourava em tela
+            estreita e o Enfileirar saía da tela (app/mobile e desktop). */}
+        <div className="flex min-w-0 items-end gap-2">
           <textarea
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
@@ -447,16 +453,20 @@ export function BotConversation({
               }
             }}
             rows={1}
-            placeholder={`Mensagem para ${botName ?? "o bot"}…`}
+            placeholder={
+              sending
+                ? "Executando… digite e toque em Enfileirar"
+                : `Mensagem para ${botName ?? "o bot"}…`
+            }
             aria-label={`Mensagem para ${botName ?? "o bot"}`}
-            className="max-h-32 min-h-11 flex-1 resize-none rounded-full border border-[var(--border)] bg-[var(--base)] px-4 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--selo)] focus:outline-none"
+            className="max-h-32 min-h-11 min-w-0 flex-1 resize-none rounded-full border border-[var(--border)] bg-[var(--base)] px-4 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--selo)] focus:outline-none"
           />
           {sending ? (
             <button
               type="button"
               onClick={stop}
               data-testid="bot-conversation-stop"
-              className="min-h-11 shrink-0 rounded-full border border-red-500/50 px-4 py-2 text-sm font-semibold text-red-300"
+              className="min-h-11 shrink-0 rounded-full border border-red-500/50 px-3 py-2 text-sm font-semibold text-red-300 sm:px-4"
             >
               Parar
             </button>
@@ -464,7 +474,7 @@ export function BotConversation({
           <button
             type="submit"
             disabled={!draft.trim()}
-            className="min-h-11 shrink-0 rounded-full bg-[var(--selo)] px-4 py-2 text-sm font-semibold text-[var(--base)] disabled:opacity-40"
+            className="min-h-11 shrink-0 rounded-full bg-[var(--selo)] px-3 py-2 text-sm font-semibold text-[var(--base)] disabled:opacity-40 sm:px-4"
           >
             {sending ? "Enfileirar" : "Enviar"}
           </button>

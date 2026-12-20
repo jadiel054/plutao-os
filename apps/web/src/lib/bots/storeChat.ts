@@ -40,6 +40,8 @@ import { detectChatBrowserRequest, detectContinueRequest } from "@/lib/chat/brow
 import { getLatestCheckpoint } from "@/lib/chat/computerFlow";
 import { resumeAfterHumanReturn } from "@/lib/chat/computerResume";
 import { runChatBuildFlow } from "@/lib/chat/buildRunner";
+import { loadConnectorRuntime } from "@/lib/chat/connectorRuntime";
+import { buildConnectedConnectorSummary } from "@/lib/chat/connectorSummary";
 import { listPendingStoreRunRequests, listStoreRuns } from "./storeRunHistory";
 import { listStoreConversionEntries } from "./storeConversion";
 import {
@@ -347,6 +349,11 @@ export async function sendStoreChatMessage(
   if (browserRequest) {
     let replyContent: string;
     try {
+      // Conectores conectados (incl. MCP/Kiwify) visíveis na narrativa
+      // do navegador — best-effort: falhar aqui não bloqueia o fluxo.
+      const connectorSummary = await loadConnectorRuntime(userId)
+        .then((snap) => buildConnectedConnectorSummary(snap.connectors))
+        .catch(() => "");
       // Fatias automáticas: orçamento esgotado com progresso continua
       // sozinho no mesmo pedido (checkpoint + tela viva), sem exigir
       // "continue" do usuário. Teto de fatias vem do próprio runner.
@@ -361,6 +368,7 @@ export async function sendStoreChatMessage(
         })),
         modelConfig: groqChatConfig(),
         mode: "browser",
+        connectorBlock: connectorSummary,
         botId: agent.id,
       });
       while (flow.executed && flow.status === "continuing" && flow.continuationState) {
@@ -371,6 +379,7 @@ export async function sendStoreChatMessage(
           history: [],
           modelConfig: groqChatConfig(),
           mode: "browser",
+          connectorBlock: connectorSummary,
           botId: agent.id,
           initialState: flow.continuationState,
           resumeLivePage: true,

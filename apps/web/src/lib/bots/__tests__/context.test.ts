@@ -285,6 +285,34 @@ describe("buildBotConnectorBlock — publicidade honesta de conectores", () => {
     expect(block).not.toContain("Telegram");
   });
 
+  it("MCP conectado do snapshot entra no bloco (Kiwify não é invisível)", () => {
+    const block = buildBotConnectorBlock("Bot Loja", ["note"], {
+      ...SNAPSHOT,
+      connectors: [
+        {
+          id: "mcp-1",
+          displayName: "Kiwify",
+          provider: "mcp:kiwify",
+          status: "connected",
+          capabilities: Array.from({ length: 135 }, (_, i) => ({ name: `tool_${i}` })),
+        },
+        {
+          id: "mcp-2",
+          displayName: "Desligado",
+          provider: "mcp:desligado",
+          status: "disconnected",
+          capabilities: [],
+        },
+        // Hardcoded já coberto pelas flags: não duplica.
+        { displayName: "GitHub", provider: "github", status: "connected", capabilities: [] },
+      ],
+    });
+    expect(block).toContain("- Kiwify (MCP, 135 ferramentas): conectado na conta.");
+    expect(block).toContain("não prometa executar por ele");
+    expect(block).not.toContain("Desligado");
+    expect(block.match(/GitHub/g)).toHaveLength(1);
+  });
+
   it("sem conectores ativos informa explicitamente", () => {
     const empty: ConnectorBotSnapshot = {
       githubConnected: false,

@@ -3,17 +3,22 @@
  * JSON cru de ferramenta nunca vai para a tela: ACTION_OK,
  * WAITING_HUMAN_LOGIN e erros viram frases em PT-BR com a evidência real.
  */
+import { shortUrlForDisplay, shortenUrlsInText } from "@/lib/chat/shortUrl";
+
 export type TimelineItem = { when: string | null; label: string; detail: string };
 
 export function humanizeExecutionText(content: string): string {
   const trimmed = content.trim();
   if (!trimmed.startsWith("{")) {
-    return trimmed.replace(/\b(ACTION_OK|WAITING_HUMAN_LOGIN)\b/g, "ação registrada");
+    return shortenUrlsInText(
+      trimmed.replace(/\b(ACTION_OK|WAITING_HUMAN_LOGIN)\b/g, "ação registrada")
+    );
   }
   try {
     const p = JSON.parse(trimmed) as Record<string, unknown>;
     const status = typeof p.status === "string" ? p.status : "";
-    const url = typeof p.pageUrl === "string" ? p.pageUrl : null;
+    // Host + caminho curto: URL crua longa (query/token) não vai à tela.
+    const url = typeof p.pageUrl === "string" ? shortUrlForDisplay(p.pageUrl) : null;
     const title = typeof p.pageTitle === "string" ? p.pageTitle : null;
     const detail = typeof p.detail === "string" ? p.detail : null;
     if (status === "ACTION_OK") {
@@ -23,7 +28,7 @@ export function humanizeExecutionText(content: string): string {
     if (status === "WAITING_HUMAN_LOGIN") {
       return `Parou numa tela de login${url ? ` em ${url}` : ""} e pediu o método pelo card seguro.`;
     }
-    if (status) return detail ?? "Registrou o resultado da ação.";
+    if (status) return detail ? shortenUrlsInText(detail) : "Registrou o resultado da ação.";
   } catch { /* texto comum */ }
   return "Registrou uma ação.";
 }

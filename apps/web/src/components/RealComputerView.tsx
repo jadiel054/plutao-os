@@ -55,6 +55,8 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [frameSrc, setFrameSrc] = useState<string>("");
+  const [frameAt, setFrameAt] = useState<number | null>(null);
+  const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   /** Vida restante do lease da SESSÃO (Free: máx. 2 min por conexão). */
   const [leaseExpiresAt, setLeaseExpiresAt] = useState<number | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
@@ -126,6 +128,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
             frameSrcRef.current = `data:image/jpeg;base64,${data.data}`;
             frameRetriesRef.current = 0;
             setFrameSrc(frameSrcRef.current);
+            setFrameAt(Date.now());
             setError(null);
             setFrameTimedOut(false);
             setChannelBusy(false);
@@ -232,6 +235,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
           activeElsewhere?: boolean;
           leaseExpiresAt?: number | null;
           channelOwner?: string | null;
+          pageUrl?: string | null;
           persist?: { mode?: string; degraded?: boolean };
         };
       };
@@ -241,6 +245,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
         statusRef.current = data.session.status;
         setStatus(data.session.status);
       }
+      if (data.session?.pageUrl !== undefined) setCurrentUrl(data.session.pageUrl);
       const serverController = data.controller ?? data.session?.controller;
       if (serverController) setLocalController(serverController);
       setLoaded(true);
@@ -384,10 +389,15 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
   // Ligar). Antes da primeira leitura, "verificando…" — nunca desligado.
   const knownLive =
     knownStatus === "ready" || knownStatus === "creating" || knownStatus === "reconnecting";
+  // Quadro recente é prova de vida: poll offline não vira DESLIGADO falso
+  // com a tela viva chegando (bateria 3).
+  const frameRecent = Boolean(frameSrc && frameAt && nowTick - frameAt < 8000);
   const displayStatus: ComputerViewStatus =
-    knownLive && (status === "offline" || status === "error")
-      ? (knownStatus as ComputerViewStatus)
-      : status;
+    frameRecent && (status === "offline" || status === "error")
+      ? "ready"
+      : knownLive && (status === "offline" || status === "error")
+        ? (knownStatus as ComputerViewStatus)
+        : status;
   const active = displayStatus === "ready";
   // Fase 4 (honestidade do Free): contagem regressiva quando o limite chega.
   const leaseMsLeft = active && leaseExpiresAt !== null ? Math.max(0, leaseExpiresAt - nowTick) : null;
@@ -445,6 +455,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
           interactive={humanControlled}
           height={280}
           alt="Tela real do navegador da sessão"
+          currentUrl={currentUrl}
           onInput={(payload) => sendComputerInputDetailed(conversationId, payload)}
         />
       ) : displayStatus === "reconnecting" ? (

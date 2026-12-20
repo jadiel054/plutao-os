@@ -12,8 +12,10 @@
  * (uma ação por vez — o servidor recusa ação simultânea).
  * Com o agente no controle a tela é só leitura e diz isso.
  */
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ComputerInputPayload, ComputerInputResult } from "@/lib/computer/client";
+import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
+import { shortUrlForDisplay } from "@/lib/chat/shortUrl";
 import {
   browserBackPayload,
   browserForwardPayload,
@@ -31,10 +33,26 @@ type Props = {
   interactive: boolean;
   height?: number;
   alt: string;
+  /** URL atual da página (barra de endereço); opcional nos chamadores. */
+  currentUrl?: string | null;
   onInput: (payload: ComputerInputPayload, label?: string) => Promise<ComputerInputResult>;
 };
 
-export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, alt, onInput }: Props) {
+export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, alt, currentUrl, onInput }: Props) {
+  const [address, setAddress] = useState(currentUrl ?? "");
+  const [addressError, setAddressError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const addressFocusedRef = useRef(false);
+  // Mouse pressionado (desktop): o up precisa chegar ao remoto mesmo
+  // soltando fora da imagem — pointer capture + up clampado garantem.
+  const mouseDownRef = useRef<{ button: "left" | "right" | "middle"; clickCount: number } | null>(null);
+
+  useEffect(() => {
+    if (!addressFocusedRef.current) setAddress(currentUrl ?? "");
+  }, [currentUrl]);
+  useEffect(() => {
+    if (interactive) setNotice(null);
+  }, [interactive]);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const keyboardRef = useRef<HTMLInputElement | null>(null);
   const queueRef = useRef<ComputerInputQueue | null>(null);
@@ -87,7 +105,11 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
   }, [interactive, scrollPointFor, frameSrc]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (!interactive) return;
+    if (!interactive) {
+      // Clique sem controle não pode ser silêncio (bateria 2026-12-20).
+      setNotice("Assuma o controle para interagir com a tela.");
+      return;
+    }
     if (e.pointerType === "touch") {
       // Gesto começa mesmo na faixa preta do letterbox: arrastar dali
       // rola a página do bot (ponto clampado no move); tap na faixa não
@@ -101,14 +123,17 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
     const point = pointFor(e.clientX, e.clientY);
     if (!point) return;
     imgRef.current?.focus();
-    send({
-      kind: "mouse",
-      type: "down",
-      x: point.x,
-      y: point.y,
-      button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
-      clickCount: e.detail >= 2 ? 2 : 1,
-    });
+    // Captura o ponteiro: soltar fora da imagem ainda entrega o up
+    // aqui (antes down/up separados perdiam o up e o clique morria).
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      /* captura indisponível: o up clampado abaixo ainda cobre */
+    }
+    const button = e.button === 2 ? "right" : e.button === 1 ? "middle" : "left";
+    const clickCount = e.detail >= 2 ? 2 : 1;
+    mouseDownRef.current = { button, clickCount };
+    send({ kind: "mouse", type: "down", x: point.x, y: point.y, button, clickCount });
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -150,15 +175,31 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
       }
       return;
     }
-    if (point) {
+    // Up garantido: soltou fora da imagem, o up vai clampado na borda
+    // em vez de sumir e deixar o botão pressionado no remoto.
+    const upPoint = point ?? scrollPointFor(e.clientX, e.clientY);
+    const down = mouseDownRef.current;
+    mouseDownRef.current = null;
+    if (upPoint && down) {
       send({
         kind: "mouse",
         type: "up",
-        x: point.x,
-        y: point.y,
-        button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
-        clickCount: e.detail >= 2 ? 2 : 1,
+        x: upPoint.x,
+        y: upPoint.y,
+        button: down.button,
+        clickCount: down.clickCount,
       });
+    }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent) => {
+    touchRef.current = null;
+    const down = mouseDownRef.current;
+    mouseDownRef.current = null;
+    if (!interactive || !down) return;
+    const point = scrollPointFor(e.clientX, e.clientY);
+    if (point) {
+      send({ kind: "mouse", type: "up", x: point.x, y: point.y, button: down.button, clickCount: down.clickCount });
     }
   };
 
@@ -179,6 +220,24 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
     // Lote único (colar/ditar rápido no celular): um payload só, não um
     // por caractere na fila serial.
     send({ kind: "key", type: "press", text: text.slice(0, 64) });
+  };
+
+  // Barra de endereço: mesmo guard de navegação do agente/humano
+  // (urlGuard) antes de virar payload navigate; sem controle humano,
+  // campo e Ir ficam desabilitados.
+  const submitAddress = () => {
+    if (!interactive) return;
+    const raw = address.trim();
+    if (!raw) return;
+    const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    const guarded = assertPublicHttpUrl(candidate);
+    if (!guarded.ok) {
+      setAddressError(`Endereço não permitido: ${guarded.reason}.`);
+      return;
+    }
+    setAddressError(null);
+    setAddress(guarded.url);
+    send({ kind: "navigate", url: guarded.url }, `navegou para ${shortUrlForDisplay(guarded.url)}`);
   };
 
   const toolbarButton =
@@ -228,6 +287,51 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
             : "Agente no controle — pause e assuma para interagir você mesmo."}
         </span>
       </div>
+      <form
+        className="flex min-w-0 items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submitAddress();
+        }}
+      >
+        <input
+          type="text"
+          inputMode="url"
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          enterKeyHint="go"
+          value={address}
+          disabled={!interactive}
+          onChange={(e) => {
+            setAddress(e.target.value);
+            setAddressError(null);
+          }}
+          onFocus={() => {
+            addressFocusedRef.current = true;
+          }}
+          onBlur={() => {
+            addressFocusedRef.current = false;
+          }}
+          placeholder="Endereço do site (ex.: kiwify.com.br)"
+          aria-label="Endereço do site"
+          className="min-h-11 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--base)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--selo)] focus:outline-none disabled:opacity-40"
+        />
+        <button type="submit" disabled={!interactive || !address.trim()} className={`${toolbarButton} shrink-0`}>
+          Ir
+        </button>
+      </form>
+      {addressError ? (
+        <p role="alert" className="text-xs text-rose-400">
+          {addressError}
+        </p>
+      ) : null}
+      {notice && !interactive ? (
+        <p role="status" className="text-xs font-medium text-[var(--selo)]">
+          {notice}
+        </p>
+      ) : null}
       <img
         ref={imgRef}
         src={frameSrc}
@@ -237,6 +341,7 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onKeyDown={handleKeyDown}
         onContextMenu={(e) => e.preventDefault()}
         className="w-full rounded-lg border border-[var(--border)] bg-black outline-none focus:border-[var(--selo)]"

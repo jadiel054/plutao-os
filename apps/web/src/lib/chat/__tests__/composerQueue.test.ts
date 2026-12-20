@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  captureQueuedContext,
   COMPOSER_QUEUE_MAX,
   enqueueComposerMessage,
   nextQueuedAfterTurn,
@@ -41,5 +42,28 @@ describe("composerQueue", () => {
 
   it("fila vazia não inventa mensagem", () => {
     expect(nextQueuedAfterTurn([], "completed")).toEqual({ next: null, rest: [] });
+  });
+
+  it("item da fila captura a conversa de origem ao enfileirar", () => {
+    // Sem contexto: origem vira o destino do despacho.
+    expect(captureQueuedContext(undefined, "conv-origem")).toEqual({
+      conversationId: "conv-origem",
+    });
+    // Contexto sem conversa ganha a origem, preservando o resto.
+    expect(
+      captureQueuedContext<{ missionId?: string; conversationId?: string }>(
+        { missionId: "m1" },
+        "conv-origem"
+      )
+    ).toEqual({
+      missionId: "m1",
+      conversationId: "conv-origem",
+    });
+    // Destino explícito (quick-send) vence a origem.
+    expect(captureQueuedContext({ conversationId: "conv-destino" }, "conv-origem")).toEqual({
+      conversationId: "conv-destino",
+    });
+    // Sem origem conhecida, não inventa conversa.
+    expect(captureQueuedContext(undefined, null)).toBeUndefined();
   });
 });

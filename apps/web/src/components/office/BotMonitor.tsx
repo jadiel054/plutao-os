@@ -395,7 +395,9 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
           </div>
         ) : (
           <span className="text-[var(--text-secondary)]" data-testid="monitor-mission-empty">
-            Nenhuma missão em execução para este bot agora.
+            {live
+              ? "Tarefa desta conversa em andamento no navegador."
+              : "Nenhuma missão em execução para este bot agora."}
           </span>
         )}
       </div>

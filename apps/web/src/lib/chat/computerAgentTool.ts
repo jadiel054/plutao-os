@@ -27,6 +27,7 @@ import {
   getLatestCheckpoint,
   getPendingLoginIntervention,
   requestHumanIntervention,
+  supersedePendingLoginIntervention,
   saveComputerCheckpoint,
   type ComputerCheckpoint,
 } from "./computerFlow";
@@ -77,6 +78,7 @@ type AgentComputerInput = Partial<{
   index: number;
   label: string;
   submit: boolean;
+  explicitNewRequest: boolean;
 }>;
 
 export type ParsedAgentComputerInput = {
@@ -95,7 +97,26 @@ export type ParsedAgentComputerInput = {
   objective?: string;
   currentStep?: string;
   nextAction?: string;
+  /** Só o passo determinístico de pedido novo do usuário seta (nunca o modelo). */
+  explicitNewRequest?: boolean;
 };
+
+/** Domínio registrável aproximado (kiwify.com.br, mercadolivre.com.br). */
+export function registrableDomain(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length <= 2) return host;
+    const secondLevel = new Set(["com", "net", "org", "gov", "edu", "co"]);
+    if (parts[parts.length - 1].length === 2 && secondLevel.has(parts[parts.length - 2])) {
+      return parts.slice(-3).join(".");
+    }
+    return parts.slice(-2).join(".");
+  } catch {
+    return null;
+  }
+}
 
 export function parseAgentComputerInput(raw: string): ParsedAgentComputerInput | null {
   let parsed: unknown;
@@ -108,6 +129,7 @@ export function parseAgentComputerInput(raw: string): ParsedAgentComputerInput |
   const p = parsed as AgentComputerInput;
   if (typeof p.kind !== "string" || !p.kind) return null;
   const meta = {
+    ...(p.explicitNewRequest === true ? { explicitNewRequest: true } : {}),
     objective: typeof p.objective === "string" && p.objective.trim() ? p.objective.trim() : undefined,
     currentStep: typeof p.currentStep === "string" && p.currentStep.trim() ? p.currentStep.trim() : undefined,
     nextAction: typeof p.nextAction === "string" && p.nextAction.trim() ? p.nextAction.trim() : undefined,
@@ -164,17 +186,29 @@ function mergeCheckpoint(
   sessionId: string | null,
   sessionStatus: string | null
 ): ComputerCheckpoint {
+  // Site novo sem objetivo próprio NÃO herda objetivo/etapas do site
+  // anterior (bateria 3: objetivo do ML dentro do card da Kiwify).
+  const previousDomain = registrableDomain(previous?.pageUrl);
+  const nextDomain = registrableDomain(pageUrl);
+  const siteChanged = Boolean(previousDomain && nextDomain && previousDomain !== nextDomain);
+  const inherit = !siteChanged || Boolean(input.objective?.trim());
   return {
     objective: input.objective?.trim()
       ? input.objective.trim()
-      : previous?.objective || "tarefa no navegador remoto",
+      : inherit
+        ? previous?.objective || "tarefa no navegador remoto"
+        : "tarefa no navegador remoto",
     currentStep: input.currentStep?.trim()
       ? input.currentStep.trim()
-      : previous?.currentStep || "",
-    completedActions: previous?.completedActions ?? [],
+      : inherit
+        ? previous?.currentStep || ""
+        : "",
+    completedActions: inherit ? previous?.completedActions ?? [] : [],
     nextAction: input.nextAction?.trim()
       ? input.nextAction.trim()
-      : previous?.nextAction || "",
+      : inherit
+        ? previous?.nextAction || ""
+        : "",
     pageUrl,
     browserSession: { sessionId, status: sessionStatus },
     humanIntervention: previous?.humanIntervention ?? { note: null, resolvedAt: null },
@@ -254,27 +288,47 @@ export async function runComputerAgentStep(opts: {
   // aguardando) → nenhum passo do agente executa ação, em nenhuma
   // superfície. Só resolve pelo card/login assistido ou devolução do
   // controle humano. Vale para a conversa atual e a da sessão do bot.
+  const parsedEarly = parseAgentComputerInput(opts.input);
   const pendingLogin =
     (await getPendingLoginIntervention(opts.conversationId).catch(() => null)) ??
     (sessionConversationId !== opts.conversationId
       ? await getPendingLoginIntervention(sessionConversationId).catch(() => null)
       : null);
   if (pendingLogin) {
-    return {
-      ok: true,
-      tool,
-      input: "",
-      output: JSON.stringify({
-        status: "WAITING_HUMAN_LOGIN",
-        pageUrl: pendingLogin.pageUrl,
-        detail:
-          "Login aguardando você no card seguro/conversa — nenhuma ação executada. Após o login, a tarefa continua do checkpoint.",
-      }),
-      durationMs: 0,
-    } satisfies ToolResult;
+    // Pedido NOVO explícito do usuário para outro site supersede a espera
+    // antiga (sem apagar credencial/sessão/histórico). Passo do modelo ou
+    // mesmo site continuam barrados — o modelo não descarta o card sozinho.
+    const supersedes =
+      parsedEarly?.explicitNewRequest === true &&
+      parsedEarly.action.kind === "navigate" &&
+      registrableDomain(parsedEarly.action.url) !== null &&
+      registrableDomain(parsedEarly.action.url) !== registrableDomain(pendingLogin.pageUrl);
+    if (supersedes && parsedEarly.action.kind === "navigate") {
+      const next = {
+        objective: parsedEarly.objective?.trim() || "tarefa no navegador remoto",
+        pageUrl: parsedEarly.action.url,
+      };
+      await supersedePendingLoginIntervention(opts.conversationId, next).catch(() => undefined);
+      if (sessionConversationId !== opts.conversationId) {
+        await supersedePendingLoginIntervention(sessionConversationId, next).catch(() => undefined);
+      }
+    } else {
+      return {
+        ok: true,
+        tool,
+        input: "",
+        output: JSON.stringify({
+          status: "WAITING_HUMAN_LOGIN",
+          pageUrl: pendingLogin.pageUrl,
+          detail:
+            "Login aguardando você no card seguro/conversa — nenhuma ação executada. Após o login, a tarefa continua do checkpoint. Um pedido novo para outro site substitui esta espera.",
+        }),
+        durationMs: 0,
+      } satisfies ToolResult;
+    }
   }
 
-  const parsed = parseAgentComputerInput(opts.input);
+  const parsed = parsedEarly;
   if (!parsed) {
     return toolFailure(
       tool,

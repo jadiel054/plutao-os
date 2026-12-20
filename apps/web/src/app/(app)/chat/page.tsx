@@ -94,6 +94,7 @@ import {
   upsertToolResult,
 } from "@/lib/chat/turnTimeline";
 import {
+  captureQueuedContext,
   enqueueComposerMessage,
   nextQueuedAfterTurn,
   queuedMessageLabel,
@@ -1888,7 +1889,9 @@ function ChatPageInner() {
         id: crypto.randomUUID(),
         text: redacted.text,
         artifacts: activeArtifacts.length > 0 ? activeArtifacts : undefined,
-        context: sendContext,
+        // Origem capturada ao enfileirar: o despacho pós-turno não pode
+        // cair na conversa que estiver ativa quando a fila andar.
+        context: captureQueuedContext(sendContext, activeConversationIdRef.current),
       };
       setQueue((prev) => enqueueComposerMessage(prev, newQueued).queue);
       setInputMessage("");
@@ -2765,7 +2768,9 @@ function ChatPageInner() {
                   ? "Limite do modo Convidado atingido. Faça login para continuar."
                   : queue.length >= 3
                     ? "Aguarde o Plutão responder…"
-                    : pendingArtifacts.length
+                    : sending
+                      ? "Executando… digite e toque em Enfileirar para a próxima"
+                      : pendingArtifacts.length
                       ? "Instrução sobre o arquivo…"
                       : `Mensagem para ${activeBot?.name ?? agentName}…`
               }
@@ -2780,6 +2785,7 @@ function ChatPageInner() {
             ) : (
               <SendMessageButton
                 isProcessing={sending}
+                hasDraft={Boolean(inputMessage.trim()) || pendingArtifacts.length > 0}
                 onStop={() => void stopAgentExecution()}
                 disabled={guestLimitReached || queue.length >= 3 || (!inputMessage.trim() && pendingArtifacts.length === 0)}
               />
