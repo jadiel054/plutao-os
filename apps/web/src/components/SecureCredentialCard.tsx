@@ -1,26 +1,28 @@
 "use client";
 
 /**
- * CARD SEGURO DE CREDENCIAL (F5 do teste de fogo).
+ * CARD SEGURO DE CREDENCIAL (F5 do teste de fogo; Fatia B 2026-12-20).
  *
- * Quando o agente/bot para numa tela de login (checkpoint
- * waiting_human), este card aparece NA CONVERSA ATUAL — chat
- * principal, chat do bot ou tela do navegador — pergunta o método
- * (email/senha ou email/código) e coleta sem o valor virar mensagem
- * nem passar pelo modelo: o formulário posta direto na rota do
- * cofre do bot escolhido e a resposta é só o DTO mascarado.
- * Código de email é de uso único: nunca é guardado, só o email e o
- * método ficam identificados no cofre. Logar sozinho e continuar é
- * a F6; aqui o card salva e avisa, e o login manual segue no card
- * de intervenção ao lado.
+ * Quando o agente/bot para numa tela de login, o backend abre um
+ * gate pendente e este card é a renderização dele NA CONVERSA ATUAL
+ * — chat principal, chat do bot ou tela do navegador. A fonte é só
+ * `GET /api/computer/[conversationId]/gate` (polling 4s): nunca a
+ * janela de eventos, que fazia o card sumir com a espera ativa.
+ * Pergunta o método (email/senha ou email/código, pré-selecionado
+ * quando o gate já sabe) e coleta sem o valor virar mensagem nem
+ * passar pelo modelo: o formulário posta direto na rota do cofre do
+ * bot escolhido e a resposta é só o DTO mascarado. Código de email
+ * é de uso único: nunca é guardado, só o email e o método ficam
+ * identificados no cofre. "Cancelar esta espera" cancela o gate por
+ * identidade (POST cancel com gateId) — inclusive no login manual.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   buildCredentialCardPayload,
-  credentialCardStateFromEvents,
+  credentialCardStateFromGate,
   type CredentialLoginMethod,
+  type PendingGateDto,
 } from "@/lib/chat/credentialCardView";
-import type { InterventionEventLike } from "@/lib/chat/computerFlowView";
 import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 
 type BotOption = { id: string; name: string };
@@ -33,7 +35,7 @@ type Props = {
 };
 
 export function SecureCredentialCard({ conversationId, preferredBotId }: Props) {
-  const [state, setState] = useState(() => credentialCardStateFromEvents([]));
+  const [state, setState] = useState(() => credentialCardStateFromGate(null));
   const [bots, setBots] = useState<BotOption[]>([]);
   const [botId, setBotId] = useState<string>("");
   const [method, setMethod] = useState<CredentialLoginMethod | null>(null);
@@ -43,24 +45,50 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [accounts, setAccounts] = useState<SavedAccount[]>([]);
-  // Host manual_only (ex.: Mercado Livre): login direto no navegador,
-  // sem guardar senha — o card nem oferece método/cofre.
-  const manualOnly = Boolean(state.origin && isAutomatedLoginForbiddenHost(state.origin));
+  // Manual = gate manual_login OU host proibido (defesa #338: mesmo
+  // que o backend abra o kind errado, Mercado Livre nunca oferece
+  // método/cofre). Login direto no navegador, sem guardar senha.
+  const manualOnly = Boolean(
+    state.manualOnly || (state.origin && isAutomatedLoginForbiddenHost(state.origin))
+  );
+
+  const gateUrl = useCallback(() => {
+    const base = `/api/computer/${encodeURIComponent(conversationId)}/gate`;
+    return preferredBotId ? `${base}?botId=${encodeURIComponent(preferredBotId)}` : base;
+  }, [conversationId, preferredBotId]);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch(
-        `/api/conversations/${encodeURIComponent(conversationId)}/events?limit=30&latest=1`,
-        { cache: "no-store" }
-      );
+      const res = await fetch(gateUrl(), { cache: "no-store" });
       if (res.ok) {
-        const data = (await res.json()) as { events?: InterventionEventLike[] };
-        setState(credentialCardStateFromEvents(data.events ?? []));
+        const data = (await res.json()) as PendingGateDto;
+        setState(credentialCardStateFromGate(data));
       }
     } catch {
       /* polling recupera */
     }
-  }, [conversationId]);
+  }, [gateUrl]);
+
+  // Gate novo (identidade mudou): método pré-selecionado pelo kind,
+  // formulário limpo. Polling do MESMO gate não mexe na escolha do
+  // usuário; gate que some (resolvido/cancelado) mantém o feedback
+  // de confirmação visível fora do card.
+  const seenGateId = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (seenGateId.current === state.gateId) return;
+    const first = seenGateId.current === undefined;
+    seenGateId.current = state.gateId;
+    if (state.gateId) {
+      setMethod(state.preselectedMethod);
+      setSaved(false);
+      setPassword("");
+      if (!first) setFeedback(null);
+    } else if (!first) {
+      setMethod(null);
+      setSaved(false);
+      setPassword("");
+    }
+  }, [state.gateId, state.preselectedMethod]);
 
   useEffect(() => {
     if (!conversationId) return;
@@ -152,12 +180,44 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
           loginData.message ??
             "Não consegui entrar com a conta guardada — assuma o controle no card ao lado."
         );
+        // O gate é a verdade: se o login assistido resolveu, o card
+        // some já; se continua pendente, ele segue na tela.
+        await refresh();
       } finally {
         setBusy(false);
       }
     },
-    [botId, conversationId]
+    [botId, conversationId, refresh]
   );
+
+  const cancelWait = useCallback(async () => {
+    if (!state.gateId) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(gateUrl(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cancel", gateId: state.gateId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+      };
+      if (res.ok && data.ok) {
+        setFeedback(
+          "Espera cancelada — não estou mais parado nesse login. Peça de novo quando quiser."
+        );
+      } else {
+        setFeedback(data.message ?? "Não consegui cancelar esta espera agora. Tente de novo.");
+      }
+      await refresh();
+    } catch {
+      setFeedback("Falha de rede ao cancelar a espera — ela continua aberta. Tente de novo.");
+    } finally {
+      setBusy(false);
+    }
+  }, [state.gateId, gateUrl, refresh]);
 
   const save = useCallback(async () => {
     if (!method) return;
@@ -205,6 +265,9 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
           setFeedback(savedMsg + (loginData.message ??
             "Login guardado; se a tela de login continuar, assuma o controle no card ao lado."));
         }
+        // Gate é a verdade pós-salvar: resolvido → card some (o
+        // feedback fica); pendente (ex.: aguardando código) → segue.
+        await refresh();
       } else {
         setFeedback(data.message ?? "Não consegui salvar no cofre agora. Tente de novo.");
       }
@@ -213,9 +276,20 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
     } finally {
       setBusy(false);
     }
-  }, [method, state.origin, state.host, username, password, botId, conversationId]);
+  }, [method, state.origin, state.host, username, password, botId, conversationId, refresh]);
 
-  if (!state.visible) return null;
+  if (!state.visible) {
+    // Gate resolvido/cancelado: o card some, mas a confirmação do
+    // que aconteceu (guardado/cancelado) não some junto.
+    return feedback ? (
+      <p
+        className="mt-2 text-[11px] text-[var(--text-secondary)]"
+        data-testid="credential-feedback"
+      >
+        {feedback}
+      </p>
+    ) : null;
+  }
 
   const inputClass =
     "min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none";
@@ -372,6 +446,20 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
             </div>
           ) : null}
         </>
+      ) : null}
+
+      {state.gateId ? (
+        <div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void cancelWait()}
+            className="min-h-11 px-2 py-2 text-[11px] font-semibold text-[var(--text-muted)] underline underline-offset-2 disabled:opacity-40"
+            data-testid="credential-cancel-wait"
+          >
+            Cancelar esta espera
+          </button>
+        </div>
       ) : null}
 
       {feedback ? (

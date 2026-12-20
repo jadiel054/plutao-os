@@ -7,6 +7,7 @@ import { computerSessions } from "@/lib/computer/sessionManager";
 import { attemptAssistedLogin } from "@/lib/chat/assistedLogin";
 import { getLatestCheckpoint, resolveHumanIntervention } from "@/lib/chat/computerFlow";
 import { resumeAfterHumanReturn } from "@/lib/chat/computerResume";
+import { resolvePendingGate } from "@/lib/runs/gateView";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,6 +37,40 @@ export async function POST(request: Request) {
     .catch(() => []);
   if (!rows[0]) return NextResponse.json({ ok: false, message: "Conversa não encontrada." }, { status: 404 });
 
+  // Fatia B: gate por identidade ANTES de qualquer login assistido.
+  // Gate manual_login pendente (ex.: Mercado Livre) recusa o assistido
+  // com 409 nomeado — plataforma manual nunca automatiza sessão logada,
+  // nem pelo card. Falha de leitura = 503 (falha fechada).
+  let gateResolution: Awaited<ReturnType<typeof resolvePendingGate>>;
+  try {
+    gateResolution = await resolvePendingGate({
+      conversationId,
+      botId,
+      userId: user.id,
+    });
+  } catch {
+    return NextResponse.json(
+      {
+        ok: false,
+        status: "gate_state_unavailable",
+        message:
+          "Não consegui ler o estado da espera de login agora — nenhum login foi tentado; tente de novo.",
+      },
+      { status: 503 }
+    );
+  }
+  if (gateResolution.gate?.kind === "manual_login") {
+    return NextResponse.json(
+      {
+        ok: false,
+        status: "manual_login_gate",
+        message:
+          "Esta plataforma exige login manual direto no navegador, sem guardar nem automatizar a sessão — assuma o controle e faça o login você mesmo.",
+      },
+      { status: 409 }
+    );
+  }
+
   const attached = await computerSessions.attachForAction(conversationId, user.id).catch(() => null);
   const session = attached ??
     (await computerSessions.ensureSession(conversationId, user.id).catch(() => null));
@@ -61,8 +96,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, status: outcome.status, message: outcome.detail });
     }
     const checkpoint = await getLatestCheckpoint(conversationId).catch(() => null);
+    // Objetivo do run ativo tem prioridade sobre o checkpoint (Fatia B):
+    // checkpoint velho de outro site nunca sequestra a retomada.
+    const objective =
+      gateResolution.run?.objective?.trim() || checkpoint?.objective?.trim() || "";
     try {
-      await resolveHumanIntervention(conversationId, "login feito com o cofre pelo card seguro");
+      await resolveHumanIntervention(
+        conversationId,
+        "login feito com o cofre pelo card seguro",
+        {
+          runId: gateResolution.run?.id ?? null,
+          expectedGateId: gateResolution.gate?.id,
+        }
+      );
     } catch {
       // Falha fechada (Fatia A): login feito, mas o gate não fechou no
       // estado persistido — dizer isso em vez de fingir retomada.
@@ -82,8 +128,8 @@ export async function POST(request: Request) {
     const resumed = await resumeAfterHumanReturn({
       userId: user.id,
       conversationId,
-      context: checkpoint?.objective?.trim()
-        ? `Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original: ${checkpoint.objective.trim()}. Leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.`
+      context: objective
+        ? `Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original: ${objective}. Leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.`
         : "Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original desta conversa até concluir: leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.",
       botId,
     }).catch(() => null);

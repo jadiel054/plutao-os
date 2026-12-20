@@ -298,11 +298,29 @@ export async function runComputerAgentStep(opts: {
   // superfície. Só resolve pelo card/login assistido ou devolução do
   // controle humano. Vale para a conversa atual e a da sessão do bot.
   const parsedEarly = parseAgentComputerInput(opts.input);
-  const pendingLogin =
-    (await getPendingLoginIntervention(opts.conversationId).catch(() => null)) ??
-    (sessionConversationId !== opts.conversationId
-      ? await getPendingLoginIntervention(sessionConversationId).catch(() => null)
-      : null);
+  // Fatia B: gate por identidade (conversa, fallback bot com dono
+  // conferido). Erro de leitura de estado NÃO vira "sem espera":
+  // bloqueio nomeado, nenhuma ação executada (falha fechada).
+  let pendingLogin: Awaited<ReturnType<typeof getPendingLoginIntervention>>;
+  try {
+    pendingLogin =
+      (await getPendingLoginIntervention(opts.conversationId, {
+        botId,
+        userId: opts.userId,
+      })) ??
+      (sessionConversationId !== opts.conversationId
+        ? await getPendingLoginIntervention(sessionConversationId, {
+            botId,
+            userId: opts.userId,
+          })
+        : null);
+  } catch {
+    return toolFailure(
+      tool,
+      "RUN_STATE_UNAVAILABLE",
+      "Não consegui ler o estado da espera de login — nenhuma ação executada; tente de novo."
+    );
+  }
   if (pendingLogin) {
     // Pedido NOVO explícito do usuário para outro site supersede a espera
     // antiga (sem apagar credencial/sessão/histórico). Passo do modelo ou
@@ -318,9 +336,16 @@ export async function runComputerAgentStep(opts: {
         pageUrl: parsedEarly.action.url,
       };
       try {
-        await supersedePendingLoginIntervention(opts.conversationId, next);
+        // Por identidade: supersede o run DO GATE (pode viver em outra
+        // conversa, via bot); a segunda chamada só emite o evento na
+        // conversa da sessão e o supersede vira no-op (já terminal).
+        await supersedePendingLoginIntervention(opts.conversationId, next, {
+          runId: pendingLogin.runId,
+        });
         if (sessionConversationId !== opts.conversationId) {
-          await supersedePendingLoginIntervention(sessionConversationId, next);
+          await supersedePendingLoginIntervention(sessionConversationId, next, {
+            runId: pendingLogin.runId,
+          });
         }
       } catch {
         // Falha fechada (Fatia A): sem registrar o supersede, o gate
@@ -344,11 +369,16 @@ export async function runComputerAgentStep(opts: {
             pendingLogin.objective?.trim() ||
             parsedEarly?.objective?.trim() ||
             "tarefa no navegador remoto",
-          gateKind: gateKindForIntervention({
-            kind: "login",
-            manualOnly: isAutomatedLoginForbiddenHost(pendingLogin.pageUrl),
-          }),
+          gateKind:
+            pendingLogin.kind ??
+            gateKindForIntervention({
+              kind: "login",
+              manualOnly: isAutomatedLoginForbiddenHost(pendingLogin.pageUrl),
+            }),
           pageUrl: pendingLogin.pageUrl,
+          // Gate já identificado: observação no run dele, sem criar
+          // run novo nesta conversa.
+          runId: pendingLogin.runId,
         });
       } catch {
         return toolFailure(

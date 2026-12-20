@@ -27,6 +27,12 @@ vi.mock("@/lib/events/appendConversationEvent", () => ({
   emitAction: async () => undefined,
   emitObservation: async () => undefined,
 }));
+// Fatia B: parada dura por identidade; sem espera pendente neste loop.
+// (Erro de leitura lança e vira run_state_unavailable — coberto em
+// gateView.integration/computerAgentTool; aqui o foco é o loop.)
+vi.mock("../computerFlow", () => ({
+  getPendingLoginIntervention: async () => null,
+}));
 
 import { runChatBuildFlow } from "../buildRunner";
 import { FakeRunStore } from "@/lib/runs/fakeRunStore";

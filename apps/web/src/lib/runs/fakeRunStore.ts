@@ -97,6 +97,14 @@ export class FakeRunStore implements RunStorePort {
     return all[0] ? { ...all[0] } : null;
   }
 
+  async findActiveRunForBot(botId: string): Promise<RunRecord | null> {
+    this.maybeFailRead();
+    const active = [...this.runs.values()]
+      .filter((r) => r.botId === botId && !isTerminalRunStatus(r.status))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return active[0] ? { ...active[0] } : null;
+  }
+
   async listEvents(runId: string): Promise<RunEventRecord[]> {
     this.maybeFailRead();
     return this.events
@@ -110,6 +118,12 @@ export class FakeRunStore implements RunStorePort {
     const gate = [...this.gates.values()].find(
       (g) => g.runId === runId && g.status === "pending"
     );
+    return gate ? { ...gate } : null;
+  }
+
+  async getGate(gateId: string): Promise<GateRecord | null> {
+    this.maybeFailRead();
+    const gate = this.gates.get(gateId);
     return gate ? { ...gate } : null;
   }
 

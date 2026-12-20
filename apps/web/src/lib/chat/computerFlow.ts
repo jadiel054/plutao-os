@@ -38,7 +38,11 @@ import {
   recordGateClosedForConversation,
   recordGateOpened,
   supersedeActiveRunForConversation,
+  supersedeRunById,
 } from "@/lib/runs/runRecorder";
+import { resolvePendingGate } from "@/lib/runs/gateView";
+import type { RunStorePort } from "@/lib/runs/runStore";
+import type { GateKind } from "@plutao/domain";
 import {
   COMPUTER_SOURCE,
   readInterventionStateFromEvents,
@@ -185,15 +189,25 @@ export async function requestHumanIntervention(
  */
 export async function resolveHumanIntervention(
   conversationId: string,
-  note: string | null
+  note: string | null,
+  opts?: {
+    /** Run do gate por identidade (pode ser o do bot em outra conversa). */
+    runId?: string | null;
+    expectedGateId?: string;
+    store?: RunStorePort;
+  }
 ): Promise<ComputerCheckpoint | null> {
   // Fatia A: fecha o gate persistido primeiro (falha fechada); o evento
-  // velho de retomada vem depois, como hoje.
+  // velho de retomada vem depois, como hoje. Fatia B: com runId, fecha
+  // o gate DESSE run — não o que estiver na conversa atual.
   await recordGateClosedForConversation({
     conversationId,
     outcome: "resolved",
     actor: "user",
     note,
+    runId: opts?.runId ?? null,
+    expectedGateId: opts?.expectedGateId,
+    store: opts?.store,
   });
   const previous = await getLatestCheckpoint(conversationId);
   const checkpoint: ComputerCheckpoint = previous
@@ -241,26 +255,77 @@ export function hasAuthorizedCredentialKnownFor(
 
 /** Evento mínimo para ler o estado da intervenção — pura e testável. */
 
+export interface PendingLoginIntervention {
+  reason: string | null;
+  pageUrl: string | null;
+  objective: string | null;
+  /** Identidade do gate/run (Fatia B); null no fallback legado por eventos. */
+  gateId: string | null;
+  runId: string | null;
+  kind: GateKind | null;
+}
+
+const LOGIN_GATE_KINDS: ReadonlySet<GateKind> = new Set([
+  "login_password",
+  "login_code",
+  "manual_login",
+]);
+
 /**
- * Intervenção de LOGIN pendente (parada dura no servidor): último evento
- * do computador em waiting_human com kind login (ou inferido de eventos
- * antigos). Enquanto pendente, passo do agente não executa ação.
+ * Intervenção de LOGIN pendente (parada dura no servidor). Fatia B:
+ * identidade primeiro — gate pendente login_password/login_code/
+ * manual_login do run vigente (conversa, fallback bot com dono
+ * conferido), com lazy expiry. Havendo run ativo, ele é a verdade:
+ * sem gate de login nele, NÃO há parada, mesmo que um waiting_human
+ * velho ainda esteja nos eventos da conversa (era o sequestro).
+ * Fallback legado por eventos SÓ sem run ativo (conversa pré-Fatia A).
+ *
+ * Falha fechada: erro de leitura de estado LANÇA — nunca vira null
+ * silencioso liberando o passo. Chamadores tratam como bloqueio
+ * nomeado (RUN_STATE_UNAVAILABLE), não como "sem espera".
  */
 export async function getPendingLoginIntervention(
-  conversationId: string
-): Promise<{ reason: string | null; pageUrl: string | null; objective: string | null } | null> {
-  try {
-    const events = await recentComputerEvents(conversationId, 30);
-    const view = readInterventionStateFromEvents([...events].reverse());
-    if (!view.waiting || view.kind !== "login") return null;
-    return {
-      reason: view.reason,
-      pageUrl: view.checkpoint?.pageUrl ?? null,
-      objective: view.checkpoint?.objective ?? null,
-    };
-  } catch {
-    return null;
+  conversationId: string,
+  opts?: {
+    botId?: string | null;
+    userId?: string | null;
+    store?: RunStorePort;
+    now?: Date;
   }
+): Promise<PendingLoginIntervention | null> {
+  const resolution = await resolvePendingGate({
+    conversationId,
+    botId: opts?.botId ?? null,
+    userId: opts?.userId ?? null,
+    store: opts?.store,
+    now: opts?.now,
+  });
+  if (resolution.run) {
+    const gate = resolution.gate;
+    if (!gate || !LOGIN_GATE_KINDS.has(gate.kind)) return null;
+    return {
+      reason: resolution.reason,
+      // Origem, nunca URL longa com query (R5).
+      pageUrl: gate.origin,
+      objective: resolution.run.objective || null,
+      gateId: gate.id,
+      runId: resolution.run.id,
+      kind: gate.kind,
+    };
+  }
+  // Legado: último evento do computador em waiting_human com kind login
+  // (ou inferido de eventos antigos). Erro de leitura também lança.
+  const events = await recentComputerEvents(conversationId, 30);
+  const view = readInterventionStateFromEvents([...events].reverse());
+  if (!view.waiting || view.kind !== "login") return null;
+  return {
+    reason: view.reason,
+    pageUrl: view.checkpoint?.pageUrl ?? null,
+    objective: view.checkpoint?.objective ?? null,
+    gateId: null,
+    runId: null,
+    kind: null,
+  };
 }
 
 /**
@@ -272,7 +337,8 @@ export async function getPendingLoginIntervention(
  */
 export async function supersedePendingLoginIntervention(
   conversationId: string,
-  next: { objective: string; pageUrl: string }
+  next: { objective: string; pageUrl: string },
+  opts?: { runId?: string | null; store?: RunStorePort }
 ): Promise<void> {
   const checkpoint: ComputerCheckpoint = {
     ...emptyCheckpoint(),
@@ -287,10 +353,21 @@ export async function supersedePendingLoginIntervention(
   };
   // Fatia A: run anterior marcado superseded (gate pendente cancelado na
   // mesma transação) antes do evento velho; o run novo nasce no passo.
-  await supersedeActiveRunForConversation(
-    conversationId,
-    "pedido novo explícito substituiu a espera de login anterior"
-  );
+  // Fatia B: com runId, supersede o run DO GATE (pode viver em outra
+  // conversa, via bot) — não o run que estiver nesta conversa.
+  if (opts?.runId) {
+    await supersedeRunById(
+      opts.runId,
+      "pedido novo explícito substituiu a espera de login anterior",
+      opts.store
+    );
+  } else {
+    await supersedeActiveRunForConversation(
+      conversationId,
+      "pedido novo explícito substituiu a espera de login anterior",
+      opts?.store
+    );
+  }
   await emitComputerState(
     conversationId,
     "working",

@@ -1,0 +1,170 @@
+/**
+ * FATIA B — release com gateOutcome: "keep" devolve o controle SEM
+ * resolver o gate e SEM retomar (resume.reason = "gate_kept");
+ * ausente/"resolved" mantém o legado (resolve por identidade e agenda
+ * a retomada). gateView/recorder reais sobre FakeRunStore.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+
+const h = vi.hoisted(() => ({
+  user: { id: "user-1" } as { id: string } | null,
+  resolveHumanIntervention: vi.fn(),
+  resumeAfterHumanReturn: vi.fn(),
+  emitted: [] as Array<{ state: string; detail?: string }>,
+}));
+
+vi.mock("next/server", async (importOriginal) => {
+  const original = await importOriginal<typeof import("next/server")>();
+  return {
+    ...original,
+    // after() fora de request context lança; no teste executa já.
+    after: (cb: () => Promise<void>) => {
+      void cb();
+    },
+  };
+});
+vi.mock("@/lib/auth/session", () => ({
+  getAuthOrGuestUser: async () => h.user,
+}));
+vi.mock("@/app/api/conversations/[id]/route", () => ({
+  checkConversationOwnership: async () => ({
+    status: 200 as const,
+    conversation: { id: "conv-1" },
+  }),
+}));
+vi.mock("@/lib/chat/computer", () => ({
+  emitComputerState: async (
+    _conversationId: string,
+    state: string,
+    detail?: string
+  ) => {
+    h.emitted.push({ state, detail });
+  },
+  getComputerController: async () => "agent",
+  releaseComputerControl: async () => "agent",
+  takeComputerControl: async () => "human",
+}));
+vi.mock("@/lib/chat/computerFlow", () => ({
+  resolveHumanIntervention: h.resolveHumanIntervention,
+}));
+vi.mock("@/lib/chat/computerResume", () => ({
+  previewBrowserHandoff: async () => null,
+  resumeAfterHumanReturn: h.resumeAfterHumanReturn,
+}));
+vi.mock("@/lib/computer/sessionManager", () => ({
+  computerSessions: {
+    activeFor: () => null,
+    durableControllerState: async () => "agent",
+    takeHumanControl: async () => ({ ok: true, controller: "human" }),
+    releaseToAgent: async () => ({ ok: true, controller: "agent" }),
+  },
+}));
+
+import { POST } from "../route";
+import { FakeRunStore } from "@/lib/runs/fakeRunStore";
+import { setRunStoreForTests } from "@/lib/runs/runStore";
+import {
+  ensureRunForStep,
+  recordGateOpened,
+  recordTakeoverForConversation,
+} from "@/lib/runs/runRecorder";
+
+let store: FakeRunStore;
+
+async function seedGateInTakeover() {
+  const run = await ensureRunForStep({
+    userId: "user-1",
+    botId: null,
+    conversationId: "conv-1",
+    objective: "ver produtos na Kiwify",
+    explicitNewRequest: true,
+    store,
+  });
+  await recordGateOpened({
+    conversationId: "conv-1",
+    userId: "user-1",
+    botId: null,
+    objective: "ver produtos na Kiwify",
+    gateKind: "login_password",
+    pageUrl: "https://dashboard.kiwify.com.br/login",
+    reason: "login pendente",
+    run,
+    store,
+  });
+  await recordTakeoverForConversation({
+    conversationId: "conv-1",
+    started: true,
+    store,
+  });
+  const gate = await store.getPendingGate(run.id);
+  if (!gate) throw new Error("gate não abriu no setup");
+  return { run, gate };
+}
+
+function postReq(body: unknown) {
+  return new NextRequest("http://localhost/api/computer/conv-1", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+const params = { params: Promise.resolve({ conversationId: "conv-1" }) };
+
+beforeEach(() => {
+  store = new FakeRunStore();
+  setRunStoreForTests(store);
+  h.user = { id: "user-1" };
+  h.emitted.length = 0;
+  h.resolveHumanIntervention.mockReset();
+  h.resolveHumanIntervention.mockResolvedValue(null);
+  h.resumeAfterHumanReturn.mockReset();
+  h.resumeAfterHumanReturn.mockResolvedValue({ resumed: true, reason: "resumed" });
+});
+
+describe("POST release gateOutcome", () => {
+  it("keep: gate segue pendente, run volta waiting_user, NÃO resolve nem retoma", async () => {
+    const { run, gate } = await seedGateInTakeover();
+    const res = await POST(
+      postReq({ action: "release", gateOutcome: "keep" }),
+      params
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.controller).toBe("agent");
+    expect(body.gateOutcome).toBe("keep");
+    expect(body.gate.id).toBe(gate.id);
+    expect(body.resume).toMatchObject({ resumed: false, reason: "gate_kept" });
+    expect(h.resolveHumanIntervention).not.toHaveBeenCalled();
+    expect(h.resumeAfterHumanReturn).not.toHaveBeenCalled();
+    expect((await store.getGate(gate.id))?.status).toBe("pending");
+    expect((await store.getRun(run.id))?.status).toBe("waiting_user");
+    expect(h.emitted.at(-1)?.state).toBe("waiting_human");
+  });
+
+  it("ausente (legado resolved): resolve por identidade e agenda retomada", async () => {
+    const { run, gate } = await seedGateInTakeover();
+    const res = await POST(postReq({ action: "release" }), params);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.gateOutcome).toBe("resolved");
+    expect(body.gate).toBeNull();
+    expect(body.resume.reason).toBe("resume_scheduled");
+    expect(h.resolveHumanIntervention).toHaveBeenCalledWith("conv-1", null, {
+      runId: run.id,
+      expectedGateId: gate.id,
+    });
+    expect(h.resumeAfterHumanReturn).toHaveBeenCalled();
+  });
+
+  it("gateOutcome inválido → 400, nada muda", async () => {
+    const { gate } = await seedGateInTakeover();
+    const res = await POST(
+      postReq({ action: "release", gateOutcome: "cancel" }),
+      params
+    );
+    expect(res.status).toBe(400);
+    expect((await store.getGate(gate.id))?.status).toBe("pending");
+    expect(h.resumeAfterHumanReturn).not.toHaveBeenCalled();
+  });
+});

@@ -15,6 +15,7 @@ import { computerSessions } from "@/lib/computer/sessionManager";
 import type { DurableControllerState } from "@/lib/computer/sessionManager";
 import { PersistenceUnavailableError } from "@/lib/computer/store";
 import { recordTakeoverForConversation } from "@/lib/runs/runRecorder";
+import { pendingGateToDto, resolvePendingGate } from "@/lib/runs/gateView";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -119,9 +120,15 @@ export async function POST(
     return NextResponse.json({ error: "Conversa não encontrada" }, { status: 404 });
   }
 
-  let body: { action?: unknown; context?: unknown; contextConversationId?: unknown };
+  let body: {
+    action?: unknown;
+    context?: unknown;
+    contextConversationId?: unknown;
+    gateOutcome?: unknown;
+    botId?: unknown;
+  };
   try {
-    body = (await req.json()) as { action?: unknown; context?: unknown };
+    body = (await req.json()) as typeof body;
   } catch {
     return NextResponse.json({ error: "JSON inválido" }, { status: 400 });
   }
@@ -132,6 +139,28 @@ export async function POST(
       { status: 400 }
     );
   }
+  // Fatia B: devolução pode MANTER o gate de login pendente
+  // (gateOutcome:"keep" — devolveu o controle sem concluir o login:
+  // gate não resolve, tarefa não retoma, card continua). Ausente =
+  // "resolved" (legado: devolver conclui a intervenção e retoma).
+  if (
+    body.gateOutcome !== undefined &&
+    body.gateOutcome !== "resolved" &&
+    body.gateOutcome !== "keep"
+  ) {
+    return NextResponse.json(
+      { error: "Use gateOutcome: resolved | keep" },
+      { status: 400 }
+    );
+  }
+  const gateOutcome: "resolved" | "keep" =
+    body.action === "release" && body.gateOutcome === "keep"
+      ? "keep"
+      : "resolved";
+  const botId =
+    typeof body.botId === "string" && body.botId.trim()
+      ? body.botId.trim()
+      : null;
   const context: string | null =
     body.action === "release" && typeof body.context === "string" && body.context.trim()
       ? body.context.trim().slice(0, 2000)
@@ -189,10 +218,17 @@ export async function POST(
 
   await emitComputerState(
     conversationId,
-    controller === "human" ? "human_control" : "working",
+    controller === "human"
+      ? "human_control"
+      : gateOutcome === "keep"
+        ? "waiting_human"
+        : "working",
     controller === "human"
       ? "usuário assumiu o controle (mouse e teclado dele)"
-      : "controle devolvido ao agente"
+      : gateOutcome === "keep"
+        ? "controle devolvido — login ainda aguardando você (gate mantido)"
+        : "controle devolvido ao agente",
+    gateOutcome === "keep" ? { gateKept: true } : undefined
   );
 
   // Fatia A: takeover/devolução como transição do run (gate pendente
@@ -202,6 +238,8 @@ export async function POST(
     await recordTakeoverForConversation({
       conversationId,
       started: body.action === "takeover",
+      botId,
+      userId: user.id,
     });
   } catch {
     return NextResponse.json(
@@ -216,13 +254,56 @@ export async function POST(
   }
 
   if (body.action === "release") {
+    // Fatia B: gate por identidade (conversa, fallback bot), com lazy
+    // expiry. Falha de leitura = 503 nomeado e NENHUMA retomada —
+    // nunca retomar por cima de uma espera que não deu para ler.
+    let gateResolution: Awaited<ReturnType<typeof resolvePendingGate>>;
+    try {
+      gateResolution = await resolvePendingGate({
+        conversationId,
+        botId,
+        userId: user.id,
+      });
+    } catch {
+      return NextResponse.json(
+        {
+          error: "RUN_STATE_UNAVAILABLE",
+          message:
+            "O controle foi devolvido, mas não consegui ler o estado da espera de login — a tarefa não foi retomada; tente de novo.",
+          controller,
+        },
+        { status: 503 }
+      );
+    }
+    if (gateOutcome === "keep") {
+      // Devolveu sem concluir o login: gate segue pendente (card
+      // continua por identidade), checkpoint não resolve e a tarefa
+      // NÃO retoma. Só o card/login ou um pedido novo destrava.
+      const dto = pendingGateToDto(gateResolution);
+      return NextResponse.json({
+        controller,
+        gateOutcome,
+        gate: dto.gate,
+        run: dto.run,
+        resume: {
+          resumed: false,
+          reason: "gate_kept",
+          detail:
+            "Controle devolvido com o login ainda pendente — a tarefa continua esperando você no card.",
+        },
+        checkpoint: { saved: false, reason: "gate_kept" },
+      });
+    }
     // Devolução com contexto OPCIONAL: persiste o resultado da intervenção
     // no checkpoint durável e RETOMA a tarefa automaticamente — sem exigir
     // nova mensagem do usuário. Falha de retomada é honesta na resposta.
     let checkpointSaved = true;
     let checkpointError: string | null = null;
     try {
-      await resolveHumanIntervention(conversationId, context);
+      await resolveHumanIntervention(conversationId, context, {
+        runId: gateResolution.run?.id ?? null,
+        expectedGateId: gateResolution.gate?.id,
+      });
     } catch (error) {
       // Falha de checkpoint é VISÍVEL (auditoria P2): erro estruturado
       // sanitizado (sem payload/contexto do usuário) + estado explícito na
@@ -251,6 +332,7 @@ export async function POST(
           conversationId,
           context,
           contextConversationId,
+          botId,
         });
         if (!resume.resumed) {
           console.error(
@@ -279,6 +361,8 @@ export async function POST(
     });
     return NextResponse.json({
       controller,
+      gateOutcome,
+      gate: null,
       resume: {
         resumed: false,
         reason: "resume_scheduled",

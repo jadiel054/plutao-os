@@ -1,69 +1,101 @@
 // @vitest-environment jsdom
 /**
- * CARD DE INTERVENÇÃO HUMANA (Parte 2 — fluxo Manus-like).
+ * CARD DE INTERVENÇÃO HUMANA (Parte 2 — fluxo Manus-like; Fatia B).
  *
- * Provas: botão "Assumir controle" aparece quando o último evento do
- * computador é waiting_human; assumir expande o navegador real; devolver
- * abre o diálogo com texto OPCIONAL; ao confirmar, o contexto vai no POST,
- * o card colapsa (volta ao Chat) e o feedback é honesto (inclusive aviso de
- * navegador novo quando a sessão expirou).
+ * Provas: espera/motivo/objetivo vêm do gate pendente
+ * (GET /api/computer/[id]/gate) — nunca de /events —; controller vem
+ * da rota do computador; assumir expande o navegador real sem apagar
+ * o gate; devolver tem duas saídas explícitas: "Devolver e retomar
+ * tarefa" (gateOutcome=resolved) e "Devolver sem concluir"
+ * (gateOutcome=keep, espera/card continuam); feedback honesto
+ * inclusive aviso de navegador novo quando a sessão expirou.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ComputerInterventionCard } from "@/components/ComputerInterventionCard";
+import type { PendingGateDto } from "@/lib/chat/credentialCardView";
 
 vi.mock("@/components/RealComputerView", () => ({
   RealComputerView: () => <div data-testid="real-view-stub" />,
 }));
 
-type FetchHandler = (url: string, init?: RequestInit) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
+const gateDto: PendingGateDto = {
+  gate: {
+    id: "gate-1",
+    kind: "manual_login",
+    platform: "portal",
+    origin: "https://portal.test",
+    accountLabel: null,
+    expiresAt: "2026-12-20T03:30:00.000Z",
+    createdAt: "2026-12-20T03:00:00.000Z",
+    reason: "Tela de login detectada (https://portal.test/login)",
+  },
+  run: {
+    id: "run-1",
+    status: "waiting_user",
+    objective: "comprar licença no portal",
+    botId: "bot-1",
+    conversationId: "conv-1",
+  },
+};
 
-let handler: FetchHandler;
+let gateOpen = true;
+let controller: string = "agent";
+let urls: string[] = [];
+let releaseBodies: Array<Record<string, unknown>> = [];
+let takeoverStatus = 200;
+let releaseResume: Record<string, unknown> = { resumed: true };
 
-function jsonResponse(status: number, body: unknown): { ok: boolean; json: () => Promise<unknown> } {
+function jsonResponse(status: number, body: unknown) {
   return { ok: status < 400, json: async () => body };
 }
 
-const waitingEvent = {
-  source: "computer",
-  type: "state_update",
-  payload: {
-    computer: true,
-    state: "waiting_human",
-    intervention: { reason: "Tela de login detectada (https://portal.test/login)", instruction: "Assuma e faça o login DIRETO no navegador. NUNCA cole senha no chat." },
-    checkpoint: {
-      objective: "comprar licença no portal",
-      currentStep: "formulário de login",
-      completedActions: ["navegou para https://portal.test"],
-      nextAction: "seguir após o login",
-      pageUrl: "https://portal.test/login",
-      browserSession: { sessionId: "s-1", status: "ready" },
-      humanIntervention: { note: null, resolvedAt: null },
-      updatedAt: 1,
-    },
-  },
-  createdAt: new Date().toISOString(),
-};
-
 beforeEach(() => {
-  handler = async (url, init) => {
-    const method = init?.method ?? "GET";
-    if (method === "GET" && url.includes("/api/computer/")) {
-      return jsonResponse(200, { controller: "agent" });
-    }
-    if (method === "GET" && url.includes("/events")) {
-      return jsonResponse(200, { events: [waitingEvent] });
-    }
-    if (method === "POST" && (init?.body as string)?.includes("takeover")) {
-      return jsonResponse(200, { controller: "human" });
-    }
-    if (method === "POST" && (init?.body as string)?.includes("release")) {
-      return jsonResponse(200, { controller: "agent", resume: { resumed: true } });
-    }
-    return jsonResponse(404, {});
-  };
-  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => handler(String(url), init)));
+  gateOpen = true;
+  controller = "agent";
+  urls = [];
+  releaseBodies = [];
+  takeoverStatus = 200;
+  releaseResume = { resumed: true };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push(url);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (method === "GET" && url.includes("/gate")) {
+        return jsonResponse(200, gateOpen ? gateDto : { gate: null, run: null });
+      }
+      if (method === "GET" && url.includes("/api/computer/")) {
+        return jsonResponse(200, { controller });
+      }
+      if (method === "POST" && body.action === "takeover") {
+        if (takeoverStatus !== 200) {
+          return jsonResponse(takeoverStatus, {
+            error: "ACTION_INFLIGHT",
+            message: "Já existe uma ação em andamento.",
+          });
+        }
+        controller = "human";
+        return jsonResponse(200, { controller: "human" });
+      }
+      if (method === "POST" && body.action === "release") {
+        releaseBodies.push(body);
+        controller = "agent";
+        if (body.gateOutcome === "keep") {
+          // Backend: gate continua pendente.
+          return jsonResponse(200, {
+            controller: "agent",
+            resume: { resumed: false, reason: "gate_kept" },
+          });
+        }
+        gateOpen = false;
+        return jsonResponse(200, { controller: "agent", resume: releaseResume });
+      }
+      return jsonResponse(404, {});
+    })
+  );
 });
 
 afterEach(() => {
@@ -71,66 +103,84 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("ComputerInterventionCard", () => {
-  it("waiting_human na conversa → mostra motivo, próxima etapa e botão Assumir controle", async () => {
+describe("ComputerInterventionCard — gate pendente (Fatia B)", () => {
+  it("gate pendente → motivo e objetivo do run, botão Assumir controle, sem ler /events", async () => {
     render(<ComputerInterventionCard conversationId="conv-1" />);
     await waitFor(() => expect(screen.getByTestId("computer-intervention-card")).toBeTruthy());
     expect(screen.getByText(/login detectada/i)).toBeTruthy();
-    expect(screen.getByText(/próximo passo: seguir após o login/i)).toBeTruthy();
+    expect(screen.getByText(/comprar licença no portal/i)).toBeTruthy();
     expect(screen.getByTestId("intervention-takeover").textContent).toContain("Assumir controle");
     expect(screen.queryByTestId("real-view-stub")).toBeNull();
+    expect(urls.some((u) => u === "/api/computer/conv-1/gate")).toBe(true);
+    expect(urls.some((u) => u.includes("/events"))).toBe(false);
   });
 
-  it("sem waiting_human e sem itens → card some da mensagem", async () => {
-    handler = async () => jsonResponse(200, { controller: "agent", events: [] });
+  it("sem gate pendente → card some", async () => {
+    gateOpen = false;
     render(<ComputerInterventionCard conversationId="conv-1" />);
-    await waitFor(async () => {
-      const events = await handler("/x", { method: "GET" });
-      return events;
-    });
+    await waitFor(() => expect(urls.some((u) => u.includes("/gate"))).toBe(true));
     expect(screen.queryByTestId("computer-intervention-card")).toBeNull();
   });
 
-  it("takeover → expande o navegador real (humano no controle) e botão de devolver aparece", async () => {
+  it("takeover → expande o navegador real (humano no controle), gate continua, devolver aparece", async () => {
     render(<ComputerInterventionCard conversationId="conv-1" />);
-    const takeover = await screen.findByTestId("intervention-takeover");
-    fireEvent.click(takeover);
+    fireEvent.click(await screen.findByTestId("intervention-takeover"));
     await waitFor(() => expect(screen.getByTestId("real-view-stub")).toBeTruthy());
-    expect(screen.getByTestId("intervention-release-open").textContent).toContain("Devolver controle a Nix");
+    expect(screen.getByTestId("intervention-release-open").textContent).toContain(
+      "Devolver controle a Nix"
+    );
     expect(screen.getByText(/você está no controle/i)).toBeTruthy();
+    expect(screen.getByText(/login detectada/i)).toBeTruthy();
   });
 
-  it("devolução com diálogo: texto OPCIONAL é enviado no POST; sem texto não há campo obrigatório", async () => {
+  it("devolver e retomar: gateOutcome=resolved + contexto opcional; espera encerra, feedback fica", async () => {
     render(<ComputerInterventionCard conversationId="conv-1" />);
     fireEvent.click(await screen.findByTestId("intervention-takeover"));
     fireEvent.click(await screen.findByTestId("intervention-release-open"));
     expect(screen.getByTestId("intervention-dialog")).toBeTruthy();
-    fireEvent.change(screen.getByTestId("intervention-note"), { target: { value: "login feito — siga do dashboard" } });
+    expect(screen.getByTestId("intervention-release-keep").textContent).toContain(
+      "Devolver sem concluir"
+    );
+    fireEvent.change(screen.getByTestId("intervention-note"), {
+      target: { value: "login feito — siga do dashboard" },
+    });
     fireEvent.click(screen.getByTestId("intervention-release-confirm"));
     await waitFor(() => expect(screen.getByTestId("intervention-feedback")).toBeTruthy());
     expect(screen.getByTestId("intervention-feedback").textContent).toContain("Tarefa retomada");
     expect(screen.queryByTestId("real-view-stub")).toBeNull();
-    const fetchMock = vi.mocked(globalThis.fetch);
-    const releaseCall = fetchMock.mock.calls.find(([, init]) => (init?.body as string)?.includes("release"));
-    expect(releaseCall).toBeTruthy();
-    expect((releaseCall![1]!.body as string)).toContain("login feito — siga do dashboard");
+    expect(releaseBodies).toHaveLength(1);
+    expect(releaseBodies[0]).toMatchObject({
+      action: "release",
+      gateOutcome: "resolved",
+      context: "login feito — siga do dashboard",
+    });
+    // Refresh pós-devolução: gate resolvido → card some.
+    await waitFor(() => expect(screen.queryByTestId("computer-intervention-card")).toBeNull());
   });
 
-  it("sessão perdida: feedback mostra o aviso honesto de navegador NOVO (retomada sem mesma sessão)", async () => {
-    handler = async (url, init) => {
-      const method = init?.method ?? "GET";
-      if (method === "POST" && (init?.body as string)?.includes("release")) {
-        return jsonResponse(200, {
-          controller: "agent",
-          resume: { resumed: true, browserNotice: "A sessão do navegador remoto foi perdida (expired) — no plano Free a reconexão abre um navegador NOVO, então a tarefa CONTINUA mas a MESMA sessão NÃO foi restaurada." },
-        });
-      }
-      if (method === "GET" && url.includes("/api/computer/")) return jsonResponse(200, { controller: "agent" });
-      if (method === "GET" && url.includes("/events")) return jsonResponse(200, { events: [waitingEvent] });
-      if (method === "POST" && (init?.body as string)?.includes("takeover")) {
-        return jsonResponse(200, { controller: "human" });
-      }
-      return jsonResponse(404, {});
+  it("devolver sem concluir: gateOutcome=keep, feedback nomeia a espera aberta e o card continua", async () => {
+    render(<ComputerInterventionCard conversationId="conv-1" />);
+    fireEvent.click(await screen.findByTestId("intervention-takeover"));
+    fireEvent.click(await screen.findByTestId("intervention-release-open"));
+    fireEvent.click(screen.getByTestId("intervention-release-keep"));
+    await waitFor(() => expect(screen.getByTestId("intervention-feedback")).toBeTruthy());
+    const feedback = screen.getByTestId("intervention-feedback").textContent ?? "";
+    expect(feedback).toContain("sem concluir");
+    expect(feedback).toContain("espera continua aberta");
+    expect(releaseBodies).toHaveLength(1);
+    expect(releaseBodies[0]).toMatchObject({ action: "release", gateOutcome: "keep" });
+    // Gate continua: card e espera seguem na tela, dá para assumir de novo.
+    expect(screen.getByTestId("computer-intervention-card")).toBeTruthy();
+    expect(screen.getByText(/login detectada/i)).toBeTruthy();
+    expect(await screen.findByTestId("intervention-takeover")).toBeTruthy();
+    expect(screen.queryByTestId("real-view-stub")).toBeNull();
+  });
+
+  it("sessão perdida: feedback mostra o aviso honesto de navegador NOVO", async () => {
+    releaseResume = {
+      resumed: true,
+      browserNotice:
+        "A sessão do navegador remoto foi perdida (expired) — no plano Free a reconexão abre um navegador NOVO, então a tarefa CONTINUA mas a MESMA sessão NÃO foi restaurada.",
     };
     render(<ComputerInterventionCard conversationId="conv-1" />);
     fireEvent.click(await screen.findByTestId("intervention-takeover"));
@@ -141,14 +191,7 @@ describe("ComputerInterventionCard", () => {
   });
 
   it("takeover recusado (ex.: outra instância) → erro mostrado, sem expandir o navegador", async () => {
-    handler = async (url, init) => {
-      const method = init?.method ?? "GET";
-      if (method === "POST" && (init?.body as string)?.includes("takeover")) {
-        return jsonResponse(409, { error: "ACTION_INFLIGHT", message: "Já existe uma ação em andamento." });
-      }
-      if (method === "GET" && url.includes("/events")) return jsonResponse(200, { events: [waitingEvent] });
-      return jsonResponse(200, { controller: "agent" });
-    };
+    takeoverStatus = 409;
     render(<ComputerInterventionCard conversationId="conv-1" />);
     fireEvent.click(await screen.findByTestId("intervention-takeover"));
     await waitFor(() => expect(screen.getByTestId("intervention-feedback")).toBeTruthy());
