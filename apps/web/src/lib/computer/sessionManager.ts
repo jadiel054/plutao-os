@@ -162,11 +162,29 @@ type ManagedEntry = {
   botId: string | null;
 };
 
+/** Attach efêmero de input humano fica quente entre ações (clique/scroll/tecla). */
+const EPHEMERAL_INPUT_IDLE_MS = 45_000;
+
+type EphemeralInputEntry = {
+  session: ComputerSession;
+  conversationId: string;
+  userId: string;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
 export class ComputerSessionManager {
   /** Sessões cujo canal vivo é DESTA instância (o CDP não atravessa instância). */
   private localSessions = new Map<string, ManagedEntry>();
   /** Attach efêmero por actionId — fechado (só desanexa) no fim da ação. */
-  private ephemeralByAction = new Map<string, ComputerSession>();
+  private ephemeralByAction = new Map<string, { session: ComputerSession; cached: boolean }>();
+  /**
+   * Cache do attach efêmero de INPUT humano por sessão durável: sem ele,
+   * cada clique/scroll/tecla que caía numa instância sem o lease do canal
+   * pagava um attach CDP novo inteiro (segundos por ação, fila serial
+   * arrastando). O attach NÃO disputa o lease do canal e só desanexa ao
+   * expirar por ociosidade — a sessão durável segue única.
+   */
+  private ephemeralInputCache = new Map<string, EphemeralInputEntry>();
   /** Janela de criação da sessão (após gate do store, antes de conectar). */
   private creating = 0;
   private now: () => number;
@@ -358,7 +376,12 @@ export class ComputerSessionManager {
       await this.discardUnconfirmedSession(session, sessionId);
       return { ok: false, reason: "RESERVATION_CANCELLED" };
     }
-    await this.syncSnapshot(session).catch(() => undefined);
+    // A criação física pode passar do lease do canal (12s): renova/reassume
+    // o canal agora — sem isto o primeiro stream em outra instância
+    // roubava o canal de uma sessão recém-nascida e a sala ficava sem
+    // quadro/"outra janela". Se um espectador já assumiu, a reserva segue
+    // válida (mesmo browser nomeado); quem serve o quadro é ele.
+    await this.heartbeat(session).catch(() => undefined);
     return { ok: true, session };
   }
 
@@ -498,8 +521,9 @@ export class ComputerSessionManager {
   ): Promise<ComputerSession | null> {
     const local = this.activeFor(conversationId, userId);
     if (local) {
+      let ownsChannel: boolean;
       try {
-        await this.heartbeat(local, opts);
+        ownsChannel = await this.heartbeat(local, opts);
       } catch (error) {
         // FAIL-CLOSED: sem confirmação durável (registro vivo) a sessão não é
         // reanexada — o estado local permanece para reconciliação no próximo
@@ -513,8 +537,21 @@ export class ComputerSessionManager {
       // O heartbeat encerrou a sessão (registro durável fechado/expirado com
       // commit confirmado): NADA é devolvido como ativo.
       if (!this.localSessions.has(local.id)) return null;
+      // Canal vivo é de OUTRA instância (lease dela válido): esta entrada
+      // local é velha e NÃO serve quadro/input — devolvê-la era o quadro
+      // morto/"outra janela" eterno da sala (o stream ficava preso no CDP
+      // velho e nunca reanexava). Null faz o chamador tentar de novo
+      // (stream: 409+retry; prévia/input: attach efêmero no mesmo browser).
+      // A entrada local fica: se o lease alheio expirar, o heartbeat
+      // reassume o canal e ela volta a servir sem recriar navegador.
+      if (!ownsChannel) return null;
       return local;
     }
+    // Leitura/prévia NUNCA assume o canal: attachChannel aqui roubava o
+    // lease do espectador principal (sala/workspace) e ele recebia
+    // CHANNEL_BUSY/"outra janela" até o lease expirar. Sem canal local,
+    // prévia usa attach efêmero (captura sem disputar lease).
+    if (opts?.renewChannel === false) return null;
     const record = await this.store.findLiveByConversation(conversationId);
     if (!record || record.userId !== userId) return null;
     const attach = await this.store.attachChannel(record.id, this.channelInstance, this.channelLeaseMs);
@@ -570,7 +607,11 @@ export class ComputerSessionManager {
       await this.discardUnconfirmedSession(session, record.id);
       return null;
     }
-    await this.syncSnapshot(session).catch(() => undefined);
+    // createSession pode passar do lease: renova/reassume o canal antes de
+    // servir. Se um espectador assumiu no meio, esta instância não serve
+    // quadro velho — null e o chamador retenta/anexa efêmero.
+    const ownsChannel = await this.heartbeat(session, opts).catch(() => false);
+    if (!ownsChannel || !this.localSessions.has(session.id)) return null;
     return session;
   }
 
@@ -583,39 +624,63 @@ export class ComputerSessionManager {
    * quando e mantinha vivo um canal sem espectador, enquanto o stream
    * em outra instância recebia CHANNEL_BUSY para sempre.
    */
+  /**
+   * Retorna `true` só quando ESTA instância é dona do canal vivo (lease
+   * válido em seu nome). `false` = canal de outra instância, lease
+   * expirado sem renovação (leitura) ou sessão encerrada — quem serve
+   * quadro/input NÃO pode usar esta entrada local.
+   */
   async heartbeat(
     session: ComputerSession,
     opts?: { renewChannel?: boolean }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const snap = session.snapshot();
     const record = await this.store.get(snap.sessionId);
     if (!isLiveRecord(record)) {
       // Registro não-vivo: confirmação durável do fechamento local é
       // strict (falha propaga, estado local só cai após o commit).
       await this.closeLocal(session, snap.status === "closed" ? "closed" : "expired");
-      return;
+      return false;
     }
-    const ownsChannel = record.channelInstance === this.channelInstance;
+    const channelLeaseLive = (record.channelExpiresAt ?? 0) > this.now();
+    const ownsChannel =
+      record.channelInstance === this.channelInstance && channelLeaseLive;
     if (snap.status === "closed" || snap.status === "expired") {
-      if (!ownsChannel) {
+      if (!ownsChannel && record.channelInstance !== this.channelInstance) {
         // Canal local morreu, mas a sessão vive em outra instância:
         // fechar o registro aqui derrubava a sessão viva (oscilação
         // DESLIGADO × CONECTADO entre polls). Só descarta o local.
         this.localSessions.delete(snap.sessionId);
         await session.close().catch(() => undefined);
-        return;
+        return false;
       }
       await this.closeLocal(session, snap.status === "closed" ? "closed" : "expired");
-      return;
+      return false;
+    }
+    // Controller durável manda sobre o snapshot local: assumir/devolver
+    // em outra instância/tela reflete aqui (stream, input e agente leem
+    // o snapshot — velho, ele desfazia o takeover na tela da sala).
+    if (snap.controller !== record.controller) {
+      session.compareAndSetController(snap.controller, record.controller);
     }
     if (opts?.renewChannel !== false) {
       const renewed = await this.store.renewChannel(snap.sessionId, this.channelInstance, this.channelLeaseMs);
-      if (!renewed) return;
+      if (!renewed) {
+        // Lease expirado/livre (ninguém renovando): reassume o canal sem
+        // recriar navegador. Lease válido de outra instância: BUSY e
+        // esta entrada local não serve — nunca rouba de espectador vivo.
+        const attach = await this.store.attachChannel(
+          snap.sessionId,
+          this.channelInstance,
+          this.channelLeaseMs
+        );
+        if (attach !== "ok") return false;
+      }
     } else if (!ownsChannel) {
-      // Leitura de estado de instância que NÃO é dona do canal: nunca
-      // escreve status/erro/prazo — snapshot velho ("conexão CDP
+      // Leitura de estado/prévia sem o canal: nunca renova, nunca assume,
+      // nunca escreve status/erro/prazo — snapshot velho ("conexão CDP
       // perdida", reconnecting) sobrescrevia o estado vivo do dono.
-      return;
+      return false;
     }
     await this.store.renew(snap.sessionId, {
       status: snap.status,
@@ -628,16 +693,7 @@ export class ComputerSessionManager {
         ? { error: null }
         : {}),
     });
-  }
-
-  private async syncSnapshot(session: ComputerSession): Promise<void> {
-    const snap = session.snapshot();
-    await this.store.renew(snap.sessionId, {
-      status: snap.status,
-      lastSeenAt: snap.lastSeenAt,
-      leaseExpiresAt: snap.leaseExpiresAt,
-      unitsUsed: this.unitsFromSnapshot(snap),
-    });
+    return true;
   }
 
   /**
@@ -694,7 +750,45 @@ export class ComputerSessionManager {
   /** Apenas testes: descarta estado local sem rede (store injetado é do teste). */
   resetForTests(): void {
     this.localSessions.clear();
+    this.ephemeralByAction.clear();
+    for (const entry of this.ephemeralInputCache.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+      void entry.session.close().catch(() => undefined);
+    }
+    this.ephemeralInputCache.clear();
     this.creating = 0;
+  }
+
+  /** Descarta o attach efêmero quente de uma sessão (só desanexa). */
+  private evictEphemeralInput(sessionId: string): void {
+    const entry = this.ephemeralInputCache.get(sessionId);
+    if (!entry) return;
+    this.ephemeralInputCache.delete(sessionId);
+    if (entry.timer) clearTimeout(entry.timer);
+    void entry.session.close().catch(() => undefined);
+  }
+
+  /**
+   * Dono do canal a partir do registro durável: lease EXPIRADO é canal
+   * livre, mesmo com o nome da instância velha gravado — dizer
+   * "elsewhere" com lease morto prendia a tela em "aberta em outra
+   * janela" enquanto o stream já podia reassumir.
+   */
+  private channelOwnerOf(
+    record: SessionRecord | null | undefined
+  ): "here" | "elsewhere" | "free" {
+    if (!record?.channelInstance || (record.channelExpiresAt ?? 0) <= this.now()) {
+      return "free";
+    }
+    return record.channelInstance === this.channelInstance ? "here" : "elsewhere";
+  }
+
+  private scheduleEphemeralInputEviction(sessionId: string): void {
+    const entry = this.ephemeralInputCache.get(sessionId);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => this.evictEphemeralInput(sessionId), EPHEMERAL_INPUT_IDLE_MS);
+    entry.timer.unref?.();
   }
 
   /** Indicador de criação em andamento (gate já preso no store). */
@@ -736,6 +830,7 @@ export class ComputerSessionManager {
 
   async closeConversation(conversationId: string, userId: string): Promise<boolean> {
     const local = this.activeFor(conversationId, userId);
+    if (local) this.evictEphemeralInput(local.id);
     if (local) {
       await this.closeLocal(local, "closed");
       return true;
@@ -809,18 +904,16 @@ export class ComputerSessionManager {
             ? unconfigured
             : (record?.error ?? snap.error ?? unconfigured),
         activeElsewhere: false,
-        channelOwner:
-          record?.channelInstance && record.channelInstance !== this.channelInstance
-            ? "elsewhere"
-            : "here",
-        ...pageFromSnapshot(snap),
+        channelOwner: this.channelOwnerOf(record),
+        // Página só é conhecida quando o canal vivo é DESTA instância;
+        // snapshot local velho não inventa a página atual do dono.
+        ...(this.channelOwnerOf(record) === "here" ? pageFromSnapshot(snap) : NO_PAGE),
         persist,
         limits,
       };
     }
     const record = await this.store.findLiveByBot(userId, botId);
     if (record && record.userId === userId) {
-      const channelLive = record.channelInstance !== null && (record.channelExpiresAt ?? 0) > this.now();
       return {
         sessionId: record.id,
         conversationId: record.conversationId,
@@ -838,7 +931,7 @@ export class ComputerSessionManager {
             ? unconfigured
             : (record.error ?? unconfigured),
         activeElsewhere: false,
-        channelOwner: channelLive ? (record.channelInstance === this.channelInstance ? "here" : "elsewhere") : "free",
+        channelOwner: this.channelOwnerOf(record),
         ...NO_PAGE,
         persist,
         limits,
@@ -874,6 +967,7 @@ export class ComputerSessionManager {
    */
   async closeForBot(userId: string, botId: string): Promise<boolean> {
     const local = this.localForBot(userId, botId);
+    if (local) this.evictEphemeralInput(local.session.id);
     if (local) {
       await this.closeLocal(local.session, "closed");
       return true;
@@ -919,6 +1013,7 @@ export class ComputerSessionManager {
    *  - isolado: só toca na sessão informada, se pertencer ao (userId, botId).
    */
   async closeBotSessionByRecord(userId: string, botId: string, sessionId: string): Promise<boolean> {
+    this.evictEphemeralInput(sessionId);
     const local = this.localSessions.get(sessionId);
     if (local) {
       if (local.userId !== userId || local.botId !== botId) return false;
@@ -952,6 +1047,7 @@ export class ComputerSessionManager {
   ): Promise<FencedCloseOutcome> {
     const outcome = await this.store.closeBotSessionFenced(userId, botId, sessionId, expectedGeneration);
     if (outcome !== "fencing_refused") {
+      this.evictEphemeralInput(sessionId);
       const local = this.localSessions.get(sessionId);
       if (local && local.userId === userId && local.botId === botId) {
         try {
@@ -973,6 +1069,9 @@ export class ComputerSessionManager {
    * o sweep por lease da 0031 cobre o que ficar para trás.
    */
   async closeAll(): Promise<void> {
+    for (const sessionId of [...this.ephemeralInputCache.keys()]) {
+      this.evictEphemeralInput(sessionId);
+    }
     for (const entry of [...this.localSessions.values()]) {
       try {
         await this.closeLocal(entry.session, "closed");
@@ -1081,23 +1180,27 @@ export class ComputerSessionManager {
     | { ok: true; session: ComputerSession; actionId: string }
     | { ok: false; code: "SESSION_NOT_FOUND" | "CHANNEL_BUSY" | "NOT_HUMAN_CONTROLLED" | "ACTION_INFLIGHT" }
   > {
-    let session = (await this.ensureSession(conversationId, userId)) ?? this.activeFor(conversationId, userId);
+    // Sem fallback para activeFor: ensureSession null = canal de outra
+    // instância; a entrada local velha não pode executar input.
+    let session = await this.ensureSession(conversationId, userId);
     let ephemeral: ComputerSession | null = null;
     if (!session) {
       // Canal de tela em outra instância (lease renovado pelo stream):
-      // input NÃO espera o lease — attach efêmero no mesmo browser.
+      // input NÃO espera o lease — attach efêmero no mesmo browser,
+      // reaproveitado entre ações (cache quente) em vez de um attach CDP
+      // novo por clique/scroll/tecla.
       const record = await this.store.findLiveByConversation(conversationId);
       if (!record || record.userId !== userId) {
         return { ok: false, code: "SESSION_NOT_FOUND" };
       }
       if (record.controller !== "human") return { ok: false, code: "NOT_HUMAN_CONTROLLED" };
-      ephemeral = await this.attachForAction(conversationId, userId);
+      ephemeral = await this.attachForHumanInput(record, conversationId, userId);
       if (!ephemeral) return { ok: false, code: "CHANNEL_BUSY" };
       session = ephemeral;
     }
     const record = await this.store.get(session.id);
     if (!isLiveRecord(record) || record.controller !== "human") {
-      await ephemeral?.close().catch(() => undefined);
+      if (ephemeral) this.scheduleEphemeralInputEviction(session.id);
       return {
         ok: false,
         code: isLiveRecord(record) ? "NOT_HUMAN_CONTROLLED" : "SESSION_NOT_FOUND",
@@ -1111,11 +1214,50 @@ export class ComputerSessionManager {
         actionId
       ))
     ) {
-      await ephemeral?.close().catch(() => undefined);
+      if (ephemeral) this.scheduleEphemeralInputEviction(session.id);
       return { ok: false, code: "ACTION_INFLIGHT" };
     }
-    if (ephemeral) this.ephemeralByAction.set(actionId, ephemeral);
+    if (ephemeral) this.ephemeralByAction.set(actionId, { session: ephemeral, cached: true });
     return { ok: true, session, actionId };
+  }
+
+  /**
+   * Attach efêmero de input humano com cache quente por sessão durável.
+   * Valida dono/conversa/status a cada reuso e sincroniza o controller
+   * com o registro durável; attach morto é descartado e refeito.
+   */
+  private async attachForHumanInput(
+    record: SessionRecord,
+    conversationId: string,
+    userId: string
+  ): Promise<ComputerSession | null> {
+    const cached = this.ephemeralInputCache.get(record.id);
+    if (
+      cached &&
+      cached.conversationId === conversationId &&
+      cached.userId === userId &&
+      cached.session.snapshot().status === "ready"
+    ) {
+      if (cached.timer) {
+        clearTimeout(cached.timer);
+        cached.timer = null;
+      }
+      const snapController = cached.session.snapshot().controller;
+      if (snapController !== record.controller) {
+        cached.session.compareAndSetController(snapController, record.controller);
+      }
+      return cached.session;
+    }
+    if (cached) this.evictEphemeralInput(record.id);
+    const session = await this.attachForAction(conversationId, userId);
+    if (!session) return null;
+    this.ephemeralInputCache.set(record.id, {
+      session,
+      conversationId,
+      userId,
+      timer: null,
+    });
+    return session;
   }
 
   /** FIM de ação humana: libera PELO TOKEN (ação antiga não afeta a nova). */
@@ -1126,7 +1268,13 @@ export class ComputerSessionManager {
     const ephemeral = this.ephemeralByAction.get(actionId);
     if (ephemeral) {
       this.ephemeralByAction.delete(actionId);
-      await ephemeral.close().catch(() => undefined);
+      if (ephemeral.cached) {
+        // Fica quente para a próxima ação; expira sozinho por ociosidade
+        // (só desanexa — nunca fecha o browser da sessão durável).
+        this.scheduleEphemeralInputEviction(sessionId);
+      } else {
+        await ephemeral.session.close().catch(() => undefined);
+      }
     }
     await this.store
       .clearHumanAction(sessionId, actionId)
@@ -1301,18 +1449,16 @@ export class ComputerSessionManager {
             ? unconfigured
             : (record?.error ?? snap.error ?? unconfigured),
         activeElsewhere: false,
-        channelOwner:
-          record?.channelInstance && record.channelInstance !== this.channelInstance
-            ? "elsewhere"
-            : "here",
-        ...pageFromSnapshot(snap),
+        channelOwner: this.channelOwnerOf(record),
+        // Página só é conhecida quando o canal vivo é DESTA instância;
+        // snapshot local velho não inventa a página atual do dono.
+        ...(this.channelOwnerOf(record) === "here" ? pageFromSnapshot(snap) : NO_PAGE),
         persist,
         limits,
       };
     }
     const record = conversationId ? await this.store.findLiveByConversation(conversationId) : null;
     if (record && userId && record.userId === userId) {
-      const channelLive = record.channelInstance !== null && (record.channelExpiresAt ?? 0) > this.now();
       return {
         sessionId: record.id,
         conversationId: conversationId ?? null,
@@ -1330,7 +1476,7 @@ export class ComputerSessionManager {
             ? unconfigured
             : (record.error ?? unconfigured),
         activeElsewhere: false,
-        channelOwner: channelLive ? (record.channelInstance === this.channelInstance ? "here" : "elsewhere") : "free",
+        channelOwner: this.channelOwnerOf(record),
         ...NO_PAGE,
         persist,
         limits,

@@ -210,7 +210,12 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
     sessionError: data?.sessionError,
     error: data?.computer?.error,
   });
-  const live = phase.phase === "ao-vivo" || phase.phase === "reconectando";
+  // Quadro monta já em "inicializando": esperar "ready" para só então
+  // conectar o stream atrasava o primeiro quadro na sala.
+  const live =
+    phase.phase === "ao-vivo" ||
+    phase.phase === "reconectando" ||
+    phase.phase === "inicializando";
 
   return (
     <section
@@ -312,6 +317,7 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
             <RealComputerView
               conversationId={(data.computer?.conversationId ?? data.chat?.id)!}
               controller={data.computer?.controller ?? "agent"}
+              knownStatus={data.computer?.status ?? null}
             />
           </div>
         ) : data ? (

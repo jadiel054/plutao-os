@@ -164,17 +164,29 @@ export default function NavigatorPage() {
 
   useEffect(() => {
     let cancelled = false;
+    // Vindo do "Abrir navegador" (?conversa=): o quadro monta NA HORA,
+    // sem esperar auth + lista de conversas + workspace em sequência —
+    // antes a tela mostrava Gestão da sessão antes do quadro vivo. Se a
+    // sessão pedida não estiver viva, loadWorkspace desfaz e nomeia.
+    const requested = new URLSearchParams(window.location.search).get("conversa");
+    if (requested) {
+      setTargetConversationId(requested);
+      setActiveConversationId(requested);
+    }
     (async () => {
       try {
-        const me = await fetch("/api/auth/me", { cache: "no-store" });
+        const [me, convRes] = await Promise.all([
+          fetch("/api/auth/me", { cache: "no-store" }),
+          fetch("/api/conversations", { cache: "no-store" }).catch(() => null),
+          loadWorkspace(),
+        ]);
         if (!me.ok) {
           router.replace("/login");
           return;
         }
         const meData = (await me.json()) as { user?: { email?: string } };
         if (!cancelled) setUserEmail(meData.user?.email ?? "");
-        const convRes = await fetch("/api/conversations", { cache: "no-store" });
-        if (convRes.ok) {
+        if (convRes?.ok) {
           const convData = (await convRes.json()) as { conversations?: Array<{ id: string; title: string }> };
           if (!cancelled) {
             setConversations(
@@ -182,7 +194,6 @@ export default function NavigatorPage() {
             );
           }
         }
-        await loadWorkspace();
       } catch {
         addToast("Erro ao carregar o navegador", "error");
       } finally {
@@ -293,7 +304,7 @@ export default function NavigatorPage() {
     }
   }, [addToast, initialUrl, loadWorkspace, targetConversationId, workspace]);
 
-  if (loading) {
+  if (loading && !activeConversationId) {
     return (
       <div className="min-h-dvh flex items-center justify-center text-[var(--text-muted)] text-sm font-mono">
         Carregando navegador…
@@ -302,7 +313,11 @@ export default function NavigatorPage() {
   }
 
   const provider = workspace?.provider;
-  const blocked = !provider?.configured || workspace?.persistence?.available === false;
+  // Sem workspace carregado ainda não é "bloqueado": é carregando. Dizer
+  // bloqueado/Gestão antes do quadro era o sintoma do "Abrir navegador".
+  const blocked =
+    workspace !== null &&
+    (!provider?.configured || workspace?.persistence?.available === false);
   const quota = workspace?.quota;
   const quotaPct =
     quota && quota.unitsUsed !== null && quota.unitsBudget > 0
@@ -357,14 +372,14 @@ export default function NavigatorPage() {
           </>
         ) : null}
 
-        {!blocked && !activeConversationId && workspace ? (
+        {!blocked && !activeConversationId && workspace && !loading ? (
           <p className="rounded-xl border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-xs text-amber-200">
             Nenhuma sessão viva para esta conversa agora. Abra uma abaixo ou peça ao bot no
             chat — quando ele abrir o site, a tela ao vivo aparece aqui e na conversa.
           </p>
         ) : null}
 
-        {blocked ? (
+        {workspace === null ? null : blocked ? (
           <section className="space-y-4 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-6">
             <div>
               <h2 className="text-base font-semibold text-amber-300">Navegador bloqueado</h2>
@@ -515,6 +530,7 @@ export default function NavigatorPage() {
           </section>
         )}
 
+        {workspace === null ? null : (
         <section className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6">
           <div className="border-b border-[var(--border)] pb-3">
             <h2 className="text-base font-semibold">Sessões</h2>
@@ -577,6 +593,7 @@ export default function NavigatorPage() {
             </details>
           ) : null}
         </section>
+        )}
       </main>
       
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

@@ -11,7 +11,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Header } from "@/components/Header";
 import { BotAvatar } from "@/components/bots/BotAvatar";
-import { BOT_TOOL_CATALOG, botToolLabel } from "@/lib/bots/constants";
+import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
+import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
 import { fetchJson, modelLabel, statusLabel, type BotListItem } from "@/lib/bots/client";
 
 type Tab = "active" | "favorites" | "archived";
@@ -76,7 +77,7 @@ function BotsPageInner() {
       })
       .filter((bot) => {
         if (!term) return true;
-        const haystack = `${bot.name} ${bot.description ?? ""} ${bot.tools.map(botToolLabel).join(" ")}`.toLowerCase();
+        const haystack = `${bot.name} ${bot.description ?? ""} ${(bot.toolSummary ?? deriveBotToolSummary(bot)).labels.join(" ")}`.toLowerCase();
         return haystack.includes(term);
       })
       .sort((a, b) => Number(b.isFavorite) - Number(a.isFavorite));
@@ -312,23 +313,36 @@ function BotsPageInner() {
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap gap-1">
-                    {bot.tools.length === 0 ? (
-                      <span className="text-[10px] text-[var(--text-muted)]">Somente conversa</span>
-                    ) : (
-                      bot.tools.slice(0, 4).map((toolId) => (
-                        <span
-                          key={toolId}
-                          className="rounded-md bg-[var(--selo)]/10 px-1.5 py-0.5 text-[10px] text-[var(--selo)]"
-                        >
-                          {botToolLabel(toolId)}
-                        </span>
-                      ))
-                    )}
-                    {bot.tools.length > 4 ? (
-                      <span className="text-[10px] text-[var(--text-muted)]">+{bot.tools.length - 4}</span>
-                    ) : null}
-                  </div>
+                  {(() => {
+                    // Ferramentas reais (allowlist + executor): o Bot Loja
+                    // executa coleta/roteiros/fila mesmo sem allowlist —
+                    // nunca "Somente conversa" com ferramenta contada.
+                    const summary = bot.toolSummary ?? deriveBotToolSummary(bot);
+                    return (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {summary.onlyConversation ? (
+                          <span className="text-[10px] text-[var(--text-muted)]">Somente conversa</span>
+                        ) : (
+                          <>
+                            {summary.labels.slice(0, 4).map((label) => (
+                              <span
+                                key={label}
+                                className="rounded-md bg-[var(--selo)]/10 px-1.5 py-0.5 text-[10px] text-[var(--selo)]"
+                              >
+                                {label}
+                              </span>
+                            ))}
+                            {summary.count > 4 ? (
+                              <span className="text-[10px] text-[var(--text-muted)]">+{summary.count - 4}</span>
+                            ) : null}
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              · {summary.summaryLabel}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1">
                     {bot.isArchived ? (

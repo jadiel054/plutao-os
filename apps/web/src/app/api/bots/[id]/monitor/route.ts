@@ -95,7 +95,12 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
 
     const live =
       session !== null && (session.status === "ready" || session.status === "reconnecting");
-    const conversationId = live ? (session!.conversationId ?? chat?.id ?? null) : null;
+    // Conversa da sessão também em "creating": a sala conecta o quadro
+    // já na inicialização, na conversa REAL da sessão (não na mais
+    // recente do bot, que pode ser outra).
+    const conversationId = session?.sessionId
+      ? (session.conversationId ?? chat?.id ?? null)
+      : null;
 
     return NextResponse.json(
       {

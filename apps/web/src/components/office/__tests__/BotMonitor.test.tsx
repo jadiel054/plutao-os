@@ -6,8 +6,12 @@ import { BotMonitor } from "@/components/office/BotMonitor";
 
 (globalThis as unknown as { React: typeof React }).React = React;
 
+const realViewProps: Array<Record<string, unknown>> = [];
 vi.mock("@/components/RealComputerView", () => ({
-  RealComputerView: () => <div data-testid="real-view-stub" />,
+  RealComputerView: (props: Record<string, unknown>) => {
+    realViewProps.push(props);
+    return <div data-testid="real-view-stub" />;
+  },
 }));
 
 const bot = { id: "bot1", name: "Bot Loja" };
@@ -46,6 +50,7 @@ let deleteResponse: { ok: boolean; status: number; body: unknown } = {
 };
 
 beforeEach(() => {
+  realViewProps.length = 0;
   calls = [];
   monitorStatus = "offline";
   deleteResponse = {
@@ -120,6 +125,15 @@ describe("BotMonitor — estado único do computador", () => {
     await waitFor(() => expect(screen.getByText(/já estava desligado/)).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId("monitor-session-status").textContent).toBe("desligado"));
     expect(screen.queryByTestId("real-view-stub")).toBeNull();
+  });
+
+  it("inicializando: quadro já monta na conversa da sessão com knownStatus (sem esperar ready)", async () => {
+    monitorStatus = "creating";
+    render(<BotMonitor bot={bot} />);
+    await waitFor(() => expect(screen.getByTestId("real-view-stub")).toBeTruthy());
+    const props = realViewProps[realViewProps.length - 1]!;
+    expect(props.conversationId).toBe("conv1");
+    expect(props.knownStatus).toBe("creating");
   });
 
   it("erro de sessão mostra causa simples e Tentar de novo", async () => {

@@ -40,6 +40,30 @@ export function mapPointToViewport(
   return { x: Math.round(x), y: Math.round(y) };
 }
 
+/**
+ * Como mapPointToViewport, mas CLAMPA para a borda do viewport: para
+ * ROLAR, tocar/rodar sobre a faixa preta do letterbox precisa rolar a
+ * página do bot (antes o ponto era null, o gesto morria e a rolagem
+ * parecia ser da página do Plutão). Clique continua usando o mapa
+ * estrito — nunca inventa clique fora da página.
+ */
+export function mapPointToViewportClamped(
+  clientX: number,
+  clientY: number,
+  rect: RectLike,
+  viewport: { width: number; height: number } = REMOTE_VIEWPORT
+): { x: number; y: number } | null {
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const scale = Math.min(rect.width / viewport.width, rect.height / viewport.height);
+  const drawnWidth = viewport.width * scale;
+  const drawnHeight = viewport.height * scale;
+  const offsetX = rect.left + (rect.width - drawnWidth) / 2;
+  const offsetY = rect.top + (rect.height - drawnHeight) / 2;
+  const x = Math.min(viewport.width, Math.max(0, (clientX - offsetX) / scale));
+  const y = Math.min(viewport.height, Math.max(0, (clientY - offsetY) / scale));
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
 /** Bits de modificador do CDP Input.dispatchKeyEvent. */
 export const KEY_MODIFIERS = { alt: 1, ctrl: 2, meta: 4, shift: 8 } as const;
 

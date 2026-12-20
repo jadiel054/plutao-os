@@ -731,7 +731,7 @@ export async function POST(req: NextRequest) {
       const executeBrowserFlow = async (
         onStep?: (step: { tool: string; ok: boolean; detail: string }) => void
       ) => {
-        const flow = await runChatBuildFlow({
+        let flow = await runChatBuildFlow({
           userId: user.id,
           conversationId: activeConversationId,
           userText: lastUserText,
@@ -742,6 +742,23 @@ export async function POST(req: NextRequest) {
           botId: activeBot?.id ?? null,
           onStep,
         });
+        // Continuação automática em fatias no mesmo pedido: orçamento
+        // esgotado com progresso retoma do checkpoint/tela viva sem
+        // exigir "continue" do usuário.
+        while (flow.executed && flow.status === "continuing" && flow.continuationState) {
+          flow = await runChatBuildFlow({
+            userId: user.id,
+            conversationId: activeConversationId,
+            userText: lastUserText,
+            history: [],
+            modelConfig: getModelConfig(),
+            mode: "browser",
+            botId: activeBot?.id ?? null,
+            onStep,
+            initialState: flow.continuationState,
+            resumeLivePage: true,
+          });
+        }
         const replyContent = flow.executed
           ? flow.finalText
           : "Não consegui executar no navegador agora: o modelo não respondeu. Seu pedido ficou registrado; tente de novo em instantes.";

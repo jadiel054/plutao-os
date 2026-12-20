@@ -35,8 +35,8 @@ const STATUS_LABELS: Record<ComputerViewStatus, string> = {
   error: "erro",
 };
 
-/** Sem quadro neste prazo, a tela nomeia o problema em vez de esperar calada. */
-const FRAME_TIMEOUT_MS = 20_000;
+/** Sem quadro neste prazo, reconecta sozinho (até 3x) antes de pedir clique. */
+const FRAME_RETRY_MS = 8_000;
 
 type Props = {
   conversationId: string;
@@ -101,6 +101,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
   const retryTimerRef = useRef<number | null>(null);
   const frameSrcRef = useRef("");
   const leaseRef = useRef<number | null>(null);
+  const frameRetriesRef = useRef(0);
 
   useEffect(() => {
     statusRef.current = status;
@@ -123,6 +124,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
           const data = JSON.parse((msg as MessageEvent).data) as { data?: string };
           if (data?.data) {
             frameSrcRef.current = `data:image/jpeg;base64,${data.data}`;
+            frameRetriesRef.current = 0;
             setFrameSrc(frameSrcRef.current);
             setError(null);
             setFrameTimedOut(false);
@@ -136,10 +138,17 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
         try {
           const data = JSON.parse((msg as MessageEvent).data) as {
             status?: ComputerViewStatus;
+            controller?: "agent" | "human";
             error?: string | null;
             leaseExpiresAt?: number | null;
           };
-          if (data?.status) setStatus(data.status);
+          if (data?.status) {
+            statusRef.current = data.status;
+            setStatus(data.status);
+          }
+          // Controller do servidor manda: assumir/devolver em outra tela
+          // (workspace/chat) reflete aqui sem esperar o poll do pai.
+          if (data?.controller) setLocalController(data.controller);
           if (data?.error !== undefined) setError(data.error);
           if (data?.leaseExpiresAt !== undefined) {
             // Tempo restante nunca pula para cima na mesma sessão.
@@ -157,6 +166,25 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
       es.addEventListener("bye", () => {
         es.close();
         if (esRef.current === es) esRef.current = null;
+        // Canal assumido por outra instância ou teto do stream: reanexa
+        // sozinho enquanto a sessão estiver viva (o quadro volta sem
+        // clique). Sessão encerrada/expirada não tenta de novo.
+        if (
+          statusRef.current === "ready" ||
+          statusRef.current === "creating" ||
+          statusRef.current === "reconnecting"
+        ) {
+          if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = window.setTimeout(() => {
+            if (
+              statusRef.current === "ready" ||
+              statusRef.current === "creating" ||
+              statusRef.current === "reconnecting"
+            ) {
+              startStream(id);
+            }
+          }, 1_500);
+        }
       });
       es.addEventListener("error", () => {
         es.close();
@@ -165,11 +193,20 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
         // tem espectador e o lease dela expira em segundos — tentar de
         // novo sozinho, sem o usuário precisar clicar. Era aqui que o
         // quadro morria: um erro e nunca mais tentava.
-        if (statusRef.current === "ready" || statusRef.current === "creating") {
-          setChannelBusy(true);
+        if (
+          statusRef.current === "ready" ||
+          statusRef.current === "creating" ||
+          statusRef.current === "reconnecting"
+        ) {
+          // Com quadro na tela, "outra janela" é ruído contraditório.
+          setChannelBusy(!frameSrcRef.current);
           if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
           retryTimerRef.current = window.setTimeout(() => {
-            if (statusRef.current === "ready" || statusRef.current === "creating") {
+            if (
+              statusRef.current === "ready" ||
+              statusRef.current === "creating" ||
+              statusRef.current === "reconnecting"
+            ) {
               startStream(id);
             }
           }, 3_000);
@@ -186,8 +223,10 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
       });
       if (!res.ok) return;
       const data = (await res.json()) as {
+        controller?: "agent" | "human";
         session?: {
           status?: ComputerViewStatus;
+          controller?: "agent" | "human";
           error?: string | null;
           unitsUsed?: number;
           activeElsewhere?: boolean;
@@ -196,7 +235,14 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
           persist?: { mode?: string; degraded?: boolean };
         };
       };
-      if (data.session?.status) setStatus(data.session.status);
+      if (data.session?.status) {
+        // statusRef sincronizado na hora: o retry do stream lia o valor
+        // inicial "offline" e nunca tentava de novo (quadro morto na sala).
+        statusRef.current = data.session.status;
+        setStatus(data.session.status);
+      }
+      const serverController = data.controller ?? data.session?.controller;
+      if (serverController) setLocalController(serverController);
       setLoaded(true);
       // Encerrada fora daqui: quadro velho sai junto.
       if (
@@ -219,7 +265,12 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
       // Com quadro na tela, "outra janela" é ruído contraditório.
       setChannelBusy(data.session?.channelOwner === "elsewhere" && !frameSrcRef.current);
-      if (data.session?.status === "ready" && !esRef.current) startStream(id);
+      if (
+        (data.session?.status === "ready" || data.session?.status === "creating") &&
+        !esRef.current
+      ) {
+        startStream(id);
+      }
     } catch {
       /* ignore */
     }
@@ -242,7 +293,8 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
         setError(data.message || data.error || "não foi possível conectar ao navegador remoto");
         return;
       }
-      setStatus(data.session?.status ?? "creating");
+      statusRef.current = data.session?.status ?? "creating";
+      setStatus(statusRef.current);
       startStream(conversationId);
     } catch {
       setStatus("error");
@@ -306,11 +358,20 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
   // espera infinita em silêncio.
   useEffect(() => {
     if ((status !== "ready" && status !== "creating") || frameSrc) return;
-    const id = window.setTimeout(() => setFrameTimedOut(true), FRAME_TIMEOUT_MS);
+    const id = window.setTimeout(() => {
+      if (frameRetriesRef.current < 3) {
+        frameRetriesRef.current += 1;
+        startStream(conversationId);
+        void loadStatus(conversationId);
+      } else {
+        setFrameTimedOut(true);
+      }
+    }, FRAME_RETRY_MS);
     return () => window.clearTimeout(id);
-  }, [status, frameSrc]);
+  }, [status, frameSrc, conversationId, startStream, loadStatus]);
 
   const retryFrame = useCallback(() => {
+    frameRetriesRef.current = 0;
     setFrameTimedOut(false);
     setError(null);
     startStream(conversationId);

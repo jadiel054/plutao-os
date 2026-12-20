@@ -8,6 +8,7 @@ import {
   parseCustomMcpServersPayload,
   type CustomMcpServerRecord,
 } from "@/lib/mcp/customServersView";
+import { resolveMcpIntegrationState } from "@/lib/connectors/integrationState";
 
 /**
  * Servidores MCP personalizados (fatia 6 + correção do fluxo).
@@ -354,23 +355,15 @@ export function CustomMcpServers({
     }
   }
 
+  // Só o retorno pendente fica fora do rótulo único; autorizado/
+  // expirado já estão nele (sem duplicar "OAuth autorizado").
   const oauthLabel = (server: CustomMcpServerRecord) =>
-    server.oauthStatus === "authorized"
-      ? "OAuth autorizado"
-      : server.oauthStatus === "pending"
-        ? "OAuth aguardando retorno"
-        : server.oauthStatus === "expired"
-          ? "OAuth expirado — autorize de novo"
-          : server.oauthStatus === "needs_reauth"
-            ? "OAuth precisa autorizar de novo"
-            : null;
+    server.oauthStatus === "pending" ? "OAuth aguardando retorno" : null;
 
+  // Rótulo único (integrationState): o mesmo texto que a sala do bot
+  // deriva para a plataforma — sem versão local divergente.
   const stateLabel = (server: CustomMcpServerRecord) =>
-    server.state === "connected"
-      ? `Conectado · ${server.transport === "sse" ? "SSE" : "Streamable HTTP"}`
-      : server.state === "error"
-        ? "Erro no último teste"
-        : "Nunca testado";
+    resolveMcpIntegrationState(server).label;
 
   return (
     <section className="space-y-3" aria-label="Servidores MCP personalizados">

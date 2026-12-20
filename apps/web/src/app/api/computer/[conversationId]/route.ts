@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { checkConversationOwnership } from "@/app/api/conversations/[id]/route";
 import {
@@ -218,24 +218,51 @@ export async function POST(
         })
       );
     }
-    let resume: Awaited<ReturnType<typeof resumeAfterHumanReturn>> | null = null;
-    try {
-      resume = await resumeAfterHumanReturn({
-        userId: user.id,
-        conversationId,
-        context,
-        contextConversationId,
-      });
-    } catch (error) {
-      resume = {
-        resumed: false,
-        reason: "resume_failed",
-        detail: error instanceof Error ? error.message : "falha desconhecida",
-      };
-    }
+    // A retomada (modelo + navegador, pode levar minutos) NÃO segura a
+    // resposta: o controle já foi devolvido no CAS durável e o botão
+    // "Devolver" ficava travado até o agente terminar. Roda em after()
+    // na mesma invocação (maxDuration cobre); o resultado aparece na
+    // conversa/Execução, e falha é registrada — nunca some em silêncio.
+    after(async () => {
+      try {
+        const resume = await resumeAfterHumanReturn({
+          userId: user.id,
+          conversationId,
+          context,
+          contextConversationId,
+        });
+        if (!resume.resumed) {
+          console.error(
+            JSON.stringify({
+              scope: "computer_release_resume",
+              conversationId,
+              resumed: false,
+              reason: resume.reason,
+              detail: resume.detail ?? null,
+              at: new Date().toISOString(),
+            })
+          );
+        }
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            scope: "computer_release_resume",
+            conversationId,
+            resumed: false,
+            reason: "resume_failed",
+            detail: error instanceof Error ? error.message : "falha desconhecida",
+            at: new Date().toISOString(),
+          })
+        );
+      }
+    });
     return NextResponse.json({
       controller,
-      resume,
+      resume: {
+        resumed: false,
+        reason: "resume_scheduled",
+        detail: "Controle devolvido; o agente está retomando a tarefa no servidor.",
+      },
       checkpoint: checkpointSaved
         ? { saved: true }
         : { saved: false, error: checkpointError ?? "falha desconhecida" },

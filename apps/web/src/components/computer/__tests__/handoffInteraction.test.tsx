@@ -68,6 +68,18 @@ describe("InteractiveBrowserScreen — input chega ao navegador do bot", () => {
     expect(inputs[0]?.payload).toMatchObject({ kind: "mouse", type: "click" });
   });
 
+  it("arrastar na faixa preta (letterbox) rola a página do bot", async () => {
+    const { inputs, img } = setup();
+    // Quadro 640×360 com altura maior: barras em cima/embaixo.
+    img.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 640, height: 720, right: 640, bottom: 720, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    fireEvent.pointerDown(img, { clientX: 320, clientY: 60, pointerType: "touch" });
+    fireEvent.pointerMove(img, { clientX: 320, clientY: 20, pointerType: "touch" });
+    fireEvent.pointerUp(img, { clientX: 320, clientY: 20, pointerType: "touch" });
+    await waitFor(() => expect(inputs.length).toBeGreaterThan(0));
+    expect(inputs[0]?.payload).toMatchObject({ kind: "scroll", x: 640, y: 0 });
+  });
+
   it("tecla física e botão Voltar são encaminhados", async () => {
     const { inputs, img } = setup();
     fireEvent.keyDown(img, { key: "Enter" });

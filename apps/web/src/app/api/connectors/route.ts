@@ -5,6 +5,12 @@ import { isOAuthConfigured } from "@/lib/connectors/connectorOAuth";
 import { canEncryptTokens } from "@/lib/connectors/crypto";
 import { getAllConnectorManifests } from "@/lib/connectors/manifests";
 import { sanitizeConnectorListing, type CapabilityStatusMap } from "@/lib/connectors/listing";
+import {
+  COMPUTER_VAULT_PLATFORMS,
+  matchMcpServerForPlatform,
+  resolveMcpIntegrationState,
+} from "@/lib/connectors/integrationState";
+import { listCustomMcpServers } from "@/lib/mcp/customServers";
 import { evaluateCapability } from "@/lib/capabilities/registry";
 import { sanitizeError } from "@/lib/security/sanitize";
 import { CONNECTOR_CATALOG, getPlanDefinition } from "@plutao/domain";
@@ -63,8 +69,34 @@ export async function GET() {
       capabilityStatus,
     });
 
+    // Verdade única: servidores MCP personalizados entram no MESMO
+    // payload que a sala do bot já consome (/api/connectors), com o
+    // estado derivado por integrationState — /conectores e sala nunca
+    // divergem (Kiwify MCP conectado não vira "sem conector" na sala).
+    // Falha ao listar MCP não derruba o catálogo: lista vazia honesta.
+    const mcp = await listCustomMcpServers(user.id).catch(() => ({
+      tableExists: false,
+      servers: [],
+    }));
+    const platformIntegrations = COMPUTER_VAULT_PLATFORMS.map((platform) => {
+      const server = matchMcpServerForPlatform(mcp.servers, platform);
+      if (!server) return { platformId: platform.id, source: "computer_vault" as const };
+      const state = resolveMcpIntegrationState(server);
+      return {
+        platformId: platform.id,
+        source: "mcp" as const,
+        serverName: server.name,
+        state: state.state,
+        label: state.label,
+        connected: state.connected,
+        toolCount: state.toolCount,
+      };
+    });
+
     return NextResponse.json({
       connectors,
+      mcpServers: mcp.servers,
+      platformIntegrations,
       catalog: CONNECTOR_CATALOG,
       manifests,
       capabilityStatus,

@@ -130,7 +130,9 @@ export function ComputerInterventionCard({ conversationId }: Props) {
             ? data.resume.browserNotice
             : data.resume?.resumed
               ? "Tarefa retomada pelo agente — você está de volta ao Chat."
-              : "Controle devolvido — o agente retoma na próxima mensagem."
+              : data.resume?.reason === "resume_scheduled"
+                ? "Controle devolvido — o agente está retomando a tarefa. Você está de volta ao Chat."
+                : "Controle devolvido — o agente retoma na próxima mensagem."
         );
       } else {
         setFeedback(data.message ?? "não foi possível devolver o controle agora");
