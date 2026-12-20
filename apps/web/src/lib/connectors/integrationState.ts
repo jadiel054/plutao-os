@@ -104,7 +104,7 @@ export type McpIntegrationState = IntegrationState & {
   oauthAuthorized: boolean;
 };
 
-type McpServerLike = Pick<
+export type McpServerLike = Pick<
   CustomMcpServerRecord,
   "name" | "url" | "state" | "oauthStatus" | "tools"
 >;

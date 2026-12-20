@@ -614,7 +614,10 @@ export async function POST(req: NextRequest) {
     // tem?", "abre o cockpit") executa de verdade no servidor, com
     // evidência, sem gastar modelo — e a confirmação só sai depois da
     // execução, sob a trava anti-simulação (#289).
-    if (!user.isGuest && !activeBot && !missionId) {
+    // Pedido de navegador externo ("abra a Wikipedia no navegador")
+    // nunca é sequestrado pela ferramenta interna de navegação de
+    // telas ("Abrindo Navegador para você") — executa no computador.
+    if (!user.isGuest && !activeBot && !missionId && !detectChatBrowserRequest(lastUserText)) {
       const internalTool = await runInternalToolTurn(lastUserText, {
         preferences: storedPrefs,
         patchPreferences: async (patch) => {
