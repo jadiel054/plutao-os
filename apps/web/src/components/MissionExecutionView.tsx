@@ -1,5 +1,6 @@
 "use client";
 
+import { humanizeActivityText, humanizeStateLabel, humanizeToolName } from "@/lib/chat/humanizeActivity";
 import { useState } from "react";
 import type { MissionEvent, MissionPlanV1, MissionStep } from "@plutao/domain";
 import { isStepInFailureLoop } from "@plutao/domain";
@@ -72,18 +73,18 @@ export function MissionExecutionView({
       >
         <div className="min-w-0">
           <p className="text-xs font-mono uppercase tracking-wide text-[var(--text-muted)]">
-            View · execução
+            Execução
           </p>
           <p className="text-xs text-[var(--text-secondary)] truncate">
             {stopped
               ? "Parada pelo usuário"
               : active
-                ? `${active.title} · ${active.status}`
+                ? `${active.title} · ${humanizeStateLabel(active.status)}`
                 : "Aguardando execução"}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0 text-xs font-mono text-[var(--text-muted)]">
-          <span>{toolCount} tools</span>
+          <span>{toolCount} ferramentas</span>
           {failCount > 0 ? (
             <span className="text-[var(--warning)]">{failCount} falhas</span>
           ) : null}
@@ -113,7 +114,7 @@ export function MissionExecutionView({
               </p>
               {active.failureCause ? (
                 <p className="text-xs text-amber-100/85">
-                  Causa: {active.failureCause}
+                  Causa: {humanizeActivityText(active.failureCause)}
                 </p>
               ) : null}
               <div className="flex flex-wrap gap-2">
@@ -179,12 +180,12 @@ export function MissionExecutionView({
                   </span>
                   <span className="text-[var(--text-primary)] min-w-0">
                     <span className="text-[var(--text-muted)] font-mono mr-1">
-                      {ev.kind}
+                      {humanizeToolName(ev.kind)}
                     </span>
-                    {ev.label}
+                    {humanizeActivityText(ev.label)}
                     {ev.detail ? (
                       <span className="block text-[var(--text-secondary)] truncate">
-                        {ev.detail}
+                        {humanizeActivityText(ev.detail)}
                       </span>
                     ) : null}
                   </span>

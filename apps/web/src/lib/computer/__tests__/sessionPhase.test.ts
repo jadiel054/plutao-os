@@ -109,7 +109,8 @@ describe("deriveComputerPresence + erro claro (bateria 3)", () => {
       controller: "agent",
     });
     expect(presence.live).toBe(true);
-    expect(presence.label).toContain("ao vivo");
+    expect(presence.label).toContain("reconectando");
+    expect(presence.computerLabel).toBe("reconectando");
     expect(presence.agentInControl).toBe(true);
   });
 
@@ -136,5 +137,71 @@ describe("deriveComputerPresence + erro claro (bateria 3)", () => {
     );
     expect(plain).toContain("modelo não respondeu");
     expect(plain).not.toContain("Tool choice");
+  });
+});
+
+describe("presença única do run — R8 (Fatia D)", () => {
+  it("gate pendente vence sessão pronta: esperando login, nunca 'no navegador'", () => {
+    const presence = deriveComputerPresence({
+      status: "ready",
+      controller: "agent",
+      runStatus: "waiting_user",
+      waitingLogin: true,
+      gateKind: "login_password",
+    });
+    expect(presence.label).toBe("esperando seu login");
+    expect(presence.waitingLogin).toBe(true);
+    expect(presence.tone).toBe("waiting");
+  });
+
+  it("login manual nomeado", () => {
+    expect(
+      deriveComputerPresence({ status: "ready", gateKind: "manual_login" }).label
+    ).toBe("esperando seu login manual");
+  });
+
+  it("erro de sessão com quadro recente/run executando é reconectando, não falha", () => {
+    const withFrame = deriveComputerPresence({
+      status: "error",
+      frameAt: 10_000,
+      now: 12_000,
+      controller: "agent",
+    });
+    expect(withFrame.computerLabel).toBe("reconectando");
+    expect(withFrame.label).not.toContain("falha");
+    const running = deriveComputerPresence({
+      status: "error",
+      runStatus: "running",
+      controller: "agent",
+    });
+    expect(running.label).toBe("trabalhando no navegador");
+    expect(running.computerLabel).toBe("reconectando");
+  });
+
+  it("falha só sem quadro e sem run, nomeada com saída", () => {
+    const presence = deriveComputerPresence({ status: "error", controller: "agent" });
+    expect(presence.tone).toBe("error");
+    expect(presence.label).toContain("pode ligar de novo");
+    expect(presence.agentInControl).toBe(false);
+  });
+
+  it("você no controle vence trabalhando; controle único", () => {
+    const presence = deriveComputerPresence({
+      status: "ready",
+      controller: "human",
+      runStatus: "takeover",
+      executing: true,
+    });
+    expect(presence.label).toBe("você no controle");
+    expect(presence.humanInControl).toBe(true);
+    expect(presence.agentInControl).toBe(false);
+    expect(presence.controllerLabel).toBe("você no controle");
+  });
+
+  it("sem sessão e sem run: pronto, computador desligado honesto", () => {
+    const presence = deriveComputerPresence({ status: "offline", controller: "agent" });
+    expect(presence.label).toBe("pronto para trabalhar");
+    expect(presence.computerLabel).toBe("desligado");
+    expect(presence.live).toBe(false);
   });
 });

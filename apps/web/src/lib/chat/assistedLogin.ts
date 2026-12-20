@@ -50,7 +50,7 @@ export async function attemptAssistedLogin(opts: {
     };
   }
   if (!opts.botId) {
-    return { status: "no_bot", pageUrl: opts.pageUrl, detail: "sem bot da conversa — card seguro pede o bot do cofre" };
+    return { status: "no_bot", pageUrl: opts.pageUrl, detail: "escolha no card qual bot guarda o login" };
   }
   const peeks = await peekBotSiteLogins(opts.userId, opts.botId, opts.pageUrl).catch(() => []);
   const selected = opts.credentialId

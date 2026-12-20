@@ -431,16 +431,24 @@ export async function runComputerAgentStep(opts: {
         (r) => (r.ok ? r.session : null),
         () => null
       );
-  const session =
-    (parsed.action.kind === "inspect" || parsed.action.kind === "read" || parsed.action.kind === "click" || parsed.action.kind === "type")
+  const acquireSession = async () =>
+    parsed.action.kind === "inspect" || parsed.action.kind === "read" || parsed.action.kind === "click" || parsed.action.kind === "type"
       ? ((await attach()) ?? (await ensure()) ?? (await reserve()))
       : ((await ensure()) ?? (await attach()) ?? (await reserve()));
+  let session = await acquireSession();
+  if (!session) {
+    // Recuperação real (bateria C, sala): sessão que caiu entre o
+    // passo anterior e este é reaberta uma vez antes de declarar
+    // indisponível — mesma verdade da sala e do chat principal.
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    session = await acquireSession();
+  }
   if (!session) {
     await ephemeralRef.current?.close().catch(() => undefined);
     return toolFailure(
       tool,
       "SESSION_UNAVAILABLE",
-      "Sessão de navegador indisponível (cota Free, concorrência ou persistência) — informe o usuário com honestidade."
+      "A sessão do navegador caiu e não reabriu agora — peça para continuar que eu tento de novo a partir daqui."
     );
   }
 

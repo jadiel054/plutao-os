@@ -106,53 +106,142 @@ export function formatRemaining(ms: number): string {
 }
 
 /**
- * Presença derivada ÚNICA (bateria 3): avatar, sala, Execução e faixa liam
- * polls diferentes e se contradiziam ("pronto para trabalhar" + "Agente no
- * controle" + "Nenhuma missão" + DESLIGADO com quadro vivo). Precedência:
- * quadro recente vence poll offline; executando vence "pronto"; "no
- * controle" só com sessão viva; missão ausente com tarefa da conversa não
- * vira "nenhuma missão".
+ * Presença derivada ÚNICA (Fatia D): função pura de
+ * (run.status, gate pendente, lease/controller durável, sessão, quadro).
+ * Avatar, sala, Escritório, chat, Execução, timeline e quadro projetam
+ * TODOS daqui — se duas telas discordam, é bug de projeção (plano §4.1).
+ * Antes cada superfície derivava por conta própria de polls/fontes
+ * diferentes e esta função não tinha chamador em produção (bateria C:
+ * "estado: erro" + "CONECTADO/agente no controle", "No navegador" +
+ * "sem bot da conversa", DESLIGADO com quadro vivo).
+ *
+ * Precedência (uma verdade só):
+ *   gate pendente > você no controle > run executando >
+ *   abrindo/reconectando (quadro recente vence poll offline/erro) >
+ *   no navegador > falha nomeada > pronto para trabalhar.
+ * "erro" nunca coexiste com quadro recente nem com run executando:
+ * nesse caso a leitura é "reconectando", não falha.
  */
+export type PresenceTone = "waiting" | "working" | "live" | "human" | "error" | "idle";
+
 export type ComputerPresence = {
   live: boolean;
+  /** Rótulo único de presença (avatar/sala/Escritório/chat). */
   label: string;
+  tone: PresenceTone;
   agentInControl: boolean;
+  humanInControl: boolean;
+  waitingLogin: boolean;
+  /** Rótulo do computador (quadro/painel): conectado/reconectando/desligado/falha. */
+  computerLabel: string;
+  /** Rótulo de controle (quadro/painel): agente/você/confirmando. */
+  controllerLabel: string;
   missionLabel: string | null;
 };
 
-export function deriveComputerPresence(input: {
-  status: string | null | undefined;
+export type PresenceInput = {
+  /** Status da sessão do computador (creating/ready/reconnecting/error/offline…). */
+  status?: string | null;
   sessionId?: string | null;
+  /** Controller DURÁVEL (lease) — nunca o derivado de eventos. */
   controller?: string | null;
   frameAt?: number | null;
   now?: number;
+  /** Turno local executando (chat/sala) — soma ao run, não o substitui. */
   executing?: boolean;
   waitingLogin?: boolean;
+  /** Kind do gate pendente (manual_login = login direto, sem cofre). */
+  gateKind?: string | null;
+  /** Plataforma do gate (ex.: kiwify) para nomear a espera. */
+  gatePlatform?: string | null;
+  /** Status do run vigente (queued/running/waiting_user/takeover/…). */
+  runStatus?: string | null;
   hasMission?: boolean;
-}): ComputerPresence {
+};
+
+export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
   const now = input.now ?? Date.now();
   const frameRecent = Boolean(input.frameAt && now - input.frameAt < 8000);
   const phase = computerSessionPhase({ status: input.status, sessionId: input.sessionId });
-  const live = frameRecent || phase.phase === "ao-vivo" || phase.phase === "reconectando" || phase.phase === "inicializando";
-  const agentInControl = live && input.controller !== "human";
-  const label = input.waitingLogin
-    ? "esperando seu login"
-    : input.executing
-      ? "trabalhando no navegador"
-      : live
-        ? frameRecent && phase.phase === "desligado"
-          ? "ao vivo — reconectando a leitura"
-          : agentInControl
-            ? "no navegador"
-            : "você no controle"
-        : "pronto para trabalhar";
+  const runStatus = (input.runStatus ?? "").toLowerCase();
+  const waitingLogin =
+    Boolean(input.waitingLogin) || Boolean(input.gateKind) || runStatus === "waiting_user";
+  const runExecuting = runStatus === "running" || runStatus === "queued";
+  const executing = Boolean(input.executing) || runExecuting;
+  const live =
+    frameRecent ||
+    phase.phase === "ao-vivo" ||
+    phase.phase === "reconectando" ||
+    phase.phase === "inicializando" ||
+    executing ||
+    waitingLogin;
+  const humanInControl = live && input.controller === "human";
+  const agentInControl = live && !humanInControl && input.controller !== "unknown";
+
+  const computerLabel = frameRecent && phase.phase !== "ao-vivo"
+    ? "reconectando"
+    : phase.phase === "ao-vivo"
+      ? "conectado"
+      : phase.phase === "reconectando"
+        ? "reconectando"
+        : phase.phase === "inicializando"
+          ? "abrindo"
+          : executing || waitingLogin
+            ? "reconectando"
+            : phase.phase === "erro"
+              ? "falha"
+              : "desligado";
+  const controllerLabel = humanInControl
+    ? "você no controle"
+    : input.controller === "unknown" && live
+      ? "confirmando o controle…"
+      : agentInControl
+        ? "agente no controle"
+        : "sem controle ativo";
+
+  let label: string;
+  let tone: PresenceTone;
+  if (waitingLogin) {
+    label =
+      input.gateKind === "manual_login"
+        ? "esperando seu login manual"
+        : "esperando seu login";
+    tone = "waiting";
+  } else if (humanInControl) {
+    label = "você no controle";
+    tone = "human";
+  } else if (executing) {
+    label = "trabalhando no navegador";
+    tone = "working";
+  } else if (phase.phase === "inicializando") {
+    label = "abrindo o navegador…";
+    tone = "live";
+  } else if (phase.phase === "reconectando" || (frameRecent && phase.phase !== "ao-vivo")) {
+    label = "reconectando o navegador…";
+    tone = "live";
+  } else if (phase.phase === "ao-vivo") {
+    label = "no navegador";
+    tone = "live";
+  } else if (phase.phase === "erro") {
+    label = "computador com falha — pode ligar de novo";
+    tone = "error";
+  } else {
+    label = "pronto para trabalhar";
+    tone = "idle";
+  }
+
   return {
     live,
     label,
+    tone,
     agentInControl,
+    humanInControl,
+    waitingLogin,
+    computerLabel,
+    controllerLabel,
     missionLabel: input.hasMission
       ? null
-      : input.executing || live
+      : executing || waitingLogin || live
         ? "Tarefa desta conversa"
         : null,
   };

@@ -22,6 +22,7 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
         const computer = computerRes.ok ? await computerRes.json() : {};
         let messages: Array<{ role: string; content: string }> = [];
         let events: Array<{ source: string; type: string; payload: Record<string, unknown>; createdAt?: string | null }> = [];
+        let superseded: { objective: string; finishedAt?: string | null } | null = null;
         const chatId = computer?.chat?.id ?? computer?.computer?.conversationId;
         if (chatId) {
           const [msgRes, evRes] = await Promise.all([
@@ -30,11 +31,16 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
           ]);
           if (msgRes.ok) messages = (await msgRes.json()).messages ?? [];
           if (evRes.ok) events = (await evRes.json()).events ?? [];
+          const gateRes = await fetch(
+            `/api/computer/${encodeURIComponent(chatId)}/gate?botId=${encodeURIComponent(botId)}`,
+            { cache: "no-store" }
+          ).catch(() => null);
+          if (gateRes?.ok) superseded = (await gateRes.json()).superseded ?? null;
         }
         if (!alive) return;
         setItems(buildExecutionTimeline({
           missions: tasks.tasks ?? [], graphTasks: tasks.graphTasks ?? [],
-          computerStatus: computer?.computer?.status ?? null, messages, events,
+          computerStatus: computer?.computer?.status ?? null, messages, events, superseded,
         }));
       } catch {
         if (alive) setError("Não consegui carregar a execução agora. Tente de novo.");

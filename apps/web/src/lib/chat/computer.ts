@@ -30,6 +30,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { conversationEvents } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { appendConversationEvent } from "@/lib/events/appendConversationEvent";
+import { humanizeActivityText, humanizeStateLabel } from "./humanizeActivity";
 
 export type ComputerController = "agent" | "human";
 
@@ -150,7 +151,8 @@ export async function emitComputerState(
       conversationId,
       type: "state_update",
       source: "computer",
-      preview: `computador: ${state}${detail ? ` — ${detail}` : ""}`,
+      // Preview é projeção humana (Fatia D): estado interno nunca cru.
+      preview: detail ? humanizeActivityText(detail) : humanizeStateLabel(state),
       payload: {
         computer: true,
         state,
@@ -172,7 +174,7 @@ export async function takeComputerControl(
     conversationId,
     type: "state_update",
     source: "computer",
-    preview: "computador: human_control — usuário assumiu (mouse e teclado dele)",
+    preview: "Você assumiu o controle do navegador (mouse e teclado seus)",
     payload: {
       computer: true,
       state: "human_control",
@@ -190,7 +192,7 @@ export async function releaseComputerControl(
     conversationId,
     type: "state_update",
     source: "computer",
-    preview: "computador: working — controle devolvido ao agente",
+    preview: "Controle devolvido ao agente",
     payload: {
       computer: true,
       state: "working",

@@ -811,6 +811,17 @@ export async function POST(req: NextRequest) {
               }
             };
             let stepIndex = 0;
+            // Heartbeat SSE: passo longo do navegador sem evento não
+            // pode virar EOF de proxy ("streaming interrompida" após
+            // resposta boa — bateria C). Comentário SSE é ignorado
+            // pelo cliente.
+            const heartbeat = setInterval(() => {
+              try {
+                controller.enqueue(encoder.encode(": ping\n\n"));
+              } catch {
+                /* cliente fechou */
+              }
+            }, 15_000);
             emit("reasoning_step", {
               id: `browser-${stepIndex}`,
               index: stepIndex++,
@@ -847,6 +858,7 @@ export async function POST(req: NextRequest) {
               console.error("[api/chat] browser stream error", err);
               emit("error", { error: "Falha ao executar no navegador. Tente de novo." });
             } finally {
+              clearInterval(heartbeat);
               controller.close();
             }
           },
@@ -1377,6 +1389,13 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               /* ignore controller closed */
             }
           }
+          const heartbeat = setInterval(() => {
+            try {
+              controller.enqueue(encoder.encode(": ping\n\n"));
+            } catch {
+              /* cliente fechou */
+            }
+          }, 15_000);
 
           try {
             // Build base payload for the model
@@ -1950,6 +1969,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             console.error("[api/chat] stream error", { ref: safeError.ref, error: sanitizeError(err) });
             emit("error", { error: safeError.error, ref: safeError.ref });
           } finally {
+            clearInterval(heartbeat);
             controller.close();
           }
         },

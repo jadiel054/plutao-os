@@ -1,0 +1,241 @@
+/**
+ * HUMANIZADOR CENTRAL DE ATIVIDADE (Fatia D / R8+R9) — um lugar só.
+ *
+ * Bateria completa da Fatia C: termos internos e JSON cru vazavam na
+ * Atividade/quadro/timeline (waiting_human, checkpoint, human_control,
+ * sandbox, "estado: erro", domínio .internal, browser_navigate,
+ * payload JSON), porque cada tela sanitizava por conta própria — ou
+ * não sanitizava. Toda projeção de atividade passa por aqui:
+ * mensagens antigas, eventos, timeline, Execução, quadro e cards.
+ * Payload bruto nunca é renderizado; detalhe expansível também é
+ * humanizado (o cru fica no servidor/log).
+ */
+import { shortenUrlsInText, shortUrlForDisplay } from "./shortUrl";
+
+const STATUS_TOKEN =
+  /ACTION_OK|WAITING_HUMAN_(LOGIN|CHALLENGE|CONFIRMATION)|SESSION_(UNAVAILABLE|NOT_FOUND|CLOSED|EXPIRED)/;
+
+/** Nome humano de ferramenta/capacidade — nunca o identificador cru. */
+const TOOL_LABELS: Record<string, string> = {
+  browser_navigate: "abrir página",
+  browser_click: "clicar na página",
+  browser_type: "digitar na página",
+  browser_snapshot: "ler a tela",
+  browser_screenshot: "capturar a tela",
+  browser_scroll: "rolar a página",
+  browser_wait: "aguardar a página",
+  browser_back: "voltar a página",
+  browser_forward: "avançar a página",
+  browser_reload: "recarregar a página",
+  browser_evaluate: "inspecionar a página",
+  browser_step: "passo no navegador",
+  computer: "computador do bot",
+  navigate: "abrir página",
+  click: "clicar na página",
+  type: "digitar na página",
+  snapshot: "ler a tela",
+  screenshot: "capturar a tela",
+  scroll: "rolar a página",
+};
+
+export function humanizeToolName(raw: string | null | undefined): string {
+  if (!raw) return "ação";
+  const key = raw.trim().toLowerCase();
+  if (TOOL_LABELS[key]) return TOOL_LABELS[key];
+  // Identificador com underscore/ponto nunca vai cru: vira palavras.
+  if (/^[a-z0-9]+([_.-][a-z0-9]+)+$/.test(key)) {
+    return key.replace(/[_.-]+/g, " ");
+  }
+  return raw.trim();
+}
+
+/** Rótulo humano de estado interno (run/sessão/evento/missão). */
+const STATE_LABELS: Record<string, string> = {
+  waiting_human: "aguardando você",
+  waiting_user: "aguardando você",
+  waiting_approval: "aguardando sua aprovação",
+  human_control: "sob seu controle",
+  takeover: "sob seu controle",
+  working: "trabalhando",
+  running: "trabalhando",
+  executing: "trabalhando",
+  in_progress: "trabalhando",
+  initializing: "inicializando",
+  creating: "abrindo o navegador",
+  reconnecting: "reconectando",
+  ready: "conectado",
+  completed: "concluído",
+  complete: "concluído",
+  done: "concluído",
+  failed: "falhou",
+  error: "falha",
+  idle: "pronto para trabalhar",
+  offline: "desligado",
+  closed: "desligado",
+  expired: "sessão encerrada",
+  stopped: "parado",
+  superseded: "substituída por um pedido novo",
+  queued: "na fila",
+  cancelled: "cancelado",
+  canceled: "cancelado",
+  resolved: "resolvido",
+  pending: "pendente",
+  available: "disponível",
+  busy: "ocupado",
+};
+
+export function humanizeStateLabel(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const key = raw.trim().toLowerCase();
+  return STATE_LABELS[key] ?? humanizeToolName(raw);
+}
+
+function humanizeParsed(parsed: Record<string, unknown>): string | null {
+  const status = typeof parsed.status === "string" ? parsed.status : "";
+  const pageUrl = typeof parsed.pageUrl === "string" ? parsed.pageUrl : null;
+  const pageTitle = typeof parsed.pageTitle === "string" ? parsed.pageTitle : null;
+  const url = typeof parsed.url === "string" ? parsed.url : null;
+  const action = typeof parsed.action === "string" ? parsed.action : null;
+  if (status === "ACTION_OK" || (action && (url || pageUrl))) {
+    const target = pageUrl ?? url;
+    const where =
+      pageTitle && target
+        ? `${pageTitle} (${shortUrlForDisplay(target)})`
+        : (pageTitle ?? (target ? shortUrlForDisplay(target) : null));
+    if (where && (!action || /navigate|open|abrir/i.test(action))) {
+      return `Abri ${where}. Veja na aba Computador.`;
+    }
+    const verb = action ? humanizeToolName(action) : "ação";
+    return where
+      ? `Concluí: ${verb} em ${where}. Veja na aba Computador.`
+      : "Concluí a ação no meu computador. Veja na aba Computador.";
+  }
+  if (status === "WAITING_HUMAN_LOGIN") {
+    return "Parei numa tela de login. Me diga o método pelo card seguro aqui na conversa que eu continuo.";
+  }
+  if (status || pageUrl || url) {
+    return "Registrei o resultado da ação. Veja os detalhes na aba Execução.";
+  }
+  // Payload interno (chaves de tool/run/gate): nunca cru na tela.
+  // JSON legítimo do conteúdo (exemplo de código) é preservado.
+  const internalKeys = new Set([
+    "tool", "capability", "provider", "input", "output", "summaryInput",
+    "summaryOutput", "fullInput", "fullOutput", "checkpoint", "gate",
+    "gateId", "runId", "conversationId", "botId", "epoch", "seq",
+    "intervention", "observation", "detail", "error", "ok",
+  ]);
+  const keys = Object.keys(parsed);
+  if (keys.some((k) => internalKeys.has(k))) {
+    return "Registrei o resultado da ação. Veja os detalhes na aba Execução.";
+  }
+  return null;
+}
+
+/** Remove/humaniza objetos JSON embutidos (inclusive aninhados) com cara de tool. */
+export function scrubEmbeddedJson(text: string): string {
+  let out = text;
+  for (let guard = 0; guard < 8; guard++) {
+    const start = out.indexOf("{");
+    if (start < 0) break;
+    let depth = 0;
+    let end = -1;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < out.length; i++) {
+      const ch = out[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = !inString;
+      else if (!inString && ch === "{") depth++;
+      else if (!inString && ch === "}") {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end < 0) break;
+    const chunk = out.slice(start, end + 1);
+    let replacement: string | null = null;
+    try {
+      const parsed = JSON.parse(chunk) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        replacement = humanizeParsed(parsed as Record<string, unknown>);
+      } else if (Array.isArray(parsed)) {
+        replacement = "Registrei o resultado da ação. Veja os detalhes na aba Execução.";
+      }
+    } catch {
+      replacement = STATUS_TOKEN.test(chunk)
+        ? "Registrei o resultado da ação. Veja os detalhes na aba Execução."
+        : null;
+    }
+    if (replacement === null) {
+      const rest = scrubEmbeddedJson(out.slice(end + 1));
+      return out.slice(0, end + 1) + rest;
+    }
+    out = `${out.slice(0, start)}${replacement}${out.slice(end + 1)}`;
+  }
+  return out;
+}
+
+/**
+ * Termos internos → português simples, em qualquer texto de exibição.
+ * Ordem importa: frases inteiras antes dos tokens soltos.
+ */
+const TERM_REPLACEMENTS: Array<[RegExp, string | ((match: string, ...groups: string[]) => string)]> = [
+  [/\bcomputador:\s*waiting_human\s*[—-]\s*/gi, "Aguardando você: "],
+  [/\bcomputador:\s*human_control\s*[—-]\s*/gi, "Sob seu controle: "],
+  [/\bcomputador:\s*(working|idle|error|completed|initializing)\s*[—-]\s*/gi, ""],
+  [/\bestado:\s*erro\b/gi, "computador com falha"],
+  [/\bestado:\s*([a-z_]+)\b/gi, (_m: string, s: string) => humanizeStateLabel(s)],
+  [/\bWAITING_HUMAN_(LOGIN|CHALLENGE|CONFIRMATION)\b/g, "aguardando você"],
+  [/\bSESSION_(UNAVAILABLE|NOT_FOUND|CLOSED|EXPIRED)\b/g, "a sessão do navegador caiu"],
+  [/\bACTION_OK\b/g, "ação concluída"],
+  [/\bwaiting_human\b/gi, "aguardando você"],
+  [/\bhuman_control\b/gi, "sob seu controle"],
+  [/\bwaiting_user\b/gi, "aguardando você"],
+  [/\bwaiting_approval\b/gi, "aguardando sua aprovação"],
+  [/\bsem bot da conversa\b/gi, "escolha no card qual bot guarda o login"],
+  [/\bcheckpoint\b/gi, "ponto de retomada"],
+  [/\bsandbox\b/gi, "área de prévia"],
+  [/\bbrowser_(navigate|click|type|snapshot|screenshot|scroll|wait|back|forward|reload|evaluate|step)\b/gi,
+    (_m: string, verb: string) => humanizeToolName(`browser_${verb.toLowerCase()}`)],
+  // Host interno do bot nunca aparece: é o computador dele, não um site.
+  [/\b[a-z0-9-]+\.plutao\.internal\b/gi, "computador do bot"],
+  [/\b[a-z0-9-]+\.internal\b/gi, "computador do bot"],
+  [/\bgate mantido\b/gi, "login ainda aguardando você"],
+  [/\bgate\b/gi, "espera de login"],
+  [/\bsuperseded\b/gi, "substituída por um pedido novo"],
+  [/\brun_superseded\b/gi, "tarefa substituída por um pedido novo"],
+];
+
+export function humanizeActivityText(
+  raw: string | null | undefined,
+  opts: { maxLength?: number } = {}
+): string {
+  if (!raw) return "";
+  let out = scrubEmbeddedJson(String(raw));
+  for (const [pattern, replacement] of TERM_REPLACEMENTS) {
+    out = out.replace(pattern, replacement as never);
+  }
+  out = shortenUrlsInText(out)
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([.,;:])/g, "$1")
+    .trim();
+  if (opts.maxLength && out.length > opts.maxLength) {
+    out = `${out.slice(0, Math.max(1, opts.maxLength - 1))}…`;
+  }
+  return out;
+}
+
+/** Preview de evento da conversa, pronto para qualquer tela. */
+export function humanizeEventPreview(
+  preview: string | null | undefined,
+  opts: { maxLength?: number } = {}
+): string {
+  return humanizeActivityText(preview, opts);
+}

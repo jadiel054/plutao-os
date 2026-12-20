@@ -17,6 +17,7 @@ export type OfficeBotStatus =
   | "trabalhando"
   | "colaborando"
   | "aguardando_aprovacao"
+  | "aguardando_login"
   | "problema"
   | "concluiu"
   | "arquivado";
@@ -33,6 +34,9 @@ export type OfficeBot = {
   isArchived: boolean;
   /** Estado operacional derivado dos dados reais (nunca aleatório). */
   officeStatus: OfficeBotStatus;
+  /** Rótulo único de presença (run/gate) — mesma projeção da sala. */
+  presenceLabel: string;
+  waitingLogin: boolean;
   availability: "busy" | "available";
   runningMissions: number;
   pendingApprovalMissions: number;
@@ -84,6 +88,8 @@ const RUNNING_STATES = new Set(["RUNNING", "EXECUTING", "IN_PROGRESS"]);
 
 function officeStatusOf(input: {
   isArchived: boolean;
+  waitingLogin?: boolean;
+  runActive?: boolean;
   running: number;
   pendingApproval: number;
   failed: number;
@@ -91,7 +97,9 @@ function officeStatusOf(input: {
   completedRecent: boolean;
 }): OfficeBotStatus {
   if (input.isArchived) return "arquivado";
+  if (input.waitingLogin) return "aguardando_login";
   if (input.pendingApproval > 0) return "aguardando_aprovacao";
+  if (input.runActive) return "trabalhando";
   if (input.failed > 0 && input.running === 0) return "problema";
   if (input.running > 0 && input.delegated > 0) return "colaborando";
   if (input.running > 0) return "trabalhando";
@@ -187,7 +195,18 @@ export async function getOfficeOverview(userId: string): Promise<OfficeOverview>
       autonomyLevel: row.autonomyLevel,
       memoryEnabled: row.memoryEnabled,
       isArchived,
-      officeStatus: officeStatusOf({ isArchived, running, pendingApproval, failed, delegated, completedRecent }),
+      officeStatus: officeStatusOf({
+        isArchived,
+        waitingLogin: status?.presence?.waitingLogin,
+        runActive: Boolean(status?.presence?.runStatus),
+        running,
+        pendingApproval,
+        failed,
+        delegated,
+        completedRecent,
+      }),
+      presenceLabel: status?.presence?.label ?? "pronto para trabalhar",
+      waitingLogin: status?.presence?.waitingLogin ?? false,
       availability: status?.availability ?? "available",
       runningMissions: running,
       pendingApprovalMissions: pendingApproval,
@@ -215,7 +234,9 @@ export async function getOfficeOverview(userId: string): Promise<OfficeOverview>
   const needsAttention: OfficeOverview["needsAttention"] = [];
   for (const bot of bots) {
     if (bot.isArchived) continue;
-    if (bot.pendingApprovalMissions > 0) {
+    if (bot.waitingLogin) {
+      needsAttention.push({ botId: bot.id, name: bot.name, reason: "aguardando_login" });
+    } else if (bot.pendingApprovalMissions > 0) {
       needsAttention.push({ botId: bot.id, name: bot.name, reason: "aguardando_aprovacao" });
     } else if (bot.failedMissions > 0 && bot.runningMissions === 0) {
       needsAttention.push({ botId: bot.id, name: bot.name, reason: "falha_recente" });
@@ -246,7 +267,7 @@ export async function getOfficeOverview(userId: string): Promise<OfficeOverview>
       total: bots.length,
       active: activeBots.length,
       archived: bots.length - activeBots.length,
-      busy: activeBots.filter((bot) => bot.runningMissions > 0).length,
+      busy: activeBots.filter((bot) => bot.availability === "busy").length,
       withProblems: activeBots.filter((bot) => bot.failedMissions > 0 && bot.runningMissions === 0).length,
       activeDelegations,
     },

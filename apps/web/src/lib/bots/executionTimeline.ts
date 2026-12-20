@@ -4,15 +4,14 @@
  * WAITING_HUMAN_LOGIN e erros viram frases em PT-BR com a evidência real.
  */
 import { shortUrlForDisplay, shortenUrlsInText } from "@/lib/chat/shortUrl";
+import { humanizeActivityText, humanizeStateLabel } from "@/lib/chat/humanizeActivity";
 
 export type TimelineItem = { when: string | null; label: string; detail: string };
 
 export function humanizeExecutionText(content: string): string {
   const trimmed = content.trim();
   if (!trimmed.startsWith("{")) {
-    return shortenUrlsInText(
-      trimmed.replace(/\b(ACTION_OK|WAITING_HUMAN_LOGIN)\b/g, "ação registrada")
-    );
+    return humanizeActivityText(trimmed);
   }
   try {
     const p = JSON.parse(trimmed) as Record<string, unknown>;
@@ -46,18 +45,28 @@ export function buildExecutionTimeline(input: {
   messages?: Array<{ role: string; content: string; createdAt?: string | null }>;
   /** Eventos reais do computador (cauda): checkpoint/estado/intervenção. */
   events?: Array<{ source: string; type: string; payload: Record<string, unknown>; createdAt?: string | null }>;
+  /** Tarefa anterior substituída por pedido novo (Fatia D: rótulo visível). */
+  superseded?: { objective: string; finishedAt?: string | null } | null;
 }): TimelineItem[] {
   const items: TimelineItem[] = [];
+  if (input.superseded?.objective) {
+    items.push({
+      when: input.superseded.finishedAt ?? null,
+      label: "Tarefa substituída",
+      detail: `A tarefa anterior (“${humanizeActivityText(input.superseded.objective).slice(0, 120)}”) foi substituída por este pedido novo.`,
+    });
+  }
   for (const m of input.missions ?? []) {
     const evidence = m.evidenceCount ? ` · ${m.evidenceCount} evidência(s)` : "";
     const errors = m.errorCount ? ` · ${m.errorCount} erro(s) registrado(s)` : "";
-    items.push({ when: m.updatedAt ?? null, label: MISSION_LABELS[m.status] ?? "Missão", detail: `${m.objective}${evidence}${errors}` });
+    items.push({ when: m.updatedAt ?? null, label: MISSION_LABELS[m.status] ?? "Missão", detail: `${humanizeActivityText(m.objective)}${evidence}${errors}` });
   }
   for (const t of input.graphTasks ?? []) {
     items.push({ when: t.completedAt ?? t.startedAt ?? null, label: "Etapa", detail: `${t.title} — ${t.status === "COMPLETED" ? "concluída" : t.status === "RUNNING" ? "em andamento" : "aguardando"}` });
   }
   if (input.computerStatus) {
     // "creating" é ligando, nunca "desligado" (falso na bateria).
+    // Fatia D: erro/expirado nomeados — nunca "desligado" falso.
     const label =
       input.computerStatus === "ready"
         ? "Computador ligado"
@@ -65,7 +74,11 @@ export function buildExecutionTimeline(input: {
           ? "Computador reconectando"
           : input.computerStatus === "creating"
             ? "Computador ligando"
-            : "Computador desligado";
+            : input.computerStatus === "error"
+              ? "Computador com falha — pode ligar de novo"
+              : input.computerStatus === "expired"
+                ? "Sessão do computador encerrada pelo tempo limite"
+                : "Computador desligado";
     items.push({ when: null, label, detail: "Veja a tela ao vivo na aba Computador." });
   }
   // Passos reais do loop a partir dos eventos persistidos: ações
@@ -92,7 +105,13 @@ export function buildExecutionTimeline(input: {
         detail: "Parou esperando sua parte (login/verificação) — card na conversa; depois retoma sozinho.",
       });
     } else if (state === "working" && typeof checkpoint?.currentStep === "string" && checkpoint.currentStep) {
-      items.push({ when: lastComputer.createdAt ?? null, label: "Agora", detail: checkpoint.currentStep.slice(0, 240) });
+      items.push({ when: lastComputer.createdAt ?? null, label: "Agora", detail: humanizeActivityText(checkpoint.currentStep).slice(0, 240) });
+    } else if (state && state !== "idle") {
+      items.push({
+        when: lastComputer.createdAt ?? null,
+        label: humanizeStateLabel(state),
+        detail: "Estado atual do computador do bot.",
+      });
     }
   }
   for (const msg of input.messages ?? []) {

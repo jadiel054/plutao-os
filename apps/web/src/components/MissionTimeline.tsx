@@ -1,5 +1,7 @@
 "use client";
 
+import { humanizeActivityText, humanizeStateLabel } from "@/lib/chat/humanizeActivity";
+
 export type TimelineEvent = {
   id: string;
   kind: "created" | "status" | "task" | "execution" | "evidence" | "checkpoint";
@@ -93,8 +95,8 @@ export function buildMissionTimeline(input: {
     events.push({
       id: `exec-${input.execution.id}`,
       kind: "execution",
-      label: `Runtime: ${input.execution.status}`,
-      detail: `execution ${input.execution.id.slice(0, 8)}…`,
+      label: `Execução: ${humanizeStateLabel(input.execution.status)}`,
+      detail: "registro da execução da missão",
       at: input.execution.checkpointAt,
       tone: statusTone(input.execution.status),
     });
@@ -102,13 +104,13 @@ export function buildMissionTimeline(input: {
     if (input.execution.checkpoint && Object.keys(input.execution.checkpoint).length > 0) {
       const step =
         typeof input.execution.checkpoint.step === "string"
-          ? input.execution.checkpoint.step
-          : "checkpoint";
+          ? humanizeActivityText(input.execution.checkpoint.step)
+          : "retomada salva";
       events.push({
         id: `cp-${input.execution.id}`,
         kind: "checkpoint",
-        label: `Checkpoint: ${step}`,
-        detail: JSON.stringify(input.execution.checkpoint).slice(0, 160),
+        label: `Ponto de retomada: ${step}`,
+        detail: "estado salvo para continuar de onde parou",
         at: input.execution.checkpointAt,
         tone: "active",
       });
@@ -120,7 +122,7 @@ export function buildMissionTimeline(input: {
       id: `task-${t.id}`,
       kind: "task",
       label: t.title,
-      detail: `Tarefa · ${t.status}`,
+      detail: `Tarefa · ${humanizeStateLabel(t.status)}`,
       tone: statusTone(t.status),
     });
   }

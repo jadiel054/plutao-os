@@ -139,7 +139,7 @@ describe("InteractiveBrowserScreen — input chega ao navegador do bot", () => {
 });
 
 describe("BrowserSessionWorkspace — sem seleção no seletor, balão pergunta", () => {
-  it("Passar ao agente com selectedContextId=null abre o balão e não devolve o controle", async () => {
+  it("Devolver controle com selectedContextId=null abre o balão e não devolve o controle", async () => {
     const calls: Array<{ url: string; method?: string }> = [];
     vi.stubGlobal(
       "fetch",
@@ -172,7 +172,7 @@ describe("BrowserSessionWorkspace — sem seleção no seletor, balão pergunta"
           onNotify={() => {}}
         />
       );
-      const button = await screen.findByText("Passar ao agente");
+      const button = await screen.findByText("Devolver controle");
       fireEvent.click(button);
       expect(await screen.findByText(/O que você quer que eu faça/)).toBeTruthy();
       // Nenhum POST de release: o contexto vinculado não foi reusado.

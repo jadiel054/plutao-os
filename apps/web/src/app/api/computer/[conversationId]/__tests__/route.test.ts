@@ -142,9 +142,26 @@ describe("POST release gateOutcome", () => {
     expect(h.emitted.at(-1)?.state).toBe("waiting_human");
   });
 
-  it("ausente (legado resolved): resolve por identidade e agenda retomada", async () => {
+  it("ausente com gate pendente: padrão seguro mantém a espera (Fatia D)", async () => {
     const { run, gate } = await seedGateInTakeover();
     const res = await POST(postReq({ action: "release" }), params);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.gateOutcome).toBe("keep");
+    expect(body.gate.id).toBe(gate.id);
+    expect(body.resume).toMatchObject({ resumed: false, reason: "gate_kept" });
+    expect(h.resolveHumanIntervention).not.toHaveBeenCalled();
+    expect(h.resumeAfterHumanReturn).not.toHaveBeenCalled();
+    expect((await store.getGate(gate.id))?.status).toBe("pending");
+    expect((await store.getRun(run.id))?.status).toBe("waiting_user");
+  });
+
+  it("resolved explícito: resolve por identidade e agenda retomada", async () => {
+    const { run, gate } = await seedGateInTakeover();
+    const res = await POST(
+      postReq({ action: "release", gateOutcome: "resolved" }),
+      params
+    );
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.gateOutcome).toBe("resolved");

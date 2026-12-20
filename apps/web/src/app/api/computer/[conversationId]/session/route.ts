@@ -17,7 +17,6 @@ import { checkConversationOwnership } from "@/app/api/conversations/[id]/route";
 import { loadOwnedBot } from "@/lib/bots/context";
 import {
   emitComputerState,
-  getComputerController,
   releaseComputerControl,
 } from "@/lib/chat/computer";
 import { computerSessions } from "@/lib/computer/sessionManager";
@@ -121,7 +120,10 @@ export async function GET(
           ? `/api/computer/${encodeURIComponent(conversationId)}/session/input`
           : null,
       },
-      controller: await getComputerController(conversationId),
+      // Fatia D: UMA verdade de controle — o lease durável da sessão.
+      // O controller legado derivado do último evento divergia do CAS
+      // ("agente no controle" × "você no controle" na mesma tela).
+      controller: view.controller,
     },
     { headers: { "Cache-Control": "no-store" } }
   );
@@ -194,10 +196,12 @@ export async function POST(
 
   // Sessão nova nasce sob controle do AGENTE (default seguro).
   await emitComputerState(conversationId, "working", "navegador real conectado (sessão nova)");
+  const createdView = computerSessions.view(conversationId, user.id);
   return NextResponse.json(
     {
-      session: computerSessions.view(conversationId, user.id),
-      controller: await getComputerController(conversationId),
+      session: createdView,
+      // Fatia D: UMA verdade de controle — o lease durável da sessão.
+      controller: createdView.controller,
     },
     { headers: { "Cache-Control": "no-store" } }
   );

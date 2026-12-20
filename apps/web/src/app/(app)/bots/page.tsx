@@ -283,9 +283,13 @@ function BotsPageInner() {
                             : "Sem missões em execução"
                         }
                       >
-                        {bot.operationalStatus.availability === "busy"
-                          ? `Ocupado (${bot.operationalStatus.runningMissions})`
-                          : "Disponível"}
+                        {bot.operationalStatus.presence?.waitingLogin
+                          ? "Esperando seu login"
+                          : bot.operationalStatus.availability === "busy"
+                            ? bot.operationalStatus.runningMissions > 0
+                              ? `Ocupado (${bot.operationalStatus.runningMissions})`
+                              : "Trabalhando"
+                            : "Disponível"}
                       </span>
                     ) : null}
                     {bot.operationalStatus && bot.operationalStatus.failedMissions > 0 ? (

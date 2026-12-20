@@ -568,7 +568,7 @@ export async function runChatBuildFlow(opts: {
   let waitingGate: { gateId: string; provider: string; capability: string } | null = null;
   let nudgedEmptyResponse = false;
   let modelFailed = false;
-  let modelToolChoiceRetried = false;
+  let modelRetriesUsed = 0;
   // Máquina de estados do loop (browser): parada dura em login/humano,
   // DoD verificável e recuperação com limite — garantidos por código.
   let loopState: AgentLoopState = opts.resumeLivePage ? "retomando" : "executando";
@@ -794,8 +794,12 @@ export async function runChatBuildFlow(opts: {
       const retryable =
         /tool choice is none|called a tool/i.test(rawMessage) ||
         classifyModelError(error, {}).retryable;
-      if (!modelToolChoiceRetried && retryable) {
-        modelToolChoiceRetried = true;
+      // Retry por passo (teto do run), com backoff curto: 429/5xx
+      // imediato no mesmo provedor tende a repetir (bateria C, sala).
+      if (modelRetriesUsed < 3 && retryable) {
+        modelRetriesUsed++;
+        console.error("[buildRunner] model step failed, retrying", rawMessage);
+        await new Promise((resolve) => setTimeout(resolve, 1200));
         try {
           step = await chatCompletion(loopModelConfig, [
             ...modelMessages,
@@ -805,7 +809,11 @@ export async function runChatBuildFlow(opts: {
                 "Responda somente com JSON puro no texto (sem chamada nativa de ferramenta) ou com o texto final, a partir da tela já lida.",
             },
           ]);
-        } catch {
+        } catch (retryError) {
+          console.error(
+            "[buildRunner] model retry failed",
+            retryError instanceof Error ? retryError.message : retryError
+          );
           step = null;
         }
       }

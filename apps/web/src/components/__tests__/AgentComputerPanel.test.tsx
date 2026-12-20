@@ -89,7 +89,7 @@ describe("AgentComputerPanel component rendering and state behavior", () => {
     fireEvent.click(headerButton);
 
     // Painel expandido após o clique
-    expect(screen.getByText(/Preview do app/)).toBeDefined();
+    expect(screen.getByText(/prévia do app/)).toBeDefined();
     expect(screen.getByText("Atividade")).toBeDefined();
 
     // Clique novamente fecha o painel

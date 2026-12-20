@@ -74,3 +74,59 @@ export function nextQueuedAfterTurn<T extends QueuedComposerMessage>(
   const [next, ...rest] = queue;
   return { next, rest };
 }
+
+/**
+ * Persistência da fila na aba (Fatia D; persistência no servidor é a
+ * Fatia E): reload/interrupção de streaming não perde o pedido
+ * enfileirado — ele volta rotulado e despacha quando não há turno.
+ * Só texto + conversa de origem (anexos/contexto rico não persistem).
+ */
+export const COMPOSER_QUEUE_STORAGE_KEY = "plutao_composer_queue_v1";
+
+export type PersistedQueuedMessage = {
+  id: string;
+  text: string;
+  conversationId: string | null;
+};
+
+export function serializeComposerQueue(
+  queue: readonly QueuedComposerMessage<{ conversationId?: string }>[]
+): string {
+  const items: PersistedQueuedMessage[] = queue
+    .filter((item) => item.text.trim().length > 0)
+    .slice(0, COMPOSER_QUEUE_MAX)
+    .map((item) => ({
+      id: item.id,
+      text: item.text,
+      conversationId: item.context?.conversationId ?? null,
+    }));
+  return JSON.stringify(items);
+}
+
+export function parsePersistedComposerQueue(
+  raw: string | null | undefined
+): PersistedQueuedMessage[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is PersistedQueuedMessage =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof (item as PersistedQueuedMessage).id === "string" &&
+          typeof (item as PersistedQueuedMessage).text === "string" &&
+          (item as PersistedQueuedMessage).text.trim().length > 0
+      )
+      .slice(0, COMPOSER_QUEUE_MAX)
+      .map((item) => ({
+        id: item.id,
+        text: item.text,
+        conversationId:
+          typeof item.conversationId === "string" ? item.conversationId : null,
+      }));
+  } catch {
+    return [];
+  }
+}

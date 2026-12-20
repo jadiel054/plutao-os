@@ -13,4 +13,4 @@ export function isStopAbort(err: unknown, signalAborted: boolean): boolean {
 }
 
 export const STOP_RESUME_MESSAGE =
-  "Parei de acompanhar aqui. Se eu já estava executando, o passo atual pode concluir — me peça para continuar que eu retomo do checkpoint, sem repetir o pedido.";
+  "Parei de acompanhar aqui. Se eu já estava executando, o passo atual pode concluir — me peça para continuar que eu retomo a tarefa, sem repetir o pedido.";

@@ -15,7 +15,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SecureCredentialCard } from "@/components/SecureCredentialCard";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { isStopAbort, STOP_RESUME_MESSAGE } from "@/lib/chat/stopAbort";
-import { shortUrlForDisplay } from "@/lib/chat/shortUrl";
+import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { deriveComputerPresence } from "@/lib/computer/sessionPhase";
+import { usePendingGate } from "./usePendingGate";
 
 export type BotConversationProps = {
   botId: string;
@@ -30,29 +32,9 @@ export type BotConversationProps = {
 
 type ChatMessage = { id: string; role: "user" | "assistant"; content: string };
 
-/** ACTION_OK e afins viram frase humana — JSON cru nunca vai para a tela. */
+/** JSON cru/termo interno nunca vai para a tela (humanizador central). */
 export function humanizeAssistantContent(content: string): string {
-  const trimmed = content.trim();
-  if (!trimmed.startsWith("{")) return content;
-  try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    const status = typeof parsed.status === "string" ? parsed.status : "";
-    if (status === "ACTION_OK") {
-      const title = typeof parsed.pageTitle === "string" ? parsed.pageTitle : null;
-      const url = typeof parsed.pageUrl === "string" ? shortUrlForDisplay(parsed.pageUrl) : null;
-      const where = title && url ? `${title} (${url})` : (title ?? url);
-      return where
-        ? `Abri ${where} no meu computador. Veja na aba Computador.`
-        : "Fiz a ação no meu computador. Veja na aba Computador.";
-    }
-    if (status === "WAITING_HUMAN_LOGIN") {
-      return "Parei numa tela de login. Me diga o método pelo card seguro aqui na conversa que eu continuo.";
-    }
-    if (status) return "Registrei o resultado da ação. Veja os detalhes na aba Execução.";
-  } catch {
-    /* não é JSON: texto comum */
-  }
-  return content;
+  return humanizeActivityText(content);
 }
 
 export function BotConversation({
@@ -74,11 +56,19 @@ export function BotConversation({
   // Raciocínio vivo + timeline (padrão Kimi): passos reais do loop em
   // pt-BR enquanto executa; fila de mensagens durante a execução; stop.
   const [liveSteps, setLiveSteps] = useState<string[]>([]);
-  const [liveState, setLiveState] = useState<string | null>(null);
   // Item da fila captura a conversa de origem ao enfileirar — o
   // despacho não pode cair numa conversa trocada no meio da execução.
   const [queue, setQueue] = useState<Array<{ text: string; conversationId: string | null }>>([]);
   const abortRef = useRef<AbortController | null>(null);
+  // Presença única (Fatia D): gate/run por identidade, não só o turno
+  // local — sem turno, bot parado em login não é "pronto".
+  const { dto: gateDto } = usePendingGate(conversationId, botId);
+  const presence = deriveComputerPresence({
+    runStatus: gateDto?.run?.status ?? null,
+    waitingLogin: Boolean(gateDto?.gate),
+    gateKind: gateDto?.gate?.kind ?? null,
+    executing: sending,
+  });
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const loadMessages = useCallback(async (id: string) => {
@@ -111,8 +101,19 @@ export function BotConversation({
             cache: "no-store",
           });
           if (res.ok) {
-            const data = (await res.json()) as { chat?: { id?: unknown } | null };
-            id = typeof data.chat?.id === "string" ? data.chat.id : null;
+            const data = (await res.json()) as {
+              chat?: { id?: unknown } | null;
+              computer?: { conversationId?: unknown } | null;
+            };
+            // Fatia D: conversa da sessão viva vence a mais recente
+            // por updatedAt — sala, quadro, gate e checkpoint na
+            // mesma conversa (antes falar no principal trocava a sala).
+            id =
+              typeof data.computer?.conversationId === "string"
+                ? data.computer.conversationId
+                : typeof data.chat?.id === "string"
+                  ? data.chat.id
+                  : null;
           }
         }
         if (!alive) return;
@@ -149,7 +150,6 @@ export function BotConversation({
     setSending(true);
     setError(null);
     setLiveSteps([]);
-    setLiveState("executando");
     if (!queued) setDraft("");
     const userMsg: ChatMessage = {
       id: `local-${Date.now()}`,
@@ -193,6 +193,7 @@ export function BotConversation({
       });
 
       let reply = "";
+      let receivedDone = false;
       const isSse = res.headers?.get("content-type")?.includes("text/event-stream");
       if (isSse && res.body) {
         const reader = res.body.getReader();
@@ -200,10 +201,16 @@ export function BotConversation({
         let buffer = "";
         for (;;) {
           const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          if (done) {
+            // Resto do buffer é evento válido sem \n\n final (o
+            // `done` pode estar aqui) — processar, nunca descartar.
+            buffer += decoder.decode();
+            if (!buffer.trim()) break;
+          } else {
+            buffer += decoder.decode(value, { stream: true });
+          }
           const parts = buffer.split("\n\n");
-          buffer = parts.pop() ?? "";
+          buffer = done ? "" : (parts.pop() ?? "");
           for (const part of parts) {
             let eventName = "message";
             let dataStr = "";
@@ -219,7 +226,6 @@ export function BotConversation({
                 setLiveSteps((prev) =>
                   prev.includes(stepText) ? prev : [...prev.slice(-11), stepText]
                 );
-                setLiveState(stepText);
               } else if (
                 eventName === "tool_result" &&
                 typeof parsed.summaryOutput === "string" &&
@@ -234,11 +240,12 @@ export function BotConversation({
               } else if (eventName === "content_delta" && typeof parsed.text === "string") {
                 reply += parsed.text;
               } else if (eventName === "done") {
+                receivedDone = true;
                 if (typeof parsed.full === "string" && parsed.full) reply = parsed.full;
                 if (typeof parsed.conversationId === "string") {
                   setConversationId(parsed.conversationId);
                 }
-                if (typeof parsed.loopState === "string") setLiveState(parsed.loopState);
+                if (typeof parsed.loopState === "string")
                 if (Array.isArray(parsed.steps)) {
                   const details = parsed.steps
                     .filter((st): st is string => typeof st === "string" && st.trim().length > 0)
@@ -280,6 +287,13 @@ export function BotConversation({
         if (data.conversationId) setConversationId(data.conversationId);
         reply = data.message?.content ?? "";
       }
+      if (isSse && !receivedDone && !reply.trim()) {
+        // EOF sem conclusão e sem resposta: erro nomeado com
+        // recuperação, nunca "Feito." inventado (bateria C, sala).
+        throw new Error(
+          "A conexão encerrou antes da resposta concluir — sua mensagem ficou na conversa; peça para continuar que eu retomo a tarefa."
+        );
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -302,7 +316,7 @@ export function BotConversation({
       } else {
         setError(
           err instanceof Error && /network error|failed to fetch|load failed/i.test(err.message)
-            ? "A conexão caiu no meio do turno — sua mensagem ficou na conversa; me peça para continuar que eu retomo do checkpoint."
+            ? "A conexão caiu no meio do turno — sua mensagem ficou na conversa; peça para continuar que eu retomo a tarefa."
             : err instanceof Error
               ? err.message
               : "Falha ao enviar."
@@ -311,7 +325,6 @@ export function BotConversation({
     } finally {
       abortRef.current = null;
       setSending(false);
-      setLiveState(null);
     }
   }
 
@@ -343,11 +356,11 @@ export function BotConversation({
           avatarUrl={botAvatarUrl ?? null}
           size={44}
           state={
-            sending
-              ? liveState === "esperando_login" || liveState === "esperando_humano"
-                ? "waiting"
-                : "working"
-              : "idle"
+            presence.waitingLogin
+              ? "waiting"
+              : sending || presence.tone === "working"
+                ? "working"
+                : "idle"
           }
         />
         <div className="min-w-0">
@@ -355,11 +368,13 @@ export function BotConversation({
             {botName ?? "Bot"}
           </p>
           <p className="truncate text-xs text-[var(--text-muted)]" aria-live="polite">
-            {sending
-              ? (liveSteps[liveSteps.length - 1] ?? "executando…")
-              : queue.length > 0
-                ? `${queue.length} mensagem(ns) na fila`
-                : "pronto para trabalhar"}
+            {presence.waitingLogin
+              ? presence.label
+              : sending
+                ? (liveSteps[liveSteps.length - 1] ?? "executando…")
+                : queue.length > 0
+                  ? `${queue.length} mensagem(ns) na fila`
+                  : presence.label}
           </p>
         </div>
       </div>

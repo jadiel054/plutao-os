@@ -5,7 +5,12 @@ import { filterWorkEvents, dedupeBySeq } from "@/lib/events/workEvents";
 import { MissionGraphView } from "@/components/MissionGraphView";
 import { RealComputerView } from "@/components/RealComputerView";
 import { useBrowserSessionPresence } from "@/components/chat/BrowserSessionCard";
-import { plainComputerError } from "@/lib/computer/sessionPhase";
+import { deriveComputerPresence, plainComputerError } from "@/lib/computer/sessionPhase";
+import {
+  humanizeActivityText,
+  humanizeStateLabel,
+  humanizeToolName,
+} from "@/lib/chat/humanizeActivity";
 
 export type AgentEvent = {
   id: string;
@@ -34,21 +39,22 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function toolLabel(ev: AgentEvent): string {
   const tool = typeof ev.payload?.tool === "string" ? ev.payload.tool : null;
   if (tool) {
-    if (tool === "filesystem") return "Filesystem";
-    if (tool === "note") return "Note";
+    if (tool === "filesystem") return "arquivos";
+    if (tool === "note") return "notas";
     if (tool === "github") return "GitHub";
     if (tool === "vercel") return "Vercel";
-    return tool.charAt(0).toUpperCase() + tool.slice(1);
+    return humanizeToolName(tool);
   }
   if (ev.type === "action") return "Ação";
   if (ev.type === "observation") return "Resultado";
   if (ev.type === "plan") return "Plano";
   if (ev.type === "state_update") return "Estado";
-  return ev.type;
+  return humanizeToolName(ev.type);
 }
 
 function cleanPreview(text: string): string {
-  return plainComputerError(text) ?? text;
+  // Humanizador central (Fatia D): JSON/termo interno nunca cru.
+  return humanizeActivityText(plainComputerError(text) ?? text);
 }
 
 function activityLine(ev: AgentEvent): string {
@@ -58,7 +64,7 @@ function activityLine(ev: AgentEvent): string {
       typeof ev.payload.inputSummary === "string"
         ? ev.payload.inputSummary
         : ev.preview;
-    return `Plutão está usando ${toolLabel(ev)} · ${cleanPreview(summary).slice(0, 120)}`;
+    return `Usando ${toolLabel(ev)} · ${cleanPreview(summary).slice(0, 120)}`;
   }
   if (ev.type === "observation" && tool) {
     const ok = ev.payload.ok !== false;
@@ -85,13 +91,13 @@ function focusEvent(events: AgentEvent[]): AgentEvent | null {
 export type ComputerControllerState = "agent" | "human";
 
 export const COMPUTADOR_STATE_LABELS: Record<string, string> = {
-  initializing: "inicializando",
-  working: "trabalhando",
-  human_control: "sob seu controle",
-  waiting_human: "aguardando você",
-  completed: "concluído",
-  error: "erro",
-  idle: "inativa",
+  initializing: humanizeStateLabel("initializing"),
+  working: humanizeStateLabel("working"),
+  human_control: humanizeStateLabel("human_control"),
+  waiting_human: humanizeStateLabel("waiting_human"),
+  completed: humanizeStateLabel("completed"),
+  error: humanizeStateLabel("error"),
+  idle: humanizeStateLabel("idle"),
 };
 
 export function AgentComputerPanel({ conversationId, missionId }: Props) {
@@ -313,16 +319,14 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
     [events, viewIndex]
   );
 
-  // Estado do computador: último state_update REAL emitido pelo runtime.
-  const computerState = useMemo(() => {
-    for (let i = events.length - 1; i >= 0; i--) {
-      const ev = events[i]!;
-      if (ev.type === "state_update" && ev.payload?.computer === true) {
-        return typeof ev.payload.state === "string" ? ev.payload.state : null;
-      }
-    }
-    return null;
-  }, [events]);
+  // Presença única (Fatia D): sessão+controller durável+quadro.
+  // O último state_update velho NÃO manda mais ("estado: erro" com
+  // quadro vivo e agente no controle — bateria C).
+  const presence = deriveComputerPresence({
+    status: browserPresence.status,
+    controller: browserPresence.controller ?? controller,
+    frameAt: browserPresence.frameAt,
+  });
 
   // Tela real da máquina: HTML atual do sandbox da conversa, re-renderizada
   // a cada evolução do runtime (eventos novos) — não é screenshot simulado.
@@ -498,9 +502,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
             {/* Estado atual manda sobre o último evento velho (ex.:
                 "controle com você" depois do handoff ao agente). */}
             {browserLive
-              ? browserPresence.controller === "human"
-                ? "Navegador aberto · controle com você"
-                : "Navegador aberto · agente no controle"
+              ? `Navegador aberto · ${presence.controllerLabel}`
               : !browserPresence.loaded
                 ? "Verificando o navegador…"
                 : focus
@@ -551,7 +553,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
           <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5">
             <div className="flex items-center justify-between gap-2 mb-1">
               <p className="text-[10px] font-mono uppercase text-[var(--text-muted)]">
-                Preview do app · sandbox da conversa
+                Prévia do app
                 {screenPath ? ` · ${screenPath}` : ""}
               </p>
               <span
@@ -563,28 +565,28 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
               >
                 {!browserLive
                   ? "SEM SESSÃO"
-                  : controller === "human"
+                  : presence.humanInControl
                     ? "CONTROLE: VOCÊ"
                     : "CONTROLE: AGENTE"}
               </span>
-              <button
-                type="button"
-                disabled={controlBusy}
-                onClick={() => void setControl(controller === "human" ? "release" : "takeover")}
-                className="ml-auto px-2.5 py-1 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40"
-              >
-                {controller === "human" ? "Devolver controle" : "Assumir controle"}
-              </button>
+              {controller !== "human" ? (
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  onClick={() => void setControl("takeover")}
+                  className="ml-auto px-2.5 py-1 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40"
+                >
+                  Assumir controle
+                </button>
+              ) : null}
             </div>
-            {computerState ? (
-              <p className="text-[10px] font-mono text-[var(--text-muted)] mb-1">
-                estado: {COMPUTADOR_STATE_LABELS[computerState] ?? computerState}
-              </p>
-            ) : null}
+            <p className="text-[10px] font-mono text-[var(--text-muted)] mb-1">
+              {presence.label} · computador {presence.computerLabel}
+            </p>
             <p className="text-[10px] text-[var(--text-muted)] mb-1.5">
               Assumir controle PAUSA o agente e libera terminal + arquivos reais +
-              mouse/teclado no navegador real. Este bloco é PREVIEW do app de
-              sandbox — a tela do Chromium real fica no bloco &quot;Navegador real&quot;.
+              mouse/teclado no navegador real. Este bloco é a prévia do app —
+              a tela real do navegador fica no bloco abaixo.
             </p>
             {conversationId ? (
               <div className="mb-2">
@@ -606,7 +608,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
             ) : (
               <p className="text-xs text-[var(--text-muted)] italic mb-1">
                 Nenhum HTML na máquina ainda — a tela aparece assim que o
-                desenvolvimento gravar um arquivo .html no sandbox da conversa.
+                desenvolvimento gravar um arquivo .html na área do app.
               </p>
             )}
           </div>
@@ -681,7 +683,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                     rel="noreferrer"
                     className="inline-block text-[10px] font-mono text-[var(--selo)] underline-offset-2 hover:underline"
                   >
-                    Full output · artefato
+                    Resultado completo
                   </a>
                 ) : null}
               </div>
@@ -753,7 +755,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
               Ir para ao vivo
             </button>
             <span className="text-[10px] font-mono text-[var(--text-muted)] ml-auto">
-              {events.length} steps
+              {events.length} passos
             </span>
           </div>
         </div>

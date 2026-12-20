@@ -139,10 +139,14 @@ export async function POST(
       { status: 400 }
     );
   }
-  // Fatia B: devolução pode MANTER o gate de login pendente
+  // Fatia B/D: devolução pode MANTER a espera de login pendente
   // (gateOutcome:"keep" — devolveu o controle sem concluir o login:
-  // gate não resolve, tarefa não retoma, card continua). Ausente =
-  // "resolved" (legado: devolver conclui a intervenção e retoma).
+  // espera não resolve, tarefa não retoma, card continua).
+  // "resolved" só explícito (diálogo do card de intervenção).
+  // Ausente com espera pendente = "keep" (padrão seguro da Fatia D:
+  // botão genérico de devolver nunca resolve login em silêncio —
+  // bateria C tinha 4 botões com 3 semânticas). Ausente sem espera
+  // = "resolved" (retoma a tarefa).
   if (
     body.gateOutcome !== undefined &&
     body.gateOutcome !== "resolved" &&
@@ -153,14 +157,28 @@ export async function POST(
       { status: 400 }
     );
   }
-  const gateOutcome: "resolved" | "keep" =
-    body.action === "release" && body.gateOutcome === "keep"
-      ? "keep"
-      : "resolved";
   const botId =
     typeof body.botId === "string" && body.botId.trim()
       ? body.botId.trim()
       : null;
+  let gateOutcome: "resolved" | "keep" =
+    body.action === "release" && body.gateOutcome === "keep"
+      ? "keep"
+      : "resolved";
+  if (body.action === "release" && body.gateOutcome === undefined) {
+    try {
+      const pending = await resolvePendingGate({
+        conversationId,
+        botId,
+        userId: user.id,
+      });
+      if (pending.gate) gateOutcome = "keep";
+    } catch {
+      // Não deu para ler a espera: padrão seguro é manter, nunca
+      // resolver em silêncio. O controle ainda é devolvido.
+      gateOutcome = "keep";
+    }
+  }
   const context: string | null =
     body.action === "release" && typeof body.context === "string" && body.context.trim()
       ? body.context.trim().slice(0, 2000)
@@ -226,7 +244,7 @@ export async function POST(
     controller === "human"
       ? "usuário assumiu o controle (mouse e teclado dele)"
       : gateOutcome === "keep"
-        ? "controle devolvido — login ainda aguardando você (gate mantido)"
+        ? "controle devolvido — login ainda aguardando você"
         : "controle devolvido ao agente",
     gateOutcome === "keep" ? { gateKept: true } : undefined
   );
