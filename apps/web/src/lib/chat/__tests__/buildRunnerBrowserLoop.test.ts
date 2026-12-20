@@ -253,4 +253,34 @@ describe("fluxo completo pós-bateria 2026-12-19", () => {
     expect(flow.finalText).toContain("Continuando automaticamente");
     expect(flow.finalText).not.toContain("me peça para continuar");
   });
+
+  it("erro tool-choice do modelo recupera com retry e não vaza texto cru (Wikipedia, bateria 3)", async () => {
+    computerStepMock.mockResolvedValueOnce(
+      computerOk({
+        status: "ACTION_OK",
+        pageUrl: "https://pt.wikipedia.org/wiki/Plut%C3%A3o",
+        pageTitle: "Plutão",
+        page: '[0] link "Artigo"',
+      })
+    );
+    chatCompletionMock
+      .mockRejectedValueOnce(new Error("Tool choice is none, but model called a tool"))
+      .mockResolvedValueOnce({
+        content: "A página aberta é “Plutão” na Wikipedia.",
+        toolProposal: null,
+      });
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra a Wikipedia e me diga o título da página",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      targetUrl: "https://pt.wikipedia.org/wiki/Plut%C3%A3o",
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(chatCompletionMock).toHaveBeenCalledTimes(2);
+    expect(flow.finalText).toContain("Plutão");
+    expect(flow.finalText).not.toContain("Tool choice");
+  });
 });

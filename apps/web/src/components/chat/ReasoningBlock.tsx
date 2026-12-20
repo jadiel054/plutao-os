@@ -74,7 +74,7 @@ export function ReasoningBlock({ steps, isStreaming = false }: ReasoningBlockPro
             {steps.map((s, idx) => (
               <p
                 key={s.id || idx}
-                className="leading-relaxed text-[12.5px] text-[var(--text-secondary)]"
+                className="leading-relaxed text-[12.5px] [overflow-wrap:anywhere] text-[var(--text-secondary)]"
               >
                 {s.text}
               </p>

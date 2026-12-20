@@ -18,6 +18,22 @@ export type QueuedComposerMessage<TContext = unknown> = {
   context?: TContext;
 };
 
+/**
+ * Captura a conversa de ORIGEM no item da fila: sem isto o despacho
+ * pós-turno usava a conversa ativa no momento do despacho — trocar de
+ * conversa durante a execução mandava a mensagem enfileirada para a
+ * conversa errada (bateria 2026-12-20). Contexto explícito (quick-send
+ * com destino próprio) vence a origem capturada.
+ */
+export function captureQueuedContext<TContext extends { conversationId?: string }>(
+  context: TContext | undefined,
+  originConversationId: string | null | undefined
+): TContext | { conversationId: string } | undefined {
+  if (context?.conversationId) return context;
+  if (!originConversationId) return context;
+  return { ...context, conversationId: originConversationId };
+}
+
 export function enqueueComposerMessage<T extends QueuedComposerMessage>(
   queue: readonly T[],
   message: T

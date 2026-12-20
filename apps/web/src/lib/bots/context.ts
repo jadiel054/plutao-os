@@ -66,6 +66,18 @@ export type ConnectorBotSnapshot = {
   telegramConnected: boolean;
   cloudflareConnected: boolean;
   renderConnected: boolean;
+  /**
+   * Snapshot completo (loadConnectorRuntime): inclui MCP personalizado
+   * (ex.: Kiwify) — sem isto o bloco só iterava os 6 hardcoded e o MCP
+   * conectado era invisível para o bot (bateria 2026-12-20).
+   */
+  connectors?: ReadonlyArray<{
+    id?: string;
+    displayName: string;
+    provider: string;
+    status: string;
+    capabilities?: ReadonlyArray<{ name: string }> | null;
+  }>;
 };
 
 const CONNECTOR_LABELS: Array<{
@@ -293,6 +305,21 @@ export function buildBotConnectorBlock(
       enabled.has(connector.id)
         ? `- ${connector.label}${suffix}: habilitado neste bot.`
         : `- ${connector.label}${suffix}: conectado na conta, mas DESABILITADO neste bot — não execute ações.`
+    );
+  }
+  // MCP personalizado conectado (Kiwify etc.) e qualquer outro conector
+  // conectado fora dos 6 hardcoded: uma verdade só com /conectores.
+  // Sem runner MCP no chat — anunciar e oferecer a rota, nunca prometer
+  // execução pelo conector.
+  const hardcodedIds = new Set(CONNECTOR_LABELS.map((c) => c.id));
+  for (const connector of snapshot.connectors ?? []) {
+    if (connector.status !== "connected") continue;
+    if (hardcodedIds.has(connector.provider)) continue;
+    const toolCount = connector.capabilities?.length ?? 0;
+    const kind = connector.provider.startsWith("mcp:") ? "MCP" : "conector";
+    const count = toolCount > 0 ? `, ${toolCount} ferramenta${toolCount === 1 ? "" : "s"}` : "";
+    lines.push(
+      `- ${connector.displayName} (${kind}${count}): conectado na conta. Neste chat não há execução direta por ele — mencione/ofereça a rota do conector quando cobrir a tarefa; não prometa executar por ele nem diga que está desconectado.`
     );
   }
   const header = `\nCONECTORES DO BOT "${botName}":`;

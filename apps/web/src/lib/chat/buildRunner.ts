@@ -39,6 +39,7 @@ import {
 } from "./buildVerify";
 import type { ToolResult } from "@/lib/runtime/tools/types";
 import { buildBrowserAgentSystemPrompt, buildChatBuildSystemPrompt } from "./buildPrompt";
+import { shortUrlForDisplay } from "./shortUrl";
 import {
   emitComputerState,
   getComputerController,
@@ -395,9 +396,19 @@ export function humanizeComputerToolOutput(output: string): string {
   if (parsed.pageBlank === true) {
     return "O navegador está aberto, mas nenhuma página foi carregada ainda — me diga qual site abrir.";
   }
+  // URL curta na tela (host + caminho curto): URL crua longa estourava o
+  // painel/timeline (bateria 3). Evidência completa fica no checkpoint.
+  let shortUrl: string | null = null;
+  try {
+    if (pageUrl) {
+      const u = new URL(pageUrl);
+      const path = u.pathname.length > 32 ? `${u.pathname.slice(0, 32)}…` : u.pathname;
+      shortUrl = `${u.hostname.replace(/^www\./, "")}${path === "/" ? "" : path}`;
+    }
+  } catch { shortUrl = null; }
   const where = pageTitle
-    ? `“${pageTitle}”${pageUrl ? ` (${pageUrl})` : ""}`
-    : pageUrl;
+    ? `“${pageTitle}”${shortUrl ? ` (${shortUrl})` : ""}`
+    : shortUrl;
   const base = where
     ? `Executei no navegador e a página atual é ${where}.`
     : "Executei a ação no navegador.";
@@ -484,7 +495,7 @@ export async function runChatBuildFlow(opts: {
     : { status: "offline", sessionId: null, controller: "agent" as const };
   const liveStateBlock = buildLiveStateBlock(liveBrowserState);
   const systemPrompt = browserMode
-    ? buildBrowserAgentSystemPrompt(liveStateBlock)
+    ? buildBrowserAgentSystemPrompt(liveStateBlock, opts.connectorBlock)
     : buildChatBuildSystemPrompt({
         connectorBlock: opts.connectorBlock ?? "",
         conversationId: opts.conversationId,
@@ -517,6 +528,8 @@ export async function runChatBuildFlow(opts: {
   let pausedForHuman = false;
   let waitingGate: { gateId: string; provider: string; capability: string } | null = null;
   let nudgedEmptyResponse = false;
+  let modelFailed = false;
+  let modelToolChoiceRetried = false;
   // Máquina de estados do loop (browser): parada dura em login/humano,
   // DoD verificável e recuperação com limite — garantidos por código.
   let loopState: AgentLoopState = opts.resumeLivePage ? "retomando" : "executando";
@@ -586,6 +599,7 @@ export async function runChatBuildFlow(opts: {
           ? {
               kind: "navigate",
               url: targetUrl,
+              explicitNewRequest: true,
               objective: opts.userText.slice(0, 200),
               currentStep: "abrir a URL pedida e ler a tela",
               nextAction: "executar o objetivo a partir do snapshot da tela",
@@ -703,32 +717,56 @@ export async function runChatBuildFlow(opts: {
     iterations++;
 
     let step;
+    const modelMessages = [
+      { role: "system" as const, content: systemPrompt },
+      ...seedMessages,
+      ...historyMessages,
+      ...toolContextMessages,
+    ];
     try {
       step = await chatCompletion(
         browserMode && steps.length >= 1
           ? chooseCheapStepModel(loopModelConfig)
           : loopModelConfig,
-        [
-        { role: "system", content: systemPrompt },
-        ...seedMessages,
-        ...historyMessages,
-          ...toolContextMessages,
-        ]
+        modelMessages
       );
     } catch (error) {
-      if (opts.conversationId) {
-        await emitComputerState(
-          opts.conversationId,
-          "error",
-          `falha na chamada ao modelo: ${error instanceof Error ? error.message : "desconhecida"}`
-        );
+      const rawMessage = error instanceof Error ? error.message : "desconhecida";
+      // Ferramenta é pedida em texto (sem tools nativas): modelo menor às
+      // vezes emite chamada nativa e o provedor rejeita ("Tool choice is
+      // none, but model called a tool" — bateria 3, Wikipedia). Recupera
+      // sozinho: 1 retry no modelo primário pedindo JSON puro no texto.
+      if (!modelToolChoiceRetried && /tool choice is none|called a tool/i.test(rawMessage)) {
+        modelToolChoiceRetried = true;
+        try {
+          step = await chatCompletion(loopModelConfig, [
+            ...modelMessages,
+            {
+              role: "user" as const,
+              content:
+                "Responda somente com JSON puro no texto (sem chamada nativa de ferramenta) ou com o texto final, a partir da tela já lida.",
+            },
+          ]);
+        } catch {
+          step = null;
+        }
       }
-      if (deterministicDetail) break;
-      return {
-        executed: false,
-        reason: "model_not_configured",
-        notice: `Falha na execução de criação do Chat: ${error instanceof Error ? error.message : "erro de modelo"}.`,
-      } as ChatBuildSkip;
+      if (!step) {
+        modelFailed = true;
+        if (opts.conversationId) {
+          await emitComputerState(
+            opts.conversationId,
+            "error",
+            "o modelo não respondeu neste passo — segui com a página que já tinha aberto"
+          );
+        }
+        if (deterministicDetail) break;
+        return {
+          executed: false,
+          reason: "model_not_configured",
+          notice: "O modelo não respondeu agora. Tente de novo em instantes — seu pedido ficou registrado.",
+        } as ChatBuildSkip;
+      }
     }
 
     if (!step.toolProposal) {
@@ -797,7 +835,7 @@ export async function runChatBuildFlow(opts: {
           loopState = "bloqueado_nomeado";
           finalText =
             `Travei aqui e vou nomear o bloqueio em vez de fingir conclusão: ${evaluation.reason}` +
-            (loopEvidence.pageUrl ? ` Última página observada: ${loopEvidence.pageUrl}.` : "") +
+            (loopEvidence.pageUrl ? ` Última página observada: ${shortUrlForDisplay(loopEvidence.pageUrl)}. ` : "") +
             " O objetivo ficou salvo no checkpoint — assuma o navegador ou me peça para continuar que eu retomo daqui.";
           break;
         }
@@ -976,7 +1014,7 @@ export async function runChatBuildFlow(opts: {
   if (!pausedForHuman && !waitingLogin && !waitingHuman && opts.conversationId) {
     await emitComputerState(
       opts.conversationId,
-      blockedReason || (steps.some((st) => !st.ok) && loopState !== "concluido_evidencia")
+      blockedReason || modelFailed || (steps.some((st) => !st.ok) && loopState !== "concluido_evidencia")
         ? "error"
         : "completed",
       blockedReason ?? `${steps.length} etapa(s) executada(s)`,

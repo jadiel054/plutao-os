@@ -10,6 +10,18 @@ describe("executionTimeline (PR3)", () => {
     const out = humanizeExecutionText('{"status":"WAITING_HUMAN_LOGIN","pageUrl":"https://kiwify.com.br/login"}');
     expect(out).toContain("card seguro"); expect(out).not.toContain("WAITING_HUMAN_LOGIN");
   });
+  it("URL longa vira host+caminho curto, sem query/token (bateria 2026-12-20)", () => {
+    const long = "https://dashboard.kiwify.com.br/produtos?token=segredo123&next=%2Fcheckout";
+    const out = humanizeExecutionText(
+      JSON.stringify({ status: "ACTION_OK", pageTitle: "Produtos", pageUrl: long })
+    );
+    expect(out).toContain("dashboard.kiwify.com.br/produtos");
+    expect(out).not.toContain("segredo123");
+    expect(out).not.toContain("https://");
+    const plain = humanizeExecutionText(`navegou para ${long} e leu a tela`);
+    expect(plain).toContain("dashboard.kiwify.com.br/produtos");
+    expect(plain).not.toContain("segredo123");
+  });
   it("timeline junta missão, evidência e computador", () => {
     const items = buildExecutionTimeline({
       missions: [{ objective: "Ver produtos", status: "RUNNING", evidenceCount: 2, updatedAt: "2026-12-18T00:00:00Z" }],

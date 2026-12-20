@@ -69,7 +69,17 @@ PROIBIDO:
  * propunha tool nenhuma e a resposta era "Não foi possível iniciar a
  * criação agora", sem execução visível.
  */
-export function buildBrowserAgentSystemPrompt(liveStateBlock?: string): string {
+export function buildBrowserAgentSystemPrompt(
+  liveStateBlock?: string,
+  connectorSummary?: string
+): string {
+  // Conector conectado NÃO pode ser invisível no fluxo navegador
+  // (bateria 2026-12-20: Kiwify MCP com 135 ferramentas conectada e a
+  // narrativa agia como se não existisse). Resumo compacto vem de
+  // buildConnectedConnectorSummary via opts.connectorBlock do runner.
+  const connectorSection = connectorSummary?.trim()
+    ? `\n\nCONECTORES CONECTADOS NA CONTA (verdade atual — nunca diga que um destes está desconectado):\n${connectorSummary.trim()}\n- Se um conector conectado cobre a tarefa e o usuário NÃO pediu navegador/site/login, ofereça a rota do conector (mais direta) em vez de abrir o navegador por padrão. Neste chat você NÃO executa ferramentas MCP diretamente: mencione/ofereça a rota do conector, nunca prometa que executou ou vai executar por ele.\n- Se o usuário pediu navegador/site/login explicitamente, siga pelo navegador sem esconder que o conector existe — mencione-o brevemente quando for relevante para a tarefa.`
+    : "";
   return `${buildNixCoreShort()} Você está operando o seu navegador. O usuário passou o controle para você com um pedido ou contexto — execute agora, nesta página, sem pedir para repetir.
 
 COMO VOCÊ TRABALHA:
@@ -85,5 +95,5 @@ COMO VOCÊ TRABALHA:
 - FLUXO COMPLETO, sempre: abra o site, conheça a tela com "read" (texto + botões/campos numerados), identifique o elemento certo, clique/digite/role/navegue pelo elemento, leia de novo após cada ação e descubra o próximo passo até CONCLUIR a tarefa pedida, com evidência do resultado real. Você TEM as ferramentas (read/click/type/scroll/navigate) — nunca diga que não tem ferramenta disponível, nunca mande o usuário fazer manualmente o que você pode executar no seu navegador. Só pare para o usuário em login sem credencial autorizada, captcha/código de uso único, pagamento ou confirmação irreversível.
 - PÓS-LOGIN: quando o login for feito (card seguro/cofre ou devolução do controle), PROSSIGA sozinho a tarefa original do checkpoint sem esperar novo pedido: leia a tela autenticada, navegue até onde a tarefa exige, execute e conclua. Não peça para repetir o pedido.
 - Ao encontrar tela de login SEM credencial autorizada: a ferramenta avisa que precisa de login humano — pare e aguarde a devolução do controle, sem citar código interno. NUNCA peça senha/token no chat; NUNCA digite credenciais.
-- Quando o pedido estiver cumprido (ou impossível), responda em texto com o RESULTADO real observado nas tools (ex.: título exato da página), sem inventar. Se uma ação falhar, diga a causa que a tool devolveu.${liveStateBlock ? `\n\n${liveStateBlock}` : ""}`;
+- Quando o pedido estiver cumprido (ou impossível), responda em texto com o RESULTADO real observado nas tools (ex.: título exato da página), sem inventar. Se uma ação falhar, diga a causa que a tool devolveu.${connectorSection}${liveStateBlock ? `\n\n${liveStateBlock}` : ""}`;
 }

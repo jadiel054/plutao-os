@@ -22,6 +22,7 @@ const h = vi.hoisted(() => {
     saveComputerCheckpoint: vi.fn(),
     requestHumanIntervention: vi.fn(),
     getPendingLoginIntervention: vi.fn(),
+    supersedePendingLoginIntervention: vi.fn(),
   };
 });
 
@@ -57,9 +58,10 @@ vi.mock("../computerFlow", () => ({
   getPendingLoginIntervention: h.getPendingLoginIntervention,
   saveComputerCheckpoint: h.saveComputerCheckpoint,
   requestHumanIntervention: h.requestHumanIntervention,
+  supersedePendingLoginIntervention: h.supersedePendingLoginIntervention,
 }));
 
-import { parseAgentComputerInput, runComputerAgentStep } from "../computerAgentTool";
+import { parseAgentComputerInput, registrableDomain, runComputerAgentStep } from "../computerAgentTool";
 import type { ComputerSession } from "@/lib/computer/provider";
 
 function fakeSession(status = "ready"): ComputerSession {
@@ -105,6 +107,8 @@ beforeEach(() => {
   h.requestHumanIntervention.mockResolvedValue(undefined);
   h.getPendingLoginIntervention.mockReset();
   h.getPendingLoginIntervention.mockResolvedValue(null);
+  h.supersedePendingLoginIntervention.mockReset();
+  h.supersedePendingLoginIntervention.mockResolvedValue(undefined);
   h.executeAction.mockReset();
   h.ensureSession.mockReset();
   h.reserve.mockReset();
@@ -388,5 +392,61 @@ describe("gate de segurança — mouse/key do agente e parada dura", () => {
     expect(h.executeAction).not.toHaveBeenCalled();
     expect(h.saveComputerCheckpoint).not.toHaveBeenCalled();
     expect(h.requestHumanIntervention).not.toHaveBeenCalled();
+  });
+
+  it("gate ML pendente + pedido novo explícito Kiwify supersede e executa (bateria 3)", async () => {
+    h.getPendingLoginIntervention.mockResolvedValue({
+      reason: "login manual",
+      pageUrl: "https://www.mercadolivre.com.br/login",
+      objective: "Abra o Mercado Livre",
+    });
+    h.ensureSession.mockResolvedValue(fakeSession());
+    h.executeAction.mockResolvedValue({
+      ok: true,
+      pageUrl: "https://kiwify.com.br/",
+      pageTitle: "Kiwify",
+      detail: "abriu",
+    });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({
+        kind: "navigate",
+        url: "https://kiwify.com.br/",
+        objective: "Abra a Kiwify e vá até produtos",
+        explicitNewRequest: true,
+      }),
+    });
+    expect(result.ok).toBe(true);
+    expect(h.executeAction).toHaveBeenCalled();
+    expect(h.supersedePendingLoginIntervention).toHaveBeenCalledWith("conv-1", {
+      objective: "Abra a Kiwify e vá até produtos",
+      pageUrl: "https://kiwify.com.br/",
+    });
+    const out = result.ok ? result.output : "";
+    expect(out).not.toContain("WAITING_HUMAN_LOGIN");
+    expect(out).not.toContain("Mercado Livre");
+  });
+
+  it("sem flag de pedido novo, navigate para outro site continua barrado pelo gate", async () => {
+    h.getPendingLoginIntervention.mockResolvedValue({
+      reason: "login manual",
+      pageUrl: "https://www.mercadolivre.com.br/login",
+      objective: "Abra o Mercado Livre",
+    });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "navigate", url: "https://kiwify.com.br/" }),
+    });
+    expect(JSON.parse(result.ok ? result.output : "")).toMatchObject({
+      status: "WAITING_HUMAN_LOGIN",
+    });
+    expect(h.executeAction).not.toHaveBeenCalled();
+    expect(h.supersedePendingLoginIntervention).not.toHaveBeenCalled();
+  });
+
+  it("registrableDomain junta subdomínios do mesmo site", () => {
+    expect(registrableDomain("https://members.kiwify.com/login")).toBe("kiwify.com");
+    expect(registrableDomain("https://dashboard.kiwify.com.br/")).toBe("kiwify.com.br");
+    expect(registrableDomain("https://www.mercadolivre.com.br/login")).toBe("mercadolivre.com.br");
   });
 });

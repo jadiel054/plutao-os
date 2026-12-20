@@ -118,7 +118,8 @@ describe("humanizeComputerToolOutput — JSON interno nunca vai para a tela", ()
     const text = humanizeComputerToolOutput(
       JSON.stringify({ status: "ACTION_OK", pageUrl: "https://kiwify.com.br/", pageTitle: "Kiwify" })
     );
-    expect(text).toContain("https://kiwify.com.br/");
+    expect(text).toContain("kiwify.com.br");
+    expect(text).not.toContain("https://kiwify.com.br/");
     expect(text).toContain("Kiwify");
     expect(text).not.toContain("ACTION_OK");
     expect(text).not.toContain("{");

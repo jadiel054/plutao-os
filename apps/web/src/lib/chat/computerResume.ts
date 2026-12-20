@@ -26,6 +26,8 @@ import {
   type HandoffMessage,
 } from "./browserHandoff";
 import { runChatBuildFlow } from "./buildRunner";
+import { loadConnectorRuntime } from "./connectorRuntime";
+import { buildConnectedConnectorSummary } from "./connectorSummary";
 import { persistMessagePair } from "./persistChatMessages";
 
 /** Persiste pedido+resultado sem nunca derrubar a retomada. */
@@ -203,8 +205,12 @@ export async function resumeAfterHumanReturn(opts: {
     `agente assumiu o navegador (${decision.label}) e está executando`
   ).catch(() => undefined);
 
+  const connectorSummary = await loadConnectorRuntime(opts.userId)
+    .then((snap) => buildConnectedConnectorSummary(snap.connectors))
+    .catch(() => "");
   try {
     const flow = await runChatBuildFlow({
+      connectorBlock: connectorSummary,
       userId: opts.userId,
       conversationId: opts.conversationId,
       userText: decision.directive,

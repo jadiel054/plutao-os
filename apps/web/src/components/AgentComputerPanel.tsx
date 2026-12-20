@@ -5,6 +5,7 @@ import { filterWorkEvents, dedupeBySeq } from "@/lib/events/workEvents";
 import { MissionGraphView } from "@/components/MissionGraphView";
 import { RealComputerView } from "@/components/RealComputerView";
 import { useBrowserSessionPresence } from "@/components/chat/BrowserSessionCard";
+import { plainComputerError } from "@/lib/computer/sessionPhase";
 
 export type AgentEvent = {
   id: string;
@@ -46,6 +47,10 @@ function toolLabel(ev: AgentEvent): string {
   return ev.type;
 }
 
+function cleanPreview(text: string): string {
+  return plainComputerError(text) ?? text;
+}
+
 function activityLine(ev: AgentEvent): string {
   const tool = typeof ev.payload?.tool === "string" ? ev.payload.tool : null;
   if (ev.type === "action" && tool) {
@@ -53,15 +58,15 @@ function activityLine(ev: AgentEvent): string {
       typeof ev.payload.inputSummary === "string"
         ? ev.payload.inputSummary
         : ev.preview;
-    return `Plutão está usando ${toolLabel(ev)} · ${summary.slice(0, 120)}`;
+    return `Plutão está usando ${toolLabel(ev)} · ${cleanPreview(summary).slice(0, 120)}`;
   }
   if (ev.type === "observation" && tool) {
     const ok = ev.payload.ok !== false;
-    return `${ok ? "✓" : "✕"} ${toolLabel(ev)} · ${ev.preview.slice(0, 120)}`;
+    return `${ok ? "✓" : "✕"} ${toolLabel(ev)} · ${cleanPreview(ev.preview).slice(0, 120)}`;
   }
-  if (ev.type === "plan") return `Plano · ${ev.preview.slice(0, 120)}`;
-  if (ev.type === "state_update") return `Estado · ${ev.preview.slice(0, 120)}`;
-  return ev.preview.slice(0, 140);
+  if (ev.type === "plan") return `Plano · ${cleanPreview(ev.preview).slice(0, 120)}`;
+  if (ev.type === "state_update") return `Estado · ${cleanPreview(ev.preview).slice(0, 120)}`;
+  return cleanPreview(ev.preview).slice(0, 140);
 }
 
 function focusEvent(events: AgentEvent[]): AgentEvent | null {
@@ -97,7 +102,8 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
   const browserLive =
     browserPresence.status === "ready" ||
     browserPresence.status === "creating" ||
-    browserPresence.status === "reconnecting";
+    browserPresence.status === "reconnecting" ||
+    Boolean(browserPresence.frameSrc);
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [missionGraph, setMissionGraph] = useState<unknown>(null);
   const [missionGraphRuntime, setMissionGraphRuntime] = useState<unknown>(null);
@@ -666,7 +672,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
             {focus ? (
               <div className="space-y-1.5">
                 <pre className="text-[11px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words font-mono max-h-36 overflow-y-auto">
-                  {focus.preview || "(sem preview)"}
+                  {cleanPreview(focus.preview) || "(sem preview)"}
                 </pre>
                 {focus.artifactId ? (
                   <a

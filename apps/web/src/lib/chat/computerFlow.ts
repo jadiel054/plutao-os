@@ -219,13 +219,47 @@ export function hasAuthorizedCredentialKnownFor(
  */
 export async function getPendingLoginIntervention(
   conversationId: string
-): Promise<{ reason: string | null; pageUrl: string | null } | null> {
+): Promise<{ reason: string | null; pageUrl: string | null; objective: string | null } | null> {
   try {
     const events = await recentComputerEvents(conversationId, 30);
     const view = readInterventionStateFromEvents([...events].reverse());
     if (!view.waiting || view.kind !== "login") return null;
-    return { reason: view.reason, pageUrl: view.checkpoint?.pageUrl ?? null };
+    return {
+      reason: view.reason,
+      pageUrl: view.checkpoint?.pageUrl ?? null,
+      objective: view.checkpoint?.objective ?? null,
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * Pedido novo explícito para OUTRO site substitui a espera de login antiga:
+ * append-only (histórico/credencial/sessão intactos), checkpoint NOVO com o
+ * objetivo atual — o card antigo some porque a leitura usa o último evento,
+ * e a retomada pós-login mira o objetivo novo, nunca o velho (bateria 3:
+ * gate do ML sequestrava pedidos de Kiwify).
+ */
+export async function supersedePendingLoginIntervention(
+  conversationId: string,
+  next: { objective: string; pageUrl: string }
+): Promise<void> {
+  const checkpoint: ComputerCheckpoint = {
+    ...emptyCheckpoint(),
+    objective: next.objective,
+    currentStep: "pedido novo substituiu a espera de login anterior",
+    pageUrl: next.pageUrl,
+    humanIntervention: {
+      note: "gate anterior substituído por pedido novo explícito",
+      resolvedAt: Date.now(),
+    },
+    updatedAt: Date.now(),
+  };
+  await emitComputerState(
+    conversationId,
+    "working",
+    "pedido novo: espera de login anterior substituída",
+    { checkpoint }
+  );
 }

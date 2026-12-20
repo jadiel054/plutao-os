@@ -60,7 +60,7 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
         {items.map((item, i) => (
           <li key={i} className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
             <span className="mt-0.5 shrink-0 rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--selo)]">{item.label}</span>
-            <span className="min-w-0 text-[var(--text-secondary)]">{item.detail}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-secondary)]">{item.detail}</span>
           </li>
         ))}
       </ol>

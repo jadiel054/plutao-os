@@ -75,6 +75,9 @@ export function plainComputerError(raw: string | null | undefined): string | nul
   if (/CDP|Chromium remoto|CHANNEL_BUSY|outra instância|outra janela|canal vivo/i.test(text)) {
     return "A tela ainda está se reconectando — aguarde alguns segundos que ela volta sozinha; se não voltar, tente de novo.";
   }
+  if (/tool choice is none|called a tool|falha na chamada ao modelo/i.test(text)) {
+    return "O modelo não respondeu neste passo — segui com a página que já tinha aberto.";
+  }
   if (/timeout|timed out|tempo esgotado|network error|failed to fetch/i.test(text)) {
     return "A página demorou demais para responder e nada foi concluído. Tente de novo — se repetir, o site pode estar lento ou bloqueando o acesso.";
   }
@@ -94,4 +97,57 @@ export function formatRemaining(ms: number): string {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return seconds === 0 ? `${minutes} min` : `${minutes} min ${seconds}s`;
+}
+
+/**
+ * Presença derivada ÚNICA (bateria 3): avatar, sala, Execução e faixa liam
+ * polls diferentes e se contradiziam ("pronto para trabalhar" + "Agente no
+ * controle" + "Nenhuma missão" + DESLIGADO com quadro vivo). Precedência:
+ * quadro recente vence poll offline; executando vence "pronto"; "no
+ * controle" só com sessão viva; missão ausente com tarefa da conversa não
+ * vira "nenhuma missão".
+ */
+export type ComputerPresence = {
+  live: boolean;
+  label: string;
+  agentInControl: boolean;
+  missionLabel: string | null;
+};
+
+export function deriveComputerPresence(input: {
+  status: string | null | undefined;
+  sessionId?: string | null;
+  controller?: string | null;
+  frameAt?: number | null;
+  now?: number;
+  executing?: boolean;
+  waitingLogin?: boolean;
+  hasMission?: boolean;
+}): ComputerPresence {
+  const now = input.now ?? Date.now();
+  const frameRecent = Boolean(input.frameAt && now - input.frameAt < 8000);
+  const phase = computerSessionPhase({ status: input.status, sessionId: input.sessionId });
+  const live = frameRecent || phase.phase === "ao-vivo" || phase.phase === "reconectando" || phase.phase === "inicializando";
+  const agentInControl = live && input.controller !== "human";
+  const label = input.waitingLogin
+    ? "esperando seu login"
+    : input.executing
+      ? "trabalhando no navegador"
+      : live
+        ? frameRecent && phase.phase === "desligado"
+          ? "ao vivo — reconectando a leitura"
+          : agentInControl
+            ? "no navegador"
+            : "você no controle"
+        : "pronto para trabalhar";
+  return {
+    live,
+    label,
+    agentInControl,
+    missionLabel: input.hasMission
+      ? null
+      : input.executing || live
+        ? "Tarefa desta conversa"
+        : null,
+  };
 }
