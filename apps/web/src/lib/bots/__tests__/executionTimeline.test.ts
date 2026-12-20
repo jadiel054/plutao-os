@@ -20,3 +20,32 @@ describe("executionTimeline (PR3)", () => {
     expect(JSON.stringify(items)).not.toContain("ACTION_OK");
   });
 });
+
+describe("buildExecutionTimeline — estado real (bateria 2026-12-19)", () => {
+  it("creating é ligando, nunca desligado; passos reais dos eventos entram", () => {
+    const items = buildExecutionTimeline({
+      computerStatus: "creating",
+      events: [
+        {
+          source: "computer",
+          type: "state_update",
+          payload: {
+            computer: true,
+            state: "waiting_human",
+            checkpoint: {
+              objective: "entrar na Kiwify",
+              currentStep: "aguardando login",
+              completedActions: ["navegou para https://kiwify.com.br", 'clicou em "Entrar"'],
+            },
+          },
+          createdAt: "2026-12-19T23:30:00Z",
+        },
+      ],
+    });
+    const labels = items.map((i) => i.label);
+    expect(labels).toContain("Computador ligando");
+    expect(labels).not.toContain("Computador desligado");
+    expect(items.some((i) => i.detail.includes('clicou em "Entrar"'))).toBe(true);
+    expect(labels).toContain("Esperando você");
+  });
+});

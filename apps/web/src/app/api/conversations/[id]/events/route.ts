@@ -34,12 +34,15 @@ export async function GET(
       : null;
   const limit =
     limitRaw != null && Number.isFinite(Number(limitRaw)) ? Number(limitRaw) : 50;
+  // latest=1: cauda dos eventos (estado atual), não o começo da conversa.
+  const latest = searchParams.get("latest") === "1";
 
   try {
     const { events, nextCursor } = await listConversationEvents({
       conversationId: id,
       cursor,
       limit,
+      latest,
     });
     return NextResponse.json({ events, nextCursor });
   } catch (err) {

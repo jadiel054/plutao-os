@@ -32,8 +32,9 @@ import {
 } from "./computerFlow";
 import { isHumanInControl } from "./buildRunner";
 import { attemptAssistedLogin } from "./assistedLogin";
-import { classifyDomLogin } from "@/lib/computer/loginDetect";
+import { classifyDomLogin, isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import {
+  cookieBannerAcceptLabel,
   formatPageSnapshotDiff,
   isPasswordElement,
   matchPageElement,
@@ -497,7 +498,22 @@ export async function runComputerAgentStep(opts: {
           })()
         : await session.executeAction(parsed.action);
     const sessionId = snap.sessionId;
-    const afterSnapshot = await collectSnapshot();
+    let afterSnapshot = await collectSnapshot();
+    // Banner de cookies: dispensa clicando aceitar (nunca fica mudo no
+    // quadro); se o clique falhar, nomeia no detalhe para o próximo passo.
+    const cookieAccept = cookieBannerAcceptLabel(afterSnapshot);
+    if (cookieAccept !== null) {
+      let dismissed = false;
+      if (cookieAccept && session.clickElement) {
+        const outcome = await session.clickElement({ label: cookieAccept }).catch(() => null);
+        dismissed = Boolean(outcome?.clicked);
+        if (dismissed) afterSnapshot = (await collectSnapshot()) ?? afterSnapshot;
+      }
+      const note = dismissed
+        ? "banner de cookies dispensado"
+        : "banner de cookies visível na página (aceitar cookies para dispensar)";
+      elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
+    }
     const challenge = detectHumanChallenge({
       text: afterSnapshot?.text ?? pageSnapshotText,
       pageUrl: result?.pageUrl ?? afterSnapshot?.url,
@@ -588,11 +604,17 @@ export async function runComputerAgentStep(opts: {
           durationMs: 0,
         } satisfies ToolResult;
       }
+      const manualOnly = isAutomatedLoginForbiddenHost(result.pageUrl);
+      let loginHost = result.pageUrl;
+      try { loginHost = new URL(result.pageUrl).hostname.replace(/^www\./, ""); } catch { /* mantém */ }
       await requestHumanIntervention(opts.conversationId, {
         kind: "login",
-        reason: `Parei numa tela de login (${result.pageUrl}). ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`,
-        instruction:
-          "Use o card seguro nesta conversa (email/senha ou email/código) ou assuma o controle e faça o login DIRETO no navegador isolado. NUNCA cole senha ou token no chat.",
+        reason: manualOnly
+          ? `Parei numa tela de login em ${loginHost}. Login manual direto no navegador, sem guardar nada no cofre.`
+          : `Parei numa tela de login em ${loginHost}. ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`,
+        instruction: manualOnly
+          ? "Card de login manual nesta conversa: assuma o controle, entre você mesmo DIRETO no navegador e devolva o controle. Nada é guardado; NUNCA cole senha ou token no chat."
+          : "Use o card seguro nesta conversa (email/senha ou email/código) ou assuma o controle e faça o login DIRETO no navegador isolado. NUNCA cole senha ou token no chat.",
         checkpoint: mergeCheckpoint(
           await getLatestCheckpoint(opts.conversationId).catch(() => null),
           { ...parsed, currentStep: "aguardando login do usuário na página de login", nextAction: "continuar a tarefa após o login (sessão autenticada viva no navegador)" },
@@ -609,8 +631,9 @@ export async function runComputerAgentStep(opts: {
         output: JSON.stringify({
           status: "WAITING_HUMAN_LOGIN",
           pageUrl: result.pageUrl,
-          detail:
-            "Tela de login detectada e cofre consultado. Card seguro na conversa atual pergunta o método; após salvar, o login é feito e a tarefa continua do checkpoint.",
+          detail: manualOnly
+            ? "Tela de login manual detectada. Card de login manual na conversa atual; nada é guardado e a tarefa continua do checkpoint após a devolução."
+            : "Tela de login detectada e cofre consultado. Card seguro na conversa atual pergunta o método; após salvar, o login é feito e a tarefa continua do checkpoint.",
           ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
         }),
         durationMs: 0,

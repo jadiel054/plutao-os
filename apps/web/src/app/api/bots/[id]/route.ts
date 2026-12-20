@@ -5,6 +5,7 @@ import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/session";
 import { loadOwnedBot, parseBotKnowledge, parseBotTools } from "@/lib/bots/context";
 import { archivePatch, validateBotUpdate } from "@/lib/bots/validation";
+import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
 
 export const runtime = "nodejs";
 
@@ -345,7 +346,14 @@ async function restoreBotWithHygiene(userId: string, id: string, extraPatch: Rec
 
 /** Normaliza jsonb (tools/knowledge) antes de sair para o editor. */
 function serializeBot<T extends { tools: unknown; knowledge: unknown }>(bot: T) {
-  return { ...bot, tools: parseBotTools(bot.tools), knowledge: parseBotKnowledge(bot.knowledge) };
+  // Mesma verdade de /bots: allowlist + executor real (Bot Loja não é
+  // "nenhuma ferramenta" no ambiente e "3 ferramentas" na lista).
+  return {
+    ...bot,
+    tools: parseBotTools(bot.tools),
+    knowledge: parseBotKnowledge(bot.knowledge),
+    toolSummary: deriveBotToolSummary(bot as { name?: string | null; handle?: string | null; tools?: unknown }),
+  };
 }
 
 /**

@@ -269,7 +269,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
     void (async () => {
       try {
         const res = await fetch(
-          `/api/conversations/${conversationId}/events?limit=100`,
+          `/api/conversations/${conversationId}/events?limit=100&latest=1`,
           { cache: "no-store" }
         );
         if (!res.ok) return;

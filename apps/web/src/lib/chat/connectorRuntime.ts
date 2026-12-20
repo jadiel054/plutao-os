@@ -49,6 +49,9 @@ import {
   type ExportToolExecutionResult,
 } from "@/lib/chat/exportToolRunner";
 import { detectAndExecuteBotsTool } from "@/lib/chat/botsToolRunner";
+import { listCustomMcpServers } from "@/lib/mcp/customServers";
+import type { CustomMcpServerRecord } from "@/lib/mcp/customServersView";
+import { resolveMcpIntegrationState } from "@/lib/connectors/integrationState";
 
 export type ConnectorRuntimeSnapshot = {
   connectors: ConnectorPublicView[];
@@ -113,6 +116,38 @@ function enrichCapabilities(
   return Array.from(byName.values());
 }
 
+/**
+ * MCP personalizado (ex.: Kiwify) entra no MESMO snapshot do chat:
+ * timeline, prompt e /conectores leem uma verdade só. Antes o
+ * snapshot só tinha o catálogo OAuth e a Kiwify conectada sumia da
+ * timeline (bateria 2026-12-19). Estado via resolveMcpIntegrationState
+ * — a mesma função da sala e de /conectores. Pura.
+ */
+export function mcpServerToConnectorView(server: CustomMcpServerRecord): ConnectorPublicView {
+  const state = resolveMcpIntegrationState(server);
+  const slug = server.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || server.id;
+  return {
+    id: `mcp-${server.id}`,
+    provider: `mcp:${slug}` as ConnectorPublicView["provider"],
+    displayName: server.name,
+    status: state.connected ? "connected" : "disconnected",
+    serverUrl: server.url,
+    accountLogin: null,
+    accountLabel: state.label,
+    capabilities: (server.tools ?? []).map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? undefined,
+      kind: "mcp_tool" as const,
+      mode: tool.readOnly ? ("read" as const) : ("write" as const),
+    })),
+    scopes: server.oauthScope ? server.oauthScope.split(/[ ,]+/).filter(Boolean) : [],
+    lastError: server.lastError,
+    connectedAt: state.connected ? server.lastTestedAt : null,
+    tokenExpiresAt: server.oauthTokenExpiresAt,
+    updatedAt: server.updatedAt,
+  };
+}
+
 export async function loadConnectorRuntime(
   userId: string
 ): Promise<ConnectorRuntimeSnapshot> {
@@ -141,6 +176,18 @@ export async function loadConnectorRuntime(
     ...c,
     capabilities: enrichCapabilities(c.provider, c.status, c.capabilities),
   }));
+
+  // MCP personalizado na mesma verdade (Kiwify etc.): sem isto a
+  // timeline/prompt negavam conector que /conectores mostra ligado.
+  try {
+    const { servers } = await listCustomMcpServers(userId);
+    for (const server of servers) {
+      const view = mcpServerToConnectorView(server);
+      if (!connectors.some((c) => c.id === view.id)) connectors.push(view);
+    }
+  } catch {
+    /* tabela MCP ausente: snapshot segue só com o catálogo */
+  }
 
   let githubConnected = false;
   let githubLogin: string | null = null;

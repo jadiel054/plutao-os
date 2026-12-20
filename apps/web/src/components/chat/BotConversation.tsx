@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SecureCredentialCard } from "@/components/SecureCredentialCard";
 import { BotAvatar } from "@/components/bots/BotAvatar";
+import { isStopAbort, STOP_RESUME_MESSAGE } from "@/lib/chat/stopAbort";
 
 export type BotConversationProps = {
   botId: string;
@@ -212,9 +213,20 @@ export function BotConversation({
               if (eventName === "reasoning_step" && typeof parsed.text === "string") {
                 const stepText = humanizeAssistantContent(parsed.text);
                 setLiveSteps((prev) =>
-                  prev[prev.length - 1] === stepText ? prev : [...prev.slice(-11), stepText]
+                  prev.includes(stepText) ? prev : [...prev.slice(-11), stepText]
                 );
                 setLiveState(stepText);
+              } else if (
+                eventName === "tool_result" &&
+                typeof parsed.summaryOutput === "string" &&
+                parsed.summaryOutput.trim()
+              ) {
+                // Passo real do navegador (clique/navegação) na timeline
+                // da sala — antes só o raciocínio genérico aparecia.
+                const stepText = humanizeAssistantContent(parsed.summaryOutput.trim());
+                setLiveSteps((prev) =>
+                  prev.includes(stepText) ? prev : [...prev.slice(-11), stepText]
+                );
               } else if (eventName === "content_delta" && typeof parsed.text === "string") {
                 reply += parsed.text;
               } else if (eventName === "done") {
@@ -223,6 +235,20 @@ export function BotConversation({
                   setConversationId(parsed.conversationId);
                 }
                 if (typeof parsed.loopState === "string") setLiveState(parsed.loopState);
+                if (Array.isArray(parsed.steps)) {
+                  const details = parsed.steps
+                    .filter((st): st is string => typeof st === "string" && st.trim().length > 0)
+                    .map((st) => humanizeAssistantContent(st.trim()));
+                  if (details.length > 0) {
+                    setLiveSteps((prev) => {
+                      const merged = [...prev];
+                      for (const detail of details) {
+                        if (!merged.includes(detail)) merged.push(detail);
+                      }
+                      return merged.slice(-12);
+                    });
+                  }
+                }
               } else if (eventName === "error") {
                 throw new Error(
                   typeof parsed.error === "string" ? parsed.error : "Falha ao executar."
@@ -259,18 +285,24 @@ export function BotConversation({
         },
       ]);
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+      if (isStopAbort(err, controller.signal.aborted)) {
         setMessages((prev) => [
           ...prev,
           {
             id: `reply-${Date.now()}`,
             role: "assistant",
             content:
-              "Parei de acompanhar aqui. Se eu já estava executando, o passo atual pode concluir — me peça para continuar que eu retomo do checkpoint.",
+              STOP_RESUME_MESSAGE,
           },
         ]);
       } else {
-        setError(err instanceof Error ? err.message : "Falha ao enviar.");
+        setError(
+          err instanceof Error && /network error|failed to fetch|load failed/i.test(err.message)
+            ? "A conexão caiu no meio do turno — sua mensagem ficou na conversa; me peça para continuar que eu retomo do checkpoint."
+            : err instanceof Error
+              ? err.message
+              : "Falha ao enviar."
+        );
       }
     } finally {
       abortRef.current = null;
@@ -354,7 +386,7 @@ export function BotConversation({
                 </p>
               </div>
             ))}
-            {sending ? (
+            {sending || liveSteps.length > 0 ? (
               <ol aria-label="Passos da execução" className="space-y-1.5">
                 {(liveSteps.length > 0 ? liveSteps : ["executando…"]).map((step, i) => (
                   <li key={`${i}-${step}`} className="flex items-start gap-2 text-sm text-[var(--text-muted)]">

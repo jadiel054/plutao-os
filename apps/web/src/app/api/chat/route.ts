@@ -66,6 +66,11 @@ import {
   detectAvatarRequestWithoutChoice,
 } from "@/lib/chat/avatarCommand";
 import {
+  EMPTY_ANSWER_NAMED_FAILURE,
+  EMPTY_ANSWER_RETRY_INSTRUCTION,
+  stripReasoningTags,
+} from "@/lib/chat/emptyAnswer";
+import {
   botCreateDuplicateReply,
   botCreateMissingNameReply,
   botCreatePendingReply,
@@ -1704,17 +1709,27 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             }
 
             if (!assistantContent) {
-              let cleanedAnswer = rawFullOutput
-                .replace(/<raciocinio>[\s\S]*?<\/raciocinio>/gi, "")
-                .replace(/<resposta>([\s\S]*?)<\/resposta>/gi, "$1")
-                .replace(/<\/?raciocinio>/gi, "")
-                .replace(/<\/?resposta>/gi, "")
-                .trim();
-
-              if (!cleanedAnswer) {
-                cleanedAnswer = queuedBuildStateMessage || "Não consegui gerar uma resposta agora. Tente novamente.";
+              let cleanedAnswer = stripReasoningTags(rawFullOutput);
+              if (!cleanedAnswer && !queuedBuildStateMessage) {
+                // Saída vazia não é resposta (fila processava e recebia
+                // frase genérica): um retry direto; persistindo, falha
+                // nomeada com recuperação — nunca fingir o turno.
+                try {
+                  const retry = await chatCompletion(
+                    streamModelConfig,
+                    [
+                      ...payloadMessages,
+                      { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+                    ],
+                    completionOptions
+                  );
+                  cleanedAnswer = stripInventedToolCalls(stripReasoningTags(retry.content || ""));
+                } catch (retryErr) {
+                  console.error("[chat streaming empty-answer retry]", retryErr);
+                }
+                if (!cleanedAnswer) cleanedAnswer = EMPTY_ANSWER_NAMED_FAILURE;
               }
-              assistantContent = sanitizeText(cleanedAnswer);
+              assistantContent = sanitizeText(cleanedAnswer || queuedBuildStateMessage || EMPTY_ANSWER_NAMED_FAILURE);
             }
 
             assistantContent = sanitizeText(assistantContent);
@@ -2041,18 +2056,28 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       }
     }
 
-    const cleanedNonStreamAnswer = rawOutput
-      .replace(/<raciocinio>[\s\S]*?<\/raciocinio>/gi, "")
-      .replace(/<resposta>([\s\S]*?)<\/resposta>/gi, "$1")
-      .replace(/<\/?raciocinio>/gi, "")
-      .replace(/<\/?resposta>/gi, "")
-      .trim();
+    let cleanedNonStreamAnswer = stripReasoningTags(rawOutput);
+    if (!cleanedNonStreamAnswer && !queuedBuildStateMessage && validatedArtifacts.length === 0) {
+      try {
+        const retry = await chatCompletion(
+          effectiveModelConfig,
+          [
+            ...payloadMessages,
+            { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+          ],
+          completionOptions
+        );
+        cleanedNonStreamAnswer = stripReasoningTags(retry.content || "");
+      } catch (retryErr) {
+        console.error("[chat empty-answer retry]", retryErr);
+      }
+    }
 
     let assistantContent = sanitizeText(
       stripInventedToolCalls(cleanedNonStreamAnswer) ||
         (validatedArtifacts.length > 0
           ? `Recebi o arquivo anexado (${validatedArtifacts.map((a) => a.name).join(", ")}). Não consegui gerar um resumo completo agora — tente de novo em instantes.`
-          : queuedBuildStateMessage || "Não consegui gerar uma resposta agora. Tente novamente.")
+          : queuedBuildStateMessage || EMPTY_ANSWER_NAMED_FAILURE)
     );
 
     // Trava anti-invenção (mesma guarda do caminho stream).

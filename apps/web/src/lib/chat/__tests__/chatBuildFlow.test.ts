@@ -133,6 +133,20 @@ describe("humanizeComputerToolOutput — JSON interno nunca vai para a tela", ()
     expect(text).not.toContain("WAITING_HUMAN_LOGIN");
   });
 
+  it("ML manual: sem guardar, card manual nomeado, sem URL longa de challenge", () => {
+    const text = humanizeComputerToolOutput(
+      JSON.stringify({
+        status: "WAITING_HUMAN_LOGIN",
+        pageUrl: "https://www.mercadolivre.com.br/login?challenge=abc123&redirect=/ofertas?x=1",
+      })
+    );
+    expect(text).toContain("login manual");
+    expect(text).toContain("sem guardar");
+    expect(text).not.toContain("guardar o login");
+    expect(text).not.toContain("challenge=");
+    expect(text).not.toContain("?");
+  });
+
   it("saída ilegível não vaza texto cru", () => {
     expect(humanizeComputerToolOutput("lixo {")).toBe("Executei a ação no navegador.");
   });

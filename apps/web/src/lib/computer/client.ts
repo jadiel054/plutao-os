@@ -16,7 +16,27 @@ export type ComputerInputResult = {
   message: string | null;
 };
 
-export async function sendComputerInputDetailed(
+// Fila serial por conversa: teclas/cliques rápidos não concorrem no
+// servidor (ACTION_INFLIGHT recusava e só a 1ª letra chegava).
+const inputQueues = new Map<string, Promise<unknown>>();
+
+export function sendComputerInputDetailed(
+  conversationId: string,
+  action: ComputerInputPayload
+): Promise<ComputerInputResult> {
+  if (action.kind === "mouse" && action.type === "move") {
+    return sendComputerInputNow(conversationId, action);
+  }
+  const previous = inputQueues.get(conversationId) ?? Promise.resolve();
+  const next = previous.then(
+    () => sendComputerInputNow(conversationId, action),
+    () => sendComputerInputNow(conversationId, action)
+  );
+  inputQueues.set(conversationId, next);
+  return next;
+}
+
+async function sendComputerInputNow(
   conversationId: string,
   action: ComputerInputPayload
 ): Promise<ComputerInputResult> {
@@ -52,7 +72,7 @@ export async function sendComputerInputDetailed(
       pageTitle: null,
       message: timedOut
         ? "O navegador não confirmou a ação a tempo — ela pode ter acontecido; confira a tela antes de repetir."
-        : "falha de rede",
+        : "A conexão caiu ao enviar a ação — confira a tela e tente de novo.",
     };
   }
 }

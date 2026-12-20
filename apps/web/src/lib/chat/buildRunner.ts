@@ -23,6 +23,7 @@ import { runProcess } from "@/lib/runtime/tools/process";
 import { runExportTool } from "@/lib/runtime/tools/export";
 import { runComputerAgentStep } from "./computerAgentTool";
 import { getPendingLoginIntervention } from "./computerFlow";
+import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import { runGithub } from "@/lib/runtime/tools/github";
 import { runVercel } from "@/lib/runtime/tools/vercel";
 import {
@@ -374,8 +375,19 @@ export function humanizeComputerToolOutput(output: string): string {
     );
   }
   if (parsed.status === "WAITING_HUMAN_LOGIN") {
+    // Só o host na tela: URL de challenge com parâmetros nunca é despejada.
+    let host: string | null = null;
+    try { host = pageUrl ? new URL(pageUrl).hostname.replace(/^www\./, "") : null; } catch { host = null; }
+    if (isAutomatedLoginForbiddenHost(pageUrl)) {
+      return (
+        `Parei numa tela de login${host ? ` em ${host}` : ""}. ` +
+        "Esta plataforma exige login manual direto no navegador, sem guardar nada no cofre: " +
+        "use o card de login manual nesta conversa, assuma o navegador, entre você mesmo e " +
+        "devolva o controle que eu continuo a tarefa daqui."
+      );
+    }
     return (
-      `Parei numa tela de login${pageUrl ? ` em ${pageUrl}` : ""}. ` +
+      `Parei numa tela de login${host ? ` em ${host}` : ""}. ` +
       "Use o card seguro nesta conversa para guardar o login (email/senha ou email/código); " +
       "depois eu continuo a tarefa daqui, sem você precisar repetir o pedido."
     );

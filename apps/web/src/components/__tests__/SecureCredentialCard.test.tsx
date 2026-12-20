@@ -190,3 +190,34 @@ describe("SecureCredentialCard — gate de segurança", () => {
     expect(JSON.parse(assistedBodies[0]!)).toMatchObject({ credentialId: "cred-b", botId: "bot-1" });
   });
 });
+
+describe("SecureCredentialCard — conversa longa (bateria 2026-12-19)", () => {
+  it("lê a cauda dos eventos (latest=1) e renderiza o card do estado persistido", async () => {
+    const urls: string[] = [];
+    // Cauda real de conversa longa: muitos eventos antigos e o
+    // waiting_human por último. Sem latest=1 a rota devolvia só os
+    // primeiros 30 eventos e o card nunca aparecia.
+    const tail = [
+      ...Array.from({ length: 29 }, (_, i) => ({
+        source: "computer",
+        type: "state_update",
+        payload: { computer: true, state: "working", detail: `passo ${i}` },
+      })),
+      waitingEvent,
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        const reply = (body: unknown) => ({ ok: true, json: async () => body });
+        if (url.includes("/events")) return reply({ events: tail });
+        if (url.includes("/api/bots?")) return reply({ bots: [{ id: "bot-1", name: "Loja" }] });
+        return reply({ credentials: [] });
+      })
+    );
+    render(<SecureCredentialCard conversationId="conv-longa" preferredBotId="bot-1" />);
+    expect(await screen.findByTestId("secure-credential-card")).toBeTruthy();
+    expect(screen.getByTestId("credential-method-password")).toBeTruthy();
+    expect(urls.some((u) => u.includes("/events") && u.includes("latest=1"))).toBe(true);
+  });
+});

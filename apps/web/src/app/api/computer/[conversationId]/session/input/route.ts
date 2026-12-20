@@ -104,7 +104,7 @@ export async function POST(
       return NextResponse.json(
         {
           error: "PERSISTENCE_UNAVAILABLE",
-          message: "Control plane durável indisponível — nenhuma ação em navegador real será executada.",
+          message: "Não consegui confirmar o estado do computador agora — nada foi executado. Tente de novo em instantes.",
         },
         { status: 503 }
       );
@@ -121,7 +121,7 @@ export async function POST(
       CHANNEL_BUSY: {
         status: 409,
         error: "CHANNEL_BUSY",
-        message: "A sessão existe, mas o canal vivo está em outra instância — tente de novo em instantes.",
+        message: "A tela ainda está se reconectando — aguarde alguns segundos e tente de novo; nada foi enviado.",
       },
       NOT_HUMAN_CONTROLLED: {
         status: 409,

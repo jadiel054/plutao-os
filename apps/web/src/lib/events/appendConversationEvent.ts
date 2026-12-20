@@ -167,10 +167,28 @@ export async function listConversationEvents(opts: {
   conversationId: string;
   cursor?: number | null;
   limit?: number;
+  /**
+   * Últimos N eventos (ordem cronológica na resposta). Quem lê ESTADO
+   * atual (card seguro, intervenção, painel) precisa da cauda: sem
+   * isto, conversa longa devolvia só os primeiros eventos e o
+   * waiting_human recente nunca chegava ao card (bateria 2026-12-19:
+   * texto "use o card seguro" sem card nenhum, nem após recarregar).
+   */
+  latest?: boolean;
 }): Promise<{ events: ConversationEventDTO[]; nextCursor: number | null }> {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
   const db = getDb();
   const cursor = opts.cursor != null && Number.isFinite(opts.cursor) ? Number(opts.cursor) : null;
+
+  if (opts.latest && cursor == null) {
+    const rows = await db
+      .select()
+      .from(conversationEvents)
+      .where(eq(conversationEvents.conversationId, opts.conversationId))
+      .orderBy(desc(conversationEvents.seq))
+      .limit(limit);
+    return { events: rows.map(toDto).reverse(), nextCursor: null };
+  }
 
   const rows =
     cursor != null
