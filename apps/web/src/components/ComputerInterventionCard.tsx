@@ -57,7 +57,7 @@ export function ComputerInterventionCard({ conversationId }: Props) {
     }
     try {
       const res = await fetch(
-        `/api/conversations/${encodeURIComponent(conversationId)}/events?limit=30`,
+        `/api/conversations/${encodeURIComponent(conversationId)}/events?limit=30&latest=1`,
         { cache: "no-store" }
       );
       if (res.ok) {

@@ -39,6 +39,7 @@ vi.mock("@/lib/events/appendConversationEvent", () => ({
 }));
 
 import { getAuthOrGuestUser } from "@/lib/auth/session";
+import { listConversationEvents } from "@/lib/events/appendConversationEvent";
 import { GET } from "../route";
 
 function req(url: string) {
@@ -72,6 +73,17 @@ describe("GET /api/conversations/[id]/events", () => {
       params: Promise.resolve({ id: "missing" }),
     });
     expect(res.status).toBe(404);
+  });
+
+  it("latest=1 pede a cauda dos eventos (estado atual do card seguro)", async () => {
+    const res = await GET(
+      req("http://localhost/api/conversations/conv-1/events?limit=30&latest=1"),
+      { params: Promise.resolve({ id: "conv-1" }) }
+    );
+    expect(res.status).toBe(200);
+    expect(vi.mocked(listConversationEvents)).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: "conv-1", limit: 30, latest: true })
+    );
   });
 
   it("401 when unauthenticated", async () => {

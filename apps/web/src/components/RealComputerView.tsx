@@ -421,7 +421,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
       ) : null}
       {channelBusy ? (
         <p className="text-[11px] text-[var(--text-muted)]">
-          A tela está aberta em outra janela — feche lá ou aguarde alguns segundos para assumir aqui.
+          A tela está se reconectando aqui — aguarde alguns segundos que ela volta sozinha.
         </p>
       ) : null}
       {leaseNearLimit && leaseMsLeft !== null ? (
@@ -456,7 +456,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
           <p className="text-[11px] text-[var(--text-muted)]">
             {frameTimedOut
               ? "A tela não chegou. O computador pode ter travado ao ligar."
-              : "Aguardando o primeiro quadro de tela…"}
+              : "Ligando o computador e trazendo a tela…"}
           </p>
           {frameTimedOut ? (
             <button

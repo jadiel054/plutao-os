@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  cookieBannerAcceptLabel,
   diffPageSnapshots,
   formatPageSnapshot,
   formatPageSnapshotDiff,
@@ -139,5 +140,25 @@ describe("snapshot nunca vaza valor de input como rótulo", () => {
     expect(diff).not.toContain("jadiel@exemplo.com");
     expect(matchPageElement(snap.elements, { label: secret })).toBeNull();
     expect(matchPageElement(snap.elements, { label: "Email" })?.index).toBe(3);
+  });
+});
+
+describe("cookieBannerAcceptLabel", () => {
+  it("acha o aceitar do banner de cookies e nomeia sem botão", () => {
+    expect(
+      cookieBannerAcceptLabel({
+        text: "Usamos cookies para melhorar sua experiência.",
+        elements: [
+          { index: 1, tag: "button", role: "button", label: "Aceitar cookies", labelSource: "text" },
+          { index: 2, tag: "button", role: "button", label: "Já tenho conta", labelSource: "text" },
+        ],
+      })
+    ).toBe("Aceitar cookies");
+    expect(
+      cookieBannerAcceptLabel({ text: "Este site usa cookies.", elements: [] })
+    ).toBe("");
+    expect(
+      cookieBannerAcceptLabel({ text: "Olá! Acesse sua conta", elements: [] })
+    ).toBeNull();
   });
 });

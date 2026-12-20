@@ -95,6 +95,10 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
   // "Sessão encerrada" (reteste #309).
   const sessionGenRef = useRef(0);
   const closingRef = useRef(false);
+  // Inputs humanos em fila serial: digitar rápido disparava teclas
+  // concorrentes e o servidor recusava as seguintes (só a 1ª letra
+  // chegava — bateria 2026-12-19). Mouse move não entra na fila.
+  const inputQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
     statusRef.current = status;
@@ -294,7 +298,11 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       opts?: { notifyError?: boolean }
     ): Promise<ComputerInputResult> => {
       const gen = sessionGenRef.current;
-      const result = await sendComputerInputDetailed(conversationId, payload);
+      const run = () => sendComputerInputDetailed(conversationId, payload);
+      const result =
+        payload.kind === "mouse" && payload.type === "move"
+          ? await run()
+          : await (inputQueueRef.current = inputQueueRef.current.then(run, run)) as ComputerInputResult;
       // Sessão encerrada enquanto o input voava: resultado velho não
       // avisa, não loga e não mexe na tela — o encerramento já falou.
       if (gen !== sessionGenRef.current) return result;
@@ -311,7 +319,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         );
       }
       if (!result.ok && result.message && opts?.notifyError !== false) {
-        onNotify(result.message, "warning", "Navegador");
+        onNotify(plainComputerError(result.message) ?? result.message, "warning", "Navegador");
       }
       return result;
     },
@@ -511,7 +519,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         notifyError: false,
       });
       if (!result.ok) {
-        onNotify(result.message ?? "O navegador recusou a navegação", "error", "Navegador");
+        onNotify(plainComputerError(result.message) ?? "O navegador recusou a navegação — confira o endereço e tente de novo.", "error", "Navegador");
         return;
       }
       onNotify(
@@ -665,7 +673,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       ) : null}
       {channelOwner === "elsewhere" && !frameSrc ? (
         <p className="text-[11px] text-[var(--text-muted)]">
-          A tela está aberta em outra janela — feche lá ou aguarde alguns segundos para assumir aqui.
+          A tela está se reconectando aqui — aguarde alguns segundos que ela volta sozinha.
         </p>
       ) : null}
       {error && !frameSrc ? <p className="text-[11px] text-red-400">{plainComputerError(error) ?? error}</p> : null}
@@ -686,7 +694,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
               : active || status === "creating"
                 ? frameTimedOut
                   ? "A tela não chegou. O navegador pode ter travado ao abrir."
-                  : "Aguardando o primeiro quadro de tela…"
+                  : "Ligando o computador e trazendo a tela…"
                 : !statusLoaded
                   ? "Verificando a sessão…"
                   : "Sem tela: nenhuma sessão ativa nesta conversa."}

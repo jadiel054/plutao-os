@@ -99,6 +99,7 @@ import {
   queuedMessageLabel,
   type TurnEndReason,
 } from "@/lib/chat/composerQueue";
+import { isStopAbort } from "@/lib/chat/stopAbort";
 
 type PendingWriteGate = {
   id: string;
@@ -1838,8 +1839,8 @@ function ChatPageInner() {
         }
       }
     } catch (err) {
-      if ((err as Error)?.name === "AbortError") {
-        addToast("Transmissão cancelada pelo usuário.", "info");
+      if (isStopAbort(err, controller.signal.aborted)) {
+        addToast("Transmissão cancelada — peça para continuar que eu retomo do checkpoint.", "info");
       } else {
         const errMsg = "Erro de rede ao enviar";
         setError(errMsg);

@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import { BotAvatar } from "./BotAvatar";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
 import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
+import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
 import { COMPUTER_VAULT_PLATFORMS, resolveIntegrationState, resolvePlatformIntegrationState, vaultLoginSaved, type McpServerLike } from "@/lib/connectors/integrationState";
 import {
   BOT_CREDENTIAL_PURPOSE_LABELS,
@@ -224,7 +225,15 @@ function OverviewPanel({
           <li>
             Disponibilidade: {status ? (status.availability === "busy" ? "ocupado (missão em execução)" : "disponível") : "…"}
           </li>
-          <li>Ferramentas habilitadas: {bot.tools.length ? bot.tools.join(", ") : "nenhuma"}</li>
+          <li>
+            Ferramentas:{" "}
+            {(() => {
+              const summary = bot.toolSummary ?? deriveBotToolSummary(bot);
+              return summary.count
+                ? `${summary.summaryLabel} — ${summary.labels.join(", ")}`
+                : "nenhuma (somente conversa)";
+            })()}
+          </li>
           <li>Autonomia: {bot.autonomyLevel ?? "standard"}</li>
         </ul>
       </div>

@@ -12,7 +12,7 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
   useEffect(() => {
     let alive = true;
     const base = `/api/bots/${encodeURIComponent(botId)}`;
-    (async () => {
+    const load = async () => {
       try {
         const [tasksRes, computerRes] = await Promise.all([
           fetch(`${base}/tasks`, { cache: "no-store" }),
@@ -21,21 +21,30 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
         const tasks = tasksRes.ok ? await tasksRes.json() : {};
         const computer = computerRes.ok ? await computerRes.json() : {};
         let messages: Array<{ role: string; content: string }> = [];
+        let events: Array<{ source: string; type: string; payload: Record<string, unknown>; createdAt?: string | null }> = [];
         const chatId = computer?.chat?.id ?? computer?.computer?.conversationId;
         if (chatId) {
-          const res = await fetch(`/api/conversations/${encodeURIComponent(chatId)}/messages`, { cache: "no-store" });
-          if (res.ok) messages = (await res.json()).messages ?? [];
+          const [msgRes, evRes] = await Promise.all([
+            fetch(`/api/conversations/${encodeURIComponent(chatId)}/messages`, { cache: "no-store" }),
+            fetch(`/api/conversations/${encodeURIComponent(chatId)}/events?limit=50&latest=1`, { cache: "no-store" }),
+          ]);
+          if (msgRes.ok) messages = (await msgRes.json()).messages ?? [];
+          if (evRes.ok) events = (await evRes.json()).events ?? [];
         }
         if (!alive) return;
         setItems(buildExecutionTimeline({
           missions: tasks.tasks ?? [], graphTasks: tasks.graphTasks ?? [],
-          computerStatus: computer?.computer?.status ?? null, messages,
+          computerStatus: computer?.computer?.status ?? null, messages, events,
         }));
       } catch {
         if (alive) setError("Não consegui carregar a execução agora. Tente de novo.");
       } finally { if (alive) setLoading(false); }
-    })();
-    return () => { alive = false; };
+    };
+    void load();
+    // Atualiza durante/depois da execução — aba aberta não congela
+    // em estado da rodada anterior.
+    const interval = window.setInterval(() => void load(), 5000);
+    return () => { alive = false; window.clearInterval(interval); };
   }, [botId]);
 
   return (

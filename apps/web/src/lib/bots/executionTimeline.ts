@@ -39,6 +39,8 @@ export function buildExecutionTimeline(input: {
   graphTasks?: Array<{ title: string; status: string; startedAt?: string | null; completedAt?: string | null }>;
   computerStatus?: string | null;
   messages?: Array<{ role: string; content: string; createdAt?: string | null }>;
+  /** Eventos reais do computador (cauda): checkpoint/estado/intervenção. */
+  events?: Array<{ source: string; type: string; payload: Record<string, unknown>; createdAt?: string | null }>;
 }): TimelineItem[] {
   const items: TimelineItem[] = [];
   for (const m of input.missions ?? []) {
@@ -50,13 +52,55 @@ export function buildExecutionTimeline(input: {
     items.push({ when: t.completedAt ?? t.startedAt ?? null, label: "Etapa", detail: `${t.title} — ${t.status === "COMPLETED" ? "concluída" : t.status === "RUNNING" ? "em andamento" : "aguardando"}` });
   }
   if (input.computerStatus) {
-    const label = input.computerStatus === "ready" ? "Computador ligado" : input.computerStatus === "reconnecting" ? "Computador reconectando" : "Computador desligado";
+    // "creating" é ligando, nunca "desligado" (falso na bateria).
+    const label =
+      input.computerStatus === "ready"
+        ? "Computador ligado"
+        : input.computerStatus === "reconnecting"
+          ? "Computador reconectando"
+          : input.computerStatus === "creating"
+            ? "Computador ligando"
+            : "Computador desligado";
     items.push({ when: null, label, detail: "Veja a tela ao vivo na aba Computador." });
+  }
+  // Passos reais do loop a partir dos eventos persistidos: ações
+  // concluídas do checkpoint mais recente + estado atual nomeado.
+  const computerEvents = (input.events ?? []).filter(
+    (e) => e.source === "computer" && e.type === "state_update" && e.payload?.computer === true
+  );
+  const lastComputer = computerEvents[computerEvents.length - 1];
+  if (lastComputer) {
+    const state = typeof lastComputer.payload.state === "string" ? lastComputer.payload.state : null;
+    const checkpoint = (lastComputer.payload.checkpoint ?? null) as
+      | { objective?: unknown; currentStep?: unknown; completedActions?: unknown }
+      | null;
+    const actions = Array.isArray(checkpoint?.completedActions)
+      ? checkpoint.completedActions.filter((a): a is string => typeof a === "string")
+      : [];
+    for (const action of actions.slice(-8)) {
+      items.push({ when: lastComputer.createdAt ?? null, label: "Passo do bot", detail: humanizeExecutionText(action).slice(0, 240) });
+    }
+    if (state === "waiting_human") {
+      items.push({
+        when: lastComputer.createdAt ?? null,
+        label: "Esperando você",
+        detail: "Parou esperando sua parte (login/verificação) — card na conversa; depois retoma sozinho.",
+      });
+    } else if (state === "working" && typeof checkpoint?.currentStep === "string" && checkpoint.currentStep) {
+      items.push({ when: lastComputer.createdAt ?? null, label: "Agora", detail: checkpoint.currentStep.slice(0, 240) });
+    }
   }
   for (const msg of input.messages ?? []) {
     if (msg.role !== "assistant") continue;
     const detail = humanizeExecutionText(msg.content);
     if (detail) items.push({ when: msg.createdAt ?? null, label: "Ação do bot", detail: detail.slice(0, 240) });
   }
-  return items.sort((a, b) => new Date(b.when ?? 0).getTime() - new Date(a.when ?? 0).getTime()).slice(0, 40);
+  const seen = new Set<string>();
+  const deduped = items.filter((item) => {
+    const key = `${item.label}:${item.detail.trim().toLowerCase()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return deduped.sort((a, b) => new Date(b.when ?? 0).getTime() - new Date(a.when ?? 0).getTime()).slice(0, 40);
 }

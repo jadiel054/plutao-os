@@ -229,3 +229,26 @@ export function formatPageSnapshotDiff(
   }
   return lines.join("\n");
 }
+
+/**
+ * Banner de cookies visível na tela: nomeia em vez de deixar o popup
+ * mudo no quadro (bateria 2026-12-19, Mercado Livre). Devolve o rótulo
+ * do botão de aceitar quando ele existe, para o agente dispensar o
+ * banner como próximo passo; sem botão, só nomeia. Pura.
+ */
+export function cookieBannerAcceptLabel(
+  snapshot: Pick<PageSnapshot, "text" | "elements"> | null | undefined
+): string | null {
+  if (!snapshot) return null;
+  const text = normalizeLabel(snapshot.text ?? "");
+  const mentionsCookies = /\bcookies?\b/.test(text);
+  const accept = snapshot.elements.find((el) => {
+    const label = normalizeLabel(safeElementLabel(el));
+    return (
+      /aceitar( todos| cookies)?$|accept( all| cookies)?$|concordo|entendi|ok, entendi/.test(label) &&
+      (mentionsCookies || /cookie/.test(label))
+    );
+  });
+  if (accept) return safeElementLabel(accept);
+  return mentionsCookies ? "" : null;
+}

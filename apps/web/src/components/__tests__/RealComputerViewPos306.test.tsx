@@ -67,7 +67,7 @@ describe("RealComputerView — estado consistente com o card (pós-#306)", () =>
       expect(sources.length).toBe(1);
       // 409 CHANNEL_BUSY: EventSource dispara error.
       act(() => sources[0]!.listeners["error"]?.());
-      expect(screen.getByText(/aberta em outra janela/)).toBeTruthy();
+      expect(screen.getByText(/se reconectando aqui/)).toBeTruthy();
       await act(async () => {
         vi.advanceTimersByTime(3_000);
       });

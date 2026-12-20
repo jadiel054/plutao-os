@@ -72,8 +72,14 @@ export function plainComputerError(raw: string | null | undefined): string | nul
     }
     return "O computador não respondeu como esperado. Tente novamente.";
   }
-  if (/CDP|Chromium remoto|CHANNEL_BUSY/i.test(text)) {
-    return "A conexão com o navegador do bot caiu. Tente de novo.";
+  if (/CDP|Chromium remoto|CHANNEL_BUSY|outra instância|outra janela|canal vivo/i.test(text)) {
+    return "A tela ainda está se reconectando — aguarde alguns segundos que ela volta sozinha; se não voltar, tente de novo.";
+  }
+  if (/timeout|timed out|tempo esgotado|network error|failed to fetch/i.test(text)) {
+    return "A página demorou demais para responder e nada foi concluído. Tente de novo — se repetir, o site pode estar lento ou bloqueando o acesso.";
+  }
+  if (/PERSISTENCE_UNAVAILABLE|persistência|durável indisponível/i.test(text)) {
+    return "Não consegui confirmar o estado do computador agora, então nada foi executado. Tente de novo em instantes.";
   }
   if (/^[A-Z][A-Z0-9_]+$/.test(text)) {
     return "O computador não respondeu como esperado. Tente novamente.";

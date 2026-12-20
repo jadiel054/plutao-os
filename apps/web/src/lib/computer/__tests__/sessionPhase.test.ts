@@ -87,8 +87,14 @@ describe("formatRemaining", () => {
 
 describe("plainComputerError — CDP em português simples", () => {
   it("não expõe termo interno", () => {
-    expect(plainComputerError("conexão CDP perdida")).toBe(
-      "A conexão com o navegador do bot caiu. Tente de novo."
-    );
+    expect(plainComputerError("conexão CDP perdida")).toContain("reconectando");
+  });
+});
+
+describe("plainComputerError — sem termo interno (bateria 2026-12-19)", () => {
+  it("timeout e outra instância viram linguagem clara com recuperação", () => {
+    expect(plainComputerError("Navigation timeout of 30000 ms exceeded")).toContain("demorou demais");
+    expect(plainComputerError("canal vivo em outra instância")).toContain("reconectando");
+    expect(plainComputerError("network error")).toContain("demorou demais");
   });
 });
