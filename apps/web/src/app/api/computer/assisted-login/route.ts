@@ -61,7 +61,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, status: outcome.status, message: outcome.detail });
     }
     const checkpoint = await getLatestCheckpoint(conversationId).catch(() => null);
-    await resolveHumanIntervention(conversationId, "login feito com o cofre pelo card seguro").catch(() => undefined);
+    try {
+      await resolveHumanIntervention(conversationId, "login feito com o cofre pelo card seguro");
+    } catch {
+      // Falha fechada (Fatia A): login feito, mas o gate não fechou no
+      // estado persistido — dizer isso em vez de fingir retomada.
+      return NextResponse.json(
+        {
+          ok: false,
+          status: "gate_record_failed",
+          message:
+            "Login feito com o cofre, mas não consegui registrar o fechamento do gate — tente de novo para retomar.",
+        },
+        { status: 503 }
+      );
+    }
     // Pós-login: prossegue SOZINHO a tarefa original até concluir —
     // lê a tela autenticada, clica/digita/navega e entrega evidência,
     // sem o Jadiel pedir de novo nem fazer manual.

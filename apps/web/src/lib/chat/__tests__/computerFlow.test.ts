@@ -57,6 +57,8 @@ import {
   saveComputerCheckpoint,
   type ComputerCheckpoint,
 } from "../computerFlow";
+import { FakeRunStore } from "@/lib/runs/fakeRunStore";
+import { setRunStoreForTests } from "@/lib/runs/runStore";
 
 function checkpointPart(override: Partial<ComputerCheckpoint> = {}): ComputerCheckpoint {
   return {
@@ -77,6 +79,7 @@ function fakeEvent(type: string, payload: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+  setRunStoreForTests(new FakeRunStore());
   h.rows = [];
   h.savedEvents.length = 0;
   h.appendConversationEvent.mockReset();

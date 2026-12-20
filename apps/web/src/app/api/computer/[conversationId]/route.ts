@@ -14,6 +14,7 @@ import { previewBrowserHandoff, resumeAfterHumanReturn } from "@/lib/chat/comput
 import { computerSessions } from "@/lib/computer/sessionManager";
 import type { DurableControllerState } from "@/lib/computer/sessionManager";
 import { PersistenceUnavailableError } from "@/lib/computer/store";
+import { recordTakeoverForConversation } from "@/lib/runs/runRecorder";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -193,6 +194,26 @@ export async function POST(
       ? "usuário assumiu o controle (mouse e teclado dele)"
       : "controle devolvido ao agente"
   );
+
+  // Fatia A: takeover/devolução como transição do run (gate pendente
+  // NÃO é apagado pelo takeover). O CAS durável já mudou o controller;
+  // falha de registro é visível (503), nunca silenciosa.
+  try {
+    await recordTakeoverForConversation({
+      conversationId,
+      started: body.action === "takeover",
+    });
+  } catch {
+    return NextResponse.json(
+      {
+        error: "RUN_STATE_UNAVAILABLE",
+        message:
+          "O controle mudou, mas não consegui registrar a transição no estado da missão — tente de novo.",
+        controller,
+      },
+      { status: 503 }
+    );
+  }
 
   if (body.action === "release") {
     // Devolução com contexto OPCIONAL: persiste o resultado da intervenção

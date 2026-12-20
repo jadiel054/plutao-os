@@ -14,8 +14,15 @@ import * as schema from "./schema";
 import * as schemaMcp from "./schema-mcp";
 import * as schemaGates from "./schema-gates";
 import * as schemaRateLimit from "./schema-rate-limit";
+import * as schemaRuns from "./schema-runs";
 
-const fullSchema = { ...schema, ...schemaMcp, ...schemaGates, ...schemaRateLimit };
+const fullSchema = {
+  ...schema,
+  ...schemaMcp,
+  ...schemaGates,
+  ...schemaRateLimit,
+  ...schemaRuns,
+};
 
 export type Db = ReturnType<typeof createDb>;
 

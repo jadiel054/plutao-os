@@ -34,6 +34,12 @@ import { getDb } from "@/lib/db";
 import { appendConversationEvent } from "@/lib/events/appendConversationEvent";
 import { emitComputerState } from "./computer";
 import {
+  gateKindForIntervention,
+  recordGateClosedForConversation,
+  recordGateOpened,
+  supersedeActiveRunForConversation,
+} from "@/lib/runs/runRecorder";
+import {
   COMPUTER_SOURCE,
   readInterventionStateFromEvents,
   emptyCheckpoint,
@@ -146,6 +152,21 @@ export async function requestHumanIntervention(
     ...normalizeCheckpoint(request.checkpoint),
     updatedAt: Date.now(),
   };
+  // Fatia A: o gate nasce como objeto persistido (runs/gates) ANTES do
+  // evento velho que o card lê. Falha de registro LANÇA (falha fechada):
+  // nunca prometer card sem gate gravado. Leitura do card segue velha
+  // até a Fatia B.
+  await recordGateOpened({
+    conversationId,
+    userId: request.userId ?? null,
+    botId: request.botId ?? null,
+    objective: checkpoint.objective || request.reason,
+    gateKind: request.gateKind ?? gateKindForIntervention({ kind: request.kind }),
+    pageUrl: request.pageUrl ?? checkpoint.pageUrl,
+    reason: request.reason,
+    stepId: request.stepId,
+    run: request.run,
+  });
   await emitComputerState(conversationId, "waiting_human", request.reason, {
     intervention: {
       kind: request.kind ?? null,
@@ -166,6 +187,14 @@ export async function resolveHumanIntervention(
   conversationId: string,
   note: string | null
 ): Promise<ComputerCheckpoint | null> {
+  // Fatia A: fecha o gate persistido primeiro (falha fechada); o evento
+  // velho de retomada vem depois, como hoje.
+  await recordGateClosedForConversation({
+    conversationId,
+    outcome: "resolved",
+    actor: "user",
+    note,
+  });
   const previous = await getLatestCheckpoint(conversationId);
   const checkpoint: ComputerCheckpoint = previous
     ? {
@@ -256,6 +285,12 @@ export async function supersedePendingLoginIntervention(
     },
     updatedAt: Date.now(),
   };
+  // Fatia A: run anterior marcado superseded (gate pendente cancelado na
+  // mesma transação) antes do evento velho; o run novo nasce no passo.
+  await supersedeActiveRunForConversation(
+    conversationId,
+    "pedido novo explícito substituiu a espera de login anterior"
+  );
   await emitComputerState(
     conversationId,
     "working",

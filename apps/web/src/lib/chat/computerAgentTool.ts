@@ -19,7 +19,16 @@
  *    após o login ele continua usando a SESSÃO autenticada (cookies vivem
  *    no navegador, não no agente).
  */
+import { randomUUID } from "node:crypto";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
+import {
+  ensureRunForStep,
+  gateKindForIntervention,
+  recordBlockedByGate,
+  recordToolFinished,
+  recordToolStarted,
+  type RunRecord,
+} from "@/lib/runs/runRecorder";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import type { ComputerActionResult, ComputerBrowserAction, ComputerSession } from "@/lib/computer/provider";
 import type { ToolName, ToolResult } from "@/lib/runtime/tools/types";
@@ -308,11 +317,46 @@ export async function runComputerAgentStep(opts: {
         objective: parsedEarly.objective?.trim() || "tarefa no navegador remoto",
         pageUrl: parsedEarly.action.url,
       };
-      await supersedePendingLoginIntervention(opts.conversationId, next).catch(() => undefined);
-      if (sessionConversationId !== opts.conversationId) {
-        await supersedePendingLoginIntervention(sessionConversationId, next).catch(() => undefined);
+      try {
+        await supersedePendingLoginIntervention(opts.conversationId, next);
+        if (sessionConversationId !== opts.conversationId) {
+          await supersedePendingLoginIntervention(sessionConversationId, next);
+        }
+      } catch {
+        // Falha fechada (Fatia A): sem registrar o supersede, o gate
+        // velho continua vigente — não navegar para o site novo.
+        return toolFailure(
+          tool,
+          "RUN_STATE_UNAVAILABLE",
+          "Não consegui registrar a substituição da espera de login anterior — nenhuma ação executada; tente de novo."
+        );
       }
     } else {
+      // Fatia A: bloqueio registrado no run/gate persistido (ponte do
+      // legado: cria run+gate se ainda não existirem). Falha de
+      // registro é nomeada, nunca silenciosa.
+      try {
+        await recordBlockedByGate({
+          conversationId: opts.conversationId,
+          userId: opts.userId,
+          botId,
+          objective:
+            pendingLogin.objective?.trim() ||
+            parsedEarly?.objective?.trim() ||
+            "tarefa no navegador remoto",
+          gateKind: gateKindForIntervention({
+            kind: "login",
+            manualOnly: isAutomatedLoginForbiddenHost(pendingLogin.pageUrl),
+          }),
+          pageUrl: pendingLogin.pageUrl,
+        });
+      } catch {
+        return toolFailure(
+          tool,
+          "RUN_STATE_UNAVAILABLE",
+          "Login aguardando você, mas não consegui registrar o estado da espera — nenhuma ação executada; tente de novo."
+        );
+      }
       return {
         ok: true,
         tool,
@@ -386,6 +430,62 @@ export async function runComputerAgentStep(opts: {
         );
   }
 
+  // FATIA A: run vigente + tool_started registrados ANTES de qualquer
+  // ação no navegador. Falha de registro = falha fechada: nenhum
+  // comando é executado sem o estado gravado (migration 0057 precisa
+  // estar aplicada antes deste código ir a produção).
+  const stepId = randomUUID();
+  let run: RunRecord;
+  try {
+    run = await ensureRunForStep({
+      userId: opts.userId,
+      botId,
+      conversationId: opts.conversationId,
+      objective: parsed.objective?.trim() || "tarefa no navegador remoto",
+      explicitNewRequest: parsed.explicitNewRequest === true,
+    });
+    run = await recordToolStarted(run, {
+      stepId,
+      actionKind: parsed.action.kind,
+      objective: parsed.objective,
+      currentStep: parsed.currentStep,
+      pageUrl: parsed.action.kind === "navigate" ? parsed.action.url : null,
+    });
+  } catch {
+    await ephemeralRef.current?.close().catch(() => undefined);
+    return toolFailure(
+      tool,
+      "RUN_STATE_UNAVAILABLE",
+      "Não consegui registrar o início deste passo no estado da missão — nenhuma ação executada; tente de novo."
+    );
+  }
+  // tool_finished de cada saída; falha de registro vira falha nomeada
+  // (nunca sucesso sem estado). Saída tardia de run superseded/parado é
+  // descartada pelo fencing e registrada como tal.
+  const finishStep = async (input: {
+    ok: boolean;
+    status?: string;
+    error?: string;
+    pageUrl?: string | null;
+    pageTitle?: string | null;
+  }): Promise<ToolResult | null> => {
+    try {
+      const finished = await recordToolFinished(run, {
+        stepId,
+        actionKind: parsed.action.kind,
+        ...input,
+      });
+      run = finished.run;
+      return null;
+    } catch {
+      return toolFailure(
+        tool,
+        "RUN_STATE_UNAVAILABLE",
+        "A ação terminou, mas não consegui registrar o resultado no estado da missão — confira a tela antes de repetir."
+      );
+    }
+  };
+
   try {
     const snap = session.snapshot();
     // "inspect": lê a página atual sem navegar (refreshPageInfo vivo;
@@ -431,6 +531,8 @@ export async function runComputerAgentStep(opts: {
         if (target) {
           targetLabel = target.label;
           if (act.kind === "type" && isPasswordElement(target)) {
+            const finishFailure = await finishStep({ ok: false, error: "PASSWORD_FIELD" });
+            if (finishFailure) return finishFailure;
             return toolFailure(
               tool,
               "PASSWORD_FIELD",
@@ -445,8 +547,20 @@ export async function runComputerAgentStep(opts: {
       }
       const check = checkDestructiveAction({ label: targetLabel, objective: parsed.objective });
       if (check.destructive && !check.authorized) {
+        const finishFailure = await finishStep({
+          ok: true,
+          status: "WAITING_HUMAN_CONFIRMATION",
+          pageUrl: session.snapshot().pageUrl ?? null,
+        });
+        if (finishFailure) return finishFailure;
         await requestHumanIntervention(opts.conversationId, {
           kind: "confirmation",
+          gateKind: "approval",
+          pageUrl: session.snapshot().pageUrl ?? null,
+          userId: opts.userId,
+          botId,
+          stepId,
+          run: { id: run.id, epoch: run.epoch },
           reason: `Parei antes de uma ação de ${check.kind} ("${targetLabel}") que não estava autorizada no objetivo.`,
           instruction:
             "Assuma o navegador para fazer você mesmo, ou peça de novo autorizando essa ação explicitamente. Nada foi executado.",
@@ -613,8 +727,21 @@ export async function runComputerAgentStep(opts: {
     }
 
     if (challenge && !result?.isLogin) {
+      const finishFailure = await finishStep({
+        ok: true,
+        status: "WAITING_HUMAN_CHALLENGE",
+        pageUrl: result?.pageUrl ?? afterSnapshot?.url ?? null,
+        pageTitle: result?.pageTitle ?? afterSnapshot?.title ?? null,
+      });
+      if (finishFailure) return finishFailure;
       await requestHumanIntervention(opts.conversationId, {
         kind: "challenge",
+        gateKind: "challenge",
+        pageUrl: result?.pageUrl ?? afterSnapshot?.url ?? null,
+        userId: opts.userId,
+        botId,
+        stepId,
+        run: { id: run.id, epoch: run.epoch },
         reason: `Parei porque a página pediu ${challenge}.`,
         instruction:
           "Assuma o navegador, resolva a verificação e devolva o controle — eu retomo o objetivo daqui. Nunca cole código/senha no chat.",
@@ -648,6 +775,12 @@ export async function runComputerAgentStep(opts: {
       }).catch(() => null);
       if (attempt?.status === "logged_in") {
         await collectSnapshot();
+        const finishFailure = await finishStep({
+          ok: true,
+          status: "ACTION_OK",
+          pageUrl: attempt.pageUrl,
+        });
+        if (finishFailure) return finishFailure;
         return {
           ok: true, tool, input: "",
           output: JSON.stringify({
@@ -661,8 +794,25 @@ export async function runComputerAgentStep(opts: {
       const manualOnly = isAutomatedLoginForbiddenHost(result.pageUrl);
       let loginHost = result.pageUrl;
       try { loginHost = new URL(result.pageUrl).hostname.replace(/^www\./, ""); } catch { /* mantém */ }
+      const finishFailure = await finishStep({
+        ok: true,
+        status: "WAITING_HUMAN_LOGIN",
+        pageUrl: result.pageUrl,
+        pageTitle: result.pageTitle ?? null,
+      });
+      if (finishFailure) return finishFailure;
       await requestHumanIntervention(opts.conversationId, {
         kind: "login",
+        gateKind: gateKindForIntervention({
+          kind: "login",
+          manualOnly,
+          method: attempt?.status === "email_code" ? "email_code" : null,
+        }),
+        pageUrl: result.pageUrl,
+        userId: opts.userId,
+        botId,
+        stepId,
+        run: { id: run.id, epoch: run.epoch },
         reason: manualOnly
           ? `Parei numa tela de login em ${loginHost}. Login manual direto no navegador, sem guardar nada no cofre.`
           : `Parei numa tela de login em ${loginHost}. ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`,
@@ -695,6 +845,13 @@ export async function runComputerAgentStep(opts: {
     }
 
     if (actionFailureRef.current) {
+      const finishFailure = await finishStep({
+        ok: false,
+        error: actionFailureRef.current.error,
+        pageUrl: result?.pageUrl ?? null,
+        pageTitle: result?.pageTitle ?? null,
+      });
+      if (finishFailure) return finishFailure;
       return toolFailure(
         tool,
         actionFailureRef.current.error,
@@ -704,6 +861,13 @@ export async function runComputerAgentStep(opts: {
       );
     }
 
+    const finishFailure = await finishStep({
+      ok: true,
+      status: "ACTION_OK",
+      pageUrl: result?.pageUrl ?? null,
+      pageTitle: result?.pageTitle ?? null,
+    });
+    if (finishFailure) return finishFailure;
     return {
       ok: true,
       tool,
@@ -725,6 +889,8 @@ export async function runComputerAgentStep(opts: {
       durationMs: 0,
     } satisfies ToolResult;
   } catch (error) {
+    const finishFailure = await finishStep({ ok: false, error: "ACTION_FAILED" });
+    if (finishFailure) return finishFailure;
     return toolFailure(
       tool,
       "ACTION_FAILED",

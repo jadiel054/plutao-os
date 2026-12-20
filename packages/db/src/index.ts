@@ -2,6 +2,7 @@ export * from "./schema";
 export * from "./schema-mcp";
 export * from "./schema-gates";
 export * from "./schema-events";
+export * from "./schema-runs";
 export * from "./schema-rate-limit";
 export * from "./schema-artemis";
 export { createDb, checkDatabaseConnection, type Db } from "./client";

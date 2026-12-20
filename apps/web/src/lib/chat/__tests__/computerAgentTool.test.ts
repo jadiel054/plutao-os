@@ -62,6 +62,8 @@ vi.mock("../computerFlow", () => ({
 }));
 
 import { parseAgentComputerInput, registrableDomain, runComputerAgentStep } from "../computerAgentTool";
+import { FakeRunStore } from "@/lib/runs/fakeRunStore";
+import { setRunStoreForTests } from "@/lib/runs/runStore";
 import type { ComputerSession } from "@/lib/computer/provider";
 
 function fakeSession(status = "ready"): ComputerSession {
@@ -100,6 +102,8 @@ function fakeSession(status = "ready"): ComputerSession {
 const BASE = { userId: "user-1", conversationId: "conv-1" };
 
 beforeEach(() => {
+  // Fatia A: recorder do loop sobre fake fiel (sem banco).
+  setRunStoreForTests(new FakeRunStore());
   h.isHumanInControl.mockResolvedValue(false);
   h.durableControllerState.mockResolvedValue("agent");
   h.getLatestCheckpoint.mockResolvedValue(null);

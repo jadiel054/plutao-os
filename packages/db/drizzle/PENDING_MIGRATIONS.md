@@ -1,5 +1,16 @@
 # Migrations de bots / computador — VERIFICADO: JÁ APLICADAS EM PRODUÇÃO
 
+> ## ⚠️ PENDENTE DE APLICAÇÃO: 0057 (Fatia A — runs/run_events/gates)
+>
+> `0057_runs_run_events_gates.sql` foi criada na Fatia A do plano
+> `plano-arquitetura-loop-gate-card-2026-12-20` e **NÃO está aplicada**
+> (registrada em 2026-12-20; nenhuma afirmação de aplicação).
+> **Ordem obrigatória: aplicar a 0057 no Neon ANTES do merge/deploy do
+> código da Fatia A.** O código novo falha fechado sem as tabelas
+> (erro de estado lança; o loop não executa passo sem registrar run) —
+> merge antes da migration quebra o loop de navegador por desenho,
+> nunca em silêncio. Aplicação só com autorização explícita do Jadiel.
+
 > **NÃO RODE `drizzle-kit migrate` NESTE BANCO.**
 > Testado em 2026-12-06 no branch temporário do Neon
 > `test-migrations-0036-0043` (cópia da main): as migrations 0036–0045
@@ -42,6 +53,8 @@
 | 0055 | `0055_bot_files_skills.sql` | **APLICADA em produção em 2026-12-14** (autorização do Jadiel; tabelas `bot_files`/`bot_skills` verificadas vazias no Neon) — arquivos e skills por bot (PR #283). |
 
 | 0056 | `0056_user_avatar.sql` | **APLICADA em produção em 2026-12-15** (autorização do Jadiel; colunas `users.avatar_url`/`users.avatar_source` verificadas no Neon) — foto de perfil do Google/GitHub ou upload (PR #286). |
+
+| 0057 | `0057_runs_run_events_gates.sql` | **PENDENTE — NÃO APLICADA** (Fatia A, 2026-12-20): tabelas `runs`/`run_events`/`gates`. Aplicar ANTES do merge/deploy da Fatia A, só com autorização do Jadiel. |
 
 ## Como conferir (somente leitura, sem aplicar nada)
 

@@ -23,6 +23,11 @@ import { runProcess } from "@/lib/runtime/tools/process";
 import { runExportTool } from "@/lib/runtime/tools/export";
 import { runComputerAgentStep } from "./computerAgentTool";
 import { getPendingLoginIntervention } from "./computerFlow";
+import {
+  recordObservationForConversation,
+  recordRunOutcomeForConversation,
+  recordTakeoverForConversation,
+} from "@/lib/runs/runRecorder";
 import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import { runGithub } from "@/lib/runtime/tools/github";
 import { runVercel } from "@/lib/runtime/tools/vercel";
@@ -1144,6 +1149,56 @@ export async function runChatBuildFlow(opts: {
     files.length > 0 ||
     artifactsPersisted > 0 ||
     (browserMode && loopState === "concluido_evidencia");
+
+  // FATIA A: desfecho que o loop já sabe, registrado no run vigente
+  // (só modo navegador; criação segue fora desta fatia). Esperando
+  // login/humano/aprovação não é desfecho — o gate já está gravado.
+  // Falha de registro LANÇA (falha fechada): não entregar conclusão
+  // que o estado não registrou.
+  if (browserMode && opts.conversationId) {
+    if (pausedForHuman) {
+      await recordTakeoverForConversation({
+        conversationId: opts.conversationId,
+        started: true,
+      });
+    } else if (!waitingLogin && !waitingHuman && !waitingGate) {
+      if (continuing) {
+        await recordObservationForConversation(opts.conversationId, {
+          budgetSlice: true,
+          successfulSteps: loopEvidence.successfulSteps ?? 0,
+          pageUrl: loopEvidence.pageUrl ?? undefined,
+        });
+      } else if (blockedReason) {
+        await recordRunOutcomeForConversation({
+          conversationId: opts.conversationId,
+          outcome: "failed",
+          reason: blockedReason,
+        });
+      } else if (modelFailed) {
+        await recordRunOutcomeForConversation({
+          conversationId: opts.conversationId,
+          outcome: "failed",
+          reason: "o modelo não respondeu neste passo",
+        });
+      } else if (hasEvidence) {
+        await recordRunOutcomeForConversation({
+          conversationId: opts.conversationId,
+          outcome: "completed",
+          evidence: [
+            loopEvidence.pageUrl ?? "",
+            loopEvidence.pageTitle ?? "",
+            `${loopEvidence.successfulSteps ?? 0} passo(s) de navegador com evidência`,
+          ].filter(Boolean),
+        });
+      } else {
+        await recordRunOutcomeForConversation({
+          conversationId: opts.conversationId,
+          outcome: "failed",
+          reason: "loop terminou sem evidência de conclusão",
+        });
+      }
+    }
+  }
 
   return {
     executed: true,
