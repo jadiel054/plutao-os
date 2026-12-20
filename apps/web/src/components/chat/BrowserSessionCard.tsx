@@ -17,6 +17,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { deriveBrowserCardView } from "@/lib/chat/floatingPresence";
+import { GATE_CHANGED_EVENT } from "@/components/chat/usePendingGate";
+import type { PendingGateDto } from "@/lib/chat/credentialCardView";
 
 export type BrowserSessionPresence = {
   /** false até a primeira leitura real — nunca dizer "desligado" antes. */
@@ -26,9 +28,21 @@ export type BrowserSessionPresence = {
   frameSrc: string;
   /** Quando o último quadro real chegou (presença: quadro vence poll). */
   frameAt?: number | null;
+  /**
+   * Gate/run da MESMA conversa, lidos junto da sessão: o card do chat
+   * principal não recebia o gate e dizia "sessão pronta/desligado"
+   * com o card de login esperando (bateria E).
+   */
+  gateLoaded?: boolean;
+  gatePending?: boolean;
+  waitingLogin?: boolean;
+  gateKind?: string | null;
+  gatePlatform?: string | null;
+  runStatus?: string | null;
+  lastGateClosed?: { outcome: string; at: string } | null;
 };
 
-const EMPTY: BrowserSessionPresence = { loaded: false, status: null, controller: null, frameSrc: "", frameAt: null };
+const EMPTY: BrowserSessionPresence = { loaded: false, status: null, controller: null, frameSrc: "", frameAt: null, gateLoaded: false, gatePending: false, waitingLogin: false, gateKind: null, gatePlatform: null, runStatus: null, lastGateClosed: null };
 const FRAME_MIN_INTERVAL_MS = 1500;
 
 /**
@@ -128,11 +142,52 @@ export function useBrowserSessionPresence(
       }
     };
 
+    const pollGate = async () => {
+      try {
+        const res = await fetch(
+          `/api/computer/${encodeURIComponent(conversationId)}/gate`,
+          { cache: "no-store" }
+        );
+        if (cancelled) return;
+        if (res.ok) {
+          const dto = (await res.json()) as PendingGateDto;
+          if (cancelled) return;
+          setPresence((prev) => ({
+            ...prev,
+            gateLoaded: true,
+            gatePending: Boolean(dto.gate),
+            waitingLogin: Boolean(dto.gate),
+            gateKind: dto.gate?.kind ?? null,
+            gatePlatform: dto.gate?.platform ?? null,
+            runStatus: dto.run?.status ?? null,
+            lastGateClosed: dto.lastGateClosed ?? null,
+          }));
+          return;
+        }
+      } catch {
+        /* rede: o próximo poll tenta de novo */
+      }
+      if (!cancelled) setPresence((prev) => ({ ...prev, gateLoaded: true }));
+    };
+
     void poll();
-    const interval = window.setInterval(() => void poll(), 5000);
+    void pollGate();
+    const interval = window.setInterval(() => {
+      void poll();
+      void pollGate();
+    }, 5000);
+    const onGateChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ conversationId?: string | null }>).detail;
+      if (!detail?.conversationId || detail.conversationId === conversationId) {
+        void poll();
+        void pollGate();
+      }
+    };
+    window.addEventListener(GATE_CHANGED_EVENT, onGateChanged);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
+      window.removeEventListener(GATE_CHANGED_EVENT, onGateChanged);
       stopStream();
     };
   }, [conversationId, enabled, startStream, stopStream]);
@@ -154,6 +209,13 @@ export function BrowserSessionCard({ session, browserToolExecuting, onOpen }: Ca
     hasFrame: Boolean(session.frameSrc),
     frameAt: session.frameAt,
     browserToolExecuting,
+    loaded: session.loaded && session.gateLoaded !== false,
+    gatePending: session.gatePending,
+    waitingLogin: session.waitingLogin,
+    gateKind: session.gateKind,
+    gatePlatform: session.gatePlatform,
+    runStatus: session.runStatus,
+    lastGateClosed: session.lastGateClosed,
   });
   if (!view.visible) return null;
 

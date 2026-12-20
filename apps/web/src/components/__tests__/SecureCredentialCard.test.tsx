@@ -104,7 +104,7 @@ describe("SecureCredentialCard — gate pendente (Fatia B)", () => {
   it("renderiza do gate (com botId), método pré-selecionado e salva email/senha no cofre", async () => {
     render(<SecureCredentialCard conversationId="conv-1" preferredBotId="bot-1" />);
     expect(await screen.findByTestId("secure-credential-card")).toBeTruthy();
-    expect(screen.getByText(/shopee\.com\.br/)).toBeTruthy();
+    expect(screen.getByText(/Shopee/)).toBeTruthy();
     expect(screen.getByText(/entrar na loja/)).toBeTruthy();
     // Fonte única: /gate com botId, nenhum /events.
     expect(urls.some((u) => u === "/api/computer/conv-1/gate?botId=bot-1")).toBe(true);
@@ -120,7 +120,7 @@ describe("SecureCredentialCard — gate pendente (Fatia B)", () => {
     fireEvent.click(screen.getByTestId("credential-save"));
 
     await waitFor(() => expect(screen.getByTestId("credential-feedback")).toBeTruthy());
-    expect(screen.getByTestId("credential-feedback").textContent).toContain("Guardado no cofre");
+    expect(screen.getByTestId("credential-feedback").textContent).toContain("Guardado com segurança");
     expect(vaultBodies).toHaveLength(1);
     expect(JSON.parse(vaultBodies[0]!)).toMatchObject({
       purpose: "site_login",

@@ -4,7 +4,10 @@ import { conversations, messages } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { extractGateIdsFromMessages, lookupGatesForUser, reconstructMessagesGateStatus } from "@/lib/chat/gateLookup";
-import { sanitizeHistoryMessages } from "@/lib/chat/historySanitize";
+import {
+  sanitizeAssistantHistoryContent,
+  sanitizeHistoryMessages,
+} from "@/lib/chat/historySanitize";
 import { filterQueuedFromHistory } from "@/lib/chat/serverQueueServer";
 
 export const runtime = "nodejs";
@@ -102,8 +105,11 @@ export async function POST(
       return NextResponse.json({ error: "Payload inválido" }, { status: 400 });
     }
     const userText = typeof body.userText === "string" ? body.userText.slice(0, MAX_LOCAL_CONTENT) : "";
-    const assistantText =
+    const assistantTextRaw =
       typeof body.assistantText === "string" ? body.assistantText.slice(0, MAX_LOCAL_CONTENT) : "";
+    // Modo local grava pela mesma sanitização central da escrita:
+    // evidência/JSON cru do modelo local não entra no histórico.
+    const assistantText = sanitizeAssistantHistoryContent(assistantTextRaw);
     if (!assistantText.trim()) {
       return NextResponse.json({ error: "assistantText é obrigatório" }, { status: 400 });
     }

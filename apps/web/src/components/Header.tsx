@@ -11,7 +11,13 @@ import { BrandMark } from "@/components/BrandMark";
 import { GuestChatMigrate } from "@/components/GuestChatMigrate";
 import { DesktopNav } from "@/components/DesktopNav";
 import { GLOBAL_SEARCH_EVENT } from "@/components/GlobalSearch";
-import { USER_IDENTITY_EVENT, type UserIdentityChange } from "@/lib/auth/identity";
+import {
+  USER_IDENTITY_EVENT,
+  cacheUserIdentity,
+  readCachedUserIdentity,
+  type CachedUserIdentity,
+  type UserIdentityChange,
+} from "@/lib/auth/identity";
 
 export interface HeaderProps {
   userEmail?: string;
@@ -30,29 +36,39 @@ export function Header({ userEmail, onNotify, variant = "default", onOpenMenu, o
   const [isModeModalOpen, setIsModeModalOpen] = useState(false);
   // Identidade real (nome/foto) de uma fonte só: /api/auth/me. A prop
   // userEmail das páginas continua valendo como e-mail quando informada.
-  const [identity, setIdentity] = useState<{ name: string | null; email: string; avatarUrl: string | null } | null>(null);
+  // Semeia com a última identidade conhecida: remontar/navegar não
+  // alterna Jadiel/Conta Plutão até o /api/auth/me responder.
+  const [identity, setIdentity] = useState<CachedUserIdentity | null>(() =>
+    readCachedUserIdentity()
+  );
   useEffect(() => {
     let cancelled = false;
+    const cached = readCachedUserIdentity();
+    if (cached) setIdentity((prev) => prev ?? cached);
     void fetch("/api/auth/me", { cache: "no-store" })
       .then(async (res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data?.user) return;
-        setIdentity({
+        const next: CachedUserIdentity = {
           name: data.user.name ?? null,
           email: data.user.email ?? "",
           avatarUrl: data.user.avatarUrl ?? null,
-        });
+        };
+        cacheUserIdentity(next);
+        setIdentity(next);
       })
       .catch(() => undefined);
     // Foto/nome trocados no perfil atualizam o topo na hora.
     const onIdentity = (event: Event) => {
       const detail = (event as CustomEvent<UserIdentityChange>).detail;
       if (!detail) return;
-      setIdentity((prev) =>
-        prev
+      setIdentity((prev) => {
+        const next = prev
           ? { ...prev, name: detail.name, avatarUrl: detail.avatarUrl }
-          : { name: detail.name, email: userEmail ?? "", avatarUrl: detail.avatarUrl }
-      );
+          : { name: detail.name, email: userEmail ?? "", avatarUrl: detail.avatarUrl };
+        cacheUserIdentity(next);
+        return next;
+      });
     };
     window.addEventListener(USER_IDENTITY_EVENT, onIdentity);
     return () => {

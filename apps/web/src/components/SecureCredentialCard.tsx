@@ -24,6 +24,9 @@ import {
   type PendingGateDto,
 } from "@/lib/chat/credentialCardView";
 import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
+import { gatePlatformLabel } from "@/lib/computer/sessionPhase";
+import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { announceGateChanged } from "@/components/chat/usePendingGate";
 
 type BotOption = { id: string; name: string };
 type SavedAccount = { id: string; usernameMasked: string | null; label: string };
@@ -94,11 +97,23 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
     }
   }, [state.gateId, state.preselectedMethod]);
 
+  const prevConversationRef = useRef(conversationId);
   useEffect(() => {
+    // Troca de conversa: nada da espera anterior fica na tela nova.
+    // (Mudança só de bot preferido não reseta o card em uso.)
+    if (prevConversationRef.current !== conversationId) {
+      prevConversationRef.current = conversationId;
+      setState(credentialCardStateFromGate(null));
+      setFeedback(null);
+      setSaved(false);
+      setPassword("");
+      seenGateId.current = undefined;
+    }
     if (!conversationId) return;
     void refresh();
     const interval = window.setInterval(() => void refresh(), 4000);
     return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId, refresh]);
 
   useEffect(() => {
@@ -189,12 +204,13 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
           : {};
         if (loginData.ok) setSaved(true);
         setFeedback(
-          loginData.message ??
+          humanizeActivityText(loginData.message) ||
             "Não consegui entrar com a conta guardada — assuma o controle no card ao lado."
         );
         // O gate é a verdade: se o login assistido resolveu, o card
         // some já; se continua pendente, ele segue na tela.
         await refresh();
+        announceGateChanged(conversationId);
       } finally {
         setBusy(false);
       }
@@ -221,7 +237,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
           "Espera cancelada — não estou mais parado nesse login. Peça de novo quando quiser."
         );
       } else {
-        setFeedback(data.message ?? "Não consegui cancelar esta espera agora. Tente de novo.");
+        setFeedback(humanizeActivityText(data.message) || "Não consegui cancelar esta espera agora. Tente de novo.");
       }
       await refresh();
     } catch {
@@ -239,7 +255,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
       return;
     }
     if (!botId) {
-      setFeedback("Escolha de qual bot é o cofre — ou crie um bot primeiro.");
+      setFeedback("Escolha de qual bot é a conta guardada — ou crie um bot primeiro.");
       return;
     }
     setBusy(true);
@@ -260,12 +276,12 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         setPassword("");
         setSaved(true);
         const savedMsg =
-          `Guardado no cofre: ${data.credential?.label ?? state.host} (${data.credential?.usernameMasked ?? "conta identificada"}). `;
+          `Guardado com segurança: ${data.credential?.label ?? state.host} (${data.credential?.usernameMasked ?? "conta identificada"}). `;
         if (method === "email_code") {
           setFeedback(savedMsg + "O código chega no seu email quando for entrar — ele nunca fica guardado.");
         } else {
           // F6: salvar no card é o consentimento — loga e continua daí.
-          setFeedback(savedMsg + "Entrando com o cofre e continuando a tarefa…");
+          setFeedback(savedMsg + "Entrando com a conta guardada e continuando a tarefa…");
           const loginRes = await fetch("/api/computer/assisted-login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -274,17 +290,18 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
           const loginData = loginRes
             ? ((await loginRes.json().catch(() => ({}))) as { ok?: boolean; message?: string })
             : {};
-          setFeedback(savedMsg + (loginData.message ??
+          setFeedback(savedMsg + (humanizeActivityText(loginData.message) ||
             "Login guardado; se a tela de login continuar, assuma o controle no card ao lado."));
         }
         // Gate é a verdade pós-salvar: resolvido → card some (o
         // feedback fica); pendente (ex.: aguardando código) → segue.
         await refresh();
+        announceGateChanged(conversationId);
       } else {
-        setFeedback(data.message ?? "Não consegui salvar no cofre agora. Tente de novo.");
+        setFeedback(humanizeActivityText(data.message) || "Não consegui guardar com segurança agora. Tente de novo.");
       }
     } catch {
-      setFeedback("Falha de rede ao salvar no cofre. Nada foi guardado — tente de novo.");
+      setFeedback("Falha de rede ao guardar. Nada foi guardado — tente de novo.");
     } finally {
       setBusy(false);
     }
@@ -308,10 +325,10 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
     // que aconteceu (guardado/cancelado) não some junto.
     return feedback ? (
       <p
-        className="mt-2 text-[11px] text-[var(--text-secondary)]"
+        className="mt-2 text-xs text-[var(--text-secondary)]"
         data-testid="credential-feedback"
       >
-        {feedback}
+        {humanizeActivityText(feedback)}
       </p>
     ) : null;
   }
@@ -330,26 +347,33 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
       className="mt-2 rounded-xl border border-[var(--selo)]/40 bg-[var(--surface)]/70 p-3 space-y-2"
       data-testid="secure-credential-card"
     >
-      <p className="text-[11px] font-mono font-semibold text-[var(--selo)] uppercase">
+      <p className="text-xs font-semibold text-[var(--selo)]">
         Login necessário — card seguro
       </p>
-      <p className="text-xs text-[var(--text-primary)]">
-        Parei numa tela de login em <strong>{state.host}</strong>.{" "}
+      <p className="text-sm text-[var(--text-primary)]">
+        Parei numa tela de login
+        {gatePlatformLabel(state.platform ?? state.host)
+          ? <> da <strong>{gatePlatformLabel(state.platform ?? state.host)}</strong></>
+          : <> em <strong>{state.host}</strong></>}
+        .{" "}
         {manualOnly
-          ? "Esta plataforma exige login manual direto no navegador — assuma o controle no card ao lado e entre você mesmo. Nada é guardado no cofre."
+          ? "Esta plataforma exige login manual direto no navegador — assuma o controle no card ao lado e entre você mesmo. Nada fica guardado."
           : "Como você entra lá?"}
       </p>
+      {state.reason ? (
+        <p className="text-xs text-[var(--text-secondary)]">
+          {humanizeActivityText(state.reason)}
+        </p>
+      ) : null}
       {state.objective ? (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]">
-          Tarefa em andamento: {state.objective}
+        <p className="text-xs text-[var(--text-muted)]">
+          Tarefa em andamento: {humanizeActivityText(state.objective)}
         </p>
       ) : null}
       {state.supersededObjective ? (
-        <p
-          className="text-[10px] font-mono text-[var(--text-muted)]"
-          data-testid="credential-superseded"
-        >
-          Tarefa anterior substituída por este pedido: {state.supersededObjective}
+        <p className="text-xs text-[var(--text-muted)]" data-testid="credential-superseded">
+          Tarefa anterior substituída por este pedido:{" "}
+          {humanizeActivityText(state.supersededObjective)}
         </p>
       ) : null}
 
@@ -363,7 +387,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
           {bots.length > 1 ? (
             <label className="block space-y-1">
               <span className="text-[11px] text-[var(--text-secondary)]">
-                Cofre de qual bot?
+                Conta guardada de qual bot?
               </span>
               <select
                 value={botId}
@@ -371,7 +395,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
                 className={inputClass}
                 data-testid="credential-bot"
               >
-                <option value="">Escolha o bot do cofre</option>
+                <option value="">Escolha o bot da conta</option>
                 {bots.map((bot) => (
                   <option key={bot.id} value={bot.id}>
                     {bot.name}
@@ -451,21 +475,21 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
                 </label>
               ) : (
                 <p className="text-[11px] text-[var(--text-secondary)]">
-                  Guardo só o email e o método — o código é de uso único e nunca fica no cofre.
+                  Guardo só o email e o método — o código é de uso único e nunca fica guardado.
                 </p>
               )}
               {botId ? (
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  Guardar no cofre de {bots.find((b) => b.id === botId)?.name ?? "bot escolhido"}.
+                  Guardar com segurança para {bots.find((b) => b.id === botId)?.name ?? "o bot escolhido"}.
                 </p>
               ) : bots.length === 0 ? (
                 <p className="text-[11px] text-[var(--text-secondary)]">
-                  Ainda não há bot para guardar no cofre — crie um bot no chat ou faça o login
+                  Ainda não há bot para guardar a conta — crie um bot no chat ou faça o login
                   manualmente no card de intervenção.
                 </p>
               ) : (
                 <p className="text-[11px] text-[var(--text-secondary)]">
-                  Escolha o bot do cofre acima para guardar.
+                  Escolha o bot da conta acima para guardar.
                 </p>
               )}
               <button
@@ -475,7 +499,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
                 className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-xs font-semibold disabled:opacity-40"
                 data-testid="credential-save"
               >
-                {busy ? "Guardando…" : "Guardar no cofre"}
+                {busy ? "Guardando…" : "Guardar com segurança"}
               </button>
               <p className="text-[10px] text-[var(--text-muted)]">
                 O que você digitar aqui não vira mensagem e o agente não vê o valor.
@@ -500,8 +524,8 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
       ) : null}
 
       {feedback ? (
-        <p className="text-[11px] text-[var(--text-secondary)]" data-testid="credential-feedback">
-          {feedback}
+        <p className="text-xs text-[var(--text-secondary)]" data-testid="credential-feedback">
+          {humanizeActivityText(feedback)}
         </p>
       ) : null}
     </div>

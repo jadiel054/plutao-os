@@ -21,7 +21,7 @@ const KIND_LABEL: Record<TimelineEvent["kind"], string> = {
 };
 
 const SOURCE_LABEL: Record<string, string> = {
-  tool: "ferramenta",
+  tool: "ação registrada",
   observation: "resultado observado",
   evidence: "evidência",
   system: "sistema",
@@ -111,7 +111,7 @@ export function buildMissionTimeline(input: {
   events.push({
     id: `status-${input.missionId}-${input.status}`,
     kind: "status",
-    label: `Estado: ${humanizeStateLabel(input.status)}`,
+    label: humanizeStateLabel(input.status),
     detail: "Estado atual da missão",
     tone: statusTone(input.status),
   });
@@ -120,8 +120,8 @@ export function buildMissionTimeline(input: {
     events.push({
       id: `exec-${input.execution.id}`,
       kind: "execution",
-      label: `Execução: ${humanizeStateLabel(input.execution.status)}`,
-      detail: "registro da execução da missão",
+      label: `Execução ${humanizeStateLabel(input.execution.status)}`,
+      detail: "Registro da execução da missão",
       at: input.execution.checkpointAt,
       tone: statusTone(input.execution.status),
     });
@@ -168,7 +168,7 @@ export function buildMissionTimeline(input: {
 
 export function MissionTimeline({
   events,
-  emptyLabel = "Nenhum evento ainda. Abra a missão e execute passos para ver a timeline.",
+  emptyLabel = "Nenhum evento ainda. Abra a missão e execute passos para ver o andamento.",
 }: {
   events: TimelineEvent[];
   emptyLabel?: string;
@@ -194,20 +194,20 @@ export function MissionTimeline({
             >
               <div className="flex items-start justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)] leading-snug">
-                  {ev.label}
+                  {humanizeActivityText(ev.label)}
                 </span>
                 {ev.at ? (
-                  <span className="text-xs font-mono text-[var(--text-muted)] shrink-0">
+                  <span className="text-xs text-[var(--text-muted)] shrink-0">
                     {formatAt(ev.at)}
                   </span>
                 ) : null}
               </div>
               {ev.detail ? (
                 <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed break-words">
-                  {ev.detail}
+                  {humanizeActivityText(ev.detail)}
                 </p>
               ) : null}
-              <span className="mt-1 inline-block text-xs font-mono uppercase tracking-wide text-[var(--text-muted)]">
+              <span className="mt-1 inline-block text-xs text-[var(--text-muted)]">
                 {KIND_LABEL[ev.kind]}
               </span>
             </div>

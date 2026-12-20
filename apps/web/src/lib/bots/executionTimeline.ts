@@ -3,9 +3,9 @@
  * JSON cru de ferramenta nunca vai para a tela: ACTION_OK,
  * WAITING_HUMAN_LOGIN e erros viram frases em PT-BR com a evidência real.
  */
-import { shortUrlForDisplay, shortenUrlsInText } from "@/lib/chat/shortUrl";
+import { shortUrlForDisplay } from "@/lib/chat/shortUrl";
 import { humanizeActivityText, humanizeStateLabel } from "@/lib/chat/humanizeActivity";
-import { deriveComputerPresence } from "@/lib/computer/sessionPhase";
+import { deriveComputerPresence, gatePlatformLabel } from "@/lib/computer/sessionPhase";
 
 export type TimelineItem = { when: string | null; label: string; detail: string };
 
@@ -26,9 +26,12 @@ export function humanizeExecutionText(content: string): string {
       return where ? `Abriu ${where} e leu a tela.` : "Executou a ação no computador.";
     }
     if (status === "WAITING_HUMAN_LOGIN") {
-      return `Parou numa tela de login${url ? ` em ${url}` : ""} e pediu o método pelo card seguro.`;
+      const platform = gatePlatformLabel(url);
+      return platform
+        ? `Parou numa tela de login da ${platform} e pediu o método pelo card seguro.`
+        : `Parou numa tela de login${url ? ` em ${url}` : ""} e pediu o método pelo card seguro.`;
     }
-    if (status) return detail ? shortenUrlsInText(detail) : "Registrou o resultado da ação.";
+    if (status) return detail ? humanizeActivityText(detail) : "Registrou o resultado da ação.";
   } catch { /* texto comum */ }
   return "Registrou uma ação.";
 }
@@ -53,6 +56,8 @@ export function buildExecutionTimeline(input: {
    * da sala/Escritório: esperando login vence "desligado", fantasma
    * pós-cancelamento não é "trabalhando".
    */
+  /** false = gate ainda não lido: não afirmar desligado/sem tarefa. */
+  presenceKnown?: boolean;
   presence?: {
     runStatus?: string | null;
     waitingLogin?: boolean;
@@ -82,6 +87,8 @@ export function buildExecutionTimeline(input: {
   const presence = input.presence
     ? deriveComputerPresence({
         status: input.computerStatus,
+        loaded: input.presenceKnown,
+        gatePending: Boolean(input.presence.waitingLogin),
         runStatus: input.presence.runStatus,
         waitingLogin: input.presence.waitingLogin,
         gateKind: input.presence.gateKind,
@@ -103,6 +110,12 @@ export function buildExecutionTimeline(input: {
           : objective
             ? `Tarefa em andamento: ${objective}. Veja a tela ao vivo na aba Computador.`
             : "Veja a tela ao vivo na aba Computador.",
+    });
+  } else if (input.presenceKnown === false) {
+    items.push({
+      when: null,
+      label: "Verificando o estado…",
+      detail: "Lendo o computador e a tarefa atual do bot.",
     });
   } else if (input.computerStatus) {
     // "creating" é ligando, nunca "desligado" (falso na bateria).

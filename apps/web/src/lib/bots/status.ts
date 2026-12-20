@@ -145,6 +145,7 @@ export async function getBotOperationalStatus(
         }
         const derived = deriveComputerPresence({
           runStatus: run.status,
+          gatePending: Boolean(gate),
           waitingLogin: Boolean(gate),
           gateKind: gate?.kind ?? null,
           gatePlatform: gate?.platform ?? null,
@@ -200,7 +201,11 @@ export async function getBotOperationalStatus(
     };
   } catch (err) {
     console.error("[bots/status] falhou", err);
-    return empty;
+    // Falha de leitura não é "pronto para trabalhar": estado desconhecido.
+    return {
+      ...empty,
+      presence: { ...empty.presence, label: "verificando o estado…" },
+    };
   }
 }
 

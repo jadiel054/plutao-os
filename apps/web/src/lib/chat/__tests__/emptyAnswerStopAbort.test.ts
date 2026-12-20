@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveEmptyAnswer, stripReasoningTags } from "../emptyAnswer";
+import {
+  attemptWithModelFallback,
+  resolveEmptyAnswer,
+  stripReasoningTags,
+} from "../emptyAnswer";
 import { isStopAbort } from "../stopAbort";
 import { mcpServerToConnectorView } from "../connectorRuntime";
 import { inventoryActivityStep } from "../evidenceGuard";
@@ -97,5 +101,68 @@ describe("resolveEmptyAnswer — retry mesmo modelo + fallback uma vez (Fatia E)
     await expect(
       resolveEmptyAnswer({ initial: "", retrySameModel: async () => "", fallbackModel: null })
     ).resolves.toEqual({ answer: "", fallbackAttempted: false, usedFallback: false });
+  });
+});
+
+describe("attemptWithModelFallback — contingência real + falha única", () => {
+  it("primária falha de rota -> contingência responde", async () => {
+    const attempt = await attemptWithModelFallback({
+      primary: async () => {
+        throw Object.assign(new Error("model not found"), { httpStatus: 404 });
+      },
+      fallback: async () => "resposta da contingência",
+      shouldFallback: () => true,
+    });
+    expect(attempt).toEqual({
+      ok: true,
+      value: "resposta da contingência",
+      usedFallback: true,
+    });
+  });
+
+  it("primária e contingência falham -> falha devolvida, sem propagar", async () => {
+    const attempt = await attemptWithModelFallback({
+      primary: async () => {
+        throw new Error("primária caiu");
+      },
+      fallback: async () => {
+        throw new Error("contingência caiu");
+      },
+      shouldFallback: () => true,
+    });
+    expect(attempt.ok).toBe(false);
+    if (!attempt.ok) expect(attempt.fallbackAttempted).toBe(true);
+  });
+
+  it("sem contingência ou falha não-de-rota não tenta fallback", async () => {
+    const fallback = vi.fn(async () => "x");
+    const attempt = await attemptWithModelFallback({
+      primary: async () => {
+        throw new Error("recusa de conteúdo");
+      },
+      fallback,
+      shouldFallback: () => false,
+    });
+    expect(attempt.ok).toBe(false);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("abort do usuário relança e nunca dispara contingência", async () => {
+    const fallback = vi.fn(async () => "x");
+    await expect(
+      attemptWithModelFallback({
+        primary: async () => {
+          throw new Error("aborted");
+        },
+        fallback,
+        shouldFallback: () => true,
+        isAbort: () => true,
+      })
+    ).rejects.toThrow("aborted");
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("raciocínio truncado sem fechamento é vazio, não resposta", () => {
+    expect(stripReasoningTags("<raciocinio>pensando sem fechar")).toBe("");
   });
 });

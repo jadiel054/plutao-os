@@ -88,6 +88,9 @@ const STATE_LABELS: Record<string, string> = {
   elevated: "elevada",
   full: "total",
   checkpoint: "ponto de retomada",
+  checkpoints: "pontos de retomada",
+  cofre: "conta guardada",
+  allowlist: "lista de permitidos",
   sandbox: "ambiente isolado",
   write_gate: "confirmação antes de gravar",
   gate_pending: "aguardando sua aprovação",
@@ -209,6 +212,46 @@ export function scrubEmbeddedJson(text: string): string {
  * Ordem importa: frases inteiras antes dos tokens soltos.
  */
 const TERM_REPLACEMENTS: Array<[RegExp, string | ((match: string, ...groups: string[]) => string)]> = [
+  // Bateria E: termos internos que vazavam em cards/timeline/histórico.
+  [/\bfontes da ferramenta\b/gi, "fontes consultadas"],
+  [/\bfonte da ferramenta\b/gi, "fonte consultada"],
+  [/\boperações de escrita\b/gi, "ações que alteram dados"],
+  [/\boperação de escrita\b/gi, "ação que altera dados"],
+  [/\bescritas externas\b/gi, "alterações externas"],
+  [/\bescrita externa\b/gi, "alteração externa"],
+  [/\bferramentas disponíveis\b/gi, "recursos que posso usar"],
+  [/\bferramenta disponível\b/gi, "recurso que posso usar"],
+  [/\besforço de raciocínio\b/gi, "tempo de pensamento"],
+  [/\besforço (médio|medio)\b/gi, "pensamento equilibrado"],
+  [/\besforço baixo\b/gi, "pensamento rápido"],
+  [/\besforço alto\b/gi, "pensamento aprofundado"],
+  [/\besforço (máximo|maximo|máx|max)\b/gi, "pensamento máximo"],
+  [/\bo modelo não respondeu\b/gi, "não consegui concluir este passo"],
+  [/\bmodelo não respondeu\b/gi, "não consegui concluir este passo"],
+  [/\bfalha na chamada ao modelo\b/gi, "não consegui concluir este passo"],
+  [/\bo servidor não confirmou\b/gi, "não consegui confirmar"],
+  [/\bservidor não confirmou\b/gi, "não foi confirmado"],
+  [/\ballowlist de terminal\b/gi, "comandos permitidos no terminal"],
+  [/\ballowlist do bot\b/gi, "recursos permitidos do bot"],
+  [/\bna allowlist\b/gi, "entre os permitidos"],
+  [/\bda allowlist\b/gi, "dos permitidos"],
+  [/\ballowlist auto-aprovada\b/gi, "permissões pré-aprovadas"],
+  [/\ballowlist\b/gi, "lista de permitidos"],
+  [/\bguardad[oa]s? no cofre\b/gi, "guardado com segurança"],
+  [/\bguardar no cofre\b/gi, "guardar com segurança"],
+  [/\bsalvar no cofre\b/gi, "salvar com segurança"],
+  [/\bsalvo no cofre\b/gi, "salvo com segurança"],
+  [/\bcofre de qual bot\b/gi, "conta de qual bot"],
+  [/\bbot do cofre\b/gi, "bot da conta guardada"],
+  [/\bcofre do bot\b/gi, "contas guardadas do bot"],
+  [/\bcofre de ([A-ZÀ-Ö][\wÀ-ö-]*)/g, "contas guardadas de $1"],
+  [/\bno cofre\b/gi, "com segurança"],
+  [/\bdo cofre\b/gi, "da conta guardada"],
+  [/\bcofre\b/gi, "conta guardada"],
+  [/\bcheckpoints\b/gi, "pontos de retomada"],
+  [/\bcheckpointAt\b/g, "ponto de retomada"],
+  [/\bruntime durável\b/gi, "execução salva"],
+  [/\bruntime\b/gi, "execução"],
   [/\bcomputador:\s*waiting_human\s*[—-]\s*/gi, "Aguardando você: "],
   [/\bcomputador:\s*human_control\s*[—-]\s*/gi, "Sob seu controle: "],
   [/\bcomputador:\s*(working|idle|error|completed|initializing)\s*[—-]\s*/gi, ""],
@@ -253,7 +296,7 @@ export function humanizeActivityText(
   opts: { maxLength?: number } = {}
 ): string {
   if (!raw) return "";
-  let out = scrubEmbeddedJson(String(raw));
+  let out = scrubEmbeddedJson(String(raw)).replace(/```[a-zA-Z0-9_-]*\n?/g, "");
   for (const [pattern, replacement] of TERM_REPLACEMENTS) {
     out = out.replace(pattern, replacement as never);
   }

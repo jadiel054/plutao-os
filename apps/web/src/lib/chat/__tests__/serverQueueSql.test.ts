@@ -71,6 +71,16 @@ describe("SQL da fila no servidor", () => {
     expect(sql).toMatch(/returning/i);
   });
 
+  it("claim vira delivered (não apaga) só em linha ainda queued", async () => {
+    const { port, captured } = capturingPort();
+    await port.claimQueued(CONV, ITEM);
+    const { sql } = captured[0];
+    expect(sql).toMatch(/update "messages"/i);
+    expect(sql).not.toMatch(/delete from/i);
+    expect(sql).toMatch(/delivered/);
+    expect(sql).toMatch(/queueState' = 'queued'/);
+  });
+
   it("promote queue→steer só em linha ainda queued, via jsonb_set", async () => {
     const { port, captured } = capturingPort();
     await port.promoteQueuedToSteer(CONV, ITEM);

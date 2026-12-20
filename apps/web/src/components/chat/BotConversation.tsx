@@ -24,6 +24,7 @@ import {
   fetchServerQueue,
   mergeServerQueueItems,
   postChatStop,
+  prePersistUserMessage,
   postServerQueueItem,
   QUEUE_CLAIM_FAILED_MESSAGE,
   QUEUE_CLAIM_TAKEN_MESSAGE,
@@ -95,6 +96,15 @@ export function BotConversation({
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
   sendingRef.current = sending;
+  // Refs síncronos: Enter/clique repetido antes do re-render não pode
+  // duplicar mensagem nem ler histórico/draft velhos (closure).
+  const messagesRef = useRef<ChatMessage[]>([]);
+  messagesRef.current = messages;
+  const draftRef = useRef("");
+  const queueHoldRef = useRef(false);
+  const sendNowInFlightRef = useRef(new Set<string>());
+  const [sendNowInFlight, setSendNowInFlight] = useState<ReadonlySet<string>>(new Set());
+  const stoppedTurnRef = useRef<number | null>(null);
   // Presença única (Fatia D): gate/run por identidade, não só o turno
   // local — sem turno, bot parado em login não é "pronto".
   const { dto: gateDto } = usePendingGate(conversationId, botId);
@@ -163,7 +173,9 @@ export function BotConversation({
           if (alive && serverQueue.ok && serverQueue.value.length > 0) {
             setQueue((prev) =>
               mergeServerQueueItems(prev, serverQueue.value, (item) => ({
-                id: item.id,
+                // Identidade é o clientId: usar o id da linha fazia o
+                // steer pós-reload inserir uma segunda linha (duplicada).
+                id: item.clientId ?? item.id,
                 text: item.text,
                 conversationId: id,
                 serverId: item.id,
@@ -196,7 +208,7 @@ export function BotConversation({
 
   /** Enfileira durante a execução: grava no servidor (fallback de aba nomeado). */
   function enqueueDraft() {
-    const raw = draft.trim();
+    const raw = draftRef.current.trim();
     if (!raw) return;
     if (queueRef.current.length >= COMPOSER_QUEUE_MAX) {
       setNotice(
@@ -217,7 +229,9 @@ export function BotConversation({
       conversationId,
       persisted: "tab",
     };
-    setQueue((prev) => [...prev, item]);
+    queueRef.current = [...queueRef.current, item];
+    setQueue(queueRef.current);
+    draftRef.current = "";
     setDraft("");
     if (!conversationId) {
       setNotice(QUEUE_TAB_FALLBACK_TOAST);
@@ -252,7 +266,15 @@ export function BotConversation({
    * claim sem resposta = continua na fila, sem despacho duplicado.
    */
   async function dispatchNextQueued() {
-    if (dispatchingRef.current || sendingRef.current) return;
+    // Run do servidor rodando (reload/outra aba): fila espera, não
+    // despacha turno paralelo por cima da execução.
+    if (
+      dispatchingRef.current ||
+      sendingRef.current ||
+      queueHoldRef.current ||
+      gateDto?.run?.status === "running"
+    )
+      return;
     const next = queueRef.current[0];
     if (!next) return;
     dispatchingRef.current = true;
@@ -266,7 +288,8 @@ export function BotConversation({
           itemId: serverId,
         });
         if (claim.kind === "taken") {
-          setQueue((prev) => prev.filter((queued) => queued.id !== next.id));
+          queueRef.current = queueRef.current.filter((queued) => queued.id !== next.id);
+          setQueue(queueRef.current);
           setNotice(QUEUE_CLAIM_TAKEN_MESSAGE);
           return;
         }
@@ -275,61 +298,97 @@ export function BotConversation({
           return;
         }
       }
-      setQueue((prev) => prev.filter((queued) => queued.id !== next.id));
-      await send(next.text, next.conversationId);
+      queueRef.current = queueRef.current.filter((queued) => queued.id !== next.id);
+      setQueue(queueRef.current);
+      await send(next.text, next.conversationId, { alreadyPersisted: Boolean(serverId) });
     } finally {
       dispatchingRef.current = false;
     }
   }
 
-  /** "Enviar agora" = steer: POST steer + claim + aborta o turno e despacha. */
+  /** Espera o turno abortado assentar (teto curto; fencing é no servidor). */
+  async function waitTurnSettle(timeoutMs = 600) {
+    const deadline = Date.now() + timeoutMs;
+    while (sendingRef.current && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+
+  /**
+   * "Enviar agora" = steer: POST steer + claim + aborta o turno,
+   * espera assentar e despacha. Reentrada (clique repetido durante o
+   * steer/claim) é barrada: antes o segundo clique reinseria a
+   * promovida, abortava o turno promovido e duplicava a mensagem,
+   * perdendo a tarefa em execução.
+   */
   async function sendNow(item: QueuedBotMessage) {
-    const pendingSync = queueSyncRef.current.get(item.id);
-    const syncedServerId = pendingSync ? await pendingSync : null;
-    let serverId = item.serverId ?? syncedServerId ?? undefined;
-    if (item.conversationId) {
-      const steer = await postServerQueueItem({
-        conversationId: item.conversationId,
-        text: item.text,
-        mode: "steer",
-        clientId: item.id,
-      });
-      if (steer.ok) {
-        serverId = steer.value.item.id;
-      } else if (serverId) {
-        setNotice(QUEUE_CLAIM_FAILED_MESSAGE);
-        return;
-      } else {
-        setNotice(QUEUE_TAB_FALLBACK_TOAST);
-      }
-      if (serverId) {
-        const claim = await claimServerQueueItem({
+    if (sendNowInFlightRef.current.has(item.id) || dispatchingRef.current) return;
+    sendNowInFlightRef.current.add(item.id);
+    setSendNowInFlight(new Set(sendNowInFlightRef.current));
+    dispatchingRef.current = true;
+    try {
+      const pendingSync = queueSyncRef.current.get(item.id);
+      const syncedServerId = pendingSync ? await pendingSync : null;
+      let serverId = item.serverId ?? syncedServerId ?? undefined;
+      if (item.conversationId) {
+        const steer = await postServerQueueItem({
           conversationId: item.conversationId,
-          itemId: serverId,
+          text: item.text,
+          mode: "steer",
+          clientId: item.id,
         });
-        if (claim.kind === "taken") {
-          setQueue((prev) => prev.filter((queued) => queued.id !== item.id));
-          setNotice(QUEUE_CLAIM_TAKEN_MESSAGE);
-          return;
-        }
-        if (claim.kind === "failed") {
+        if (steer.ok) {
+          serverId = steer.value.item.id;
+        } else if (serverId) {
           setNotice(QUEUE_CLAIM_FAILED_MESSAGE);
           return;
+        } else {
+          setNotice(QUEUE_TAB_FALLBACK_TOAST);
+        }
+        if (serverId) {
+          const claim = await claimServerQueueItem({
+            conversationId: item.conversationId,
+            itemId: serverId,
+          });
+          if (claim.kind === "taken") {
+            queueRef.current = queueRef.current.filter((queued) => queued.id !== item.id);
+            setQueue(queueRef.current);
+            setNotice(QUEUE_CLAIM_TAKEN_MESSAGE);
+            return;
+          }
+          if (claim.kind === "failed") {
+            setNotice(QUEUE_CLAIM_FAILED_MESSAGE);
+            return;
+          }
         }
       }
+      queueRef.current = queueRef.current.filter((queued) => queued.id !== item.id);
+      setQueue(queueRef.current);
+      queueHoldRef.current = false;
+      if (sendingRef.current) {
+        // Aborta o turno atual sem fechar gate pendente (o card seguro
+        // continua na conversa); espera assentar para o novo turno não
+        // correr em paralelo com o antigo nem ler histórico velho.
+        steerAbortTurnRef.current = turnRef.current;
+        abortRef.current?.abort();
+        await waitTurnSettle();
+      }
+      setNotice(
+        gateDto?.gate
+          ? "Redirecionei para a sua mensagem nova — a tarefa anterior ficou no histórico e a espera de login continua aberta no card seguro."
+          : "Redirecionei para a sua mensagem nova — a tarefa anterior ficou registrada no histórico."
+      );
+      await send(item.text, item.conversationId, { alreadyPersisted: Boolean(serverId) });
+    } finally {
+      dispatchingRef.current = false;
+      sendNowInFlightRef.current.delete(item.id);
+      setSendNowInFlight(new Set(sendNowInFlightRef.current));
     }
-    setQueue((prev) => prev.filter((queued) => queued.id !== item.id));
-    if (sendingRef.current) {
-      // Aborta o turno atual sem fechar gate pendente (o card seguro
-      // continua na conversa); o novo turno assume na sequência.
-      steerAbortTurnRef.current = turnRef.current;
-      abortRef.current?.abort();
-    }
-    await send(item.text, item.conversationId);
   }
 
   function discardQueued(item: QueuedBotMessage) {
-    setQueue((prev) => prev.filter((queued) => queued.id !== item.id));
+    queueRef.current = queueRef.current.filter((queued) => queued.id !== item.id);
+    setQueue(queueRef.current);
     if (!item.conversationId) return;
     const conversationId = item.conversationId;
     const pendingSync = queueSyncRef.current.get(item.id);
@@ -348,10 +407,17 @@ export function BotConversation({
     })();
   }
 
-  async function send(rawText?: string, originConversationId?: string | null) {
-    const raw = (rawText ?? draft).trim();
+  async function send(
+    rawText?: string,
+    originConversationId?: string | null,
+    opts: { alreadyPersisted?: boolean } = {}
+  ) {
+    const raw = (rawText ?? draftRef.current).trim();
     if (!raw) return;
-    if (sendingRef.current && rawText === undefined) {
+    if (
+      rawText === undefined &&
+      (sendingRef.current || gateDto?.run?.status === "running")
+    ) {
       enqueueDraft();
       return;
     }
@@ -368,13 +434,21 @@ export function BotConversation({
     sendingRef.current = true;
     setError(null);
     setLiveSteps([]);
-    if (rawText === undefined) setDraft("");
+    if (rawText === undefined) {
+      draftRef.current = "";
+      setDraft("");
+    }
+    queueHoldRef.current = false;
     const userMsg: ChatMessage = {
-      id: `local-${Date.now()}`,
+      id: crypto.randomUUID(),
       role: "user",
       content: text,
     };
-    setMessages((prev) => [...prev, userMsg]);
+    const historyWithUser = [...messagesRef.current, userMsg];
+    messagesRef.current = historyWithUser;
+    setMessages((prev) =>
+      prev.some((m) => m.id === userMsg.id) ? prev : [...prev, userMsg]
+    );
     const controller = new AbortController();
     abortRef.current = controller;
     try {
@@ -395,12 +469,26 @@ export function BotConversation({
         id = createData.conversation.id;
         setConversationId(id);
       }
+      // Mensagem gravada no histórico ANTES de executar: abort/stop/
+      // steer não apagam mais a tarefa da conversa.
+      if (!opts.alreadyPersisted && id) {
+        const persisted = await prePersistUserMessage({
+          conversationId: id,
+          text,
+          clientId: userMsg.id,
+        });
+        if (!persisted) {
+          setNotice(
+            "Não consegui gravar sua mensagem no histórico antes de executar — se interromper, ela pode não ficar registrada; a execução segue."
+          );
+        }
+      }
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          messages: [...messages, userMsg].slice(-32).map((m) => ({
+          messages: historyWithUser.slice(-32).map((m) => ({
             role: m.role,
             content: m.content,
           })),
@@ -530,6 +618,10 @@ export function BotConversation({
         // "Enviar agora" abortou este turno: o novo já assumiu, sem
         // mensagem de parada no meio da conversa.
         steerAbortTurnRef.current = null;
+      } else if (stoppedTurnRef.current === turn && isStopAbort(err, controller.signal.aborted)) {
+        // stop() já nomeou a parada (gate/fila) no aviso — sem
+        // mensagem genérica duplicada na conversa.
+        stoppedTurnRef.current = null;
       } else if (isStopAbort(err, controller.signal.aborted)) {
         setMessages((prev) => [
           ...prev,
@@ -562,18 +654,34 @@ export function BotConversation({
   // (claim no servidor antes; ver dispatchNextQueued).
   useEffect(() => {
     if (sending || queue.length === 0 || loading) return;
+    if (gateDto?.run?.status === "running") return;
     void dispatchNextQueued();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sending, queue, loading]);
+  }, [sending, queue, loading, gateDto?.run?.status]);
 
   async function stop() {
+    stoppedTurnRef.current = turnRef.current;
+    queueHoldRef.current = true;
     abortRef.current?.abort();
+    setSending(false);
+    sendingRef.current = false;
     if (!conversationId) {
-      setNotice(stopOutcomeMessage({ kind: "not_stopped", status: null }));
+      setNotice(
+        stopOutcomeMessage(
+          { kind: "not_stopped", status: null },
+          { queuedHeld: queueRef.current.length }
+        )
+      );
       return;
     }
-    const outcome = await postChatStop({ conversationId, botId });
-    setNotice(stopOutcomeMessage(outcome));
+    const outcome = await postChatStop({
+      conversationId,
+      botId,
+      executionInFlight: true,
+    });
+    setNotice(
+      stopOutcomeMessage(outcome, { queuedHeld: queueRef.current.length })
+    );
   }
 
   return (
@@ -701,6 +809,7 @@ export function BotConversation({
                 </span>
                 <button
                   type="button"
+                  disabled={sendNowInFlight.has(queued.id)}
                   onClick={() => void sendNow(queued)}
                   className="min-h-11 shrink-0 rounded-full bg-[var(--selo)] px-3 text-xs font-semibold text-[var(--base)]"
                 >
@@ -723,7 +832,10 @@ export function BotConversation({
         <div className="flex min-w-0 items-end gap-2">
           <textarea
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              draftRef.current = event.target.value;
+              setDraft(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
@@ -734,14 +846,14 @@ export function BotConversation({
             placeholder={
               queue.length >= COMPOSER_QUEUE_MAX
                 ? "Fila cheia — aguarde o turno terminar…"
-                : sending
+                : sending || gateDto?.run?.status === "running"
                   ? "Executando… digite e toque em Enfileirar"
                   : `Mensagem para ${botName ?? "o bot"}…`
             }
             aria-label={`Mensagem para ${botName ?? "o bot"}`}
             className="max-h-32 min-h-11 min-w-0 flex-1 resize-none rounded-full border border-[var(--border)] bg-[var(--base)] px-4 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--selo)] focus:outline-none"
           />
-          {sending ? (
+          {sending || gateDto?.run?.status === "running" ? (
             <button
               type="button"
               onClick={() => void stop()}
@@ -753,10 +865,14 @@ export function BotConversation({
           ) : null}
           <button
             type="submit"
-            disabled={!draft.trim() || (sending && queue.length >= COMPOSER_QUEUE_MAX)}
+            disabled={
+              !draft.trim() ||
+              ((sending || gateDto?.run?.status === "running") &&
+                queue.length >= COMPOSER_QUEUE_MAX)
+            }
             className="min-h-11 shrink-0 rounded-full bg-[var(--selo)] px-3 py-2 text-sm font-semibold text-[var(--base)] disabled:opacity-40 sm:px-4"
           >
-            {sending ? "Enfileirar" : "Enviar"}
+            {sending || gateDto?.run?.status === "running" ? "Enfileirar" : "Enviar"}
           </button>
         </div>
       </form>

@@ -160,6 +160,38 @@ export function isTransientCloudFailure(err: unknown): boolean {
   return /timed?[ _]?out|econnreset|econnrefused|enotfound|eai_again|socket hang up|fetch failed|failed to fetch|network error|premature close|undici/.test(haystack);
 }
 /**
+ * Vale tentar OUTRA rota/modelo depois desta falha? (fallback automático
+ * ligado pelo usuário é pré-requisito do chamador.)
+ *
+ * Além do transitório (408/429/5xx/rede), falha de CONFIGURAÇÃO da rota
+ * primária (400 modelo/parâmetro recusado, 401/403 chave sem acesso à
+ * rota, 404 modelo inexistente no endpoint, 422) é exatamente o caso em
+ * que outra rota/modelo resolve — antes ela propagava direto e cada
+ * envio (pedido simples, retry, item da fila, recriar) repetia o mesmo
+ * toast de erro sem nunca tentar a contingência. Erro embutido no SSE e
+ * vazio por limite de tokens (code do client) também.
+ * Exceção: recusa de conteúdo/segurança do provedor NÃO troca de modelo
+ * para contornar a recusa.
+ */
+export function shouldAttemptModelFallback(err: unknown): boolean {
+  if (isTransientCloudFailure(err)) return true;
+  const anyErr = err as { code?: unknown; httpStatus?: unknown; http_status?: unknown; status?: unknown } | null;
+  const code = typeof anyErr?.code === "string" ? anyErr.code : "";
+  if (code === "MODEL_STREAM_ERROR" || code === "MODEL_EMPTY_LENGTH" || code === "MODEL_STREAM_NO_BODY") {
+    return true;
+  }
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  if (/content[_ ]?(policy|filter)|safety|moderation|recusa de conte/i.test(message)) {
+    return false;
+  }
+  const status = anyErr?.httpStatus ?? anyErr?.http_status ?? anyErr?.status;
+  return (
+    typeof status === "number" &&
+    [400, 401, 403, 404, 408, 413, 422, 429].includes(status)
+  );
+}
+
+/**
  * Config de fallback para falha do provedor primário (5xx/timeout/rede,
  * nunca 4xx de cliente). Retorna a primeira config DISTINTA da primária
  * entre: config global do ambiente (MODEL_*), Gemini (se GEMINI_API_KEY)
@@ -208,6 +240,55 @@ export function pickFallbackConfig(primary: ModelConfig): ModelConfig | null {
         baseUrl: "https://api.groq.com/openai/v1",
       });
     }
+  }
+  // Rotas com chave própria presente no ambiente (nunca MODEL_API_KEY
+  // cruzada para host alheio — regra do fallback Groq acima).
+  const xaiKey = process.env.XAI_API_KEY?.trim();
+  if (xaiKey) {
+    candidates.push({
+      provider: "xai",
+      apiKey: xaiKey,
+      model: primary.model === "grok-4.3" ? "grok-4.6" : "grok-4.3",
+      baseUrl: "https://api.x.ai/v1",
+    });
+  }
+  const openaiKey = process.env.OPENAI_API_KEY?.trim();
+  if (openaiKey) {
+    candidates.push({
+      provider: "openai",
+      apiKey: openaiKey,
+      model: primary.model === "gpt-4o-mini" ? "gpt-4o" : "gpt-4o-mini",
+      baseUrl: "https://api.openai.com/v1",
+    });
+  }
+  const openrouterKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (openrouterKey) {
+    candidates.push({
+      provider: "openai",
+      apiKey: openrouterKey,
+      model: "anthropic/claude-sonnet-4.5",
+      baseUrl: "https://openrouter.ai/api/v1",
+    });
+  }
+  // Último recurso REAL com uma credencial só: outro modelo conhecido na
+  // MESMA rota/chave da primária. Sem isto, conta só com MODEL_API_KEY
+  // (primária = config global) tinha fallback null e o vazio/erro se
+  // repetia em todo envio. Modelo morto/recusado na primária não condena
+  // o irmão da mesma rota; chave inválida falha igual e vira a falha
+  // nomeada única do chamador — nunca sucesso silencioso.
+  const SAME_ROUTE_SIBLING: Record<string, string> = {
+    "grok-4.6": "grok-4.3",
+    "grok-4.3": "grok-4.6",
+    "gemini-3.1-flash-lite": "gemini-3.1-pro",
+    "gemini-3.1-pro": "gemini-3.1-flash-lite",
+    "gpt-4o-mini": "gpt-4o",
+    "gpt-4o": "gpt-4o-mini",
+    "openai/gpt-oss-120b": "openai/gpt-oss-20b",
+    "openai/gpt-oss-20b": "openai/gpt-oss-120b",
+  };
+  const sibling = SAME_ROUTE_SIBLING[primary.model];
+  if (sibling && primary.apiKey) {
+    candidates.push({ ...primary, model: sibling });
   }
   return (
     candidates.find(

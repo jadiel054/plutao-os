@@ -46,6 +46,10 @@ export type PresenceBrowserInput = {
   status: string | null;
   controller?: "agent" | "human" | "unknown" | null;
   frameAt?: number | null;
+  /** false até a primeira leitura de sessão/gate voltar. */
+  loaded?: boolean;
+  /** Gate pendente explícito do DTO (false = lido, sem gate). */
+  gatePending?: boolean;
   /** Gate de login pendente do run (Fatia D: presença lê o gate). */
   waitingLogin?: boolean;
   gateKind?: string | null;
@@ -97,22 +101,29 @@ export function deriveFloatingPresence(input: PresenceInput): FloatingPresence {
   //    esperando o usuário (gate no turno ou barra de aprovação).
   // Gate de login pendente vence tudo: é a espera real do run, não
   // "No navegador" genérico (contradição da bateria C).
-  if (browser?.waitingLogin) {
+  if (browser?.waitingLogin || browser?.gatePending) {
     const presence = deriveComputerPresence({
       status: browser.status,
       controller: browser.controller,
       frameAt: browser.frameAt,
-      waitingLogin: true,
+      loaded: browser.loaded,
+      gatePending: browser.gatePending,
+      waitingLogin: browser.waitingLogin,
       gateKind: browser.gateKind,
       gatePlatform: browser.gatePlatform,
       runStatus: browser.runStatus,
+      lastGateClosed: browser.lastGateClosed,
     });
-    return {
-      kind: "approval",
-      label: presence.label.charAt(0).toUpperCase() + presence.label.slice(1),
-      avatarState: "idle",
-      active: true,
-    };
+    // Cancelado/expirado com leitura velha de espera: a projeção
+    // central já encerrou a espera — o cabeçalho não a ressuscita.
+    if (presence.waitingLogin) {
+      return {
+        kind: "approval",
+        label: presence.label.charAt(0).toUpperCase() + presence.label.slice(1),
+        avatarState: "idle",
+        active: true,
+      };
+    }
   }
   const gatePending =
     pendingApprovals > 0 || toolCalls.some((t) => t.status === "GATE_PENDING");
@@ -173,6 +184,10 @@ export function deriveFloatingPresence(input: PresenceInput): FloatingPresence {
       status: browser.status,
       controller: browser.controller,
       frameAt: browser.frameAt,
+      loaded: browser.loaded,
+      gatePending: browser.gatePending,
+      gateKind: browser.gateKind,
+      gatePlatform: browser.gatePlatform,
       runStatus: browser.runStatus,
       lastGateClosed: browser.lastGateClosed,
     });
@@ -225,6 +240,8 @@ export function deriveBrowserCardView(input: {
   hasFrame: boolean;
   frameAt?: number | null;
   browserToolExecuting: boolean;
+  loaded?: boolean;
+  gatePending?: boolean;
   waitingLogin?: boolean;
   gateKind?: string | null;
   gatePlatform?: string | null;
@@ -240,6 +257,8 @@ export function deriveBrowserCardView(input: {
         ? null
         : (input.frameAt ?? (hasFrame ? Date.now() : null)),
     executing: browserToolExecuting,
+    loaded: input.loaded,
+    gatePending: input.gatePending,
     waitingLogin: input.waitingLogin,
     gateKind: input.gateKind,
     gatePlatform: input.gatePlatform,
@@ -253,6 +272,8 @@ export function deriveBrowserCardView(input: {
 
   const statusLabel = presence.waitingLogin
     ? `${presence.label.charAt(0).toUpperCase() + presence.label.slice(1)} no navegador`
+    : presence.cancelledWait
+      ? "Espera de login encerrada — pronto para um novo pedido"
     : !sessionStatus && browserToolExecuting
       ? "Usando o navegador…"
       : presence.computerLabel === "conectado"
@@ -265,4 +286,55 @@ export function deriveBrowserCardView(input: {
     hasFrame,
     framePlaceholder: hasFrame ? "" : "Aguardando tela do navegador…",
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Identidade estável do cabeçalho                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Nomes genéricos de fallback (lookup ainda não voltou): nunca
+ * substituem um nome específico já mostrado — era a alternância
+ * Jadiel/Conta Plutão e Bot Loja/Pluto a cada poll/remontagem.
+ */
+const GENERIC_IDENTITY_NAMES = new Set([
+  "",
+  "bot",
+  "plutão",
+  "plutao",
+  "pluto",
+  "conta plutão",
+  "conta plutao",
+  "agente",
+  "o bot",
+]);
+
+export function isGenericIdentityName(name: string | null | undefined): boolean {
+  return GENERIC_IDENTITY_NAMES.has((name ?? "").trim().toLowerCase());
+}
+
+export type PresenceIdentity = { name: string; isBot: boolean };
+
+/**
+ * Resolve a identidade mostrada: nome específico novo vence na hora;
+ * fallback genérico só substitui específico quando `allowGeneric`
+ * (graça esgotada no componente — troca intencional sustentada).
+ */
+export function resolvePresenceIdentity(
+  previous: PresenceIdentity | null,
+  incoming: PresenceIdentity,
+  allowGeneric = false
+): PresenceIdentity {
+  if (!previous) return incoming;
+  if (previous.name === incoming.name && previous.isBot === incoming.isBot) {
+    return previous;
+  }
+  if (
+    !allowGeneric &&
+    isGenericIdentityName(incoming.name) &&
+    !isGenericIdentityName(previous.name)
+  ) {
+    return previous;
+  }
+  return incoming;
 }

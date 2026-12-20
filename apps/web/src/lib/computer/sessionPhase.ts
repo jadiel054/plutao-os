@@ -75,8 +75,24 @@ export function plainComputerError(raw: string | null | undefined): string | nul
   if (/CDP|Chromium remoto|CHANNEL_BUSY|outra instância|outra janela|canal vivo/i.test(text)) {
     return "A tela ainda está se reconectando — aguarde alguns segundos que ela volta sozinha; se não voltar, tente de novo.";
   }
-  if (/tool choice is none|called a tool|falha na chamada ao modelo/i.test(text)) {
-    return "O modelo não respondeu neste passo — segui com a página que já tinha aberto.";
+  if (/tool choice is none|called a tool|falha na chamada ao modelo|modelo não respondeu/i.test(text)) {
+    return "Não consegui concluir este passo agora — segui com a página que já tinha aberto.";
+  }
+  if (/servidor não confirmou|não foi confirmado pelo servidor/i.test(text)) {
+    return "Não consegui confirmar agora, então nada foi dado como feito. Tente de novo em instantes.";
+  }
+  if (/allowlist/i.test(text)) {
+    return "Esse comando não está entre os permitidos no terminal do bot.";
+  }
+  if (/\bcofre\b/i.test(text)) {
+    return text
+      .replace(/guardad[oa] no cofre/gi, "guardado com segurança")
+      .replace(/salvar no cofre/gi, "salvar com segurança")
+      .replace(/cofre do bot/gi, "contas guardadas do bot")
+      .replace(/\bcofre\b/gi, "conta guardada");
+  }
+  if (/\bcheckpoints?\b/i.test(text)) {
+    return text.replace(/\bcheckpoints?\b/gi, "ponto de retomada");
   }
   if (/timeout|timed out|tempo esgotado|network error|failed to fetch/i.test(text)) {
     return "A página demorou demais para responder e nada foi concluído. Tente de novo — se repetir, o site pode estar lento ou bloqueando o acesso.";
@@ -153,6 +169,14 @@ export type PresenceInput = {
   now?: number;
   /** Turno local executando (chat/sala) — soma ao run, não o substitui. */
   executing?: boolean;
+  /**
+   * false = primeira leitura (sessão/gate) ainda não voltou. Sem isto
+   * a projeção afirmava "pronto para trabalhar"/"desligado" com o card
+   * de login já esperando (transitório da bateria E).
+   */
+  loaded?: boolean;
+  /** Gate pendente EXPLÍCITO (DTO lido); false = lido e não há gate. */
+  gatePending?: boolean;
   waitingLogin?: boolean;
   /** Kind do gate pendente (manual_login = login direto, sem cofre). */
   gateKind?: string | null;
@@ -179,21 +203,94 @@ const PLATFORM_LABELS: Record<string, string> = {
   hotmart: "Hotmart",
   mercadolivre: "Mercado Livre",
   "mercado-livre": "Mercado Livre",
+  mercadopago: "Mercado Pago",
   shopee: "Shopee",
   tiktok: "TikTok Shop",
   "tiktok-shop": "TikTok Shop",
+  tiktokshop: "TikTok Shop",
   cakto: "Cakto",
-  github: "GitHub",
-  vercel: "Vercel",
+  eduzz: "Eduzz",
+  monetizze: "Monetizze",
+  braip: "Braip",
+  perfectpay: "Perfect Pay",
+  greenn: "Greenn",
+  hubla: "Hubla",
+  lastlink: "Lastlink",
+  kirvano: "Kirvano",
+  amazon: "Amazon",
+  aliexpress: "AliExpress",
+  shein: "Shein",
+  magalu: "Magalu",
+  magazineluiza: "Magazine Luiza",
+  americanas: "Americanas",
+  casasbahia: "Casas Bahia",
+  google: "Google",
+  microsoft: "Microsoft",
+  apple: "Apple",
+  meta: "Meta",
+  facebook: "Facebook",
   instagram: "Instagram",
+  whatsapp: "WhatsApp",
+  telegram: "Telegram",
   youtube: "YouTube",
+  github: "GitHub",
+  gitlab: "GitLab",
+  vercel: "Vercel",
+  netlify: "Netlify",
+  supabase: "Supabase",
+  neon: "Neon",
+  shopify: "Shopify",
+  stripe: "Stripe",
+  paypal: "PayPal",
+  nubank: "Nubank",
+  notion: "Notion",
+  canva: "Canva",
 };
 
-/** Plataforma do gate em nome humano (nunca host/domínio interno cru). */
+/** Subdomínios genéricos: nunca são o nome da plataforma. */
+const GENERIC_HOST_LABELS = new Set([
+  "www", "dashboard", "app", "login", "auth", "accounts", "account",
+  "conta", "painel", "portal", "admin", "secure", "my", "central",
+  "seller", "vendedor", "checkout", "pay", "api", "web", "m", "mobile",
+  "home", "inicio", "entrar", "acesso", "sso", "oauth",
+]);
+
+const TLD_LABELS = new Set([
+  "com", "br", "net", "org", "io", "app", "dev", "co", "me", "ai",
+  "gov", "edu", "info", "site", "online", "store", "shop",
+]);
+
+/**
+ * Plataforma do gate em nome humano (nunca host/domínio interno cru).
+ *
+ * O gate guarda o HOSTNAME inteiro (platformOfUrl): a espera na
+ * Kiwify chegava como "dashboard.kiwify.com.br" e o primeiro rótulo
+ * virava "Dashboard" na tela (bateria E). A plataforma é o rótulo
+ * conhecido do host; sem conhecido, o rótulo registrável (antes do
+ * TLD), pulando subdomínios genéricos. Só genérico = sem nome.
+ */
 export function gatePlatformLabel(raw: string | null | undefined): string | null {
-  const key = (raw ?? "").trim().toLowerCase().replace(/^www\./, "").split(".")[0] ?? "";
-  if (!key || key === "internal" || key === "plutao") return null;
-  return PLATFORM_LABELS[key] ?? (key.charAt(0).toUpperCase() + key.slice(1));
+  let host = (raw ?? "").trim().toLowerCase();
+  if (!host) return null;
+  host = host.replace(/^https?:\/\//, "").split(/[/?#]/)[0] ?? "";
+  host = host.split("@").pop() ?? host;
+  host = host.split(":")[0] ?? host;
+  if (!host || host === "internal" || host.endsWith(".internal")) return null;
+  const labels = host.split(".").filter(Boolean);
+  if (labels.length === 1) {
+    const only = labels[0]!;
+    if (GENERIC_HOST_LABELS.has(only) || only === "plutao") return null;
+    return PLATFORM_LABELS[only] ?? (only.charAt(0).toUpperCase() + only.slice(1));
+  }
+  for (const label of labels) {
+    if (PLATFORM_LABELS[label]) return PLATFORM_LABELS[label];
+  }
+  const meaningful = labels.filter(
+    (label) => !GENERIC_HOST_LABELS.has(label) && !TLD_LABELS.has(label)
+  );
+  const registrable = meaningful[meaningful.length - 1];
+  if (!registrable || registrable === "plutao") return null;
+  return registrable.charAt(0).toUpperCase() + registrable.slice(1);
 }
 
 export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
@@ -201,8 +298,23 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
   const frameRecent = Boolean(input.frameAt && now - input.frameAt < 8000);
   const phase = computerSessionPhase({ status: input.status, sessionId: input.sessionId });
   const runStatus = (input.runStatus ?? "").toLowerCase();
+  const closedOutcomeEarly = (input.lastGateClosed?.outcome ?? "").toLowerCase();
+  const gateClosedWithoutNewGate =
+    (closedOutcomeEarly === "cancelled" ||
+      closedOutcomeEarly === "canceled" ||
+      closedOutcomeEarly === "expired") &&
+    input.gatePending !== true &&
+    !input.gateKind &&
+    (input.waitingLogin !== true || input.gatePending === false);
+  // Pós-cancelamento: runStatus "waiting_user" velho (poll de outra
+  // fonte) NÃO ressuscita a espera que o fechamento já encerrou —
+  // cabeçalho/selo/faixa seguiam "esperando" com o card cancelado.
   const waitingLogin =
-    Boolean(input.waitingLogin) || Boolean(input.gateKind) || runStatus === "waiting_user";
+    !gateClosedWithoutNewGate &&
+    (Boolean(input.waitingLogin) ||
+      Boolean(input.gateKind) ||
+      input.gatePending === true ||
+      runStatus === "waiting_user");
   // Pós-cancelamento (bateria D): o run volta "running" sem executar
   // passo nenhum — presença "trabalhando" era falsa. Gate cancelado/
   // expirado sem passo novo = espera encerrada, pronto para trabalhar.
@@ -217,7 +329,7 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
   const cancelledWait = Boolean(
     !waitingLogin &&
       !input.executing &&
-      (runStatus === "running" || runStatus === "queued") &&
+      (runStatus === "running" || runStatus === "queued" || runStatus === "waiting_user") &&
       (closedOutcome === "cancelled" || closedOutcome === "canceled" || closedOutcome === "expired") &&
       (input.hasStepAfterGateClose === false ||
         (input.hasStepAfterGateClose === undefined &&
@@ -238,10 +350,22 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
   const humanInControl = live && (input.controller === "human" || runStatus === "takeover");
   const agentInControl = live && !humanInControl && input.controller !== "unknown";
 
+  const unknown =
+    input.loaded === false &&
+    !waitingLogin &&
+    !executing &&
+    !cancelledWait &&
+    phase.phase === "desligado";
   // Espera de login vence "desligado"/"falha" em TODAS as superfícies:
   // sessão fora do ar com gate/run esperando é espera, não desligado.
-  const computerLabel = waitingLogin && phase.phase !== "ao-vivo" && phase.phase !== "inicializando"
-    ? "esperando seu login"
+  // O rótulo nomeia a plataforma (Kiwify), nunca o subdomínio.
+  const waitingPlatform = waitingLogin ? gatePlatformLabel(input.gatePlatform) : null;
+  const computerLabel = unknown
+    ? "verificando"
+    : waitingLogin && phase.phase !== "ao-vivo" && phase.phase !== "inicializando"
+    ? waitingPlatform
+      ? `esperando seu login na ${waitingPlatform}`
+      : "esperando seu login"
     : frameRecent && phase.phase !== "ao-vivo"
       ? "reconectando"
       : phase.phase === "ao-vivo"
@@ -265,8 +389,11 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
 
   let label: string;
   let tone: PresenceTone;
-  if (waitingLogin) {
-    const platform = gatePlatformLabel(input.gatePlatform);
+  if (unknown) {
+    label = "verificando o estado…";
+    tone = "idle";
+  } else if (waitingLogin) {
+    const platform = waitingPlatform;
     label =
       input.gateKind === "manual_login"
         ? platform

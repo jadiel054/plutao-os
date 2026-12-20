@@ -549,3 +549,134 @@ describe("BotConversation — fila do servidor, steer, stop e vazio (Fatia E)", 
     releaseRef.current?.();
   });
 });
+
+describe("BotConversation — restos pós-E (redirect/stop/duplicação)", () => {
+  function controlledChat2() {
+    const encoder = new TextEncoder();
+    const releaseRef: { current: ((full?: string) => void) | null } = { current: null };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        releaseRef.current = (full = "turno pronto") => {
+          controller.enqueue(
+            encoder.encode(
+              `event: done\ndata: ${JSON.stringify({ full, conversationId: "conv-1" })}\n\n`
+            )
+          );
+          controller.close();
+        };
+      },
+    });
+    return { stream, releaseRef };
+  }
+
+  it("Enviar agora com clique duplo despacha a promovida uma vez só e mantém a tarefa", async () => {
+    const { stream, releaseRef } = controlledChat2();
+    const chatBodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        chatBodies.push(init?.body ?? "");
+        if (chatBodies.length === 1) {
+          return {
+            ok: true,
+            headers: { get: (): string => "text/event-stream" },
+            body: stream,
+            json: async () => ({}),
+          };
+        }
+        return {
+          ok: true,
+          headers: { get: (): string => "application/json" },
+          json: async () => ({
+            message: { content: "fiz o urgente primeiro" },
+            conversationId: "conv-1",
+          }),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "tarefa longa original" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByRole("button", { name: "Parar" })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "isso é urgente" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enfileirar" }));
+    expect(await screen.findByText(/na fila: isso é urgente/)).toBeTruthy();
+
+    const sendNowButton = screen.getByRole("button", { name: /Enviar agora/ });
+    fireEvent.click(sendNowButton);
+    fireEvent.click(sendNowButton);
+    expect(await screen.findByText("fiz o urgente primeiro")).toBeTruthy();
+    // Uma promovida só; tarefa original continua na conversa/histórico.
+    expect(chatBodies).toHaveLength(2);
+    expect(screen.getAllByText("isso é urgente")).toHaveLength(1);
+    expect(screen.getAllByText("tarefa longa original")).toHaveLength(1);
+    expect(chatBodies[1]).toContain("tarefa longa original");
+    expect(chatBodies[1]).toContain("isso é urgente");
+    releaseRef.current?.();
+  });
+
+  it("stop nomeia gate cancelado e segura a fila (não despacha sozinho)", async () => {
+    const { stream, releaseRef } = controlledChat2();
+    let chatCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        if (u.includes("/api/chat/stop")) {
+          return {
+            ok: true,
+            json: async () => ({
+              stopped: true,
+              status: "stopped",
+              gateCancelledKind: "login_password",
+            }),
+          };
+        }
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        chatCalls += 1;
+        return {
+          ok: true,
+          headers: { get: (): string => "text/event-stream" },
+          body: stream,
+          json: async () => ({}),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "abra a Kiwify" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByRole("button", { name: "Parar" })).toBeTruthy();
+    fireEvent.change(input, { target: { value: "depois liste produtos" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enfileirar" }));
+    expect(await screen.findByText(/na fila: depois liste produtos/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Parar" }));
+    expect(await screen.findByText(/cancelei a espera de login/)).toBeTruthy();
+    expect(screen.getByText(/continuam na fila e não saem sozinhas/)).toBeTruthy();
+    releaseRef.current?.();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(chatCalls).toBe(1);
+    expect(screen.getByText(/na fila: depois liste produtos/)).toBeTruthy();
+  });
+});

@@ -1,8 +1,12 @@
-import { eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { conversations, messages as messagesTable } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { emitUserMessage, emitAssistantMessage } from "@/lib/events/appendConversationEvent";
 import { sanitizeText } from "@/lib/security/sanitize";
+import {
+  sanitizeAssistantHistoryContent,
+  sanitizeMessageMetadata,
+} from "./historySanitize";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -18,22 +22,73 @@ export async function persistMessagePair(
   try {
     const now = new Date();
     const safeUserText = sanitizeText(userText);
-    const safeAssistantText = sanitizeText(assistantText);
-    await db.insert(messagesTable).values([
-      {
-        conversationId,
-        role: "user",
-        content: safeUserText,
-        createdAt: now,
-      },
-      {
+    // Escrita já nasce limpa: evidência/JSON de tool nunca grava cru.
+    const safeAssistantText = sanitizeAssistantHistoryContent(sanitizeText(assistantText));
+    // A mensagem do usuário já foi gravada ANTES da execução (claim da
+    // fila = queueState "delivered", histórico desde o início do
+    // turno): o par consome essa linha (→ "paired") e grava só o
+    // assistente — sem duplicar o texto no histórico. Sem linha
+    // entregue (convidado/legado/falha de pré-gravação), par normal.
+    let deliveredId: string | null = null;
+    if (typeof (db as { select?: unknown }).select === "function") {
+      const delivered = await db
+        .select({ id: messagesTable.id })
+        .from(messagesTable)
+        .where(
+          and(
+            eq(messagesTable.conversationId, conversationId),
+            eq(messagesTable.role, "user"),
+            eq(messagesTable.content, safeUserText),
+            sql`${messagesTable.metadata}->>'queueState' = 'delivered'`
+          )
+        )
+        .orderBy(asc(messagesTable.createdAt))
+        .limit(1)
+        .catch(() => []);
+      deliveredId = delivered[0]?.id ?? null;
+    }
+    if (deliveredId) {
+      // Consumo atômico: só quem virar delivered→paired pula o user.
+      const consumed = await db
+        .update(messagesTable)
+        .set({
+          metadata: sql`jsonb_set(coalesce(${messagesTable.metadata}, '{}'::jsonb), '{queueState}', '"paired"'::jsonb)`,
+        })
+        .where(
+          and(
+            eq(messagesTable.id, deliveredId),
+            sql`${messagesTable.metadata}->>'queueState' = 'delivered'`
+          )
+        )
+        .returning({ id: messagesTable.id })
+        .catch(() => []);
+      if (consumed.length === 0) deliveredId = null;
+    }
+    if (deliveredId) {
+      await db.insert(messagesTable).values({
         conversationId,
         role: "assistant",
         content: safeAssistantText,
-        metadata: metadata ?? null,
+        metadata: metadata ? sanitizeMessageMetadata(metadata) : null,
         createdAt: new Date(now.getTime() + 10),
-      },
-    ]);
+      });
+    } else {
+      await db.insert(messagesTable).values([
+        {
+          conversationId,
+          role: "user",
+          content: safeUserText,
+          createdAt: now,
+        },
+        {
+          conversationId,
+          role: "assistant",
+          content: safeAssistantText,
+          metadata: metadata ? sanitizeMessageMetadata(metadata) : null,
+          createdAt: new Date(now.getTime() + 10),
+        },
+      ]);
+    }
 
     await db
       .update(conversations)
@@ -63,12 +118,12 @@ export async function persistAssistantMessage(
   if (!conversationId || !assistantText.trim()) return;
   try {
     const db = getDb();
-    const safe = sanitizeText(assistantText);
+    const safe = sanitizeAssistantHistoryContent(sanitizeText(assistantText));
     await db.insert(messagesTable).values({
       conversationId,
       role: "assistant",
       content: safe,
-      metadata: metadata ?? null,
+      metadata: metadata ? sanitizeMessageMetadata(metadata) : null,
       createdAt: new Date(),
     });
     await db

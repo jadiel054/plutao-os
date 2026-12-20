@@ -106,6 +106,22 @@ export type BrowserIntent =
 
 const CONTINUE_WORD =
   /^\s*(continue|continua|continuar|prossiga|prossegue|segue|seguir|vai|pode continuar|continua aí|continua ai)\b/i;
+// Retomada de verdade é a frase de continuar SEM assunto novo:
+// "continue falando de futebol" / "vai comprar pão" / "segue o plano
+// novo" são pedidos novos — classificar como continue retomava o
+// checkpoint parado e contaminava o turno (restos pós-Fatia E).
+const CONTINUE_FILLER =
+  /^(continue|continua|continuar|prossiga|prossegue|segue|seguir|vai|pode continuar|continua aí|continua ai|aí|ai|por favor|pfv|a tarefa|o objetivo|daí|dai|de onde parou|do ponto onde parou|sem repetir o pedido|login feito|controle devolvido|pronto|ok|beleza|então|entao|e|,|\.|!|\s)+$/i;
+
+export function isBareContinueRequest(text: string): boolean {
+  const clean = (text ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!clean || /^n[ãa]o\b/.test(clean)) return false;
+  if (!CONTINUE_WORD.test(clean)) return false;
+  const words = clean.replace(/[,!.]/g, " ").split(" ").filter(Boolean);
+  // Frase curta só de enchimento de retomada; qualquer palavra de
+  // conteúdo além disso é assunto novo.
+  return words.length <= 8 && CONTINUE_FILLER.test(clean.replace(/,/g, " "));
+}
 const CURRENT_PAGE =
   /\b(desta|dessa|deste|desse|da|na|nesta|nessa)\s+(p[áa]gina|tela|aba|site)\b|\bp[áa]gina\s+(atual|aberta)\b|\bo que (est[áa]|t[áa])\s+(aberto|na tela)\b|\bqual\s+(p[áa]gina|site|endere[çc]o|url|t[íi]tulo)\b[^.!?]{0,40}\b(aberto|aberta|atual|agora|navegador)\b|\bt[íi]tulo\s+(exato\s+)?(desta|dessa|da)\s+p[áa]gina\b/i;
 const READ_VERB =
@@ -160,7 +176,7 @@ export function classifyBrowserIntent(text: string): BrowserIntent {
     }
   }
 
-  if (CONTINUE_WORD.test(clean) && !/^\s*n[ãa]o\b/i.test(clean)) {
+  if (isBareContinueRequest(clean)) {
     return { kind: "continue" };
   }
   if (

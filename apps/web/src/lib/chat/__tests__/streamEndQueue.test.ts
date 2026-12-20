@@ -161,3 +161,17 @@ describe("retomada sem fantasma (bateria C)", () => {
     expect(state.supersededObjective).toBe("abrir o Mercado Livre");
   });
 });
+
+describe("decideStreamEnd — terminal duplicado não duplica toast", () => {
+  it("error nomeado + done vazio = um aviso só (completed)", () => {
+    expect(
+      decideStreamEnd({
+        receivedDone: true,
+        receivedError: true,
+        contentLength: 0,
+        toolSucceeded: false,
+        sawStep: true,
+      }).kind
+    ).toBe("completed");
+  });
+});

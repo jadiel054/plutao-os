@@ -180,13 +180,15 @@ export function deleteServerQueueItem(input: {
 }
 
 export type StopOutcome =
-  | { kind: "stopped"; status: string | null }
+  | { kind: "stopped"; status: string | null; gateCancelledKind?: string | null }
   | { kind: "not_stopped"; status: string | null }
   | { kind: "failed"; error: string };
 
 export async function postChatStop(input: {
   conversationId: string;
   botId?: string | null;
+  /** Havia turno em execução na tela: stop vira lápide se o run ainda não nasceu. */
+  executionInFlight?: boolean;
 }): Promise<StopOutcome> {
   const result = await queueFetch(
     "/api/chat/stop",
@@ -195,6 +197,7 @@ export async function postChatStop(input: {
       body: JSON.stringify({
         conversationId: input.conversationId,
         ...(input.botId ? { botId: input.botId } : {}),
+        ...(input.executionInFlight ? { executionInFlight: true } : {}),
       }),
     },
     (data) => {
@@ -203,24 +206,101 @@ export async function postChatStop(input: {
       return {
         stopped: record.stopped,
         status: typeof record.status === "string" ? record.status : null,
+        gateCancelledKind:
+          typeof record.gateCancelledKind === "string"
+            ? record.gateCancelledKind
+            : null,
       };
     }
   );
   if (!result.ok) return { kind: "failed", error: result.error };
   return result.value.stopped
-    ? { kind: "stopped", status: result.value.status }
+    ? {
+        kind: "stopped",
+        status: result.value.status,
+        gateCancelledKind: result.value.gateCancelledKind,
+      }
     : { kind: "not_stopped", status: result.value.status };
 }
 
-/** Toast/aviso nomeado do stop, conforme o que o servidor confirmou. */
-export function stopOutcomeMessage(outcome: StopOutcome): string {
+const GATE_CANCELLED_LABEL: Record<string, string> = {
+  login_password: "a espera de login",
+  login_code: "a espera do código de login",
+  manual_login: "a espera de login manual",
+  challenge: "a espera da verificação no navegador",
+  approval: "a espera de aprovação",
+};
+
+/**
+ * Aviso nomeado do stop: o que parou, se uma espera pendente foi
+ * cancelada junto e se a fila ficou segurada — nunca genérico.
+ */
+export function stopOutcomeMessage(
+  outcome: StopOutcome,
+  opts: { queuedHeld?: number } = {}
+): string {
+  const queueNote =
+    opts.queuedHeld && opts.queuedHeld > 0
+      ? ` ${opts.queuedHeld} mensagem(ns) continuam na fila e não saem sozinhas — use Enviar agora ou Descartar.`
+      : "";
   if (outcome.kind === "stopped") {
-    return "Parei a execução no servidor. Me peça para continuar que eu retomo a tarefa, sem repetir o pedido.";
+    const gateLabel = outcome.gateCancelledKind
+      ? (GATE_CANCELLED_LABEL[outcome.gateCancelledKind] ?? "a espera pendente")
+      : null;
+    return (
+      `Parei a execução no servidor${gateLabel ? ` e cancelei ${gateLabel}` : ""}. ` +
+      `Nenhum passo novo roda depois do seu pedido; me peça para continuar que eu retomo a tarefa, sem repetir o pedido.${queueNote}`
+    );
   }
   if (outcome.kind === "not_stopped") {
-    return "Interrompi aqui, mas o servidor não confirmou uma execução ativa para parar — se um passo já estava rodando, ele pode concluir; me peça para continuar que eu retomo.";
+    return `Interrompi aqui e o servidor confirmou que não havia execução ativa para parar — nenhum passo novo roda a partir daqui; me peça para continuar que eu retomo.${queueNote}`;
   }
-  return "Interrompi aqui, mas não consegui confirmar a parada no servidor — se um passo já estava rodando, ele pode concluir; me peça para continuar que eu retomo.";
+  return `Interrompi aqui, mas não consegui confirmar a parada no servidor — um passo que já estava rodando pode concluir; me peça para continuar que eu retomo.${queueNote}`;
+}
+
+/**
+ * Uma verdade só de "executando" para o compositor: turno local
+ * (ref síncrono/controller) OU run do servidor em "running" (outra
+ * aba, reload, job continuando). Esperando login/aprovação
+ * (waiting_user/takeover) NÃO enfileira: a mensagem é pedido novo/
+ * continuação e despacha na hora, como antes.
+ */
+export function isTurnExecuting(input: {
+  localSending: boolean;
+  hasActiveController: boolean;
+  serverRunStatus?: string | null;
+}): boolean {
+  return (
+    input.localSending ||
+    input.hasActiveController ||
+    input.serverRunStatus === "running"
+  );
+}
+
+/**
+ * Pré-grava a mensagem do usuário ANTES da execução (enqueue+claim =
+ * linha delivered no histórico). Sem isto, o par só era gravado no
+ * fim do turno e abort/stop/steer apagavam a tarefa do histórico.
+ * Falha devolve false nomeado pelo chamador; o envio segue.
+ */
+export async function prePersistUserMessage(input: {
+  conversationId: string;
+  text: string;
+  clientId: string;
+}): Promise<boolean> {
+  if (!input.text.trim()) return false;
+  const enqueued = await postServerQueueItem({
+    conversationId: input.conversationId,
+    text: input.text,
+    mode: "queue",
+    clientId: input.clientId,
+  });
+  if (!enqueued.ok) return false;
+  const claim = await claimServerQueueItem({
+    conversationId: input.conversationId,
+    itemId: enqueued.value.item.id,
+  });
+  return claim.kind === "claimed";
 }
 
 /**

@@ -3,6 +3,7 @@
  * ações do bot com evidência. Nunca JSON cru. */
 import { useEffect, useState } from "react";
 import { buildExecutionTimeline, type TimelineItem } from "@/lib/bots/executionTimeline";
+import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
 
 export function BotExecutionTimeline({ botId }: { botId: string }) {
   const [items, setItems] = useState<TimelineItem[]>([]);
@@ -24,6 +25,7 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
         let events: Array<{ source: string; type: string; payload: Record<string, unknown>; createdAt?: string | null }> = [];
         let superseded: { objective: string; finishedAt?: string | null } | null = null;
         let presence: Parameters<typeof buildExecutionTimeline>[0]["presence"] = null;
+        let presenceKnown = true;
         const chatId = computer?.chat?.id ?? computer?.computer?.conversationId;
         if (chatId) {
           const [msgRes, evRes] = await Promise.all([
@@ -36,6 +38,7 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
             `/api/computer/${encodeURIComponent(chatId)}/gate?botId=${encodeURIComponent(botId)}`,
             { cache: "no-store" }
           ).catch(() => null);
+          if (!gateRes?.ok) presenceKnown = false;
           if (gateRes?.ok) {
             const dto = await gateRes.json();
             superseded = dto.superseded ?? null;
@@ -53,7 +56,7 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
         if (!alive) return;
         setItems(buildExecutionTimeline({
           missions: tasks.tasks ?? [], graphTasks: tasks.graphTasks ?? [],
-          computerStatus: computer?.computer?.status ?? null, messages, events, superseded, presence,
+          computerStatus: computer?.computer?.status ?? null, messages, events, superseded, presence, presenceKnown,
         }));
       } catch {
         if (alive) setError("Não consegui carregar a execução agora. Tente de novo.");
@@ -78,8 +81,8 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
       <ol className="mt-3 space-y-2">
         {items.map((item, i) => (
           <li key={i} className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
-            <span className="mt-0.5 shrink-0 rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--selo)]">{item.label}</span>
-            <span className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-secondary)]">{item.detail}</span>
+            <span className="mt-0.5 shrink-0 rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[11px] font-semibold text-[var(--selo)]">{humanizeActivityText(item.label)}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-secondary)]">{humanizeActivityText(item.detail)}</span>
           </li>
         ))}
       </ol>

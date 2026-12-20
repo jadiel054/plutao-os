@@ -35,6 +35,7 @@ export async function POST(req: NextRequest) {
       userId: user.id,
       conversationId: body.conversationId,
       botId: isUuid(body.botId) ? body.botId : null,
+      executionInFlight: body.executionInFlight === true,
     });
     return NextResponse.json(result);
   } catch (err) {

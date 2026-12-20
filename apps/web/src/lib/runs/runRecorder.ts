@@ -40,6 +40,27 @@ export type { RunRecord };
  */
 export const GATE_TTL_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Passo tardio barrado pelo fencing: stop ou redirecionar ("Enviar
+ * agora") registrados DEPOIS que este fluxo começou. O passo não
+ * executa, não abre gate e não grava checkpoint — quem chama nomeia
+ * a parada/redirecionamento na tela, sem mensagem genérica.
+ */
+export class RunFencedError extends Error {
+  constructor(
+    readonly kind: "stopped" | "steer" | "superseded",
+    message: string
+  ) {
+    super(message);
+    this.name = "RunFencedError";
+  }
+}
+
+export const RUN_STOPPED_MESSAGE =
+  "Parei porque você pediu para parar — nenhum passo novo foi executado depois do seu pedido. Me peça para continuar que eu retomo a tarefa, sem repetir o pedido.";
+export const RUN_STEER_MESSAGE =
+  "Redirecionei a execução para a sua mensagem nova — o passo anterior foi interrompido e nada mais dele foi executado.";
+
 function isUniqueViolation(err: unknown): boolean {
   const msg = err instanceof Error ? `${err.message} ${String(err.cause ?? "")}` : String(err);
   return /unique|duplicate|23505/i.test(msg);
@@ -84,9 +105,46 @@ export async function ensureRunForStep(input: {
   conversationId: string;
   objective: string;
   explicitNewRequest?: boolean;
+  /**
+   * Início do fluxo que está executando este passo. Stop/steer
+   * registrados depois dele barram o passo tardio (RunFencedError):
+   * sem isto, passo que chega após o stop criava run NOVO (o parado
+   * é terminal) e executava/formava gate pós-stop, e passo após o
+   * steer reusava o run com a época fresca, furando o fencing.
+   * Pedido novo posterior ao stop/steer tem início depois do evento
+   * e não é barrado.
+   */
+  flowStartedAtMs?: number;
   store?: RunStorePort;
 }): Promise<RunRecord> {
   const store = input.store ?? getRunStore();
+  if (input.flowStartedAtMs !== undefined) {
+    const latest =
+      (await store.findActiveRunForConversation(input.conversationId)) ??
+      (await store.findLatestRunForConversation(input.conversationId));
+    if (latest) {
+      if (
+        latest.status === "stopped" &&
+        latest.updatedAt.getTime() > input.flowStartedAtMs
+      ) {
+        throw new RunFencedError("stopped", RUN_STOPPED_MESSAGE);
+      }
+      const events = await store.listEvents(latest.id);
+      const fence = events.find(
+        (event) =>
+          event.createdAt.getTime() > input.flowStartedAtMs! &&
+          (event.type === "run_stopped" ||
+            (event.type === "message_queued" &&
+              event.payload?.mode === "steer"))
+      );
+      if (fence) {
+        throw new RunFencedError(
+          fence.type === "run_stopped" ? "stopped" : "steer",
+          fence.type === "run_stopped" ? RUN_STOPPED_MESSAGE : RUN_STEER_MESSAGE
+        );
+      }
+    }
+  }
   const active = await store.findActiveRunForConversation(input.conversationId);
   if (active && !input.explicitNewRequest && active.botId === input.botId) {
     return active;
@@ -244,6 +302,29 @@ export async function recordObservation(
 }
 
 /**
+ * O snapshot do passo ainda é o vigente? Stop (terminal), supersede
+ * ou steer (época subiu) durante a ação = saída tardia descartada:
+ * nada de checkpoint/gate/intervenção depois disso.
+ */
+export async function runFenceState(
+  run: { id: string; epoch: number },
+  store: RunStorePort = getRunStore()
+): Promise<{ fenced: boolean; kind: "stopped" | "steer" | "superseded" | null; run: RunRecord | null }> {
+  const current = await store.getRun(run.id);
+  if (!current) return { fenced: true, kind: "superseded", run: null };
+  if (current.status === "stopped") {
+    return { fenced: true, kind: "stopped", run: current };
+  }
+  if (isTerminalRunStatus(current.status)) {
+    return { fenced: true, kind: "superseded", run: current };
+  }
+  if (current.epoch !== run.epoch) {
+    return { fenced: true, kind: "steer", run: current };
+  }
+  return { fenced: false, kind: null, run: current };
+}
+
+/**
  * Abre o gate da intervenção (login/desafio/confirmação) no run
  * vigente, criando o run se o caminho velho chegou aqui sem um
  * (legado pré-Fatia A). Idempotente para o mesmo gate.
@@ -265,9 +346,21 @@ export async function recordGateOpened(input: {
   now?: Date;
 }): Promise<RunRecord> {
   const store = input.store ?? getRunStore();
+  // Época do CHAMADOR é o fencing: reler o run e usar a época fresca
+  // (como antes) deixava passo tardio pós-steer abrir gate na época
+  // nova. Run parado/substituído ou época velha = gate não nasce.
   const run = input.run
     ? await store.getRun(input.run.id).then((found) => {
         if (!found) throw new Error(`run não encontrado: ${input.run!.id}`);
+        if (found.status === "stopped") {
+          throw new RunFencedError("stopped", RUN_STOPPED_MESSAGE);
+        }
+        if (isTerminalRunStatus(found.status)) {
+          throw new RunFencedError("superseded", RUN_STEER_MESSAGE);
+        }
+        if (found.epoch !== input.run!.epoch) {
+          throw new RunFencedError("steer", RUN_STEER_MESSAGE);
+        }
         return found;
       })
     :
