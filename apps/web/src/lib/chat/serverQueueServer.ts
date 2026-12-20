@@ -9,8 +9,14 @@
  * (role=user, texto íntegro) com metadata
  * {queueState:"queued", queueMode:"queue"|"steer", clientId, queuedAt}.
  * O histórico (GET messages) filtra queueState=queued — item na fila
- * não é turno ainda; ele vira turno quando o cliente reivindica
- * (claim = DELETE atômico da linha) e despacha pelo caminho normal.
+ * não é turno ainda. Claim NÃO apaga: vira queueState="delivered"
+ * atomicamente e passa a ser a mensagem do usuário no histórico
+ * (gravada ANTES da execução; abort/stop/steer não a apagam) e a
+ * lápide de idempotência do clientId — repetir steer/enqueue depois
+ * do claim devolve o entregue, nunca insere uma segunda linha com o
+ * mesmo texto (duplicação do "Enviar agora", bateria pós-E). O par
+ * user+assistant do fim do turno consome essa linha (paired) sem
+ * duplicar o texto (persistChatMessages).
  *
  * Com missão ativa na conversa, enqueue/claim/stop também registram o
  * evento tipado no log do run (message_queued/message_delivered/
@@ -37,6 +43,7 @@ import { agents, conversations, messages, type Db } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import {
   appendRunEvent,
+  createRun,
   getRunStore,
   RunTransitionError,
   StaleRunEpochError,
@@ -125,6 +132,20 @@ export interface ServerQueueMessagePort {
     conversationId: string,
     itemId: string
   ): Promise<QueuedMessageRow | null>;
+  /**
+   * Claim atômico queued→delivered (UPDATE só de linha ainda queued):
+   * quem reivindica primeiro leva; o segundo recebe null. A linha
+   * entregue fica como histórico + lápide do clientId.
+   */
+  claimQueued(
+    conversationId: string,
+    itemId: string
+  ): Promise<QueuedMessageRow | null>;
+  /** Linha da fila/entregue pelo clientId (idempotência pós-claim). */
+  findByClientId(
+    conversationId: string,
+    clientId: string
+  ): Promise<QueuedMessageRow | null>;
   /** Promove queue→steer só se ainda queued; null se já saiu da fila. */
   promoteQueuedToSteer(
     conversationId: string,
@@ -212,7 +233,7 @@ export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
             and(
               eq(conversations.id, input.conversationId),
               sql`(select count(*) from messages m where m.conversation_id = ${input.conversationId}::uuid and m.metadata->>'queueState' = 'queued') < ${input.cap}`,
-              sql`not exists (select 1 from messages m where m.conversation_id = ${input.conversationId}::uuid and m.metadata->>'queueState' = 'queued' and m.metadata->>'clientId' = ${input.clientId})`
+              sql`not exists (select 1 from messages m where m.conversation_id = ${input.conversationId}::uuid and m.metadata->>'queueState' in ('queued','delivered','paired') and m.metadata->>'clientId' = ${input.clientId})`
             )
           )
       )
@@ -234,6 +255,45 @@ export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
         )
       )
       .returning(rowSelection);
+    return rows[0] ? toRow(rows[0]) : null;
+  }
+
+  async claimQueued(
+    conversationId: string,
+    itemId: string
+  ): Promise<QueuedMessageRow | null> {
+    const rows = await this.db
+      .update(messages)
+      .set({
+        metadata: sql`jsonb_set(jsonb_set(coalesce(${messages.metadata}, '{}'::jsonb), '{queueState}', '"delivered"'::jsonb), '{deliveredAt}', to_jsonb(now()::text))`,
+      })
+      .where(
+        and(
+          eq(messages.id, itemId),
+          eq(messages.conversationId, conversationId),
+          queuedPredicate
+        )
+      )
+      .returning(rowSelection);
+    return rows[0] ? toRow(rows[0]) : null;
+  }
+
+  async findByClientId(
+    conversationId: string,
+    clientId: string
+  ): Promise<QueuedMessageRow | null> {
+    const rows = await this.db
+      .select(rowSelection)
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          sql`${messages.metadata}->>'clientId' = ${clientId}`,
+          sql`${messages.metadata}->>'queueState' in ('queued','delivered','paired')`
+        )
+      )
+      .orderBy(asc(messages.createdAt))
+      .limit(1);
     return rows[0] ? toRow(rows[0]) : null;
   }
 
@@ -400,16 +460,18 @@ export async function enqueueServerMessage(input: {
 
   await requireOwnedConversation(port, input.userId, input.conversationId);
 
-  // Idempotência: mesmo clientId já na fila devolve o existente, sem
-  // duplicar linha nem registrar evento de novo — exceto o upgrade
-  // queue→steer ("enviar agora"), que promove o item e sobe a época
-  // uma única vez (chave própria: a do enqueue já foi consumida).
-  const existing = (await port.listQueued(input.conversationId)).find(
-    (row) => row.metadata?.clientId === clientId
-  );
+  // Idempotência: mesmo clientId já na fila OU já entregue devolve o
+  // existente, sem duplicar linha nem registrar evento de novo —
+  // exceto o upgrade queue→steer ("enviar agora") de item AINDA na
+  // fila, que promove e sobe a época uma única vez. Item entregue
+  // (claim já feito) nunca é promovido de novo: repetir o steer
+  // devolve a lápide e o claim seguinte recusa — sem duplicar a
+  // mensagem promovida nem subir a época outra vez.
+  const existing = await port.findByClientId(input.conversationId, clientId);
   if (existing) {
     const existingItem = rowToItem(existing);
-    if (mode === "steer" && existingItem.mode !== "steer") {
+    const stillQueued = existing.metadata?.queueState === "queued";
+    if (stillQueued && mode === "steer" && existingItem.mode !== "steer") {
       const promoted = await port.promoteQueuedToSteer(
         input.conversationId,
         existing.id
@@ -453,9 +515,7 @@ export async function enqueueServerMessage(input: {
   });
   if (!inserted) {
     // Corrida: ou o mesmo clientId entrou primeiro, ou a fila encheu.
-    const raced = (await port.listQueued(input.conversationId)).find(
-      (row) => row.metadata?.clientId === clientId
-    );
+    const raced = await port.findByClientId(input.conversationId, clientId);
     if (raced) {
       const active = await store.findActiveRunForConversation(input.conversationId);
       return { item: rowToItem(raced), runId: active?.id ?? null, duplicate: true };
@@ -514,9 +574,9 @@ export async function claimServerMessage(input: {
   const store = input.runStore ?? getRunStore();
   await requireOwnedConversation(port, input.userId, input.conversationId);
 
-  const claimedRow = await port.deleteQueued(input.conversationId, input.itemId);
+  const claimedRow = await port.claimQueued(input.conversationId, input.itemId);
   if (!claimedRow) {
-    // Já reivindicado/descartado (ou nunca esteve na fila): uma vez só.
+    // Já reivindicado (delivered)/descartado: uma vez só, sem duplicar.
     return { claimed: false, item: null, runId: null, eventRecorded: false };
   }
   const item = rowToItem(claimedRow);
@@ -560,33 +620,108 @@ export async function discardServerMessage(input: {
 // ---------------------------------------------------------------------------
 
 export type StopResult =
-  | { stopped: true; runId: string; status: "stopped" }
+  | {
+      stopped: true;
+      runId: string;
+      runIds: string[];
+      status: "stopped";
+      /** Gate pendente cancelado pelo stop (nomeado na tela), se havia. */
+      gateCancelledKind: string | null;
+      /** True quando não havia run ainda e o stop virou lápide. */
+      tombstone?: boolean;
+    }
   | { stopped: false; reason: string; message: string; status: "not_stopped" };
 
 export async function stopActiveRun(input: {
   userId: string;
   conversationId: string;
   botId?: string | null;
+  /**
+   * Cliente confirma que havia um turno em execução na tela ao pedir
+   * stop. Sem run ativo ainda (modelo pensando, passo não criou run),
+   * o stop grava uma lápide (run já parado) para o passo tardio cair
+   * no fencing em vez de executar ~20s depois e formar gate pós-stop.
+   */
+  executionInFlight?: boolean;
   messagesPort?: ServerQueueMessagePort;
   runStore?: RunStorePort;
 }): Promise<StopResult> {
   const port = input.messagesPort ?? getMessages();
   const store = input.runStore ?? getRunStore();
-  await requireOwnedConversation(port, input.userId, input.conversationId);
+  const conversation = await requireOwnedConversation(
+    port,
+    input.userId,
+    input.conversationId
+  );
 
-  for (let attempt = 0; attempt < 4; attempt++) {
-    let run = await store.findActiveRunForConversation(input.conversationId);
-    if (!run && input.botId) {
-      // Sala do bot: a missão pode viver em outra conversa do mesmo
-      // bot. Só para se o bot E a missão forem do próprio usuário.
-      const botOwner = await port.getBotOwner(input.botId);
-      if (botOwner === input.userId) {
-        const botRun = await store.findActiveRunForBot(input.botId);
-        if (botRun && botRun.userId === input.userId) run = botRun;
+  // Uma verdade só: para o run da conversa E o run do bot (sala pode
+  // falar numa conversa e o bot executar na conversa da sessão).
+  // Antes, havendo run na conversa da sala, o fallback do bot nem era
+  // consultado e o passo do bot seguia vivo após o stop.
+  const candidates = new Map<string, RunRecord>();
+  const conversationRun = await store.findActiveRunForConversation(
+    input.conversationId
+  );
+  if (conversationRun) candidates.set(conversationRun.id, conversationRun);
+  const botId = input.botId ?? conversation.botId;
+  if (botId) {
+    const botOwner = await port.getBotOwner(botId);
+    if (botOwner === input.userId) {
+      const botRun = await store.findActiveRunForBot(botId);
+      if (botRun && botRun.userId === input.userId) {
+        candidates.set(botRun.id, botRun);
       }
     }
-    if (!run) {
-      // Idempotente: parar de novo (ou sem nada rodando) nomeia e sai.
+  }
+
+  if (candidates.size === 0) {
+    if (input.executionInFlight) {
+      const latest = await store.findLatestRunForConversation(
+        input.conversationId
+      );
+      if (latest?.status === "stopped") {
+        return {
+          stopped: false,
+          reason: "ja_parado",
+          message: "A execução já estava parada.",
+          status: "not_stopped",
+        };
+      }
+      try {
+        const tombstone = await createRun(store, {
+          userId: input.userId,
+          botId: botId ?? null,
+          conversationId: input.conversationId,
+          objective: "execução interrompida pelo usuário antes do primeiro passo",
+          createdBy: "user",
+        });
+        const { run: stopped } = await appendRunEvent(store, {
+          runId: tombstone.id,
+          epoch: tombstone.epoch,
+          type: "run_stopped",
+          actor: "user",
+          advanceEpoch: true,
+          payload: { reason: "usuário pediu para parar antes do primeiro passo" },
+        });
+        return {
+          stopped: true,
+          runId: stopped.id,
+          runIds: [stopped.id],
+          status: "stopped",
+          gateCancelledKind: null,
+          tombstone: true,
+        };
+      } catch (err) {
+        // Corrida: um passo criou o run ativo entre a leitura e a
+        // lápide — para esse run pelo caminho normal abaixo.
+        const raced = await store.findActiveRunForConversation(
+          input.conversationId
+        );
+        if (!raced) throw err;
+        candidates.set(raced.id, raced);
+      }
+    } else {
+      // Idempotente: parar sem nada em execução nomeia e sai.
       return {
         stopped: false,
         reason: "nada_em_execucao",
@@ -594,26 +729,50 @@ export async function stopActiveRun(input: {
         status: "not_stopped",
       };
     }
-    try {
-      const { run: updated } = await appendRunEvent(store, {
-        runId: run.id,
-        epoch: run.epoch,
-        type: "run_stopped",
-        actor: "user",
-        advanceEpoch: true,
-        payload: { reason: "usuário pediu para parar" },
-      });
-      return { stopped: true, runId: updated.id, status: "stopped" };
-    } catch (err) {
-      if (err instanceof StaleRunEpochError || err instanceof RunTransitionError) {
-        continue; // época mudou ou terminou no meio: relê e decide
+  }
+
+  const stoppedIds: string[] = [];
+  let gateCancelledKind: string | null = null;
+  for (const candidate of candidates.values()) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const run = attempt === 0 ? candidate : await store.getRun(candidate.id);
+      if (!run || run.status === "stopped") break;
+      const pendingGate = await store.getPendingGate(run.id);
+      try {
+        const { run: updated } = await appendRunEvent(store, {
+          runId: run.id,
+          epoch: run.epoch,
+          type: "run_stopped",
+          actor: "user",
+          advanceEpoch: true,
+          payload: { reason: "usuário pediu para parar" },
+        });
+        stoppedIds.push(updated.id);
+        if (pendingGate && !gateCancelledKind) {
+          gateCancelledKind = pendingGate.kind;
+        }
+        break;
+      } catch (err) {
+        if (err instanceof StaleRunEpochError || err instanceof RunTransitionError) {
+          continue; // época mudou ou terminou no meio: relê e decide
+        }
+        throw err;
       }
-      throw err;
     }
   }
-  throw new ServerQueueError(
-    "estado_ocupado",
-    "Não consegui parar agora porque a execução está mudando de estado — tente de novo em instantes.",
-    409
-  );
+  if (stoppedIds.length === 0) {
+    return {
+      stopped: false,
+      reason: "ja_parado",
+      message: "A execução já estava parada.",
+      status: "not_stopped",
+    };
+  }
+  return {
+    stopped: true,
+    runId: stoppedIds[0],
+    runIds: stoppedIds,
+    status: "stopped",
+    gateCancelledKind,
+  };
 }

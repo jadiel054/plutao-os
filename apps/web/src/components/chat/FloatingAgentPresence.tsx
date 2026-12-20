@@ -17,10 +17,16 @@
  *   não controle. Animação por estado já vem do PersonaAvatar;
  *   prefers-reduced-motion desliga transições e animações no CSS.
  */
+import { useEffect, useRef, useState } from "react";
 import { PersonaAvatar } from "@/components/personalization/PersonaAvatar";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import type { PersonaAvatarId } from "@/lib/preferences/personalization";
-import type { FloatingPresence, PresenceKind } from "@/lib/chat/floatingPresence";
+import {
+  resolvePresenceIdentity,
+  type FloatingPresence,
+  type PresenceIdentity,
+  type PresenceKind,
+} from "@/lib/chat/floatingPresence";
 
 type Props = {
   agentName: string;
@@ -89,9 +95,41 @@ function PresenceIcon({ kind }: { kind: PresenceKind }) {
   }
 }
 
+/** Graça para fallback genérico substituir nome específico (ms). */
+const IDENTITY_GRACE_MS = 1600;
+
 export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, compact = false }: Props) {
   const minimized = compact || !presence.active;
-  const displayName = bot?.name?.trim() || agentName;
+  const incoming: PresenceIdentity = bot?.name?.trim()
+    ? { name: bot.name.trim(), isBot: true }
+    : { name: agentName, isBot: false };
+  // Identidade estável: poll que perde o bot por um instante não
+  // alterna Bot Loja/Pluto no cabeçalho; troca intencional sustentada
+  // (genérico por mais que a graça) ou nome específico novo vencem.
+  const [shown, setShown] = useState<PresenceIdentity & { avatar: string | null }>({
+    ...incoming,
+    avatar: bot?.avatar ?? null,
+  });
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  const incomingKey = `${incoming.isBot ? "bot" : "agent"}:${incoming.name}`;
+  useEffect(() => {
+    const resolved = resolvePresenceIdentity(shownRef.current, incoming);
+    if (resolved === shownRef.current) {
+      if (resolved.name === incoming.name && resolved.isBot === incoming.isBot) return;
+      const timer = window.setTimeout(() => {
+        setShown({
+          ...resolvePresenceIdentity(shownRef.current, incoming, true),
+          avatar: bot?.avatar ?? null,
+        });
+      }, IDENTITY_GRACE_MS);
+      return () => window.clearTimeout(timer);
+    }
+    setShown({ ...resolved, avatar: bot?.avatar ?? null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingKey]);
+  const displayName = shown.name;
+  const showBotAvatar = shown.isBot;
   const label = presence.label
     ? presence.detail
       ? `${presence.label} · ${presence.detail}`
@@ -106,8 +144,8 @@ export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, c
     >
       <div className="plutao-presence__avatar">
         <div className="plutao-presence__avatar-scale">
-          {bot ? (
-            <BotAvatar name={bot.name} avatar={bot.avatar} size={48} />
+          {showBotAvatar ? (
+            <BotAvatar name={displayName} avatar={shown.avatar} size={48} />
           ) : (
             <PersonaAvatar
               avatar={agentAvatar}

@@ -109,7 +109,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
   // Gate/run vigente: presença e controles leem a mesma projeção do
   // card de intervenção — com gate pendente, assumir/devolver são do
   // card (diálogo nomeado), o painel vira só quadro/atividade.
-  const { dto: gateDto } = usePendingGate(conversationId);
+  const { dto: gateDto, loaded: gateLoaded } = usePendingGate(conversationId);
   const gatePending = Boolean(gateDto?.gate);
   const browserLive =
     browserPresence.status === "ready" ||
@@ -137,7 +137,6 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
   const [cmdOutput, setCmdOutput] = useState<string>("");
   const [editPath, setEditPath] = useState("");
   const [editContent, setEditContent] = useState("");
-  const [controlBusy, setControlBusy] = useState(false);
 
   const refreshController = useCallback(async () => {
     if (!conversationId) return;
@@ -267,9 +266,13 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
   );
 
   useEffect(() => {
+    setEvents([]);
+    setCursorIndex(null);
+    setController("agent");
+    setScreenHtml("");
+    setScreenPath("");
+    setCmdOutput("");
     if (!conversationId) {
-      setEvents([]);
-      setCursorIndex(null);
       setStreamStatus("idle");
       lastSeqRef.current = 0;
       esRef.current?.close();
@@ -332,6 +335,8 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
     status: browserPresence.status,
     controller: browserPresence.controller ?? controller,
     frameAt: browserPresence.frameAt,
+    loaded: browserPresence.loaded && gateLoaded,
+    gatePending,
     waitingLogin: gatePending,
     gateKind: gateDto?.gate?.kind ?? null,
     gatePlatform: gateDto?.gate?.platform ?? null,
@@ -369,34 +374,6 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
     }
   }, [conversationId]);
 
-  const setControl = useCallback(
-    async (action: "takeover" | "release") => {
-      if (!conversationId || controlBusy) return;
-      setControlBusy(true);
-      try {
-        const res = await fetch(
-          `/api/computer/${encodeURIComponent(conversationId)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action }),
-          }
-        );
-        if (res.ok) {
-          const data = asRecord(await res.json());
-          if (data?.controller === "human" || data?.controller === "agent") {
-            setController(data.controller);
-          }
-        }
-      } catch {
-        /* ignore */
-      } finally {
-        setControlBusy(false);
-      }
-    },
-    [conversationId, controlBusy]
-  );
-
   const runHumanAction = useCallback(
     async (payload: { tool: string; input: unknown }) => {
       if (!conversationId) return null;
@@ -411,7 +388,11 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
         );
         const data = asRecord(await res.json());
         if (!res.ok) {
-          return `${data?.error ?? "erro"}: ${typeof data?.message === "string" ? data.message : ""}`;
+          return humanizeActivityText(
+            typeof data?.message === "string" && data.message
+              ? data.message
+              : "Não consegui executar isso agora."
+          );
         }
         const out = typeof data?.output === "string" && data.output
           ? data.output
@@ -504,7 +485,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
         className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left"
       >
         <div className="min-w-0">
-          <p className="text-[10px] font-mono uppercase tracking-wide text-[var(--text-muted)]">
+          <p className="text-xs font-medium text-[var(--text-muted)]">
             Computador ·{" "}
             {/* "ao vivo" só com sessão viva de verdade — antes dizia AO
                 VIVO com a tela desligada (isLive era só "não é replay"). */}
@@ -525,7 +506,9 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                 "controle com você" depois do handoff ao agente). */}
             {presence.waitingLogin
               ? `${presence.label.charAt(0).toUpperCase() + presence.label.slice(1)} — conclua ou cancele no card da conversa`
-              : browserLive
+              : presence.label === "verificando o estado…"
+                ? "Verificando o navegador…"
+                : browserLive
                 ? `Navegador aberto · ${presence.controllerLabel}`
                 : !browserPresence.loaded
                   ? "Verificando o navegador…"
@@ -536,7 +519,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                       : "Aguardando trabalho do agente"}
           </p>
         </div>
-        <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+        <span className="text-xs text-[var(--text-muted)] shrink-0">
           {streamStatus === "live" ? "●" : streamStatus === "replay" ? "◆" : "○"}{" "}
           {open ? "▾" : "▸"}
         </span>
@@ -578,43 +561,39 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
           ) : null}
           <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5">
             <div className="flex items-center justify-between gap-2 mb-1">
-              <p className="text-[10px] font-mono uppercase text-[var(--text-muted)]">
+              <p className="text-xs font-medium text-[var(--text-muted)]">
                 Prévia do app
                 {screenPath ? ` · ${screenPath}` : ""}
               </p>
               <span
-                className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full border ${
+                className={`text-xs px-1.5 py-0.5 rounded-full border ${
                   controller === "human"
                     ? "border-[var(--selo)]/50 bg-[var(--selo)]/10 text-[var(--selo)]"
                     : "border-[var(--border)] text-[var(--text-muted)]"
                 }`}
               >
                 {presence.waitingLogin
-                  ? presence.label.toUpperCase()
-                  : !browserLive
-                    ? "SEM SESSÃO"
-                    : presence.humanInControl
-                      ? "CONTROLE: VOCÊ"
-                      : "CONTROLE: AGENTE"}
+                  ? presence.label
+                  : presence.label === "verificando o estado…"
+                    ? "verificando…"
+                    : !browserLive
+                      ? "sem sessão ativa"
+                      : presence.humanInControl
+                        ? "você no controle"
+                        : "agente no controle"}
               </span>
-              {controller !== "human" && !gatePending ? (
-                <button
-                  type="button"
-                  disabled={controlBusy}
-                  onClick={() => void setControl("takeover")}
-                  className="ml-auto px-2.5 py-1 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40"
-                >
-                  Assumir controle
-                </button>
-              ) : null}
+              {/* Um controle por superfície: assumir/devolver moram no
+                  card de intervenção da conversa; aqui é quadro/atividade. */}
             </div>
-            <p className="text-[10px] font-mono text-[var(--text-muted)] mb-1">
-              {presence.label} · computador {presence.computerLabel}
+            <p className="text-xs text-[var(--text-muted)] mb-1">
+              {presence.waitingLogin || presence.cancelledWait
+                ? presence.label
+                : `Computador ${presence.computerLabel} · ${presence.controllerLabel}`}
             </p>
             <p className="text-[10px] text-[var(--text-muted)] mb-1.5">
               {gatePending
-                ? "Login pendente: assumir e devolver ficam no card de intervenção da conversa, com as saídas nomeadas. Aqui é só a tela e a atividade."
-                : "Assumir controle PAUSA o agente e libera terminal + arquivos reais + mouse/teclado no navegador real. Este bloco é a prévia do app — a tela real do navegador fica no bloco abaixo."}
+                ? "Login pendente: assumir e devolver ficam no card da conversa, com as saídas nomeadas. Aqui é só a tela e a atividade."
+                : "Assumir o controle no card da conversa pausa o agente e libera terminal, arquivos e mouse/teclado no navegador real. Este bloco é a prévia do app — a tela real do navegador fica no bloco abaixo."}
             </p>
             {conversationId ? (
               <div className="mb-2">
@@ -623,7 +602,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                   controller={controller}
                   knownStatus={browserPresence.loaded ? browserPresence.status : null}
                   hideTakeoverControl
-                  hideReleaseControl={gatePending || presence.humanInControl}
+                  hideReleaseControl
                   gatePending={gatePending}
                   gateKind={gateDto?.gate?.kind ?? null}
                   gatePlatform={gateDto?.gate?.platform ?? null}
@@ -651,8 +630,8 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
 
           {controller === "human" ? (
             <div className="rounded-xl border border-[var(--selo)]/40 bg-[var(--selo)]/5 p-2.5 space-y-2">
-              <p className="text-[10px] font-mono uppercase text-[var(--selo)]">
-                Sob seu controle — agente pausado. Terminal e arquivos abaixo; o preview acima é interativo (cliques/digitação direto no app)
+              <p className="text-xs font-medium text-[var(--selo)]">
+                Sob seu controle — agente pausado. Terminal e arquivos abaixo; a prévia acima é interativa (cliques/digitação direto no app). Devolver fica no card da conversa.
               </p>
               <div className="flex items-center gap-1.5">
                 <input
@@ -661,7 +640,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void runHumanCommand();
                   }}
-                  placeholder="comando allowlist: node, npm, npx, git, ls, cat, mkdir..."
+                  placeholder="comando permitido: node, npm, npx, git, ls, cat, mkdir..."
                   className="flex-1 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--base)]/60 px-2 py-1.5 text-[11px] font-mono"
                 />
                 <button
@@ -704,20 +683,20 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
           ) : null}
 
           <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5 min-h-[72px]">
-            <p className="text-[10px] font-mono uppercase text-[var(--text-muted)] mb-1">
+            <p className="text-xs font-medium text-[var(--text-muted)] mb-1">
               {browserLive ? "Último resultado · ao vivo" : "Último resultado · histórico"}
             </p>
             {focus ? (
               <div className="space-y-1.5">
-                <pre className="text-[11px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words font-mono max-h-36 overflow-y-auto">
-                  {cleanPreview(focus.preview) || "(sem preview)"}
-                </pre>
+                <p className="text-xs leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
+                  {cleanPreview(focus.preview) || "Sem detalhe neste passo."}
+                </p>
                 {focus.artifactId ? (
                   <a
                     href={`/api/conversations/${conversationId}/events/artifacts/${focus.artifactId}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-block text-[10px] font-mono text-[var(--selo)] underline-offset-2 hover:underline"
+                    className="inline-block text-xs text-[var(--selo)] underline-offset-2 hover:underline"
                   >
                     Resultado completo
                   </a>
@@ -731,9 +710,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
           </div>
 
           <div className="space-y-1.5">
-            <p className="text-[10px] font-mono uppercase text-[var(--text-muted)]">
-              Atividade
-            </p>
+            <p className="text-xs font-medium text-[var(--text-muted)]">Atividade</p>
             {recentActivity.length === 0 ? (
               <p className="text-xs text-[var(--text-muted)] italic">
                 Nenhum passo de trabalho.
@@ -751,9 +728,6 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                           : "border-[var(--border)]/70 bg-[var(--surface)]/40"
                     }`}
                   >
-                    <span className="font-mono text-[10px] text-[var(--text-muted)] mr-1">
-                      #{ev.seq}
-                    </span>
                     {activityLine(ev)}
                   </li>
                 ))}
@@ -790,7 +764,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
             >
               Ir para ao vivo
             </button>
-            <span className="text-[10px] font-mono text-[var(--text-muted)] ml-auto">
+            <span className="text-xs text-[var(--text-muted)] ml-auto">
               {events.length} passos
             </span>
           </div>

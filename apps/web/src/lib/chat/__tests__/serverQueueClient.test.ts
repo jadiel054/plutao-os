@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   claimServerQueueItem,
+  isTurnExecuting,
   mergeServerQueueItems,
   parseServerQueueItems,
   postChatStop,
   postServerQueueItem,
+  prePersistUserMessage,
   stopOutcomeMessage,
 } from "../serverQueue";
 
@@ -117,7 +119,11 @@ describe("fila do servidor — cliente (Fatia E)", () => {
   it("stop manda botId só quando há bot e nomeia o desfecho", async () => {
     const calls = stubFetch(() => ({ stopped: true, runId: "run-1", status: "stopped" }));
     const outcome = await postChatStop({ conversationId: "conv-1", botId: "bot-1" });
-    expect(outcome).toEqual({ kind: "stopped", status: "stopped" });
+    expect(outcome).toEqual({
+      kind: "stopped",
+      status: "stopped",
+      gateCancelledKind: null,
+    });
     expect(calls[0].url).toBe("/api/chat/stop");
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({
       conversationId: "conv-1",
@@ -128,7 +134,7 @@ describe("fila do servidor — cliente (Fatia E)", () => {
     stubFetch(() => ({ stopped: false, status: "not_stopped" }));
     const notStopped = await postChatStop({ conversationId: "conv-1" });
     expect(notStopped.kind).toBe("not_stopped");
-    expect(stopOutcomeMessage(notStopped)).toContain("não confirmou");
+    expect(stopOutcomeMessage(notStopped)).toContain("não havia execução ativa");
     expect(stopOutcomeMessage({ kind: "failed", error: "x" })).toContain(
       "não consegui confirmar a parada no servidor"
     );
@@ -149,5 +155,41 @@ describe("fila do servidor — cliente (Fatia E)", () => {
       (item) => ({ id: item.id, serverId: item.id, text: item.text })
     );
     expect(merged.map((item) => item.text)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("restos pós-E — cliente", () => {
+  it("executando é uma verdade só: local ou run do servidor running", () => {
+    expect(isTurnExecuting({ localSending: true, hasActiveController: false })).toBe(true);
+    expect(
+      isTurnExecuting({ localSending: false, hasActiveController: false, serverRunStatus: "running" })
+    ).toBe(true);
+    // Esperando login: mensagem despacha (pedido novo/continuação).
+    expect(
+      isTurnExecuting({ localSending: false, hasActiveController: false, serverRunStatus: "waiting_user" })
+    ).toBe(false);
+    expect(isTurnExecuting({ localSending: false, hasActiveController: false })).toBe(false);
+  });
+
+  it("stop nomeia gate cancelado e fila segurada", () => {
+    const message = stopOutcomeMessage(
+      { kind: "stopped", status: "stopped", gateCancelledKind: "login_password" },
+      { queuedHeld: 2 }
+    );
+    expect(message).toContain("cancelei a espera de login");
+    expect(message).toContain("2 mensagem(ns) continuam na fila");
+    expect(message).not.toMatch(/gate|epoch|run/i);
+  });
+
+  it("pré-gravação enfileira e reivindica antes do turno", async () => {
+    const calls = stubFetch((url) =>
+      url.includes("/claim")
+        ? { claimed: true, item: { id: "srv-1", text: "tarefa", mode: "queue" } }
+        : { item: { id: "srv-1", text: "tarefa", mode: "queue" }, runId: null }
+    );
+    await expect(
+      prePersistUserMessage({ conversationId: "conv-1", text: "tarefa", clientId: "c-1" })
+    ).resolves.toBe(true);
+    expect(calls.map((c) => c.url)).toEqual(["/api/chat/queue", "/api/chat/queue/claim"]);
   });
 });

@@ -3,6 +3,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { conversations, messages, missions, projects } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { sanitizeText } from "@/lib/security/sanitize";
+import { sanitizeAssistantHistoryContent } from "@/lib/chat/historySanitize";
 
 export const runtime = "nodejs";
 
@@ -66,7 +67,10 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
           messages: messageRows.map((message) => ({
             id: message.id,
             role: message.role,
-            content: sanitizeText(message.content),
+            content:
+              message.role === "assistant"
+                ? sanitizeAssistantHistoryContent(sanitizeText(message.content))
+                : sanitizeText(message.content),
             createdAt: message.createdAt,
           })),
         },

@@ -22,11 +22,16 @@
 import { randomUUID } from "node:crypto";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
 import {
+  conversationStoppedAfter,
   ensureRunForStep,
   gateKindForIntervention,
   recordBlockedByGate,
   recordToolFinished,
   recordToolStarted,
+  runFenceState,
+  RunFencedError,
+  RUN_STEER_MESSAGE,
+  RUN_STOPPED_MESSAGE,
   type RunRecord,
 } from "@/lib/runs/runRecorder";
 import { computerSessions } from "@/lib/computer/sessionManager";
@@ -279,6 +284,8 @@ export async function runComputerAgentStep(opts: {
   tool?: ToolName;
   /** Bot dono do cofre (F6); ausente = bot da conversa. */
   botId?: string | null;
+  /** Início do fluxo: stop/steer posteriores barram este passo tardio. */
+  flowStartedAtMs?: number;
 }): Promise<ToolResult> {
   const tool: ToolName = opts.tool ?? "computer";
   if (!opts.conversationId) {
@@ -307,6 +314,26 @@ export async function runComputerAgentStep(opts: {
     botView?.sessionId && botView.conversationId
       ? botView.conversationId
       : opts.conversationId;
+
+  // STOP anterior a este passo (inclusive lápide sem run): passo
+  // tardio do fluxo parado não adquire sessão nem executa nada.
+  if (opts.flowStartedAtMs !== undefined) {
+    try {
+      const stopped =
+        (await conversationStoppedAfter(opts.conversationId, opts.flowStartedAtMs)) ||
+        (sessionConversationId !== opts.conversationId &&
+          (await conversationStoppedAfter(sessionConversationId, opts.flowStartedAtMs)));
+      if (stopped) {
+        return toolFailure(tool, "STOPPED_BY_USER", RUN_STOPPED_MESSAGE);
+      }
+    } catch {
+      return toolFailure(
+        tool,
+        "RUN_STATE_UNAVAILABLE",
+        "Não consegui confirmar se você pediu para parar — nenhuma ação executada; tente de novo."
+      );
+    }
+  }
 
   // CONTROLE HUMANO ATIVO → o agente NÃO executa nada (pausa real). Vale
   // para a conversa atual E para a conversa da sessão do bot, se diferirem.
@@ -528,6 +555,7 @@ export async function runComputerAgentStep(opts: {
       conversationId: opts.conversationId,
       objective: parsed.objective?.trim() || "tarefa no navegador remoto",
       explicitNewRequest: parsed.explicitNewRequest === true,
+      flowStartedAtMs: opts.flowStartedAtMs,
     });
     run = await recordToolStarted(run, {
       stepId,
@@ -536,8 +564,15 @@ export async function runComputerAgentStep(opts: {
       currentStep: parsed.currentStep,
       pageUrl: parsed.action.kind === "navigate" ? parsed.action.url : null,
     });
-  } catch {
+  } catch (err) {
     await ephemeralRef.current?.close().catch(() => undefined);
+    if (err instanceof RunFencedError) {
+      return toolFailure(
+        tool,
+        err.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED",
+        err.message
+      );
+    }
     return toolFailure(
       tool,
       "RUN_STATE_UNAVAILABLE",
@@ -561,6 +596,13 @@ export async function runComputerAgentStep(opts: {
         ...input,
       });
       run = finished.run;
+      if (finished.discarded) {
+        // Saída tardia descartada pelo fencing: nomeia stop/steer e
+        // NUNCA segue para gate/checkpoint/intervenção.
+        return finished.run.status === "stopped"
+          ? toolFailure(tool, "STOPPED_BY_USER", RUN_STOPPED_MESSAGE)
+          : toolFailure(tool, "STEER_REDIRECTED", RUN_STEER_MESSAGE);
+      }
       return null;
     } catch {
       return toolFailure(
@@ -582,7 +624,7 @@ export async function runComputerAgentStep(opts: {
     let elementDetail: string | null = null;
     const actionFailureRef: { current: { error: string; message: string } | null } = { current: null };
     let destructiveAudit: string | null = null;
-    let interventionFailed = false;
+    let interventionFailed: unknown = null;
     // Click/type com sessão caída: reabrir para o próximo passo sem
     // repetir a ação (efeito pode já ter acontecido antes da queda).
     let sessionLostDuringAction = false;
@@ -661,7 +703,8 @@ export async function runComputerAgentStep(opts: {
             snap.sessionId,
             sessionRef.current.snapshot().status
           ),
-        }).catch(() => { interventionFailed = true; });
+        }).catch((err: unknown) => { interventionFailed = err; });
+        if (interventionFailed instanceof RunFencedError) return toolFailure(tool, interventionFailed.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED", interventionFailed.message);
         if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "Não consegui registrar o pedido de confirmação na conversa — nada foi executado; tente de novo.");
         return {
           ok: true, tool, input: "",
@@ -792,6 +835,30 @@ export async function runComputerAgentStep(opts: {
       }
       return true;
     };
+    // Fencing imediatamente antes da ação: stop/steer durante a
+    // aquisição da sessão/leitura prévia barram o comando.
+    const fenceBefore = await runFenceState(run).catch(() => null);
+    if (!fenceBefore) {
+      return toolFailure(
+        tool,
+        "RUN_STATE_UNAVAILABLE",
+        "Não consegui confirmar o estado da execução — nenhuma ação executada; tente de novo."
+      );
+    }
+    if (fenceBefore.fenced) {
+      const finishFailure = await finishStep({
+        ok: false,
+        error: fenceBefore.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED",
+      });
+      return (
+        finishFailure ??
+        toolFailure(
+          tool,
+          fenceBefore.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED",
+          fenceBefore.kind === "stopped" ? RUN_STOPPED_MESSAGE : RUN_STEER_MESSAGE
+        )
+      );
+    }
     let result: (ComputerActionResult & { pageBlank?: boolean }) | void;
     try {
       result = await executeActionOnce();
@@ -821,6 +888,25 @@ export async function runComputerAgentStep(opts: {
       pageSnapshotText = null;
       actionFailureRef.current = null;
       result = await executeActionOnce();
+    }
+    // Fencing depois da ação: stop/steer no meio do passo descartam
+    // a saída tardia — sem snapshot/cookie/checkpoint/gate pós-stop.
+    const fenceAfter = await runFenceState(run).catch(() => null);
+    if (fenceAfter?.fenced) {
+      const finishFailure = await finishStep({
+        ok: false,
+        error: fenceAfter.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED",
+        pageUrl: result?.pageUrl ?? null,
+        pageTitle: result?.pageTitle ?? null,
+      });
+      return (
+        finishFailure ??
+        toolFailure(
+          tool,
+          fenceAfter.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED",
+          fenceAfter.kind === "stopped" ? RUN_STOPPED_MESSAGE : RUN_STEER_MESSAGE
+        )
+      );
     }
     if (sessionLostDuringAction) {
       // Click/type: sessão reaberta para o próximo passo; a falha
@@ -914,8 +1000,9 @@ export async function runComputerAgentStep(opts: {
           sessionId,
           sessionRef.current.snapshot().status
         ),
-      }).catch(() => { interventionFailed = true; });
-      if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "A página pediu verificação, mas não consegui registrar o pedido na conversa — assuma o navegador para resolver.");
+      }).catch((err: unknown) => { interventionFailed = err; });
+      if (interventionFailed instanceof RunFencedError) return toolFailure(tool, interventionFailed.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED", interventionFailed.message);
+        if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "A página pediu verificação, mas não consegui registrar o pedido na conversa — assuma o navegador para resolver.");
       return {
         ok: true, tool, input: "",
         output: JSON.stringify({
@@ -988,8 +1075,9 @@ export async function runComputerAgentStep(opts: {
           sessionId,
           sessionRef.current.snapshot().status
         ),
-      }).catch(() => { interventionFailed = true; });
-      if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "Tela de login detectada, mas não consegui mostrar o card seguro na conversa — tente de novo ou assuma o navegador para logar direto.");
+      }).catch((err: unknown) => { interventionFailed = err; });
+      if (interventionFailed instanceof RunFencedError) return toolFailure(tool, interventionFailed.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED", interventionFailed.message);
+        if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "Tela de login detectada, mas não consegui mostrar o card seguro na conversa — tente de novo ou assuma o navegador para logar direto.");
       return {
         ok: true,
         tool,

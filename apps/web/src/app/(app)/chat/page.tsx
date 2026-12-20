@@ -110,8 +110,10 @@ import {
   deleteServerQueueItem,
   fetchServerQueue,
   mergeServerQueueItems,
+  isTurnExecuting,
   postChatStop,
   postServerQueueItem,
+  prePersistUserMessage,
   QUEUE_CLAIM_FAILED_MESSAGE,
   QUEUE_CLAIM_TAKEN_MESSAGE,
   QUEUE_TAB_FALLBACK_LABEL,
@@ -301,7 +303,7 @@ function ChatPageInner() {
   );
   // Presença única (Fatia D): gate/run por identidade alimenta o
   // avatar — "esperando seu login" vence "No navegador" genérico.
-  const { dto: pendingGateDto } = usePendingGate(
+  const { dto: pendingGateDto, loaded: pendingGateLoaded } = usePendingGate(
     activeConversationId,
     selectedBotId,
     !isGuest && Boolean(activeConversationId)
@@ -464,6 +466,20 @@ function ChatPageInner() {
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const queueRef = useRef<QueuedMessage[]>([]);
   queueRef.current = queue;
+  // Uma verdade só de execução (restos pós-E): refs síncronos do turno
+  // local + status do run no servidor. Enter durante a execução
+  // enfileira rotulado mesmo sem stream local (reload/job/outra aba)
+  // e clique/Enter repetido antes do re-render não duplica.
+  const sendingRef = useRef(false);
+  sendingRef.current = sending;
+  const inputMessageRef = useRef("");
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
+  const serverRunStatusRef = useRef<string | null>(null);
+  serverRunStatusRef.current = pendingGateDto?.run?.status ?? null;
+  const queueHoldRef = useRef(false);
+  const sendNowInFlightRef = useRef(new Set<string>());
+  const [sendNowInFlight, setSendNowInFlight] = useState<ReadonlySet<string>>(new Set());
   // Fila no servidor (Fatia E): enfileirar grava no servidor e
   // sobrevive a reload/outro aparelho. sessionStorage é SÓ fallback
   // nomeado ("só nesta aba") quando o servidor não confirma.
@@ -556,7 +572,8 @@ function ChatPageInner() {
     serverQueuePendingRef.current = true;
     setQueue((prev) =>
       mergeServerQueueItems(prev, result.value, (item) => ({
-        id: item.id,
+        // Identidade é o clientId (steer pós-reload não duplica linha).
+        id: item.clientId ?? item.id,
         text: item.text,
         serverId: item.id,
         persisted: "server" as const,
@@ -573,8 +590,12 @@ function ChatPageInner() {
   async function dispatchNextQueued() {
     if (
       queueDispatchingRef.current ||
-      prevSendingRef.current ||
-      activeControllerRef.current
+      queueHoldRef.current ||
+      isTurnExecuting({
+        localSending: sendingRef.current,
+        hasActiveController: Boolean(activeControllerRef.current),
+        serverRunStatus: serverRunStatusRef.current,
+      })
     )
       return;
     queueDispatchingRef.current = true;
@@ -606,12 +627,16 @@ function ChatPageInner() {
             return;
           }
         }
-        setQueue((prev) => prev.filter((queued) => queued.id !== nextMsg.id));
+        queueRef.current = queueRef.current.filter(
+          (queued) => queued.id !== nextMsg.id
+        );
+        setQueue(queueRef.current);
         void executeSend(
           nextMsg.text,
           nextMsg.artifacts ?? [],
           nextMsg.context?.history,
-          nextMsg.context
+          nextMsg.context,
+          { alreadyPersisted: Boolean(serverId) }
         );
         return;
       }
@@ -922,10 +947,13 @@ function ChatPageInner() {
     if (previousId && container) {
       saveChatScrollPosition(previousId, container.scrollTop);
     }
+    activeConversationIdRef.current = id;
+    queueHoldRef.current = false;
     setActiveConversationId(id);
     syncConversationUrl(id);
     if (!id) {
       // Nova conversa: mantém o bot escolhido no seletor.
+      messagesRef.current = [];
       setMessages([]);
       scrollRestoreRef.current = null;
       return [];
@@ -972,6 +1000,7 @@ function ChatPageInner() {
             steps: m.metadata?.steps,
             trace: m.metadata?.trace as { toolCalls?: ToolCallItem[] } | undefined,
           }));
+          messagesRef.current = loaded;
           setMessages(loaded);
           const savedTop = loadChatScrollPosition(id);
           scrollRestoreRef.current = savedTop != null ? { conversationId: id, top: savedTop } : null;
@@ -1373,6 +1402,17 @@ function ChatPageInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sending]);
 
+  // Fila enfileirada durante execução só do servidor (sem turno
+  // local): despacha quando o run sai de "running" — nunca em
+  // paralelo, nunca encalhada. Stop segura (queueHoldRef no guard).
+  const serverRunStatus = pendingGateDto?.run?.status ?? null;
+  useEffect(() => {
+    if (serverRunStatus === "running" || sending) return;
+    if (queueRef.current.length === 0) return;
+    const timer = window.setTimeout(() => void dispatchNextQueued(), 50);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverRunStatus, sending]);
 
   function selectMission(id: string | null) {
     setActiveMissionId(id);
@@ -1459,33 +1499,52 @@ function ChatPageInner() {
 
   async function stopAgentExecution() {
     isManualCancelRef.current = true;
+    // Fila segurada: stop não despacha a próxima mensagem sozinho.
+    queueHoldRef.current = true;
     if (selectedLocalModel && selectedLocalModel !== "cloud") {
       await stopLocalChatCompletion();
+      sendingRef.current = false;
       setSending(false);
       addToast(
-        "Parei o modelo local aqui. Me peça para continuar que eu retomo a tarefa.",
+        `Parei o modelo local aqui. Me peça para continuar que eu retomo a tarefa.${
+          queueRef.current.length > 0
+            ? ` ${queueRef.current.length} mensagem(ns) continuam na fila e não saem sozinhas — use Enviar agora ou Descartar.`
+            : ""
+        }`,
         "info"
       );
       return;
     }
     activeControllerRef.current?.abort();
     abortController?.abort();
-    // Stop no servidor (Fatia E), além do abort e da missão: o toast
-    // nomeia o que o servidor confirmou. Gate pendente não fecha.
+    // Stop no servidor: nomeia gate cancelado e fila segurada; turno
+    // local limpa na hora (sem fantasma "Trabalhando" se o stream
+    // demorar a assentar — o fencing do servidor segura passo tardio).
     const stopConversationId =
       activeConversationIdRef.current ?? activeConversationId;
     if (stopConversationId) {
       const outcome = await postChatStop({
         conversationId: stopConversationId,
         botId: selectedBotIdRef.current,
+        executionInFlight: true,
       });
       addToast(
-        stopOutcomeMessage(outcome),
+        stopOutcomeMessage(outcome, { queuedHeld: queueRef.current.length }),
         outcome.kind === "stopped" ? "info" : "warning"
       );
     } else {
-      addToast(stopOutcomeMessage({ kind: "not_stopped", status: null }), "warning");
+      addToast(
+        stopOutcomeMessage(
+          { kind: "not_stopped", status: null },
+          { queuedHeld: queueRef.current.length }
+        ),
+        "warning"
+      );
     }
+    sendingRef.current = false;
+    setSending(false);
+    setAbortController(null);
+    activeControllerRef.current = null;
     if (!activeMissionId) return;
     try {
       const res = await fetch(`/api/missions/${encodeURIComponent(activeMissionId)}/stop`, {
@@ -1505,19 +1564,18 @@ function ChatPageInner() {
     text: string,
     activeArtifacts: ArtifactRef[],
     overrideMessages?: Message[],
-    sendContext?: QuickSendContext
+    sendContext?: QuickSendContext,
+    opts: { alreadyPersisted?: boolean } = {}
   ) {
-    if (abortController) {
+    // Turno marca execução SINCRONAMENTE: Enter durante a criação da
+    // conversa/pré-gravação enfileira, nunca abre turno/conversa nova.
+    if (activeControllerRef.current) {
       isSendNowAbortRef.current = true;
-      abortController.abort();
-      setMessages((prev) => {
-        const copy = [...prev];
-        if (copy.length > 0 && copy[copy.length - 1].role === "assistant") {
-          copy.pop();
-        }
-        return copy;
-      });
+      activeControllerRef.current.abort();
     }
+    sendingRef.current = true;
+    setSending(true);
+    queueHoldRef.current = false;
 
     setError(null);
     setSuggestedPlan(null);
@@ -1540,10 +1598,12 @@ function ChatPageInner() {
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         artifacts: activeArtifacts.length ? activeArtifacts : undefined,
       };
-      newMessages = [...messages, userMsg];
+      newMessages = [...messagesRef.current, userMsg];
+      messagesRef.current = newMessages;
       setMessages(newMessages);
     }
 
+    inputMessageRef.current = "";
     setInputMessage("");
     setPendingArtifacts([]);
 
@@ -1558,6 +1618,8 @@ function ChatPageInner() {
       );
 
       if (!isInstalled) {
+        sendingRef.current = false;
+        setSending(false);
         addToast("Modelo local não instalado. Instale na vitrine ou selecione Nuvem.", "error");
         setError("Modelo local selecionado não está instalado no dispositivo.");
         return;
@@ -1692,12 +1754,14 @@ function ChatPageInner() {
         setError(`Falha na inferência local: ${errMsg}`);
         addToast(`Erro no modelo local: ${errMsg}`, "error");
       } finally {
+        sendingRef.current = false;
         setSending(false);
       }
       return;
     }
 
     // Cloud Execution via /api/chat
+    sendingRef.current = true;
     setSending(true);
 
     const controller = new AbortController();
@@ -1705,6 +1769,53 @@ function ChatPageInner() {
     setAbortController(controller);
 
     try {
+      // Conversa nasce ANTES do turno (uma verdade só): sem isto, o
+      // cliente só aprendia o id no `done`; Enter/fila durante a
+      // execução capturavam conversationId null e cada despacho
+      // criava uma conversa separada no servidor.
+      let resolvedConversationId =
+        sendContext?.conversationId ?? activeConversationIdRef.current;
+      if (!resolvedConversationId && !isGuest) {
+        try {
+          const createRes = await fetch("/api/conversations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: (text || "Nova conversa").slice(0, 80),
+              botId: selectedBotIdRef.current,
+              projectId: sendContext?.projectId ?? null,
+            }),
+          });
+          const createData = (await createRes.json().catch(() => ({}))) as {
+            conversation?: { id?: string };
+          };
+          if (createRes.ok && createData.conversation?.id) {
+            resolvedConversationId = createData.conversation.id;
+            activeConversationIdRef.current = resolvedConversationId;
+            setActiveConversationId(resolvedConversationId);
+            syncConversationUrl(resolvedConversationId);
+            void refreshConversations();
+          }
+        } catch {
+          /* rota do chat cria como antes; fila fica só nesta aba */
+        }
+      }
+      // Mensagem do usuário gravada ANTES de executar (delivered):
+      // abort/stop/steer não apagam a tarefa do histórico e o par do
+      // fim do turno não duplica o texto.
+      if (!opts.alreadyPersisted && !overrideMessages && resolvedConversationId && !isGuest && text.trim()) {
+        const persisted = await prePersistUserMessage({
+          conversationId: resolvedConversationId,
+          text,
+          clientId: newMessages[newMessages.length - 1]?.id ?? crypto.randomUUID(),
+        });
+        if (!persisted) {
+          addToast(
+            "Não consegui gravar sua mensagem no histórico antes de executar — se interromper, ela pode não ficar registrada; a execução segue.",
+            "warning"
+          );
+        }
+      }
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: {
@@ -1716,7 +1827,7 @@ function ChatPageInner() {
           messages: newMessages.slice(-32).map((m) => ({ role: m.role, content: m.content })),
           artifactIds: activeArtifacts.map((a) => a.id),
           missionId: sendContext?.missionId ?? activeMissionId,
-          conversationId: sendContext?.conversationId ?? activeConversationId,
+          conversationId: resolvedConversationId,
           projectId: sendContext?.projectId ?? null,
           botId: selectedBotIdRef.current,
           // Seletor do compositor: modelo explícito (null = Automático)
@@ -1892,6 +2003,7 @@ function ChatPageInner() {
                 streamDoneFullLength =
                   typeof parsed.full === "string" ? parsed.full.trim().length : 0;
                 if (parsed.conversationId) {
+                  activeConversationIdRef.current = parsed.conversationId;
                   setActiveConversationId(parsed.conversationId);
                   syncConversationUrl(parsed.conversationId);
                   void refreshConversations();
@@ -2024,6 +2136,7 @@ function ChatPageInner() {
         const data = await res.json().catch(() => ({}));
 
         if (data.conversationId) {
+          activeConversationIdRef.current = data.conversationId;
           setActiveConversationId(data.conversationId);
           syncConversationUrl(data.conversationId);
           void refreshConversations();
@@ -2149,6 +2262,7 @@ function ChatPageInner() {
       }
     } finally {
       if (activeControllerRef.current === controller) {
+        sendingRef.current = false;
         setSending(false);
         setAbortController(null);
         activeControllerRef.current = null;
@@ -2163,13 +2277,21 @@ function ChatPageInner() {
     sendContext?: QuickSendContext
   ) {
     if (e) e.preventDefault();
-    const textRaw = (overrideText ?? inputMessage).trim();
+    const textRaw = (overrideText ?? inputMessageRef.current).trim();
     const activeArtifacts = overrideArtifacts ?? [...pendingArtifacts];
 
     if (!textRaw && activeArtifacts.length === 0) return;
 
-    if (sending) {
-      if (queue.length >= COMPOSER_QUEUE_MAX) {
+    // Executando = turno local OU run do servidor rodando (uma
+    // verdade só, igual à sala): Enter enfileira rotulado na MESMA
+    // conversa, nunca abre turno/conversa separada.
+    const executing = isTurnExecuting({
+      localSending: sendingRef.current,
+      hasActiveController: Boolean(activeControllerRef.current),
+      serverRunStatus: serverRunStatusRef.current,
+    });
+    if (executing) {
+      if (queueRef.current.length >= COMPOSER_QUEUE_MAX) {
         addToast("Aguarde o Plutão responder", "warning");
         return;
       }
@@ -2196,7 +2318,9 @@ function ChatPageInner() {
         // servidor confirmar a gravação (texto já redigido acima).
         persisted: "tab",
       };
-      setQueue((prev) => enqueueComposerMessage(prev, newQueued).queue);
+      queueRef.current = enqueueComposerMessage(queueRef.current, newQueued).queue;
+      setQueue(queueRef.current);
+      inputMessageRef.current = "";
       setInputMessage("");
       setPendingArtifacts([]);
       syncQueuedToServer(newQueued);
@@ -2209,6 +2333,7 @@ function ChatPageInner() {
     }
     const redacted = redactSecrets(textRaw);
 
+    inputMessageRef.current = "";
     if (editingMessageId) {
       await handleSaveEditedMessage(redacted.text, activeArtifacts);
     } else {
@@ -2227,6 +2352,22 @@ function ChatPageInner() {
     if (queueRef.current.length === 0) return;
     const targetItem = queueRef.current[index] ?? queueRef.current[0];
     if (!targetItem) return;
+    // Reentrada barrada: segundo clique durante steer/claim duplicava
+    // a promovida e abortava o turno promovido.
+    if (sendNowInFlightRef.current.has(targetItem.id) || queueDispatchingRef.current) return;
+    sendNowInFlightRef.current.add(targetItem.id);
+    setSendNowInFlight(new Set(sendNowInFlightRef.current));
+    queueDispatchingRef.current = true;
+    try {
+      await handleSendNowInner(targetItem);
+    } finally {
+      queueDispatchingRef.current = false;
+      sendNowInFlightRef.current.delete(targetItem.id);
+      setSendNowInFlight(new Set(sendNowInFlightRef.current));
+    }
+  }
+
+  async function handleSendNowInner(targetItem: QueuedMessage) {
     const pendingSync = queueSyncRef.current.get(targetItem.id);
     const syncedServerId = pendingSync ? await pendingSync : null;
     let serverId = targetItem.serverId ?? syncedServerId ?? undefined;
@@ -2252,7 +2393,8 @@ function ChatPageInner() {
           itemId: serverId,
         });
         if (claim.kind === "taken") {
-          setQueue((prev) => prev.filter((queued) => queued.id !== targetItem.id));
+          queueRef.current = queueRef.current.filter((queued) => queued.id !== targetItem.id);
+          setQueue(queueRef.current);
           addToast(QUEUE_CLAIM_TAKEN_MESSAGE, "info");
           return;
         }
@@ -2262,15 +2404,23 @@ function ChatPageInner() {
         }
       }
     }
-    setQueue((prev) => prev.filter((queued) => queued.id !== targetItem.id));
-    if (sending) {
+    queueRef.current = queueRef.current.filter((queued) => queued.id !== targetItem.id);
+    setQueue(queueRef.current);
+    queueHoldRef.current = false;
+    if (sendingRef.current || activeControllerRef.current) {
       isSendNowAbortRef.current = true;
       activeControllerRef.current?.abort();
       abortController?.abort();
+      // Espera o turno antigo assentar (teto curto) para o promovido
+      // não correr em paralelo nem ler histórico velho.
+      const deadline = Date.now() + 600;
+      while (sendingRef.current && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       addToast(
-        pendingGates.length > 0
-          ? "Enviando agora — interrompi o turno atual; a aprovação pendente continua aberta."
-          : "Enviando agora — interrompi o turno atual.",
+        pendingGateDto?.gate || pendingGates.length > 0
+          ? "Redirecionei para a sua mensagem nova — a tarefa anterior ficou no histórico e a espera pendente continua aberta."
+          : "Redirecionei para a sua mensagem nova — a tarefa anterior ficou registrada no histórico.",
         "info"
       );
     }
@@ -2278,13 +2428,15 @@ function ChatPageInner() {
       targetItem.text,
       targetItem.artifacts ?? [],
       targetItem.context?.history,
-      targetItem.context
+      targetItem.context,
+      { alreadyPersisted: Boolean(serverId) }
     );
   }
 
   function handleDiscardQueue(index = 0) {
     const targetItem = queueRef.current[index];
-    setQueue((prev) => prev.filter((_, i) => i !== index));
+    queueRef.current = queueRef.current.filter((_, i) => i !== index);
+    setQueue(queueRef.current);
     const conversationId = targetItem?.context?.conversationId ?? null;
     if (!targetItem || !conversationId) return;
     // Descartar durante a gravação: espera o sync e apaga no servidor
@@ -2310,6 +2462,7 @@ function ChatPageInner() {
   function handleStartEditMessage(msg: Message) {
     if (sending || msg.role !== "user") return;
     setEditingMessageId(msg.id);
+    inputMessageRef.current = msg.content;
     setInputMessage(msg.content);
     if (msg.artifacts) {
       setPendingArtifacts(msg.artifacts);
@@ -2526,6 +2679,10 @@ function ChatPageInner() {
       waitingLogin: Boolean(pendingGateDto?.gate),
       gateKind: pendingGateDto?.gate?.kind ?? null,
       runStatus: pendingGateDto?.run?.status ?? null,
+      loaded: pendingGateLoaded,
+      gatePending: Boolean(pendingGateDto?.gate),
+      gatePlatform: pendingGateDto?.gate?.platform ?? null,
+      lastGateClosed: pendingGateDto?.lastGateClosed ?? null,
     },
   });
   const browserToolExecuting = hasExecutingBrowserTool(currentToolCalls);
@@ -3107,6 +3264,7 @@ function ChatPageInner() {
                   <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
                     <button
                       type="button"
+                      disabled={sendNowInFlight.has(queued.id)}
                       onClick={() => void handleSendNow(queueIndex)}
                       className="flex min-h-11 items-center gap-1 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
                     >
@@ -3183,7 +3341,10 @@ function ChatPageInner() {
               rows={1}
               maxLength={4000}
               value={inputMessage}
-              onChange={(e) => setInputMessage(e.target.value)}
+              onChange={(e) => {
+                inputMessageRef.current = e.target.value;
+                setInputMessage(e.target.value);
+              }}
               onKeyDown={handleKeyDown}
               enterKeyHint="send"
               aria-label={`Mensagem para ${activeBot?.name ?? shownAgentName}`}
@@ -3192,7 +3353,7 @@ function ChatPageInner() {
                   ? "Limite do modo Convidado atingido. Faça login para continuar."
                   : queue.length >= COMPOSER_QUEUE_MAX
                     ? "Aguarde o Plutão responder…"
-                    : sending
+                    : sending || serverRunStatus === "running"
                       ? "Executando… digite e toque em Enfileirar para a próxima"
                       : pendingArtifacts.length
                       ? "Instrução sobre o arquivo…"
@@ -3204,11 +3365,11 @@ function ChatPageInner() {
             {/* Botão único à direita (Jadiel, 2026-12-18): vazio grava
                 (ditado real), digitando envia, executando para. Sem
                 microfone separado; ligação por voz fica no topo. */}
-            {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending ? (
+            {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending && serverRunStatus !== "running" ? (
               <ComposerMicButton disabled={guestLimitReached || queue.length >= COMPOSER_QUEUE_MAX} />
             ) : (
               <SendMessageButton
-                isProcessing={sending}
+                isProcessing={sending || serverRunStatus === "running"}
                 hasDraft={Boolean(inputMessage.trim()) || pendingArtifacts.length > 0}
                 onStop={() => void stopAgentExecution()}
                 disabled={guestLimitReached || queue.length >= COMPOSER_QUEUE_MAX || (!inputMessage.trim() && pendingArtifacts.length === 0)}

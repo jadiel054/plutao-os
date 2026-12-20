@@ -11,6 +11,9 @@
 export function stripReasoningTags(raw: string): string {
   return raw
     .replace(/<raciocinio>[\s\S]*?<\/raciocinio>/gi, "")
+    // Raciocínio truncado sem fechamento (limite de tokens): o resto é
+    // raciocínio, não resposta — vazio dispara retry/fallback.
+    .replace(/<raciocinio>[\s\S]*$/gi, "")
     .replace(/<resposta>([\s\S]*?)<\/resposta>/gi, "$1")
     .replace(/<\/?raciocinio>/gi, "")
     .replace(/<\/?resposta>/gi, "")
@@ -78,4 +81,49 @@ export async function resolveEmptyAnswer(opts: {
     opts.onStageError?.("fallback", err);
   }
   return { answer: "", fallbackAttempted: true, usedFallback: false };
+}
+
+/**
+ * Falha de modelo esgotada (primária + contingência quando havia):
+ * UMA mensagem nomeada na conversa, com recuperação — nunca toast de
+ * erro genérico repetido a cada envio nem bolha vazia.
+ */
+export const MODEL_FAILURE_NAMED_MESSAGE =
+  "O modelo não respondeu neste turno, mesmo tentando a rota de contingência — não vou fingir uma resposta. Seu pedido ficou na conversa: me peça para continuar que eu retomo daqui, ou troque o modelo no seletor e reenvie.";
+
+export type ModelAttemptResult<T> =
+  | { ok: true; value: T; usedFallback: boolean }
+  | { ok: false; error: unknown; fallbackAttempted: boolean };
+
+/**
+ * Uma tentativa na rota primária e, se a falha for de rota/modelo
+ * (`shouldFallback`) e houver contingência, UMA na rota de fallback.
+ * Esgotou: devolve a falha para o chamador nomear UMA vez (done com
+ * MODEL_FAILURE_NAMED_MESSAGE), em vez de propagar exceção que vira
+ * toast genérico a cada retry/fila/recriar. Abort do usuário relança
+ * sempre — stop não é falha de modelo nem dispara contingência.
+ */
+export async function attemptWithModelFallback<T>(opts: {
+  primary: () => Promise<T>;
+  /** null = sem contingência (desligada ou nenhuma rota distinta). */
+  fallback: (() => Promise<T>) | null;
+  shouldFallback: (err: unknown) => boolean;
+  isAbort?: (err: unknown) => boolean;
+  onFallback?: (err: unknown) => void;
+}): Promise<ModelAttemptResult<T>> {
+  try {
+    return { ok: true, value: await opts.primary(), usedFallback: false };
+  } catch (err) {
+    if (opts.isAbort?.(err)) throw err;
+    if (!opts.fallback || !opts.shouldFallback(err)) {
+      return { ok: false, error: err, fallbackAttempted: false };
+    }
+    opts.onFallback?.(err);
+    try {
+      return { ok: true, value: await opts.fallback(), usedFallback: true };
+    } catch (fallbackErr) {
+      if (opts.isAbort?.(fallbackErr)) throw fallbackErr;
+      return { ok: false, error: fallbackErr, fallbackAttempted: true };
+    }
+  }
 }

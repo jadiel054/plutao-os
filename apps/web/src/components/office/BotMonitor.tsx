@@ -219,7 +219,7 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
     phase.phase === "reconectando" ||
     phase.phase === "inicializando";
   // Presença única (Fatia D): gate/run + sessão, mesma projeção da sala.
-  const { dto: gateDto } = usePendingGate(
+  const { dto: gateDto, loaded: gateLoaded } = usePendingGate(
     data?.computer?.conversationId ?? data?.chat?.id ?? null,
     bot.id,
     Boolean(data)
@@ -227,6 +227,8 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
   const presence = deriveComputerPresence({
     status: data?.computer?.status,
     controller: data?.computer?.controller,
+    loaded: Boolean(data) && gateLoaded,
+    gatePending: Boolean(gateDto?.gate),
     runStatus: gateDto?.run?.status ?? null,
     waitingLogin: Boolean(gateDto?.gate),
     gateKind: gateDto?.gate?.kind ?? null,
@@ -258,7 +260,7 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
               }`}
               data-testid="monitor-session-status"
             >
-              {presence.waitingLogin || presence.cancelledWait || presence.tone === "working" || presence.tone === "human"
+              {presence.waitingLogin || presence.cancelledWait || presence.tone === "working" || presence.tone === "human" || presence.label === "verificando o estado…"
                 ? presence.label
                 : phase.label}
             </span>
@@ -322,7 +324,7 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
           </div>
         ) : error ? (
           <div className="flex h-64 flex-col items-center justify-center gap-3 rounded-xl border border-[var(--border)] text-sm text-[var(--text-secondary)]">
-            <span>{plainComputerError(error) ?? error}</span>
+            <span>{humanizeActivityText(plainComputerError(error) ?? error)}</span>
             <button
               type="button"
               onClick={() => void load()}
@@ -338,6 +340,8 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
               controller={data.computer?.controller ?? "agent"}
               knownStatus={data.computer?.status ?? null}
               hideCloseControl
+              hideReleaseControl
+              hideTakeoverControl
               gatePending={Boolean(gateDto?.gate)}
               gateKind={gateDto?.gate?.kind ?? null}
               gatePlatform={gateDto?.gate?.platform ?? null}
@@ -354,7 +358,9 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
             <span>
               {data.bot.isArchived
                 ? "Bot arquivado: o computador permanece desligado."
-                : presence.waitingLogin
+                : presence.label === "verificando o estado…"
+                  ? "Verificando o estado do computador e da tarefa…"
+                  : presence.waitingLogin
                   ? `${presence.label.charAt(0).toUpperCase() + presence.label.slice(1)} — a tarefa parou no login e o card seguro está na conversa. Ligue o computador para ver a tela.`
                   : presence.cancelledWait
                     ? "Espera encerrada sem concluir — nenhum passo novo rodou. Pronto para trabalhar num novo pedido."
@@ -425,7 +431,9 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
           </div>
         ) : (
           <span className="text-[var(--text-secondary)]" data-testid="monitor-mission-empty">
-            {presence.waitingLogin || presence.executing
+            {presence.label === "verificando o estado…"
+              ? "Verificando a tarefa atual…"
+              : presence.waitingLogin || presence.executing
               ? gateDto?.run?.objective
                 ? `Tarefa: ${humanizeActivityText(gateDto.run.objective).slice(0, 140)} — ${presence.label}.`
                 : `Tarefa desta conversa — ${presence.label}.`

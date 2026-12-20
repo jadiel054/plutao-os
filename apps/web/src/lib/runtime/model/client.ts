@@ -64,6 +64,79 @@ export function sanitizeMessagesForProvider(messages: unknown[]): Record<string,
 }
 
 /**
+ * Erro tipado do stream do modelo: payload de erro embutido no SSE
+ * (HTTP 200 com `{"error":...}`) ou término por limite de tokens sem
+ * nenhum conteúdo. Antes os dois eram engolidos pelo parser e a rota
+ * recebia "" — saída vazia repetida sem causa nomeada nem fallback.
+ * `code` permite à política de fallback tratar como falha de rota.
+ */
+export class ModelStreamError extends Error {
+  code: string;
+  httpStatus?: number;
+  http_status?: number;
+  constructor(message: string, code: string, httpStatus?: number) {
+    super(message);
+    this.name = "ModelStreamError";
+    this.code = code;
+    if (httpStatus !== undefined) {
+      this.httpStatus = httpStatus;
+      this.http_status = httpStatus;
+    }
+  }
+}
+
+type ProviderChoice = {
+  delta?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown };
+  message?: { content?: unknown };
+  text?: unknown;
+  finish_reason?: unknown;
+  finishReason?: unknown;
+};
+
+/** Conteúdo de um delta/mensagem: string ou partes [{type:"text",text}]. */
+export function providerContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object") {
+          const rec = part as Record<string, unknown>;
+          if (typeof rec.text === "string") return rec.text;
+          if (typeof rec.content === "string") return rec.content;
+        }
+        return "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function providerErrorFromPayload(parsed: unknown): ModelStreamError | null {
+  if (!parsed || typeof parsed !== "object") return null;
+  const err = (parsed as Record<string, unknown>).error;
+  if (!err) return null;
+  if (typeof err === "string" && err.trim()) {
+    return new ModelStreamError(err.trim(), "MODEL_STREAM_ERROR");
+  }
+  if (typeof err === "object") {
+    const rec = err as Record<string, unknown>;
+    const message =
+      typeof rec.message === "string" && rec.message.trim()
+        ? rec.message.trim()
+        : "provedor devolveu erro no stream";
+    const status =
+      typeof rec.code === "number" && rec.code >= 400 && rec.code <= 599
+        ? rec.code
+        : typeof rec.status === "number" && rec.status >= 400 && rec.status <= 599
+          ? rec.status
+          : undefined;
+    return new ModelStreamError(message, "MODEL_STREAM_ERROR", status);
+  }
+  return null;
+}
+
+/**
  * Chamadas de conversação em formato compatível.
  */
 export async function* streamChatCompletion(
@@ -99,47 +172,87 @@ export async function* streamChatCompletion(
   }
 
   if (!res.body) {
-    throw new Error("No response body for streaming chat completion");
+    throw new ModelStreamError(
+      "No response body for streaming chat completion",
+      "MODEL_STREAM_NO_BODY"
+    );
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let fullContent = "";
+  let finishReason = "";
+
+  // Uma linha SSE -> texto de conteúdo ("" se heartbeat/[DONE]/raciocínio).
+  // Erro embutido LANÇA: nunca vira saída vazia silenciosa.
+  const consumeLine = (line: string): string => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith(":")) return "";
+    // `data:` com ou sem espaço (provedores variam; o parser antigo só
+    // aceitava "data: " e descartava o stream inteiro dos outros).
+    const dataMatch = trimmed.match(/^data:\s?(.*)$/);
+    if (!dataMatch) return "";
+    const jsonStr = dataMatch[1].trim();
+    if (!jsonStr || jsonStr === "[DONE]") return "";
+    let parsed: { choices?: ProviderChoice[] };
+    try {
+      parsed = JSON.parse(jsonStr) as { choices?: ProviderChoice[] };
+    } catch {
+      return ""; // linha parcial/keep-alive não-JSON: ignora, não inventa
+    }
+    const providerError = providerErrorFromPayload(parsed);
+    if (providerError) throw providerError;
+    const choice = parsed.choices?.[0];
+    if (!choice) return "";
+    const finish = choice.finish_reason ?? choice.finishReason;
+    if (typeof finish === "string" && finish) finishReason = finish;
+    return (
+      providerContentText(choice.delta?.content) ||
+      providerContentText(choice.message?.content) ||
+      providerContentText(choice.text)
+    );
+  };
 
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
-
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith(":")) continue;
-        if (trimmed === "data: [DONE]") continue;
-
-        if (trimmed.startsWith("data: ")) {
-          const jsonStr = trimmed.slice(6);
-          try {
-            const parsed = JSON.parse(jsonStr) as {
-              choices?: Array<{ delta?: { content?: string | null } }>;
-            };
-            const delta = parsed.choices?.[0]?.delta?.content;
-            if (delta) {
-              fullContent += delta;
-              yield delta;
-            }
-          } catch {
-            /* ignore parse errors for partial lines */
-          }
+        const delta = consumeLine(line);
+        if (delta) {
+          fullContent += delta;
+          yield delta;
+        }
+      }
+    }
+    // Resto do buffer: último evento sem "\n" final era DESCARTADO —
+    // resposta curta inteira podia sumir e virar saída vazia.
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split("\n")) {
+        const delta = consumeLine(line);
+        if (delta) {
+          fullContent += delta;
+          yield delta;
         }
       }
     }
   } finally {
     reader.releaseLock();
+  }
+
+  // Limite de tokens com ZERO conteúdo (raciocínio comeu o orçamento):
+  // falha de rota nomeada para o fallback trocar de modelo — retry no
+  // mesmo teto repetiria o vazio. Com conteúdo parcial, entrega o parcial.
+  if (!fullContent.trim() && /^(length|max_tokens|max_output_tokens)$/i.test(finishReason)) {
+    throw new ModelStreamError(
+      `modelo ${config.model} terminou por limite de tokens sem devolver conteúdo`,
+      "MODEL_EMPTY_LENGTH"
+    );
   }
 
   const latencyMs = Date.now() - start;
@@ -159,6 +272,7 @@ export async function chatCompletion(
   const start = Date.now();
   const res = await fetch(`${config.baseUrl}/chat/completions`, {
     method: "POST",
+    signal: options?.signal,
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${config.apiKey}`,
@@ -174,7 +288,11 @@ export async function chatCompletion(
   const latencyMs = Date.now() - start;
   const body = (await res.json().catch(() => ({}))) as {
     error?: { message?: string };
-    choices?: Array<{ message?: { content?: string | null } }>;
+    choices?: Array<{
+      message?: { content?: unknown };
+      text?: unknown;
+      finish_reason?: unknown;
+    }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
 
@@ -186,8 +304,24 @@ export async function chatCompletion(
     err.retryAfter = res.headers.get("retry-after");
     throw err;
   }
+  // HTTP 200 com payload de erro (gateway): também é falha, não vazio.
+  const providerError = providerErrorFromPayload(body);
+  if (providerError) throw providerError;
 
-  const content = body.choices?.[0]?.message?.content?.trim() || "";
+  const choice = body.choices?.[0];
+  const content = (
+    providerContentText(choice?.message?.content) || providerContentText(choice?.text)
+  ).trim();
+  if (
+    !content &&
+    typeof choice?.finish_reason === "string" &&
+    /^(length|max_tokens|max_output_tokens)$/i.test(choice.finish_reason)
+  ) {
+    throw new ModelStreamError(
+      `modelo ${config.model} terminou por limite de tokens sem devolver conteúdo`,
+      "MODEL_EMPTY_LENGTH"
+    );
+  }
   return {
     provider: config.provider,
     model: config.model,

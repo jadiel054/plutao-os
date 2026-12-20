@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { sendComputerInputDetailed } from "@/lib/computer/client";
 import { InteractiveBrowserScreen } from "@/components/computer/InteractiveBrowserScreen";
 import { deriveComputerPresence, formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase";
+import { announceGateChanged } from "@/components/chat/usePendingGate";
 
 export type ComputerViewStatus =
   | "offline"
@@ -103,6 +104,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
           throw new Error(data.message ?? data.error ?? "Não foi possível mudar o controle.");
         }
         setLocalController(action === "takeover" ? "human" : "agent");
+        announceGateChanged(conversationId);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Não foi possível mudar o controle.");
       } finally {
@@ -420,6 +422,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
     controller: humanControlled ? "human" : "agent",
     frameAt,
     now: nowTick,
+    gatePending: Boolean(gatePending),
     waitingLogin: Boolean(gatePending),
     gateKind: gateKind ?? null,
     gatePlatform: gatePlatform ?? null,

@@ -81,7 +81,8 @@ function StatusBadge({ bot }: { bot: OfficeBotDTO }) {
       bot.cancelledWait ||
       bot.presenceTone === "working" ||
       bot.presenceTone === "human" ||
-      bot.presenceTone === "waiting");
+      bot.presenceTone === "waiting" ||
+      bot.presenceLabel!.startsWith("verificando"));
   const label = presenceWins
     ? bot.presenceLabel!.charAt(0).toUpperCase() + bot.presenceLabel!.slice(1)
     : style.label;
@@ -225,7 +226,7 @@ export function OfficeFloor() {
             {data.needsAttention.map((entry) => (
               <li key={`${entry.botId}-${entry.reason}`} className="flex items-center justify-between gap-2">
                 <span className="text-[var(--text-primary)]">
-                  {entry.name} — {ATTENTION_LABEL[entry.reason] ?? entry.reason}
+                  {entry.name} — {ATTENTION_LABEL[entry.reason] ?? humanizeActivityText(entry.reason)}
                 </span>
                 <Link
                   href={`/escritorio/${entry.botId}`}
@@ -272,7 +273,12 @@ export function OfficeFloor() {
                     {humanizeActivityText(bot.currentMission.objective).slice(0, 80)}
                     {bot.currentMission.delegationRole ? ` · ${humanizeStateLabel(bot.currentMission.delegationRole)}` : ""}
                   </div>
-                ) : (bot.activeExecutions ?? bot.runningMissions) > 0 ? (
+                ) : (bot.activeExecutions ?? bot.runningMissions) > 0 ||
+                  bot.waitingLogin ||
+                  bot.cancelledWait ||
+                  bot.presenceTone === "working" ||
+                  bot.presenceTone === "waiting" ||
+                  bot.presenceTone === "human" ? (
                   // Tarefa do run sem missão: nomeia a tarefa/espera,
                   // nunca "Sem missão" contradizendo o selo.
                   <div className="truncate">

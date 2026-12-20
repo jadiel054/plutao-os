@@ -32,11 +32,13 @@ export type StreamEndDecision =
   | { kind: "empty_done"; message: string };
 
 export function decideStreamEnd(input: StreamEndInput): StreamEndDecision {
+  // Erro já nomeado no stream manda: mesmo se um `done` vazio também
+  // chegou (terminal duplicado), nada de segundo aviso/toast.
+  if (input.receivedError) return { kind: "completed" };
   if (input.receivedDone) {
     if (input.contentLength > 0) return { kind: "completed" };
     return { kind: "empty_done", message: EMPTY_DONE_NAMED_MESSAGE };
   }
-  if (input.receivedError) return { kind: "completed" }; // erro já nomeado no stream
   if (input.contentLength > 0 || input.toolSucceeded) {
     return {
       kind: "delivered_without_confirmation",

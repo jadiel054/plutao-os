@@ -11,7 +11,11 @@ import { buildConnectedConnectorSummary } from "@/lib/chat/connectorSummary";
 import { detectSuggestedConnectors } from "@/lib/chat/suggestConnectors";
 import { buildFollowUps } from "@/lib/chat/buildFollowUps";
 import { getModelConfig } from "@/lib/runtime/model/config";
-import { isTransientCloudFailure, pickFallbackConfig, resolveCloudModelConfig } from "@/lib/runtime/model/resolveConfig";
+import {
+  pickFallbackConfig,
+  resolveCloudModelConfig,
+  shouldAttemptModelFallback,
+} from "@/lib/runtime/model/resolveConfig";
 import { chatCompletion, streamChatCompletion } from "@/lib/runtime/model/client";
 import type { ModelConfig, ModelMessage, MultimodalContentPart } from "@/lib/runtime/model/types";
 import { VISION_CAPABLE_PROVIDERS, buildImageParts } from "@/lib/runtime/model/imageParts";
@@ -67,11 +71,18 @@ import {
   detectAvatarRequestWithoutChoice,
 } from "@/lib/chat/avatarCommand";
 import {
+  attemptWithModelFallback,
   EMPTY_ANSWER_NAMED_FAILURE,
   EMPTY_ANSWER_RETRY_INSTRUCTION,
+  MODEL_FAILURE_NAMED_MESSAGE,
   resolveEmptyAnswer,
   stripReasoningTags,
 } from "@/lib/chat/emptyAnswer";
+import {
+  applyStoppedRunContextCut,
+  STOPPED_RUN_BOUNDARY_NOTE,
+} from "@/lib/chat/turnContext";
+import { getRunStore } from "@/lib/runs/runStore";
 import {
   botCreateDuplicateReply,
   botCreateMissingNameReply,
@@ -431,6 +442,24 @@ export async function POST(req: NextRequest) {
     }
     const activeBotTools = activeBot ? parseBotTools(activeBot.tools) : null;
 
+    // Fronteira de turno (restos pós-Fatia E): run parado/substituído
+    // não contamina o pedido novo — o turno do objetivo dele sai do
+    // contexto do modelo e a página viva dele não entra no prompt.
+    // Retomada explícita (continue/página atual) preserva tudo.
+    const explicitResume =
+      detectContinueRequest(lastUserText) || detectCurrentPageRequest(lastUserText);
+    const latestRun =
+      activeConversationId && !user.isGuest
+        ? await getRunStore()
+            .findLatestRunForConversation(activeConversationId)
+            .catch(() => null)
+        : null;
+    const turnCut = applyStoppedRunContextCut(history, latestRun, {
+      explicitResume,
+      currentText: lastUserText,
+    });
+    const modelContextHistory = turnCut.history;
+
     // Ação rápida de projeto: valida a propriedade do projeto e executa a
     // interação DENTRO desse contexto (não é apenas menção ao nome no prompt):
     // vincula a conversa ao projeto (sem sobrescrever vínculo existente) e
@@ -749,7 +778,7 @@ export async function POST(req: NextRequest) {
           conversationId: activeConversationId,
           userText: lastUserText,
           targetUrl: detectChatBrowserRequest(lastUserText)?.url ?? null,
-          history: history.slice(-6),
+          history: modelContextHistory.slice(-6),
           modelConfig: getModelConfig(),
           mode: "browser",
           connectorBlock: connectorSummary,
@@ -775,7 +804,9 @@ export async function POST(req: NextRequest) {
           });
         }
         const replyContent = flow.executed
-          ? flow.finalText
+          ? flow.finalText?.trim()
+            ? flow.finalText
+            : "Executei no navegador, mas a execução terminou sem devolver resposta — não vou fingir que concluiu. Seu pedido ficou na conversa; peça para continuar que eu retomo daqui."
           : // Motivo real nomeado (build em andamento, estado ilegível,
             // modelo) — nunca rotular tudo como "modelo não respondeu".
             "notice" in flow
@@ -802,7 +833,14 @@ export async function POST(req: NextRequest) {
         const encoder = new TextEncoder();
         const stream = new ReadableStream({
           async start(controller) {
+            // Terminal único: done XOR error, nunca os dois (toast
+            // duplicado + bolha vazia era o resto reportado).
+            let terminalEmitted = false;
             const emit = (event: string, data: Record<string, unknown>) => {
+              if (event === "done" || event === "error") {
+                if (terminalEmitted) return;
+                terminalEmitted = true;
+              }
               try {
                 controller.enqueue(
                   encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
@@ -857,7 +895,14 @@ export async function POST(req: NextRequest) {
               });
             } catch (err) {
               console.error("[api/chat] browser stream error", err);
-              emit("error", { error: "Falha ao executar no navegador. Tente de novo." });
+              // Falha nomeada ÚNICA na conversa (done), sem error+toast
+              // por cima de bolha vazia.
+              emit("done", {
+                full: "Não consegui executar no navegador agora — seu pedido ficou na conversa; me peça para continuar que eu retomo daqui.",
+                conversationId: activeConversationId,
+                missionId,
+                bot: activeBot ? { id: activeBot.id, name: activeBot.name } : null,
+              });
             } finally {
               clearInterval(heartbeat);
               controller.close();
@@ -1057,7 +1102,7 @@ export async function POST(req: NextRequest) {
           userId: user.id,
           conversationId: activeConversationId,
           userText: lastUserText,
-          history: history.slice(-10),
+          history: modelContextHistory.slice(-10),
           lastAssistantText: lastAssistantMsg?.content ?? "",
         });
         if (auto) {
@@ -1100,7 +1145,7 @@ export async function POST(req: NextRequest) {
             userId: user.id,
             conversationId: activeConversationId,
             userText: lastUserText,
-            history: history.slice(-6),
+            history: modelContextHistory.slice(-6),
             modelConfig: buildModelConfig,
             connectorBlock: connectorSnap.systemBlock,
           });
@@ -1189,15 +1234,19 @@ export async function POST(req: NextRequest) {
             console.error("[chat] estado vivo do navegador não verificado:", err);
             return null;
           });
-    const liveStateBlock = buildLiveStateBlock(liveBrowserState);
+    const liveStateBlock = buildLiveStateBlock(
+      turnCut.cut && liveBrowserState
+        ? { ...liveBrowserState, pageUrl: null, pageTitle: null }
+        : liveBrowserState
+    );
     const connectorBlock = activeBot
       ? buildBotConnectorBlock(activeBot.name, activeBotTools ?? [], connectorSnap)
       : connectorSnap.systemBlock;
     // Memória de conversa: desativada no bot = só a mensagem atual vai ao modelo.
     const modelHistory =
       activeBot && !activeBot.memoryEnabled
-        ? history.slice(-1)
-        : history.slice(-effortConfig.historyMessages);
+        ? modelContextHistory.slice(-1)
+        : modelContextHistory.slice(-effortConfig.historyMessages);
 
     // Memória gravada pelo chat (memory.save): entra no contexto para o
     // agente lembrar de verdade nas próximas conversas.
@@ -1255,6 +1304,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
     }`;
 
     const systemPromptFinal =
+      (turnCut.cut ? STOPPED_RUN_BOUNDARY_NOTE + "\n\n" : "") +
       (secretsExposed
         ? systemPrompt +
           "\n\nAVISO DO SISTEMA: " +
@@ -1381,7 +1431,12 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
         async start(controller) {
+          let terminalEmitted = false;
           function emit(event: string, data: Record<string, unknown>) {
+            if (event === "done" || event === "error") {
+              if (terminalEmitted) return;
+              terminalEmitted = true;
+            }
             try {
               controller.enqueue(
                 encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
@@ -1483,13 +1538,41 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             let rawFullOutput = "";
             let streamModelConfig = effectiveModelConfig!;
             let modelFallback = false;
+            let streamModelFailure = false;
 
-            try {
-              const generator = streamChatCompletion(streamModelConfig, payloadMessages, completionOptions);
+            // Consome UM stream de modelo reinicializando todo o estado
+            // do parser: raciocínio parcial da primária nunca se mistura
+            // à contingência. Abort vira exceção AbortError para a
+            // tentativa distinguir stop de falha de modelo.
+            const consumeModelStream = async (config: ModelConfig) => {
+              rawFullOutput = "";
+              reasoningBuffer = "";
+              inReasoningBlock = false;
+              inAnswerBlock = false;
+              dynamicReasoningSteps.length = 0;
+              const pushReasoningLines = (lines: string[]) => {
+                for (const rawLine of lines) {
+                  const line = rawLine.trim();
+                  if (line && !dynamicReasoningSteps.some((st) => st.text === line)) {
+                    const stepIndex = dynamicReasoningSteps.length + 1;
+                    const stepItem = {
+                      id: `step-${stepIndex}`,
+                      index: stepIndex,
+                      text: sanitizeText(line),
+                    };
+                    dynamicReasoningSteps.push(stepItem);
+                    emit("reasoning_step", stepItem);
+                  }
+                }
+              };
+              const generator = streamChatCompletion(config, payloadMessages, completionOptions);
               for await (const chunk of generator) {
-                if (requestAborted()) return;
+                if (requestAborted()) {
+                  const abortErr = new Error("aborted");
+                  abortErr.name = "AbortError";
+                  throw abortErr;
+                }
                 rawFullOutput += chunk;
-
                 if (!inReasoningBlock && !inAnswerBlock) {
                   if (rawFullOutput.includes("<raciocinio>")) {
                     inReasoningBlock = true;
@@ -1502,98 +1585,58 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                   reasoningBuffer += chunk;
                   if (reasoningBuffer.includes("</raciocinio>")) {
                     const [reasoningPart] = reasoningBuffer.split("</raciocinio>");
-                    const lines = reasoningPart.split("\n");
-                    for (const rawLine of lines) {
-                      const line = rawLine.trim();
-                      if (line && !dynamicReasoningSteps.some((s) => s.text === line)) {
-                        const stepIndex = dynamicReasoningSteps.length + 1;
-                        const stepItem = { id: `step-${stepIndex}`, index: stepIndex, text: sanitizeText(line) };
-                        dynamicReasoningSteps.push(stepItem);
-                        emit("reasoning_step", stepItem);
-                      }
-                    }
+                    pushReasoningLines(reasoningPart.split("\n"));
+                    reasoningBuffer = "";
                     inReasoningBlock = false;
                     inAnswerBlock = true;
                   } else {
                     const lines = reasoningBuffer.split("\n");
                     reasoningBuffer = lines.pop() ?? "";
-                    for (const rawLine of lines) {
-                      const line = rawLine.trim();
-                      if (line && !dynamicReasoningSteps.some((s) => s.text === line)) {
-                        const stepIndex = dynamicReasoningSteps.length + 1;
-                        const stepItem = { id: `step-${stepIndex}`, index: stepIndex, text: sanitizeText(line) };
-                        dynamicReasoningSteps.push(stepItem);
-                        emit("reasoning_step", stepItem);
-                      }
-                    }
+                    pushReasoningLines(lines);
                   }
                 }
               }
-            } catch (err) {
-              if (requestAborted()) return;
-              // Mesmo critério do caminho não-stream: erros de cliente (400/401/403/413/422)
-              // não são transitórios e não devem disparar fallback.
-              const errMsg = sanitizeError(err);
-              // Política explícita (mesma regra do caminho não-stream): status HTTP
-              // estruturado (httpStatus) ou falha de rede/timeout identificada.
-              const transient = isTransientCloudFailure(err);
-              const fallbackConfig = autoFallbackEnabled && transient ? pickFallbackConfig(streamModelConfig) : null;
-              if (fallbackConfig) {
-                console.warn("[chat stream] fallback para", fallbackConfig.model, "-", errMsg);
-                streamModelConfig = fallbackConfig;
+            };
+
+            // Primária -> UMA contingência real (outra rota/modelo) ->
+            // falha nomeada única. Antes: erro não-transitório ou falha
+            // da própria contingência propagava e virava toast genérico
+            // "Erro no streaming de resposta" a cada envio/retry/fila.
+            const streamFallbackConfig = autoFallbackEnabled
+              ? pickFallbackConfig(streamModelConfig)
+              : null;
+            const streamAttempt = await attemptWithModelFallback({
+              primary: () => consumeModelStream(streamModelConfig),
+              fallback: streamFallbackConfig
+                ? () => consumeModelStream(streamFallbackConfig)
+                : null,
+              shouldFallback: shouldAttemptModelFallback,
+              isAbort: () => requestAborted(),
+              onFallback: (err) => {
+                console.warn(
+                  "[chat stream] fallback para",
+                  streamFallbackConfig?.model,
+                  "-",
+                  sanitizeError(err)
+                );
+                if (streamFallbackConfig) streamModelConfig = streamFallbackConfig;
                 modelFallback = true;
-                // Reinicializa TODO o estado do parser: nenhum raciocínio parcial
-                // do provedor primário pode se misturar ao fallback.
-                rawFullOutput = "";
-                reasoningBuffer = "";
-                inReasoningBlock = false;
-                inAnswerBlock = false;
-                dynamicReasoningSteps.length = 0;
-                const generator = streamChatCompletion(streamModelConfig, payloadMessages, completionOptions);
-                for await (const chunk of generator) {
-                  if (requestAborted()) return;
-                  rawFullOutput += chunk;
-                  if (!inReasoningBlock && !inAnswerBlock) {
-                    if (rawFullOutput.includes("<raciocinio>")) {
-                      inReasoningBlock = true;
-                      const idx = rawFullOutput.indexOf("<raciocinio>");
-                      reasoningBuffer = rawFullOutput.slice(idx + "<raciocinio>".length);
-                    } else if (rawFullOutput.includes("<resposta>")) {
-                      inAnswerBlock = true;
-                    }
-                  } else if (inReasoningBlock) {
-                    reasoningBuffer += chunk;
-                    if (reasoningBuffer.includes("</raciocinio>")) {
-                      const [reasoningPart] = reasoningBuffer.split("</raciocinio>");
-                      const lines = reasoningPart.split("\n");
-                      for (const rawLine of lines) {
-                        const line = rawLine.trim();
-                        if (line && !dynamicReasoningSteps.some((s) => s.text === line)) {
-                          const stepIndex = dynamicReasoningSteps.length + 1;
-                          const stepItem = { id: `step-${stepIndex}`, index: stepIndex, text: sanitizeText(line) };
-                          dynamicReasoningSteps.push(stepItem);
-                          emit("reasoning_step", stepItem);
-                        }
-                      }
-                      inReasoningBlock = false;
-                      inAnswerBlock = true;
-                    } else {
-                      const lines = reasoningBuffer.split("\n");
-                      reasoningBuffer = lines.pop() ?? "";
-                      for (const rawLine of lines) {
-                        const line = rawLine.trim();
-                        if (line && !dynamicReasoningSteps.some((s) => s.text === line)) {
-                          const stepIndex = dynamicReasoningSteps.length + 1;
-                          const stepItem = { id: `step-${stepIndex}`, index: stepIndex, text: sanitizeText(line) };
-                          dynamicReasoningSteps.push(stepItem);
-                          emit("reasoning_step", stepItem);
-                        }
-                      }
-                    }
-                  }
-                }
-              } else {
-                throw err;
+              },
+            });
+            if (!streamAttempt.ok) {
+              streamModelFailure = true;
+              rawFullOutput = "";
+              reasoningBuffer = "";
+              console.error(
+                "[chat stream] modelo esgotou primária/contingência:",
+                sanitizeError(streamAttempt.error)
+              );
+              if (missionId) {
+                await recordModelError({
+                  missionId,
+                  userId: user.id,
+                  error: sanitizeError(streamAttempt.error, "erro no modelo"),
+                }).catch(() => undefined);
               }
             }
 
@@ -1621,14 +1664,21 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             // ==========================================
             // FASE 2 — EXECUÇÃO (Tools de conectores - APÓS RACIOCÍNIO)
             // ==========================================
-            const toolRunRes = await runConnectedConnectorTools({
-              userId: user.id,
-              userText: lastUserText,
-              missionId,
-              snapshot: connectorSnap,
-              // Bot só executa as ferramentas que ele permite (allowlist).
-              allowedTools: activeBotTools,
-            });
+            const toolRunRes = streamModelFailure
+              ? ({
+                  contextBlocks: [],
+                  github: { executed: false },
+                  vercel: { executed: false },
+                  suggestedFollowUps: [],
+                } as Awaited<ReturnType<typeof runConnectedConnectorTools>>)
+              : await runConnectedConnectorTools({
+                  userId: user.id,
+                  userText: lastUserText,
+                  missionId,
+                  snapshot: connectorSnap,
+                  // Bot só executa as ferramentas que ele permite (allowlist).
+                  allowedTools: activeBotTools,
+                });
 
             if (toolRunRes.github.executed && toolRunRes.github.capability) {
               const toolId = crypto.randomUUID();
@@ -1679,7 +1729,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             // ==========================================
             // FASE 3 — RESPOSTA (Content Delta & Done)
             // ==========================================
-            let assistantContent = "";
+            let assistantContent = streamModelFailure ? MODEL_FAILURE_NAMED_MESSAGE : "";
 
             // Anti-simulação: pedido de avatar sem escolha nunca vira
             // "avatar atualizado" do modelo — catálogo real + pergunta.
@@ -1723,26 +1773,64 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               let rawStreamOutput = "";
               let fase3Failed = false;
 
-              try {
-                const answerGenerator = streamChatCompletion(streamModelConfig, responsePayloadMessages, completionOptions);
+              // Fase 3 com a mesma política da Fase 1: contingência
+              // real uma vez; esgotou, falha nomeada única — antes o
+              // erro cru do provedor virava a "resposta" do turno.
+              const consumeAnswerStream = async (config: ModelConfig) => {
+                let out = "";
+                const answerGenerator = streamChatCompletion(
+                  config,
+                  responsePayloadMessages,
+                  completionOptions
+                );
                 for await (const chunk of answerGenerator) {
-                  if (requestAborted()) return;
-                  rawStreamOutput += chunk;
+                  if (requestAborted()) {
+                    const abortErr = new Error("aborted");
+                    abortErr.name = "AbortError";
+                    throw abortErr;
+                  }
+                  out += chunk;
                 }
-              } catch (err) {
-                if (requestAborted()) return;
+                return out;
+              };
+              const fase3FallbackConfig =
+                autoFallbackEnabled && !modelFallback
+                  ? pickFallbackConfig(streamModelConfig)
+                  : null;
+              const fase3Attempt = await attemptWithModelFallback({
+                primary: () => consumeAnswerStream(streamModelConfig),
+                fallback: fase3FallbackConfig
+                  ? () => consumeAnswerStream(fase3FallbackConfig)
+                  : null,
+                shouldFallback: shouldAttemptModelFallback,
+                isAbort: () => requestAborted(),
+                onFallback: (err) => {
+                  console.warn(
+                    "[chat streaming FASE 3] fallback para",
+                    fase3FallbackConfig?.model,
+                    "-",
+                    sanitizeError(err)
+                  );
+                  if (fase3FallbackConfig) streamModelConfig = fase3FallbackConfig;
+                  modelFallback = true;
+                },
+              });
+              if (fase3Attempt.ok) {
+                rawStreamOutput = fase3Attempt.value;
+              } else {
                 fase3Failed = true;
-                console.error("[chat streaming FASE 3 error]", err);
-                const errDetail = sanitizeError(err, "erro no modelo");
+                console.error(
+                  "[chat streaming FASE 3 error]",
+                  sanitizeError(fase3Attempt.error)
+                );
                 if (missionId) {
                   await recordModelError({
                     missionId,
                     userId: user.id,
-                    error: errDetail,
-                  });
+                    error: sanitizeError(fase3Attempt.error, "erro no modelo"),
+                  }).catch(() => undefined);
                 }
-                const errorMsg = `Não foi possível gerar a resposta final com o modelo: ${errDetail}. Verifique suas configurações de modelo.`;
-                rawStreamOutput = errorMsg;
+                rawStreamOutput = MODEL_FAILURE_NAMED_MESSAGE;
               }
 
               let cleaned = rawStreamOutput;
@@ -2060,6 +2148,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               trace,
             });
           } catch (err) {
+            if (requestAborted()) return;
             // H3 — erro para o cliente sem stack/segredo, com ref de correlação.
             const safeError = sanitizeErrorForClient(err, {
               fallback: "Erro no streaming de resposta",
@@ -2128,47 +2217,74 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
     // modelo que devolveu vazio, inclusive se ele já era o fallback).
     let resultModelConfig = effectiveModelConfig;
 
-    try {
-      result = await chatCompletion(effectiveModelConfig, payloadMessages, completionOptions);
-    } catch (err) {
-      const fallbackConfig = autoFallbackEnabled ? pickFallbackConfig(effectiveModelConfig) : null;
-
-      const errMsg = sanitizeError(err);
-      // Política explícita: status HTTP estruturado (httpStatus) ou falha de
-      // rede/timeout identificada — nunca regex de código sobre mensagem.
-      const transient = isTransientCloudFailure(err);
-
-      if (fallbackConfig && transient) {
-        console.warn("[chat] Provedor primário indisponível, fallback para", fallbackConfig.model, "-", errMsg);
-
-        if (VISION_CAPABLE_PROVIDERS.includes(fallbackConfig.provider) && validatedArtifacts.length > 0) {
-          const imageParts = await buildImageParts(validatedArtifacts);
-          if (imageParts.length > 0 && payloadMessages.length > 0) {
-            const lastIdx = payloadMessages.length - 1;
-            const existingContent =
-              typeof payloadMessages[lastIdx].content === "string"
-                ? (payloadMessages[lastIdx].content as string)
-                : Array.isArray(payloadMessages[lastIdx].content)
-                  ? (payloadMessages[lastIdx].content as MultimodalContentPart[]).find((p) => p.type === "text")?.text || ""
-                  : "";
-            payloadMessages[lastIdx] = {
-              role: payloadMessages[lastIdx].role,
-              content: [{ type: "text", text: existingContent }, ...imageParts],
-            };
+    // Mesma política do stream: contingência real uma vez (transitório
+    // OU rota primária mal configurada); esgotou, falha nomeada única
+    // como resposta do turno — nunca 500 genérico repetido.
+    const nonStreamFallbackConfig = autoFallbackEnabled
+      ? pickFallbackConfig(effectiveModelConfig)
+      : null;
+    const nonStreamAttempt = await attemptWithModelFallback({
+      primary: () => chatCompletion(effectiveModelConfig, payloadMessages, completionOptions),
+      fallback: nonStreamFallbackConfig
+        ? async () => {
+            if (
+              VISION_CAPABLE_PROVIDERS.includes(nonStreamFallbackConfig.provider) &&
+              validatedArtifacts.length > 0
+            ) {
+              const imageParts = await buildImageParts(validatedArtifacts);
+              if (imageParts.length > 0 && payloadMessages.length > 0) {
+                const lastIdx = payloadMessages.length - 1;
+                const existingContent =
+                  typeof payloadMessages[lastIdx].content === "string"
+                    ? (payloadMessages[lastIdx].content as string)
+                    : Array.isArray(payloadMessages[lastIdx].content)
+                      ? (payloadMessages[lastIdx].content as MultimodalContentPart[]).find(
+                          (part) => part.type === "text"
+                        )?.text || ""
+                      : "";
+                payloadMessages[lastIdx] = {
+                  role: payloadMessages[lastIdx].role,
+                  content: [{ type: "text", text: existingContent }, ...imageParts],
+                };
+              }
+            }
+            return chatCompletion(nonStreamFallbackConfig, payloadMessages, completionOptions);
           }
-        }
-
-        try {
-          result = await chatCompletion(fallbackConfig, payloadMessages, completionOptions);
-          modelFallback = true;
-          resultModelConfig = fallbackConfig;
-        } catch (fallbackErr) {
-          console.error("[chat] Fallback provider também falhou:", fallbackErr);
-          throw fallbackErr;
-        }
-      } else {
-        throw err;
+        : null,
+      shouldFallback: shouldAttemptModelFallback,
+      isAbort: () => req.signal?.aborted === true,
+      onFallback: (err) => {
+        console.warn(
+          "[chat] Provedor primário indisponível, fallback para",
+          nonStreamFallbackConfig?.model,
+          "-",
+          sanitizeError(err)
+        );
+        if (nonStreamFallbackConfig) resultModelConfig = nonStreamFallbackConfig;
+        modelFallback = true;
+      },
+    });
+    if (nonStreamAttempt.ok) {
+      result = nonStreamAttempt.value;
+    } else {
+      console.error(
+        "[chat] modelo esgotou primária/contingência:",
+        sanitizeError(nonStreamAttempt.error)
+      );
+      if (missionId) {
+        await recordModelError({
+          missionId,
+          userId: user.id,
+          error: sanitizeError(nonStreamAttempt.error, "erro no modelo"),
+        }).catch(() => undefined);
       }
+      result = {
+        provider: resultModelConfig.provider,
+        model: resultModelConfig.model,
+        content: MODEL_FAILURE_NAMED_MESSAGE,
+        toolProposal: null,
+        latencyMs: 0,
+      };
     }
 
     const readArtifactIds = validatedArtifacts.map((a) => a.id);

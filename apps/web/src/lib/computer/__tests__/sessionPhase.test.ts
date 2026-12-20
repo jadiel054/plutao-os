@@ -135,7 +135,8 @@ describe("deriveComputerPresence + erro claro (bateria 3)", () => {
     const plain = plainComputerError(
       "error — falha na chamada ao modelo: Tool choice is none, but model called a tool"
     );
-    expect(plain).toContain("modelo não respondeu");
+    expect(plain).toContain("Não consegui concluir este passo");
+    expect(plain).not.toContain("modelo");
     expect(plain).not.toContain("Tool choice");
   });
 });
@@ -213,7 +214,7 @@ describe("presença — restos da bateria D", () => {
       waitingLogin: true, gateKind: "login_password", gatePlatform: "kiwify",
     });
     expect(p.label).toBe("esperando seu login na Kiwify");
-    expect(p.computerLabel).toBe("esperando seu login");
+    expect(p.computerLabel).toBe("esperando seu login na Kiwify");
     expect(p.executing).toBe(false);
   });
 

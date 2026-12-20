@@ -132,3 +132,84 @@ describe("streamChatCompletion — corpo enviado por modelo", () => {
     expect(sentBody).not.toHaveProperty("max_tokens");
   });
 });
+
+describe("streamChatCompletion — parser não descarta conteúdo nem engole erro", () => {
+  function sseResponse(body: string) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(body));
+        controller.close();
+      },
+    });
+    return { ok: true, status: 200, headers: { get: () => null }, body: stream };
+  }
+
+  async function collect(gen: AsyncGenerator<string, unknown, void>) {
+    const chunks: string[] = [];
+    for await (const chunk of gen) chunks.push(chunk);
+    return chunks.join("");
+  }
+
+  it("data: sem espaço, delta em partes e resto sem newline final", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        sseResponse(
+          'data:{"choices":[{"delta":{"content":[{"type":"text","text":"olá "}]}}]}\r\n' +
+            'data: {"choices":[{"delta":{"content":"mundo"}}]}'
+        )
+      )
+    );
+    await expect(
+      collect(streamChatCompletion(groqConfig("openai/gpt-oss-20b"), [{ role: "user", content: "oi" }]))
+    ).resolves.toBe("olá mundo");
+  });
+
+  it("erro embutido no SSE (HTTP 200) lança, não vira saída vazia", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        sseResponse('data: {"error":{"message":"model overloaded","code":503}}\n\n')
+      )
+    );
+    await expect(
+      collect(streamChatCompletion(groqConfig("openai/gpt-oss-20b"), [{ role: "user", content: "oi" }]))
+    ).rejects.toMatchObject({ code: "MODEL_STREAM_ERROR", httpStatus: 503 });
+  });
+
+  it("finish length sem conteúdo lança MODEL_EMPTY_LENGTH (fallback troca de modelo)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        sseResponse(
+          'data: {"choices":[{"delta":{"reasoning":"pensando"},"finish_reason":"length"}]}\n\n'
+        )
+      )
+    );
+    await expect(
+      collect(streamChatCompletion(groqConfig("openai/gpt-oss-20b"), [{ role: "user", content: "oi" }]))
+    ).rejects.toMatchObject({ code: "MODEL_EMPTY_LENGTH" });
+  });
+
+  it("chatCompletion lê content em partes e erro embutido lança", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        okJsonResponse({
+          choices: [{ message: { content: [{ type: "text", text: "resposta em partes" }] } }],
+        })
+      )
+    );
+    const res = await chatCompletion(groqConfig("gpt-4o-mini"), [{ role: "user", content: "oi" }]);
+    expect(res.content).toBe("resposta em partes");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => okJsonResponse({ error: { message: "gateway caiu", code: 502 } }))
+    );
+    await expect(
+      chatCompletion(groqConfig("gpt-4o-mini"), [{ role: "user", content: "oi" }])
+    ).rejects.toMatchObject({ code: "MODEL_STREAM_ERROR", httpStatus: 502 });
+  });
+});

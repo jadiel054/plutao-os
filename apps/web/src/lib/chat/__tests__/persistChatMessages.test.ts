@@ -13,7 +13,14 @@ vi.mock("@/lib/events/appendConversationEvent", () => ({
 
 vi.mock("@plutao/db", () => ({
   conversations: { id: "id" },
-  messages: {},
+  messages: {
+    id: "id",
+    conversationId: "conversationId",
+    role: "role",
+    content: "content",
+    metadata: "metadata",
+    createdAt: "createdAt",
+  },
 }));
 
 const insertValues = vi.fn(async () => undefined);
@@ -48,6 +55,47 @@ describe("persistMessagePair events (G2 wiring)", () => {
     expect(emitUserMessage).not.toHaveBeenCalled();
   });
 
+  it("evidência JSON e metadata exibível gravam limpos (escrita central)", async () => {
+    const db = {
+      insert: () => ({ values: insertValues }),
+      update: () => ({ set: updateSet }),
+    };
+    await persistMessagePair(
+      db as never,
+      "conv-1",
+      "abra a Wikipedia",
+      '{"title":"Wikipédia","url":"https://pt.wikipedia.org/","extract":"Enciclopédia livre"}',
+      {
+        steps: [
+          {
+            type: "tool_call",
+            toolCall: {
+              id: "s1",
+              status: "ok",
+              gateId: "gate-1",
+              fullOutput: '{"status":"ACTION_OK","pageTitle":"Wikipédia","pageUrl":"https://pt.wikipedia.org/"}',
+            },
+          },
+        ],
+      }
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    const insertedCalls = insertValues.mock.calls as unknown as Array<
+      [Array<{ content: string; metadata?: unknown }>]
+    >;
+    const inserted = insertedCalls.at(-1)?.[0];
+    const assistant = inserted?.[1];
+    expect(assistant?.content).toContain("Enciclopédia livre");
+    expect(assistant?.content).not.toContain("{");
+    const meta = JSON.stringify(assistant?.metadata);
+    expect(meta).not.toContain("ACTION_OK");
+    expect(meta).toContain("gate-1");
+    expect(emitAssistantMessage).toHaveBeenCalledWith(
+      "conv-1",
+      expect.stringContaining("Enciclopédia livre")
+    );
+  });
+
   it("sanitiza credenciais antes de persistir mensagens", async () => {
     const db = {
       insert: () => ({ values: insertValues }),
@@ -63,5 +111,35 @@ describe("persistMessagePair events (G2 wiring)", () => {
     expect(JSON.stringify(inserted)).not.toContain(secret);
     expect(emitUserMessage).toHaveBeenCalledWith("conv-1", expect.not.stringContaining(secret));
     expect(emitAssistantMessage).toHaveBeenCalledWith("conv-1", expect.not.stringContaining(secret));
+  });
+});
+
+describe("persistMessagePair — linha entregue (restos pós-E)", () => {
+  it("consome a mensagem pré-gravada e grava só o assistente", async () => {
+    const inserted: unknown[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({ limit: async () => [{ id: "msg-entregue" }] }),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: async (values: unknown) => {
+          inserted.push(values);
+        },
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => [{ id: "msg-entregue" }],
+          }),
+        }),
+      }),
+    };
+    await persistMessagePair(db as never, "conv-1", "tarefa original", "pronto");
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]).toMatchObject({ role: "assistant", content: "pronto" });
   });
 });

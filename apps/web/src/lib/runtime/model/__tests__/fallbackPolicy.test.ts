@@ -4,7 +4,11 @@ import { getModelConfig } from "@/lib/runtime/model/config";
 vi.mock("@/lib/runtime/model/config", () => ({
   getModelConfig: vi.fn(),
 }));
-import { isTransientCloudFailure, pickFallbackConfig } from "../resolveConfig";
+import {
+  isTransientCloudFailure,
+  pickFallbackConfig,
+  shouldAttemptModelFallback,
+} from "../resolveConfig";
 import type { ModelConfig } from "../types";
 
 function errWith(status?: number, message = "boom"): Error {
@@ -77,7 +81,11 @@ describe("pickFallbackConfig", () => {
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.mocked(getModelConfig).mockReturnValue(null);
     const primary: ModelConfig = { provider: "gemini", apiKey: "gk-gemini", model: "gemini-3.1-flash-lite", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" };
-    expect(pickFallbackConfig(primary)).toBeNull();
+    const fb = pickFallbackConfig(primary);
+    // Sem candidato Groq (MODEL_API_KEY nunca cruza para api.groq.com);
+    // a contingência é o modelo irmão na MESMA rota/chave Gemini.
+    expect(fb?.baseUrl).not.toContain("groq.com");
+    expect(fb?.model).toBe("gemini-3.1-pro");
   });
 
   it("fallback desativado é decisão do chamador (route não chama pickFallbackConfig)", () => {
@@ -86,5 +94,43 @@ describe("pickFallbackConfig", () => {
     const primary: ModelConfig = { provider: "openai", apiKey: "k", model: "m", baseUrl: "https://x" };
     vi.stubEnv("GROQ_API_KEY", "gk");
     expect(pickFallbackConfig(primary)).not.toBeNull();
+  });
+});
+
+describe("shouldAttemptModelFallback + contingência com uma credencial", () => {
+  it("rota primária mal configurada (400/401/403/404/422) tenta outra rota", () => {
+    for (const status of [400, 401, 403, 404, 422, 429, 503]) {
+      expect(shouldAttemptModelFallback(errWith(status))).toBe(true);
+    }
+    expect(
+      shouldAttemptModelFallback(
+        Object.assign(new Error("vazio por limite"), { code: "MODEL_EMPTY_LENGTH" })
+      )
+    ).toBe(true);
+  });
+
+  it("recusa de conteúdo não troca de modelo para contornar", () => {
+    expect(
+      shouldAttemptModelFallback(errWith(400, "content policy violation"))
+    ).toBe(false);
+  });
+
+  it("só MODEL_API_KEY (primária global grok-4.6): irmão grok-4.3 na mesma rota", () => {
+    vi.stubEnv("GROQ_API_KEY", "");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("XAI_API_KEY", "");
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    const primary: ModelConfig = {
+      provider: "xai",
+      apiKey: "k-global",
+      model: "grok-4.6",
+      baseUrl: "https://api.x.ai/v1",
+    };
+    vi.mocked(getModelConfig).mockReturnValue(primary);
+    const fb = pickFallbackConfig(primary);
+    expect(fb?.model).toBe("grok-4.3");
+    expect(fb?.baseUrl).toBe("https://api.x.ai/v1");
+    expect(fb?.apiKey).toBe("k-global");
   });
 });

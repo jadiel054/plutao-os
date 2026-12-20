@@ -14,10 +14,12 @@
  * retomar tarefa" (gateOutcome=resolved) ou "Devolver sem concluir"
  * (gateOutcome=keep — a espera/card continuam abertos).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RealComputerView } from "@/components/RealComputerView";
 import type { PendingGateDto } from "@/lib/chat/credentialCardView";
 import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { gatePlatformLabel } from "@/lib/computer/sessionPhase";
+import { announceGateChanged } from "@/components/chat/usePendingGate";
 
 type Props = {
   conversationId: string;
@@ -76,14 +78,24 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
         setLastGateClosed(data.lastGateClosed ?? null);
         setReason(data.gate?.reason ? humanizeActivityText(data.gate.reason) : null);
         setObjective(data.run?.objective ? humanizeActivityText(data.run.objective) : null);
-        setSupersededObjective(data.superseded?.objective || null);
+        setSupersededObjective(data.superseded?.objective ? humanizeActivityText(data.superseded.objective) : null);
       }
     } catch {
       /* polling recupera */
     }
   }, [conversationId, preferredBotId]);
 
+  const prevConversationRef = useRef(conversationId);
   useEffect(() => {
+    // Troca de conversa: espera/controle da anterior não vazam.
+    if (prevConversationRef.current !== conversationId) {
+      prevConversationRef.current = conversationId;
+      setWaiting(false);
+      setController(null);
+      setDialogOpen(false);
+      setFeedback(null);
+      setExpanded(false);
+    }
     if (!conversationId) return;
     void refresh();
     const interval = window.setInterval(() => void refresh(), 4000);
@@ -105,7 +117,7 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
         setExpanded(true);
       } else {
         const data = (await res.json().catch(() => ({}))) as { message?: string };
-        setFeedback(data.message ?? "não foi possível assumir o controle agora");
+        setFeedback(humanizeActivityText(data.message) || "não foi possível assumir o controle agora");
       }
     } catch {
       setFeedback("falha de rede ao assumir o controle");
@@ -155,8 +167,9 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
           // Gate/controller são a verdade pós-devolução: resolved some
           // com a espera; keep mantém card e espera na tela.
           await refresh();
+          announceGateChanged(conversationId);
         } else {
-          setFeedback(data.message ?? "não foi possível devolver o controle agora");
+          setFeedback(humanizeActivityText(data.message) || "não foi possível devolver o controle agora");
         }
       } catch {
         setFeedback("falha de rede ao devolver o controle");
@@ -171,10 +184,10 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
     // Espera encerrada: o card some, a confirmação não some junto.
     return feedback ? (
       <p
-        className="mt-2 text-[10px] font-mono text-[var(--text-muted)]"
+        className="mt-2 text-xs text-[var(--text-muted)]"
         data-testid="intervention-feedback"
       >
-        {feedback}
+        {humanizeActivityText(feedback)}
       </p>
     ) : null;
   }
@@ -184,22 +197,22 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
       data-testid="computer-intervention-card"
     >
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-mono font-semibold text-[var(--selo)] uppercase">
-          Computador do Plutão — intervenção humana
+        <p className="text-xs font-semibold text-[var(--selo)]">
+          {gatePlatformLabel(gatePlatform)
+            ? `Login na ${gatePlatformLabel(gatePlatform)} — você pode assumir o navegador`
+            : "Você pode assumir o navegador"}
         </p>
         {humanInControl ? (
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">você está no controle</span>
+          <span className="text-xs text-[var(--text-muted)]">você está no controle</span>
         ) : null}
       </div>
 
       {waiting && reason ? <p className="text-xs text-[var(--text-primary)]">{reason}</p> : null}
       {objective ? (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]">
-          Tarefa em andamento: {objective}
-        </p>
+        <p className="text-xs text-[var(--text-muted)]">Tarefa em andamento: {objective}</p>
       ) : null}
       {supersededObjective ? (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]" data-testid="intervention-superseded">
+        <p className="text-xs text-[var(--text-muted)]" data-testid="intervention-superseded">
           Tarefa anterior substituída por este pedido: {supersededObjective}
         </p>
       ) : null}
@@ -238,7 +251,7 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
         />
       ) : null}
 
-      {humanInControl ? (
+      {humanInControl && !dialogOpen ? (
         <button
           type="button"
           disabled={busy}
@@ -260,7 +273,7 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
             onChange={(e) => setNote(e.target.value)}
             rows={3}
             maxLength={2000}
-            placeholder="Ex.: fiz o login com minha conta — siga a partir da tela de dashboard."
+            placeholder="Ex.: fiz o login com minha conta — siga a partir da tela inicial da plataforma."
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 text-xs text-[var(--text-primary)] outline-none"
             data-testid="intervention-note"
           />
@@ -299,8 +312,8 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
       ) : null}
 
       {feedback ? (
-        <p className="text-[10px] font-mono text-[var(--text-muted)]" data-testid="intervention-feedback">
-          {feedback}
+        <p className="text-xs text-[var(--text-muted)]" data-testid="intervention-feedback">
+          {humanizeActivityText(feedback)}
         </p>
       ) : null}
     </div>

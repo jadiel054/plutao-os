@@ -55,7 +55,17 @@ class FakeMessages implements ServerQueueMessagePort {
   ) {
     const queued = await this.listQueued(input.conversationId);
     if (queued.length >= input.cap) return null;
-    if (queued.some((r) => r.metadata?.clientId === input.clientId)) return null;
+    if (
+      this.rows.some(
+        (r) =>
+          r.conversationId === input.conversationId &&
+          r.metadata?.clientId === input.clientId &&
+          ["queued", "delivered", "paired"].includes(
+            String(r.metadata?.queueState)
+          )
+      )
+    )
+      return null;
     this.clock += 1;
     const row: QueuedMessageRow = {
       id: input.id,
@@ -77,6 +87,28 @@ class FakeMessages implements ServerQueueMessagePort {
     if (idx < 0) return null;
     const [row] = this.rows.splice(idx, 1);
     return row;
+  }
+  async claimQueued(conversationId: string, itemId: string) {
+    const row = this.rows.find(
+      (r) =>
+        r.id === itemId &&
+        r.conversationId === conversationId &&
+        r.metadata?.queueState === "queued"
+    );
+    if (!row) return null;
+    row.metadata = { ...row.metadata, queueState: "delivered" };
+    return { ...row, metadata: { ...row.metadata } };
+  }
+  async findByClientId(conversationId: string, clientId: string) {
+    const row = this.rows.find(
+      (r) =>
+        r.conversationId === conversationId &&
+        r.metadata?.clientId === clientId &&
+        ["queued", "delivered", "paired"].includes(
+          String(r.metadata?.queueState)
+        )
+    );
+    return row ? { ...row, metadata: { ...row.metadata } } : null;
   }
   async promoteQueuedToSteer(conversationId: string, itemId: string) {
     const row = this.rows.find(
@@ -302,7 +334,12 @@ describe("R11 — stop no servidor", () => {
   it("stop é terminal e cancela o gate pendente na mesma escrita", async () => {
     const { run, gate } = await seedRunWithGate();
     const result = await stopActiveRun({ userId: USER, conversationId: CONV, ...deps() });
-    expect(result).toEqual({ stopped: true, runId: run.id, status: "stopped" });
+    expect(result).toMatchObject({
+      stopped: true,
+      runId: run.id,
+      status: "stopped",
+      gateCancelledKind: "login_password",
+    });
     const after = (await store.getRun(run.id))!;
     expect(after.status).toBe("stopped");
     expect(after.epoch).toBe(run.epoch + 1);
@@ -378,5 +415,123 @@ describe("R11 — stop no servidor", () => {
       })
     ).rejects.toThrow();
     expect((await store.getRun(run.id))!.status).toBe("stopped");
+  });
+});
+
+describe("restos pós-E — duplicação, histórico e stop tardio", () => {
+  it("Enviar agora repetido após o claim não duplica a promovida nem sobe época", async () => {
+    const { run, gate } = await seedRunWithGate();
+    const queued = await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "isso é urgente",
+      mode: "queue", clientId: "c-urgente", ...deps(),
+    });
+    // 1º Enviar agora: promove (época +1) e reivindica.
+    await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "isso é urgente",
+      mode: "steer", clientId: "c-urgente", ...deps(),
+    });
+    const epochAfterSteer = (await store.getRun(run.id))!.epoch;
+    const claimed = await claimServerMessage({
+      userId: USER, conversationId: CONV, itemId: queued.item.id, ...deps(),
+    });
+    expect(claimed.claimed).toBe(true);
+    // 2º clique/retry do mesmo Enviar agora: lápide entregue devolve o
+    // mesmo item, sem linha nova, sem época nova; claim recusa.
+    const retry = await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "isso é urgente",
+      mode: "steer", clientId: "c-urgente", ...deps(),
+    });
+    expect(retry.duplicate).toBe(true);
+    expect(retry.item.id).toBe(queued.item.id);
+    expect(messages.rows.filter((r) => r.content === "isso é urgente")).toHaveLength(1);
+    expect((await store.getRun(run.id))!.epoch).toBe(epochAfterSteer);
+    const secondClaim = await claimServerMessage({
+      userId: USER, conversationId: CONV, itemId: queued.item.id, ...deps(),
+    });
+    expect(secondClaim.claimed).toBe(false);
+    // Gate pendente sobrevive ao steer (não é fechado pelo redirect).
+    expect((await store.getPendingGate(run.id))?.id).toBe(gate.id);
+    // Entregue é histórico (não some com abort/stop); queued não é.
+    expect(filterQueuedFromHistory(messages.rows).map((r) => r.content)).toEqual([
+      "isso é urgente",
+    ]);
+    expect(await listServerQueue({ userId: USER, conversationId: CONV, ...deps() })).toEqual([]);
+  });
+
+  it("stop antes do primeiro passo grava lápide e barra o passo tardio", async () => {
+    const flowStartedAtMs = Date.now();
+    const result = await stopActiveRun({
+      userId: USER, conversationId: CONV, executionInFlight: true, ...deps(),
+    });
+    expect(result).toMatchObject({ stopped: true, tombstone: true });
+    // Passo tardio do fluxo antigo: fenced, nenhum run novo nasce.
+    await expect(
+      ensureRunForStep({
+        userId: USER, botId: null, conversationId: CONV,
+        objective: "abrir a Kiwify", explicitNewRequest: true,
+        flowStartedAtMs, store,
+      })
+    ).rejects.toMatchObject({ name: "RunFencedError", kind: "stopped" });
+    expect(await store.findActiveRunForConversation(CONV)).toBeNull();
+    // Pedido novo depois do stop não é barrado.
+    const tombstone = await store.findLatestRunForConversation(CONV);
+    const fresh = await ensureRunForStep({
+      userId: USER, botId: null, conversationId: CONV,
+      objective: "pedido novo", explicitNewRequest: true,
+      flowStartedAtMs: tombstone!.updatedAt.getTime() + 1000, store,
+    });
+    expect(fresh.status).toBe("running");
+  });
+
+  it("passo tardio após steer é barrado pela época/evento, gate não nasce", async () => {
+    const run = await ensureRunForStep({
+      userId: USER, botId: null, conversationId: CONV,
+      objective: "ver produtos", explicitNewRequest: true, store,
+    });
+    const flowStartedAtMs = Date.now();
+    await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "muda o rumo",
+      mode: "steer", clientId: "c-steer", ...deps(),
+    });
+    await expect(
+      ensureRunForStep({
+        userId: USER, botId: null, conversationId: CONV,
+        objective: "ver produtos", flowStartedAtMs, store,
+      })
+    ).rejects.toMatchObject({ name: "RunFencedError", kind: "steer" });
+    // Gate com época velha (snapshot do passo) não abre na época nova.
+    await expect(
+      recordGateOpened({
+        conversationId: CONV, userId: USER, botId: null,
+        objective: "ver produtos", gateKind: "login_password",
+        pageUrl: "https://dashboard.kiwify.com.br/login",
+        reason: "login", run: { id: run.id, epoch: run.epoch }, store,
+      })
+    ).rejects.toMatchObject({ name: "RunFencedError", kind: "steer" });
+    expect(await store.getPendingGate(run.id)).toBeNull();
+  });
+
+  it("stop para o run da sala E o run do bot na conversa da sessão", async () => {
+    messages.bots.set("bot-1", USER);
+    messages.conversations.set("conv-sala", { userId: USER, botId: "bot-1" });
+    messages.conversations.set("conv-sessao", { userId: USER, botId: "bot-1" });
+    const salaRun = await ensureRunForStep({
+      userId: USER, botId: "bot-1", conversationId: "conv-sala",
+      objective: "conversa da sala", explicitNewRequest: true, store,
+    });
+    const botRun = await ensureRunForStep({
+      userId: USER, botId: "bot-1", conversationId: "conv-sessao",
+      objective: "tarefa do bot", explicitNewRequest: true, store,
+    });
+    const result = await stopActiveRun({
+      userId: USER, conversationId: "conv-sala", botId: "bot-1",
+      executionInFlight: true, ...deps(),
+    });
+    expect(result.stopped).toBe(true);
+    if (result.stopped) {
+      expect(result.runIds.sort()).toEqual([salaRun.id, botRun.id].sort());
+    }
+    expect((await store.getRun(salaRun.id))!.status).toBe("stopped");
+    expect((await store.getRun(botRun.id))!.status).toBe("stopped");
   });
 });

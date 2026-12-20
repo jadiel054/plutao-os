@@ -15,7 +15,7 @@ describe("buildMissionTimeline — sem termo interno cru", () => {
     });
     const text = events.map((e) => `${e.label} ${e.detail ?? ""}`).join(" | ");
     expect(text).not.toMatch(/RUNNING|WAITING_HUMAN|EXECUTING|ACTION_OK|checkpoint|computer/);
-    expect(events.some((e) => e.label === "Estado: trabalhando")).toBe(true);
+    expect(events.some((e) => e.label === "trabalhando")).toBe(true);
     expect(events.some((e) => e.label.startsWith("computador ·"))).toBe(true);
   });
 });
