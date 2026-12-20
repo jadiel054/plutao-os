@@ -205,3 +205,54 @@ describe("presença única do run — R8 (Fatia D)", () => {
     expect(presence.live).toBe(false);
   });
 });
+
+describe("presença — restos da bateria D", () => {
+  it("esperando login vence desligado e nomeia a plataforma", () => {
+    const p = deriveComputerPresence({
+      status: "offline", controller: "agent", runStatus: "waiting_user",
+      waitingLogin: true, gateKind: "login_password", gatePlatform: "kiwify",
+    });
+    expect(p.label).toBe("esperando seu login na Kiwify");
+    expect(p.computerLabel).toBe("esperando seu login");
+    expect(p.executing).toBe(false);
+  });
+
+  it("gate cancelado recente sem passo novo não é trabalhando", () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const p = deriveComputerPresence({
+      status: "ready", controller: "agent", runStatus: "running", now,
+      lastGateClosed: { outcome: "cancelled", at: "2026-12-20T11:59:00Z" },
+    });
+    expect(p.cancelledWait).toBe(true);
+    expect(p.label).toBe("espera cancelada");
+    expect(p.executing).toBe(false);
+    expect(p.missionLabel).toBeNull();
+  });
+
+  it("passo novo depois do cancelamento volta a trabalhar; sem passo provado, qualquer idade", () => {
+    const base = {
+      status: "ready", controller: "agent", runStatus: "running",
+      now: Date.parse("2026-12-20T12:00:00Z"),
+      lastGateClosed: { outcome: "expired", at: "2026-12-19T12:00:00Z" },
+    } as const;
+    expect(deriveComputerPresence({ ...base, hasStepAfterGateClose: true }).label)
+      .toBe("trabalhando no navegador");
+    const stale = deriveComputerPresence({ ...base, hasStepAfterGateClose: false });
+    expect(stale.label).toBe("espera expirada");
+    expect(stale.executing).toBe(false);
+    // Sem informação de passo e fechamento antigo: não esconde trabalho.
+    expect(deriveComputerPresence({ ...base }).executing).toBe(true);
+  });
+
+  it("turno local executando vence o fantasma; queued é fila, não navegador", () => {
+    const now = Date.parse("2026-12-20T12:00:00Z");
+    const p = deriveComputerPresence({
+      status: "ready", runStatus: "running", executing: true, now,
+      lastGateClosed: { outcome: "cancelled", at: now - 1000 },
+    });
+    expect(p.cancelledWait).toBe(false);
+    expect(p.label).toBe("trabalhando no navegador");
+    expect(deriveComputerPresence({ status: "offline", runStatus: "queued" }).label)
+      .toBe("na fila para trabalhar");
+  });
+});

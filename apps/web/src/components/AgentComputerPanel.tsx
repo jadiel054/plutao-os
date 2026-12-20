@@ -5,6 +5,7 @@ import { filterWorkEvents, dedupeBySeq } from "@/lib/events/workEvents";
 import { MissionGraphView } from "@/components/MissionGraphView";
 import { RealComputerView } from "@/components/RealComputerView";
 import { useBrowserSessionPresence } from "@/components/chat/BrowserSessionCard";
+import { usePendingGate } from "@/components/chat/usePendingGate";
 import { deriveComputerPresence, plainComputerError } from "@/lib/computer/sessionPhase";
 import {
   humanizeActivityText,
@@ -105,6 +106,11 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
   // Sessão viva: card recolhido mostra prévia real + "Abrir navegador"
   // (referência do Jadiel) sem precisar expandir o painel.
   const browserPresence = useBrowserSessionPresence(conversationId, Boolean(conversationId));
+  // Gate/run vigente: presença e controles leem a mesma projeção do
+  // card de intervenção — com gate pendente, assumir/devolver são do
+  // card (diálogo nomeado), o painel vira só quadro/atividade.
+  const { dto: gateDto } = usePendingGate(conversationId);
+  const gatePending = Boolean(gateDto?.gate);
   const browserLive =
     browserPresence.status === "ready" ||
     browserPresence.status === "creating" ||
@@ -326,7 +332,19 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
     status: browserPresence.status,
     controller: browserPresence.controller ?? controller,
     frameAt: browserPresence.frameAt,
+    waitingLogin: gatePending,
+    gateKind: gateDto?.gate?.kind ?? null,
+    gatePlatform: gateDto?.gate?.platform ?? null,
+    runStatus: gateDto?.run?.status ?? null,
+    lastGateClosed: gateDto?.lastGateClosed ?? null,
   });
+  // Controller durável manda: assumir pelo card de intervenção libera
+  // terminal/arquivos aqui sem esperar o poll do painel aberto.
+  useEffect(() => {
+    if (browserPresence.controller === "human" || browserPresence.controller === "agent") {
+      setController(browserPresence.controller);
+    }
+  }, [browserPresence.controller]);
 
   // Tela real da máquina: HTML atual do sandbox da conversa, re-renderizada
   // a cada evolução do runtime (eventos novos) — não é screenshot simulado.
@@ -492,22 +510,30 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                 VIVO com a tela desligada (isLive era só "não é replay"). */}
             {!isLive
               ? `replay #${viewIndex + 1}/${events.length}`
-              : browserLive
-                ? "ao vivo"
-                : !browserPresence.loaded
-                  ? "verificando…"
-                  : "desligado"}
+              : presence.waitingLogin
+                ? presence.label
+                : browserLive
+                  ? "ao vivo"
+                  : !browserPresence.loaded
+                    ? "verificando…"
+                    : presence.cancelledWait
+                      ? presence.label
+                      : "desligado"}
           </p>
           <p className="text-xs text-[var(--text-secondary)] truncate">
             {/* Estado atual manda sobre o último evento velho (ex.:
                 "controle com você" depois do handoff ao agente). */}
-            {browserLive
-              ? `Navegador aberto · ${presence.controllerLabel}`
-              : !browserPresence.loaded
-                ? "Verificando o navegador…"
-                : focus
-                  ? activityLine(focus)
-                  : "Aguardando trabalho do agente"}
+            {presence.waitingLogin
+              ? `${presence.label.charAt(0).toUpperCase() + presence.label.slice(1)} — conclua ou cancele no card da conversa`
+              : browserLive
+                ? `Navegador aberto · ${presence.controllerLabel}`
+                : !browserPresence.loaded
+                  ? "Verificando o navegador…"
+                  : presence.cancelledWait
+                    ? "Espera encerrada sem concluir — pronto para trabalhar"
+                    : focus
+                      ? activityLine(focus)
+                      : "Aguardando trabalho do agente"}
           </p>
         </div>
         <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
@@ -563,13 +589,15 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                     : "border-[var(--border)] text-[var(--text-muted)]"
                 }`}
               >
-                {!browserLive
-                  ? "SEM SESSÃO"
-                  : presence.humanInControl
-                    ? "CONTROLE: VOCÊ"
-                    : "CONTROLE: AGENTE"}
+                {presence.waitingLogin
+                  ? presence.label.toUpperCase()
+                  : !browserLive
+                    ? "SEM SESSÃO"
+                    : presence.humanInControl
+                      ? "CONTROLE: VOCÊ"
+                      : "CONTROLE: AGENTE"}
               </span>
-              {controller !== "human" ? (
+              {controller !== "human" && !gatePending ? (
                 <button
                   type="button"
                   disabled={controlBusy}
@@ -584,9 +612,9 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
               {presence.label} · computador {presence.computerLabel}
             </p>
             <p className="text-[10px] text-[var(--text-muted)] mb-1.5">
-              Assumir controle PAUSA o agente e libera terminal + arquivos reais +
-              mouse/teclado no navegador real. Este bloco é a prévia do app —
-              a tela real do navegador fica no bloco abaixo.
+              {gatePending
+                ? "Login pendente: assumir e devolver ficam no card de intervenção da conversa, com as saídas nomeadas. Aqui é só a tela e a atividade."
+                : "Assumir controle PAUSA o agente e libera terminal + arquivos reais + mouse/teclado no navegador real. Este bloco é a prévia do app — a tela real do navegador fica no bloco abaixo."}
             </p>
             {conversationId ? (
               <div className="mb-2">
@@ -594,6 +622,14 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
                   conversationId={conversationId}
                   controller={controller}
                   knownStatus={browserPresence.loaded ? browserPresence.status : null}
+                  hideTakeoverControl
+                  hideReleaseControl={gatePending || presence.humanInControl}
+                  gatePending={gatePending}
+                  gateKind={gateDto?.gate?.kind ?? null}
+                  gatePlatform={gateDto?.gate?.platform ?? null}
+                  runStatus={gateDto?.run?.status ?? null}
+                  lastGateClosed={gateDto?.lastGateClosed ?? null}
+                  botId={gateDto?.run?.botId ?? null}
                 />
               </div>
             ) : null}

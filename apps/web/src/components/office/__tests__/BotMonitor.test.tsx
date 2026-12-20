@@ -43,6 +43,7 @@ function monitorPayload(status: string, sessionId: string | null = null) {
 type FetchCall = { url: string; method: string };
 let calls: FetchCall[] = [];
 let monitorStatus = "offline";
+let gateDto: unknown = { gate: null, run: null, superseded: null, lastGateClosed: null };
 let deleteResponse: { ok: boolean; status: number; body: unknown } = {
   ok: true,
   status: 200,
@@ -53,6 +54,7 @@ beforeEach(() => {
   realViewProps.length = 0;
   calls = [];
   monitorStatus = "offline";
+  gateDto = { gate: null, run: null, superseded: null, lastGateClosed: null };
   deleteResponse = {
     ok: true,
     status: 200,
@@ -64,6 +66,9 @@ beforeEach(() => {
     vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? "GET";
       calls.push({ url: String(url), method });
+      if (String(url).includes("/gate")) {
+        return { ok: true, status: 200, json: async () => gateDto };
+      }
       if (String(url).endsWith("/monitor")) {
         return { ok: true, status: 200, json: async () => monitorPayload(monitorStatus, monitorStatus === "offline" ? null : "s1") };
       }
@@ -134,6 +139,41 @@ describe("BotMonitor — estado único do computador", () => {
     const props = realViewProps[realViewProps.length - 1]!;
     expect(props.conversationId).toBe("conv1");
     expect(props.knownStatus).toBe("creating");
+  });
+
+  it("esperando login com computador desligado: selo e corpo nomeiam a espera", async () => {
+    gateDto = {
+      gate: { id: "g1", kind: "login_password", platform: "kiwify", origin: null, accountLabel: null, expiresAt: null, createdAt: null, reason: null },
+      run: { id: "r1", status: "waiting_user", objective: "entrar na Kiwify", botId: "bot1", conversationId: "conv1" },
+      superseded: null,
+      lastGateClosed: null,
+    };
+    render(<BotMonitor bot={bot} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("monitor-session-status").textContent).toBe("esperando seu login na Kiwify")
+    );
+    expect(screen.getByText(/card seguro está na conversa/)).toBeTruthy();
+    expect(screen.queryByText(/Nada está sendo executado/)).toBeNull();
+    expect(screen.getByTestId("monitor-mission-empty").textContent).toContain("entrar na Kiwify");
+  });
+
+  it("sala tem um Encerrar só: quadro recebe hideCloseControl e gate", async () => {
+    monitorStatus = "ready";
+    gateDto = {
+      gate: { id: "g1", kind: "manual_login", platform: "kiwify", origin: null, accountLabel: null, expiresAt: null, createdAt: null, reason: null },
+      run: { id: "r1", status: "waiting_user", objective: "entrar", botId: "bot1", conversationId: "conv1" },
+      superseded: null,
+      lastGateClosed: null,
+    };
+    render(<BotMonitor bot={bot} />);
+    await waitFor(() => expect(screen.getByTestId("real-view-stub")).toBeTruthy());
+    await waitFor(() => {
+      const props = realViewProps[realViewProps.length - 1]!;
+      expect(props.hideCloseControl).toBe(true);
+      expect(props.gatePending).toBe(true);
+      expect(props.botId).toBe("bot1");
+    });
+    expect(screen.getAllByTestId("monitor-session-stop")).toHaveLength(1);
   });
 
   it("erro de sessão mostra causa simples e Tentar de novo", async () => {

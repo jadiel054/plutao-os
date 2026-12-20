@@ -26,6 +26,7 @@ import { runExportTool } from "@/lib/runtime/tools/export";
 import { runComputerAgentStep } from "./computerAgentTool";
 import { getPendingLoginIntervention } from "./computerFlow";
 import {
+  conversationStoppedAfter,
   recordObservationForConversation,
   recordRunOutcomeForConversation,
   recordTakeoverForConversation,
@@ -131,6 +132,7 @@ export type ChatBuildResult = {
     | "waiting_login"
     | "waiting_human"
     | "blocked"
+    | "stopped"
     | "failed";
   /** Estado fino do loop do agente (máquina de estados aprovada). */
   loopState?: AgentLoopState;
@@ -215,6 +217,14 @@ export function extractDeployUrl(messages: ModelMessage[]): string | null {
   }
   return found;
 }
+
+/**
+ * Parada pedida pelo usuário (Fatia E): texto final nomeado, sem
+ * termo interno e sem promessa de retomada automática — quem retoma
+ * é um pedido novo dele.
+ */
+export const STOPPED_BY_USER_TEXT =
+  "Parei porque você pediu para parar. Nada mais foi executado depois do seu pedido — quando quiser, me peça para continuar que eu retomo a tarefa, sem repetir o pedido.";
 
 export type ChatBuildSkip =
   | { executed: false; reason: "not_build_intent" }
@@ -635,6 +645,29 @@ export async function runChatBuildFlow(opts: {
 
   const loopConversationId = opts.conversationId;
 
+  // STOP do usuário (Fatia E): conferido no topo de cada iteração e
+  // imediatamente antes de cada dispatch — parar no servidor encerra
+  // ESTE fluxo sem executar a próxima ferramenta. O corte é o início
+  // do fluxo: stop de execução anterior não barra pedido novo. No
+  // modo navegador, não conseguir ler o estado é falha fechada
+  // (bloqueio nomeado, nenhuma ação); na criação, sem missão de
+  // navegador, leitura indisponível não inventa parada.
+  let stoppedByUser = false;
+  const checkStoppedByUser = async (): Promise<boolean> => {
+    if (stoppedByUser) return true;
+    if (!loopConversationId || blockedReason) return false;
+    try {
+      stoppedByUser = await conversationStoppedAfter(loopConversationId, startedAt);
+    } catch {
+      if (browserMode) {
+        blockedReason =
+          "não consegui confirmar se você pediu para parar — parei por segurança antes de executar qualquer ação";
+        loopState = "bloqueado_nomeado";
+      }
+    }
+    return stoppedByUser;
+  };
+
   // Passo determinístico inicial (modo navegador + URL explícita): a
   // execução acontece de verdade e o resultado (URL/título reais) entra
   // no contexto do modelo para ele responder com evidência.
@@ -642,7 +675,7 @@ export async function runChatBuildFlow(opts: {
   let deterministicTitle: string | null = null;
   if (browserMode && loopConversationId) {
     const targetUrl = opts.targetUrl ?? extractBrowserRequestUrl(opts.userText) ?? null;
-    if (!(await isHumanInControl(loopConversationId, opts.userId))) {
+    if (!(await checkStoppedByUser()) && !(await isHumanInControl(loopConversationId, opts.userId))) {
       // Com URL: navega. SEM URL (pedido do balão sobre a página já
       // aberta, ex.: "me diga o título exato desta página"): lê a
       // página atual com "inspect", sem navegar e sem exigir URL —
@@ -708,6 +741,7 @@ export async function runChatBuildFlow(opts: {
       // dispara NA tela de login; esperar o modelo escolher o clique
       // esgotava o orçamento na home (bateria 2026-12-19).
       for (let entryClick = 0; entryClick < 2 && result.ok && !waitingLogin && !waitingHuman; entryClick++) {
+        if (await checkStoppedByUser()) break;
         const label = findLoginEntryLabel(loopEvidence.snapshotText, opts.userText);
         if (!label) break;
         const clickResult = await dispatchChatBuildTool({
@@ -756,9 +790,13 @@ export async function runChatBuildFlow(opts: {
     iterations - sliceStartIterations < maxIterations &&
     !waitingLogin &&
     !waitingHuman &&
-    !blockedReason
+    !blockedReason &&
+    !stoppedByUser
   ) {
     if (Date.now() - startedAt > deadlineMs) break;
+    // Topo da iteração: stop pedido durante o passo anterior encerra
+    // aqui, antes de chamar o modelo ou qualquer ferramenta.
+    if (await checkStoppedByUser()) break;
     await opts.onHeartbeat?.();
     if (loopConversationId && (await isHumanInControl(loopConversationId, opts.userId))) {
       pausedForHuman = true;
@@ -835,6 +873,10 @@ export async function runChatBuildFlow(opts: {
       }
     }
 
+    // Stop pedido DURANTE a chamada ao modelo: nem a resposta final
+    // nem a ferramenta proposta são aproveitadas.
+    if (await checkStoppedByUser()) break;
+
     if (!step.toolProposal) {
       // Resposta vazia sem tool (modelo mudo): uma segunda chance com
       // empurrão explícito antes de declarar falha — era o fim silencioso
@@ -910,6 +952,9 @@ export async function runChatBuildFlow(opts: {
       finalText = step.content;
       break;
     }
+
+    // CORRIDA NO STOP: re-checagem imediatamente antes do dispatch.
+    if (await checkStoppedByUser()) break;
 
     // CORRIDA NA PAUSA: re-checagem imediatamente antes de executar a tool.
     // Se o usuário assumir o controle DURANTE a chamada ao modelo, a tool
@@ -1076,8 +1121,9 @@ export async function runChatBuildFlow(opts: {
   }
 
   // Nunca sobrescrever waiting_human (card de login/intervenção): o
-  // último evento é o que a UI lê. Estado fino vai no payload.
-  if (!pausedForHuman && !waitingLogin && !waitingHuman && opts.conversationId) {
+  // último evento é o que a UI lê. Estado fino vai no payload. No stop
+  // também não emite: a presença lê a missão parada, não um "erro".
+  if (!pausedForHuman && !waitingLogin && !waitingHuman && !stoppedByUser && opts.conversationId) {
     await emitComputerState(
       opts.conversationId,
       blockedReason || modelFailed || (steps.some((st) => !st.ok) && loopState !== "concluido_evidencia")
@@ -1092,7 +1138,7 @@ export async function runChatBuildFlow(opts: {
   // finalText (que preenche o texto de "em andamento"): não é conclusão — é
   // continuação automática com checkpoint no job durável.
   const budgetExhausted =
-    !pausedForHuman && !waitingGate && !waitingLogin && !waitingHuman && !finalText && iterations > 0;
+    !pausedForHuman && !waitingGate && !waitingLogin && !waitingHuman && !stoppedByUser && !finalText && iterations > 0;
   // Browser com progresso NÃO bloqueia pedindo "continue": continua
   // sozinho em fatias com checkpoint (o chamador re-invoca no mesmo
   // pedido). Sem progresso ou fatias esgotadas → bloqueio nomeado.
@@ -1129,10 +1175,17 @@ export async function runChatBuildFlow(opts: {
           : "Não foi possível iniciar a criação agora.";
   }
 
+  // STOP vence qualquer texto anterior: parada nomeada, sem
+  // checkpoint e sem retomada automática (continuing já é falso).
+  if (stoppedByUser) {
+    finalText = STOPPED_BY_USER_TEXT;
+    loopState = "bloqueado_nomeado";
+  }
+
   // JSON interno da tool computer nunca vai para a tela, nem ecoado pelo
   // modelo: status cru sai e, se só restar o eco, vale a frase humanizada
   // do resultado real observado.
-  if (browserMode && finalText) {
+  if (browserMode && finalText && !stoppedByUser) {
     finalText = scrubRawComputerJson(
       finalText,
       lastComputerOutput
@@ -1148,6 +1201,7 @@ export async function runChatBuildFlow(opts: {
   // sem título entregue). Só anexa o que a tool observou de verdade.
   if (
     browserMode &&
+    !stoppedByUser &&
     deterministicTitle &&
     /\b(t[íi]tulo|title)\b/i.test(opts.userText) &&
     !finalText.includes(deterministicTitle)
@@ -1157,7 +1211,7 @@ export async function runChatBuildFlow(opts: {
 
   // URL de deploy observada nas tools entra na entrega mesmo se o modelo
   // esqueceu de citar — evidência real, nunca URL inventada.
-  const deployUrl = !browserMode ? extractDeployUrl(toolContextMessages) : null;
+  const deployUrl = !browserMode && !stoppedByUser ? extractDeployUrl(toolContextMessages) : null;
   if (deployUrl && finalText && !finalText.includes(deployUrl)) {
     finalText = `${finalText.trim()}\n\nURL do deploy: ${deployUrl}`;
   }
@@ -1165,7 +1219,7 @@ export async function runChatBuildFlow(opts: {
   // F7: resultado da verificação chega à conversa — conferência dos
   // arquivos e, havendo deploy, fetch real da URL. Sem fingir teste
   // executado: o texto declara o papel do build da publicação.
-  if (!browserMode && !waitingGate && !pausedForHuman && finalText) {
+  if (!browserMode && !waitingGate && !pausedForHuman && !stoppedByUser && finalText) {
     if (!lastVerifyReport && opts.conversationId && files.length > 0) {
       const generated = await readChatBuildSandboxFiles({
         userId: opts.userId,
@@ -1192,7 +1246,7 @@ export async function runChatBuildFlow(opts: {
   // Entrega persistente: snapshot dos arquivos do sandbox na tabela
   // artifacts (best-effort; a entrega nunca mascara o resultado do build).
   let artifactsPersisted = 0;
-  if (!pausedForHuman) {
+  if (!pausedForHuman && !stoppedByUser) {
     try {
       const delivery = await persistChatBuildArtifacts({ userId: opts.userId, conversationId: opts.conversationId });
       artifactsPersisted = delivery.persisted;
@@ -1216,7 +1270,7 @@ export async function runChatBuildFlow(opts: {
   // login/humano/aprovação não é desfecho — o gate já está gravado.
   // Falha de registro LANÇA (falha fechada): não entregar conclusão
   // que o estado não registrou.
-  if (browserMode && opts.conversationId) {
+  if (browserMode && opts.conversationId && !stoppedByUser) {
     if (pausedForHuman) {
       await recordTakeoverForConversation({
         conversationId: opts.conversationId,
@@ -1270,8 +1324,10 @@ export async function runChatBuildFlow(opts: {
     files,
     finalText,
     ...(pausedForHuman ? { pausedForHuman: true } : {}),
-    status: waitingLogin
-      ? ("waiting_login" as const)
+    status: stoppedByUser
+      ? ("stopped" as const)
+      : waitingLogin
+        ? ("waiting_login" as const)
       : waitingHuman
         ? ("waiting_human" as const)
         : blockedReason
@@ -1288,7 +1344,7 @@ export async function runChatBuildFlow(opts: {
     loopState,
     evidence: loopEvidence,
     ...(waitingGate ? { pendingGate: waitingGate } : {}),
-    ...(continuing || waitingGate
+    ...(!stoppedByUser && (continuing || waitingGate)
       ? {
           continuationState: {
             iterations,
@@ -1300,8 +1356,11 @@ export async function runChatBuildFlow(opts: {
         }
       : {}),
     artifactsPersisted,
-    notice:
-      `AVISO DO SISTEMA (CRIAÇÃO NO CHAT): fluxo de criação executado NA CONVERSA via Software Factory sandboxada. ` +
+    notice: stoppedByUser
+      ? `AVISO DO SISTEMA: o usuário pediu para parar e o fluxo parou antes do próximo passo. ` +
+        `Etapas executadas até a parada: ${steps.map((s) => `${s.tool}:${s.ok ? "ok" : s.detail}`).join("; ") || "nenhuma"}. ` +
+        `Não execute mais nada nem prometa retomada automática; só um pedido novo do usuário continua a tarefa.`
+      : `AVISO DO SISTEMA (CRIAÇÃO NO CHAT): fluxo de criação executado NA CONVERSA via Software Factory sandboxada. ` +
       `Nenhuma missão foi criada — não cite missões nem o Cockpit. ` +
       `Etapas executadas: ${steps.map((s) => `${s.tool}:${s.ok ? "ok" : s.detail}`).join("; ") || "nenhuma"}. ` +
       `Arquivos no sandbox da conversa: ${createdFiles}. `

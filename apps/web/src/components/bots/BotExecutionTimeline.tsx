@@ -23,6 +23,7 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
         let messages: Array<{ role: string; content: string }> = [];
         let events: Array<{ source: string; type: string; payload: Record<string, unknown>; createdAt?: string | null }> = [];
         let superseded: { objective: string; finishedAt?: string | null } | null = null;
+        let presence: Parameters<typeof buildExecutionTimeline>[0]["presence"] = null;
         const chatId = computer?.chat?.id ?? computer?.computer?.conversationId;
         if (chatId) {
           const [msgRes, evRes] = await Promise.all([
@@ -35,12 +36,24 @@ export function BotExecutionTimeline({ botId }: { botId: string }) {
             `/api/computer/${encodeURIComponent(chatId)}/gate?botId=${encodeURIComponent(botId)}`,
             { cache: "no-store" }
           ).catch(() => null);
-          if (gateRes?.ok) superseded = (await gateRes.json()).superseded ?? null;
+          if (gateRes?.ok) {
+            const dto = await gateRes.json();
+            superseded = dto.superseded ?? null;
+            presence = {
+              runStatus: dto.run?.status ?? null,
+              waitingLogin: Boolean(dto.gate),
+              gateKind: dto.gate?.kind ?? null,
+              gatePlatform: dto.gate?.platform ?? null,
+              objective: dto.run?.objective ?? null,
+              since: dto.gate?.createdAt ?? dto.run?.updatedAt ?? null,
+              lastGateClosed: dto.lastGateClosed ?? null,
+            };
+          }
         }
         if (!alive) return;
         setItems(buildExecutionTimeline({
           missions: tasks.tasks ?? [], graphTasks: tasks.graphTasks ?? [],
-          computerStatus: computer?.computer?.status ?? null, messages, events, superseded,
+          computerStatus: computer?.computer?.status ?? null, messages, events, superseded, presence,
         }));
       } catch {
         if (alive) setError("Não consegui carregar a execução agora. Tente de novo.");

@@ -5,6 +5,7 @@
  */
 import { shortUrlForDisplay, shortenUrlsInText } from "@/lib/chat/shortUrl";
 import { humanizeActivityText, humanizeStateLabel } from "@/lib/chat/humanizeActivity";
+import { deriveComputerPresence } from "@/lib/computer/sessionPhase";
 
 export type TimelineItem = { when: string | null; label: string; detail: string };
 
@@ -47,6 +48,20 @@ export function buildExecutionTimeline(input: {
   events?: Array<{ source: string; type: string; payload: Record<string, unknown>; createdAt?: string | null }>;
   /** Tarefa anterior substituída por pedido novo (Fatia D: rótulo visível). */
   superseded?: { objective: string; finishedAt?: string | null } | null;
+  /**
+   * Presença do run/gate vigente — a Execução projeta a MESMA verdade
+   * da sala/Escritório: esperando login vence "desligado", fantasma
+   * pós-cancelamento não é "trabalhando".
+   */
+  presence?: {
+    runStatus?: string | null;
+    waitingLogin?: boolean;
+    gateKind?: string | null;
+    gatePlatform?: string | null;
+    objective?: string | null;
+    since?: string | null;
+    lastGateClosed?: { outcome: string; at: string } | null;
+  } | null;
 }): TimelineItem[] {
   const items: TimelineItem[] = [];
   if (input.superseded?.objective) {
@@ -64,7 +79,32 @@ export function buildExecutionTimeline(input: {
   for (const t of input.graphTasks ?? []) {
     items.push({ when: t.completedAt ?? t.startedAt ?? null, label: "Etapa", detail: `${t.title} — ${t.status === "COMPLETED" ? "concluída" : t.status === "RUNNING" ? "em andamento" : "aguardando"}` });
   }
-  if (input.computerStatus) {
+  const presence = input.presence
+    ? deriveComputerPresence({
+        status: input.computerStatus,
+        runStatus: input.presence.runStatus,
+        waitingLogin: input.presence.waitingLogin,
+        gateKind: input.presence.gateKind,
+        gatePlatform: input.presence.gatePlatform,
+        lastGateClosed: input.presence.lastGateClosed,
+      })
+    : null;
+  if (presence && (presence.waitingLogin || presence.executing || presence.cancelledWait)) {
+    const objective = input.presence?.objective
+      ? humanizeActivityText(input.presence.objective).slice(0, 120)
+      : null;
+    items.push({
+      when: input.presence?.since ?? null,
+      label: presence.label.charAt(0).toUpperCase() + presence.label.slice(1),
+      detail: presence.waitingLogin
+        ? `A tarefa${objective ? ` (“${objective}”)` : ""} parou no login — conclua ou cancele no card da conversa; depois o bot retoma sozinho.`
+        : presence.cancelledWait
+          ? "A espera foi encerrada sem concluir e nenhum passo novo rodou — pronto para trabalhar num novo pedido."
+          : objective
+            ? `Tarefa em andamento: ${objective}. Veja a tela ao vivo na aba Computador.`
+            : "Veja a tela ao vivo na aba Computador.",
+    });
+  } else if (input.computerStatus) {
     // "creating" é ligando, nunca "desligado" (falso na bateria).
     // Fatia D: erro/expirado nomeados — nunca "desligado" falso.
     const label =
@@ -98,7 +138,7 @@ export function buildExecutionTimeline(input: {
     for (const action of actions.slice(-8)) {
       items.push({ when: lastComputer.createdAt ?? null, label: "Passo do bot", detail: humanizeExecutionText(action).slice(0, 240) });
     }
-    if (state === "waiting_human") {
+    if (state === "waiting_human" && !presence?.waitingLogin) {
       items.push({
         when: lastComputer.createdAt ?? null,
         label: "Esperando você",

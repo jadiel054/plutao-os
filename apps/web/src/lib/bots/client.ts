@@ -34,6 +34,8 @@ export type BotOperationalStatusDTO = {
   botId: string;
   availability: "busy" | "available";
   runningMissions: number;
+  /** Missões + tarefa do run (navegador/login) — contador único. */
+  activeExecutions?: number;
   pendingApprovalMissions: number;
   failedMissions: number;
   completedMissions: number;
@@ -42,8 +44,11 @@ export type BotOperationalStatusDTO = {
     label: string;
     tone: string;
     waitingLogin: boolean;
+    executing?: boolean;
+    cancelledWait?: boolean;
     runStatus: string | null;
     objective: string | null;
+    lastGateClosed?: { outcome: string; at: string } | null;
   };
   lastReport: {
     id: string;

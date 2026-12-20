@@ -22,6 +22,9 @@ describe("providerDisplayName", () => {
     expect(providerDisplayName("github")).toBe("GitHub");
     expect(providerDisplayName("neon")).toBe("Neon");
     expect(providerDisplayName("stripe")).toBe("Stripe");
+    expect(providerDisplayName("computer")).toBe("Computador");
+    expect(providerDisplayName("Computer")).toBe("Computador");
+    expect(toolLogoFor("computer")).toBe("computer");
     expect(providerDisplayName("")).toBe("Conector");
   });
 });

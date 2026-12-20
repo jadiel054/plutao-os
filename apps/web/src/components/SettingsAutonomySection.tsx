@@ -18,7 +18,7 @@ const MODES: {
     id: "standard",
     title: "Padrão",
     description:
-      "Toda escrita externa cria um Write Gate. Você aprova no card do chat antes de qualquer efeito real.",
+      "Toda escrita externa pede sua confirmação antes de gravar. Você aprova no card do chat antes de qualquer efeito real.",
     risk: "low",
   },
   {
@@ -32,7 +32,7 @@ const MODES: {
     id: "full",
     title: "Total",
     description:
-      "Auto-aprova quase todas as escritas. Só bloqueia operações destrutivas (delete, DROP, force-push, deploys de produção na denylist). Use com cuidado.",
+      "Auto-aprova quase todas as escritas. Só bloqueia operações destrutivas (apagar, SQL livre, force-push, deploys de produção na lista de risco). Use com cuidado.",
     risk: "high",
   },
 ];
@@ -115,8 +115,8 @@ export function SettingsAutonomySection({ onNotify }: Props) {
           </HelpTip>
         </h2>
         <p className="text-xs text-[var(--text-muted)] mt-1">
-          Controla se o Nix precisa de aprovação humana (Write Gate) antes de cada escrita. Gates
-          continuam sendo registrados para auditoria mesmo quando auto-aprovados.
+          Controla se o Nix precisa da sua confirmação antes de gravar cada escrita externa.
+          As confirmações continuam registradas para auditoria mesmo quando auto-aprovadas.
         </p>
       </div>
 
@@ -157,8 +157,8 @@ export function SettingsAutonomySection({ onNotify }: Props) {
 
       {mode === "full" && (
         <p className="text-xs font-mono text-amber-400/90 border border-amber-500/30 rounded-lg px-3 py-2">
-          Modo total: o agente executa escritas sem card de aprovação. Operações na denylist
-          (delete, SQL livre, deploys) ainda pedem confirmação.
+          Modo total: o agente executa escritas sem card de aprovação. Operações na lista de
+          risco (apagar, SQL livre, deploys) ainda pedem confirmação.
         </p>
       )}
     </section>

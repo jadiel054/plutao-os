@@ -17,6 +17,8 @@ import { BotExecutionTimeline } from "@/components/bots/BotExecutionTimeline";
 import { BotMonitor } from "@/components/office/BotMonitor";
 import { BotConversation } from "@/components/chat/BotConversation";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
+import { displayBotHandle } from "@/lib/bots/handle";
+import { botAutonomyLabel } from "@/lib/bots/constants";
 
 type Toast = { id: string; message: string; type: "info" | "success" | "error" };
 
@@ -64,12 +66,6 @@ class RoomSectionBoundary extends Component<
     return <div key={this.state.attempt}>{this.props.children}</div>;
   }
 }
-
-const AUTONOMY_LABELS: Record<string, string> = {
-  standard: "Autonomia padrão",
-  supervised: "Autonomia supervisionada",
-  autonomous: "Autonomia ampla",
-};
 
 export default function BotRoomPage() {
   const params = useParams<{ id: string }>();
@@ -124,8 +120,7 @@ export default function BotRoomPage() {
     void loadBot();
   }, [loadBot]);
 
-  const autonomyLabel = (level: string | undefined) =>
-    AUTONOMY_LABELS[level ?? "standard"] ?? AUTONOMY_LABELS.standard;
+  const autonomyLabel = (level: string | undefined) => botAutonomyLabel(level);
 
   return (
     <main className="min-h-screen bg-[var(--base)] pb-24 md:pb-8">
@@ -183,7 +178,7 @@ export default function BotRoomPage() {
                   </h1>
                   {bot.handle ? (
                     <span className="rounded-md border border-[var(--border)] px-2 py-0.5 font-mono text-[11px] text-[var(--selo)]">
-                      {bot.handle}
+                      {displayBotHandle(bot.handle)}
                     </span>
                   ) : null}
                   {bot.isArchived ? (

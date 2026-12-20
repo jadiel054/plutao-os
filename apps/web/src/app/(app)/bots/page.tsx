@@ -14,6 +14,7 @@ import { BotAvatar } from "@/components/bots/BotAvatar";
 import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
 import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
 import { fetchJson, modelLabel, statusLabel, type BotListItem } from "@/lib/bots/client";
+import { displayBotHandle } from "@/lib/bots/handle";
 
 type Tab = "active" | "favorites" | "archived";
 type Toast = { id: string; message: string; type: "info" | "success" | "error" };
@@ -261,7 +262,7 @@ function BotsPageInner() {
                         ) : null}
                       </div>
                       {bot.handle ? (
-                        <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">{bot.handle}</p>
+                        <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">{displayBotHandle(bot.handle)}</p>
                       ) : null}
                       <p className="mt-0.5 line-clamp-2 text-xs text-[var(--text-muted)]">
                         {bot.description || "Sem descrição."}
@@ -279,17 +280,20 @@ function BotsPageInner() {
                         }`}
                         title={
                           bot.operationalStatus.availability === "busy"
-                            ? `${bot.operationalStatus.runningMissions} missão(ões) em execução`
-                            : "Sem missões em execução"
+                            ? `${bot.operationalStatus.activeExecutions ?? bot.operationalStatus.runningMissions} em execução`
+                            : "Sem execução agora"
                         }
                       >
-                        {bot.operationalStatus.presence?.waitingLogin
-                          ? "Esperando seu login"
-                          : bot.operationalStatus.availability === "busy"
-                            ? bot.operationalStatus.runningMissions > 0
-                              ? `Ocupado (${bot.operationalStatus.runningMissions})`
-                              : "Trabalhando"
-                            : "Disponível"}
+                        {bot.operationalStatus.presence &&
+                        (bot.operationalStatus.presence.waitingLogin ||
+                          bot.operationalStatus.presence.cancelledWait ||
+                          bot.operationalStatus.availability === "busy")
+                          ? bot.operationalStatus.presence.label.charAt(0).toUpperCase() +
+                            bot.operationalStatus.presence.label.slice(1) +
+                            ((bot.operationalStatus.activeExecutions ?? 0) > 1
+                              ? ` (${bot.operationalStatus.activeExecutions} em execução)`
+                              : "")
+                          : "Disponível"}
                       </span>
                     ) : null}
                     {bot.operationalStatus && bot.operationalStatus.failedMissions > 0 ? (
@@ -420,7 +424,7 @@ function BotsPageInner() {
           </h2>
           <p className="mt-1 text-[11px] text-[var(--text-muted)]">
             Só as ferramentas marcadas no editor são executadas. As demais ficam desligadas — o bot explica a
-            limitação em vez de simular a ação. Escritas em conectores continuam passando pelo Write Gate.
+            limitação em vez de simular a ação. Escritas em conectores pedem sua confirmação antes de gravar.
           </p>
           <div className="mt-2 flex flex-wrap gap-1">
             {BOT_TOOL_CATALOG.map((tool) => (

@@ -63,3 +63,19 @@ export type BotAutonomyLevel = (typeof BOT_AUTONOMY_LEVELS)[number];
 export function isBotAutonomyLevel(value: unknown): value is BotAutonomyLevel {
   return typeof value === "string" && (BOT_AUTONOMY_LEVELS as readonly string[]).includes(value);
 }
+
+/**
+ * Handle para EXIBIÇÃO: só a parte limpa com @, sem o domínio interno
+ * (`@bot-loja`, nunca `bot-loja.plutao.internal` na tela — bateria D).
+ * O valor persistido continua o endereço interno completo.
+ */
+export function displayBotHandle(handle: string | null | undefined): string | null {
+  const raw = (handle ?? "").trim().toLowerCase();
+  if (!raw) return null;
+  const local = raw
+    .replace(new RegExp(`\\.${BOT_HANDLE_DOMAIN.replace(".", "\\.")}$`), "")
+    .replace(/\.[a-z0-9-]+\.internal$/, "")
+    .replace(/\.internal$/, "")
+    .replace(/^@/, "");
+  return local ? `@${local}` : null;
+}

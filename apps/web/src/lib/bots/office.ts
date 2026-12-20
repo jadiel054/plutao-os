@@ -36,9 +36,15 @@ export type OfficeBot = {
   officeStatus: OfficeBotStatus;
   /** Rótulo único de presença (run/gate) — mesma projeção da sala. */
   presenceLabel: string;
+  presenceTone: string;
+  /** Objetivo da tarefa do run (quando não há missão corrente). */
+  presenceObjective: string | null;
   waitingLogin: boolean;
+  cancelledWait: boolean;
   availability: "busy" | "available";
   runningMissions: number;
+  /** Missões + tarefa do run — o contador que o card mostra. */
+  activeExecutions: number;
   pendingApprovalMissions: number;
   failedMissions: number;
   completedMissions: number;
@@ -182,6 +188,12 @@ export async function getOfficeOverview(userId: string): Promise<OfficeOverview>
       return state === "COMPLETED" && now - at < RECENT_MS;
     });
     const running = status?.runningMissions ?? 0;
+    const presence = status?.presence;
+    const runCounts = Boolean(
+      presence && (presence.executing || presence.waitingLogin)
+    );
+    const activeExecutions =
+      status?.activeExecutions ?? running + (runCounts && running === 0 ? 1 : 0);
     const failed = status?.failedMissions ?? 0;
     const pendingApproval = status?.pendingApprovalMissions ?? 0;
     const isArchived = Boolean(row.isArchived) || row.status === "archived";
@@ -197,18 +209,23 @@ export async function getOfficeOverview(userId: string): Promise<OfficeOverview>
       isArchived,
       officeStatus: officeStatusOf({
         isArchived,
-        waitingLogin: status?.presence?.waitingLogin,
-        runActive: Boolean(status?.presence?.runStatus),
+        waitingLogin: presence?.waitingLogin,
+        // Run fantasma pós-cancelamento não é "trabalhando".
+        runActive: runCounts,
         running,
         pendingApproval,
         failed,
         delegated,
         completedRecent,
       }),
-      presenceLabel: status?.presence?.label ?? "pronto para trabalhar",
-      waitingLogin: status?.presence?.waitingLogin ?? false,
-      availability: status?.availability ?? "available",
+      presenceLabel: presence?.label ?? "pronto para trabalhar",
+      presenceTone: presence?.tone ?? "idle",
+      presenceObjective: presence?.objective ?? null,
+      waitingLogin: presence?.waitingLogin ?? false,
+      cancelledWait: presence?.cancelledWait ?? false,
+      availability: activeExecutions > 0 ? "busy" : (status?.availability ?? "available"),
       runningMissions: running,
+      activeExecutions,
       pendingApprovalMissions: pendingApproval,
       failedMissions: failed,
       completedMissions: status?.completedMissions ?? 0,
@@ -238,7 +255,7 @@ export async function getOfficeOverview(userId: string): Promise<OfficeOverview>
       needsAttention.push({ botId: bot.id, name: bot.name, reason: "aguardando_login" });
     } else if (bot.pendingApprovalMissions > 0) {
       needsAttention.push({ botId: bot.id, name: bot.name, reason: "aguardando_aprovacao" });
-    } else if (bot.failedMissions > 0 && bot.runningMissions === 0) {
+    } else if (bot.failedMissions > 0 && bot.activeExecutions === 0) {
       needsAttention.push({ botId: bot.id, name: bot.name, reason: "falha_recente" });
     }
   }
@@ -267,8 +284,10 @@ export async function getOfficeOverview(userId: string): Promise<OfficeOverview>
       total: bots.length,
       active: activeBots.length,
       archived: bots.length - activeBots.length,
-      busy: activeBots.filter((bot) => bot.availability === "busy").length,
-      withProblems: activeBots.filter((bot) => bot.failedMissions > 0 && bot.runningMissions === 0).length,
+      // Trabalhando agora = execução ativa de verdade (missão OU run
+      // no navegador/esperando login), mesma projeção do card.
+      busy: activeBots.filter((bot) => bot.activeExecutions > 0).length,
+      withProblems: activeBots.filter((bot) => bot.failedMissions > 0 && bot.activeExecutions === 0).length,
       activeDelegations,
     },
     needsAttention,

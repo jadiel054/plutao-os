@@ -69,6 +69,7 @@ import {
 import {
   EMPTY_ANSWER_NAMED_FAILURE,
   EMPTY_ANSWER_RETRY_INSTRUCTION,
+  resolveEmptyAnswer,
   stripReasoningTags,
 } from "@/lib/chat/emptyAnswer";
 import {
@@ -1389,6 +1390,11 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               /* ignore controller closed */
             }
           }
+          // Stop/abort do cliente (Fatia E): checado entre as fases do
+          // stream genérico; abortado, para sem persistir resposta e
+          // sem emitir done — o cliente já nomeou o cancelamento.
+          // Heartbeat e decideStreamEnd seguem como estavam.
+          const requestAborted = () => req.signal?.aborted === true;
           const heartbeat = setInterval(() => {
             try {
               controller.enqueue(encoder.encode(": ping\n\n"));
@@ -1481,6 +1487,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             try {
               const generator = streamChatCompletion(streamModelConfig, payloadMessages, completionOptions);
               for await (const chunk of generator) {
+                if (requestAborted()) return;
                 rawFullOutput += chunk;
 
                 if (!inReasoningBlock && !inAnswerBlock) {
@@ -1523,6 +1530,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                 }
               }
             } catch (err) {
+              if (requestAborted()) return;
               // Mesmo critério do caminho não-stream: erros de cliente (400/401/403/413/422)
               // não são transitórios e não devem disparar fallback.
               const errMsg = sanitizeError(err);
@@ -1543,6 +1551,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                 dynamicReasoningSteps.length = 0;
                 const generator = streamChatCompletion(streamModelConfig, payloadMessages, completionOptions);
                 for await (const chunk of generator) {
+                  if (requestAborted()) return;
                   rawFullOutput += chunk;
                   if (!inReasoningBlock && !inAnswerBlock) {
                     if (rawFullOutput.includes("<raciocinio>")) {
@@ -1607,6 +1616,8 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               dynamicReasoningSteps.length > 0 ? dynamicReasoningSteps : reasoningSteps
             ).map((step) => ({ ...step, text: sanitizeText(step.text) }));
 
+            if (requestAborted()) return;
+
             // ==========================================
             // FASE 2 — EXECUÇÃO (Tools de conectores - APÓS RACIOCÍNIO)
             // ==========================================
@@ -1663,6 +1674,8 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               }
             }
 
+            if (requestAborted()) return;
+
             // ==========================================
             // FASE 3 — RESPOSTA (Content Delta & Done)
             // ==========================================
@@ -1708,13 +1721,17 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               ];
 
               let rawStreamOutput = "";
+              let fase3Failed = false;
 
               try {
                 const answerGenerator = streamChatCompletion(streamModelConfig, responsePayloadMessages, completionOptions);
                 for await (const chunk of answerGenerator) {
+                  if (requestAborted()) return;
                   rawStreamOutput += chunk;
                 }
               } catch (err) {
+                if (requestAborted()) return;
+                fase3Failed = true;
                 console.error("[chat streaming FASE 3 error]", err);
                 const errDetail = sanitizeError(err, "erro no modelo");
                 if (missionId) {
@@ -1735,28 +1752,104 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               assistantContent = sanitizeText(
                 stripInventedToolCalls(cleaned.replace(/<\/?resposta>/g, "").trim())
               );
+              if (!fase3Failed && !stripReasoningTags(assistantContent)) {
+                // FASE 3 vazia (Fatia E): mesmo tratamento do vazio
+                // genérico — retry no mesmo modelo, um fallback de
+                // modelo, só então a falha nomeada. Sem isto a FASE 3
+                // vazia caía no retry da FASE 1 e perdia o contexto
+                // das ferramentas já executadas.
+                const emptyFallbackConfig =
+                  autoFallbackEnabled && !modelFallback
+                    ? pickFallbackConfig(streamModelConfig)
+                    : null;
+                const resolved = await resolveEmptyAnswer({
+                  initial: "",
+                  retrySameModel: async () => {
+                    const retry = await chatCompletion(
+                      streamModelConfig,
+                      [
+                        ...responsePayloadMessages,
+                        { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+                      ],
+                      completionOptions
+                    );
+                    return stripInventedToolCalls(stripReasoningTags(retry.content || ""));
+                  },
+                  fallbackModel: emptyFallbackConfig
+                    ? async () => {
+                        const fallback = await chatCompletion(
+                          emptyFallbackConfig,
+                          [
+                            ...responsePayloadMessages,
+                            { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+                          ],
+                          completionOptions
+                        );
+                        return stripInventedToolCalls(
+                          stripReasoningTags(fallback.content || "")
+                        );
+                      }
+                    : null,
+                  onStageError: (stage, err) =>
+                    console.error(`[chat streaming FASE 3 empty-answer ${stage}]`, err),
+                });
+                if (resolved.usedFallback && emptyFallbackConfig) {
+                  streamModelConfig = emptyFallbackConfig;
+                  modelFallback = true;
+                }
+                assistantContent = sanitizeText(
+                  resolved.answer || queuedBuildStateMessage || EMPTY_ANSWER_NAMED_FAILURE
+                );
+              }
             }
 
             if (!assistantContent) {
               let cleanedAnswer = stripReasoningTags(rawFullOutput);
               if (!cleanedAnswer && !queuedBuildStateMessage) {
                 // Saída vazia não é resposta (fila processava e recebia
-                // frase genérica): um retry direto; persistindo, falha
-                // nomeada com recuperação — nunca fingir o turno.
-                try {
-                  const retry = await chatCompletion(
-                    streamModelConfig,
-                    [
-                      ...payloadMessages,
-                      { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
-                    ],
-                    completionOptions
-                  );
-                  cleanedAnswer = stripInventedToolCalls(stripReasoningTags(retry.content || ""));
-                } catch (retryErr) {
-                  console.error("[chat streaming empty-answer retry]", retryErr);
+                // frase genérica): retry no mesmo modelo, um fallback
+                // de modelo (Fatia E), só então a falha nomeada com
+                // recuperação — nunca fingir o turno.
+                const emptyFallbackConfig =
+                  autoFallbackEnabled && !modelFallback
+                    ? pickFallbackConfig(streamModelConfig)
+                    : null;
+                const resolved = await resolveEmptyAnswer({
+                  initial: cleanedAnswer,
+                  retrySameModel: async () => {
+                    const retry = await chatCompletion(
+                      streamModelConfig,
+                      [
+                        ...payloadMessages,
+                        { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+                      ],
+                      completionOptions
+                    );
+                    return stripInventedToolCalls(stripReasoningTags(retry.content || ""));
+                  },
+                  fallbackModel: emptyFallbackConfig
+                    ? async () => {
+                        const fallback = await chatCompletion(
+                          emptyFallbackConfig,
+                          [
+                            ...payloadMessages,
+                            { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+                          ],
+                          completionOptions
+                        );
+                        return stripInventedToolCalls(
+                          stripReasoningTags(fallback.content || "")
+                        );
+                      }
+                    : null,
+                  onStageError: (stage, err) =>
+                    console.error(`[chat streaming empty-answer ${stage}]`, err),
+                });
+                if (resolved.usedFallback && emptyFallbackConfig) {
+                  streamModelConfig = emptyFallbackConfig;
+                  modelFallback = true;
                 }
-                if (!cleanedAnswer) cleanedAnswer = EMPTY_ANSWER_NAMED_FAILURE;
+                cleanedAnswer = resolved.answer || EMPTY_ANSWER_NAMED_FAILURE;
               }
               assistantContent = sanitizeText(cleanedAnswer || queuedBuildStateMessage || EMPTY_ANSWER_NAMED_FAILURE);
             }
@@ -1803,6 +1896,8 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               executedEvidence,
               decision: simulationDecision,
             });
+
+            if (requestAborted()) return;
 
             // Emissão única, depois das travas: o que sai é o que vale.
             {
@@ -1934,6 +2029,9 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               await incrementUsageCounter(db, user.id, isTargetModelPremium);
             }
 
+            // Stop durante a contagem de uso: não persiste resposta
+            // depois do abort quando ele é detectável.
+            if (requestAborted()) return;
             await persistMessagePair(db, activeConversationId, lastUserText, assistantContent, {
               steps: steps.length > 0 ? steps : undefined,
               trace,
@@ -2026,6 +2124,9 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
 
     let result;
     let modelFallback = false;
+    // Config que de fato produziu `result` (retry de vazio é no MESMO
+    // modelo que devolveu vazio, inclusive se ele já era o fallback).
+    let resultModelConfig = effectiveModelConfig;
 
     try {
       result = await chatCompletion(effectiveModelConfig, payloadMessages, completionOptions);
@@ -2060,6 +2161,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
         try {
           result = await chatCompletion(fallbackConfig, payloadMessages, completionOptions);
           modelFallback = true;
+          resultModelConfig = fallbackConfig;
         } catch (fallbackErr) {
           console.error("[chat] Fallback provider também falhou:", fallbackErr);
           throw fallbackErr;
@@ -2088,19 +2190,46 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
 
     let cleanedNonStreamAnswer = stripReasoningTags(rawOutput);
     if (!cleanedNonStreamAnswer && !queuedBuildStateMessage && validatedArtifacts.length === 0) {
-      try {
-        const retry = await chatCompletion(
-          effectiveModelConfig,
-          [
-            ...payloadMessages,
-            { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
-          ],
-          completionOptions
-        );
-        cleanedNonStreamAnswer = stripReasoningTags(retry.content || "");
-      } catch (retryErr) {
-        console.error("[chat empty-answer retry]", retryErr);
+      // Vazio não-stream (Fatia E): retry no mesmo modelo, um
+      // fallback de modelo, só então a falha nomeada abaixo.
+      const emptyFallbackConfig =
+        autoFallbackEnabled && !modelFallback
+          ? pickFallbackConfig(resultModelConfig)
+          : null;
+      const resolved = await resolveEmptyAnswer({
+        initial: cleanedNonStreamAnswer,
+        retrySameModel: async () => {
+          const retry = await chatCompletion(
+            resultModelConfig,
+            [
+              ...payloadMessages,
+              { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+            ],
+            completionOptions
+          );
+          return stripReasoningTags(retry.content || "");
+        },
+        fallbackModel: emptyFallbackConfig
+          ? async () => {
+              const fallback = await chatCompletion(
+                emptyFallbackConfig,
+                [
+                  ...payloadMessages,
+                  { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+                ],
+                completionOptions
+              );
+              return stripReasoningTags(fallback.content || "");
+            }
+          : null,
+        onStageError: (stage, err) =>
+          console.error(`[chat empty-answer ${stage}]`, err),
+      });
+      if (resolved.usedFallback && emptyFallbackConfig) {
+        modelFallback = true;
+        resultModelConfig = emptyFallbackConfig;
       }
+      cleanedNonStreamAnswer = resolved.answer;
     }
 
     let assistantContent = sanitizeText(
@@ -2290,6 +2419,12 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       await incrementUsageCounter(db, user.id, isTargetModelPremium);
     }
 
+    if (req.signal?.aborted === true) {
+      return NextResponse.json(
+        { error: "Envio cancelado antes da resposta ser gravada." },
+        { status: 499 }
+      );
+    }
     await persistMessagePair(db, activeConversationId, lastUserText, assistantContent, {
       steps: steps.length > 0 ? steps : undefined,
       trace,
@@ -2300,8 +2435,8 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       message: { role: "assistant", content: assistantContent },
       readArtifacts: readArtifactIds,
       modelConfigured: true,
-      provider: result.provider,
-      model: result.model,
+      provider: resultModelConfig.provider,
+      model: resultModelConfig.model,
       modelFallback,
       guestSession: updatedGuestSession,
       conversationId: activeConversationId,

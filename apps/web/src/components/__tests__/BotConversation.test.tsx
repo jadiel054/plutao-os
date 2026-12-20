@@ -6,6 +6,33 @@ import { BotConversation, humanizeAssistantContent } from "@/components/chat/Bot
 
 (globalThis as unknown as { React: typeof React }).React = React;
 
+/** Resposta padrão da fila/stop do servidor (Fatia E) para os mocks. */
+function queueMockResponse(url: string, init?: { method?: string; body?: string }) {
+  if (url.includes("/api/chat/queue/claim")) {
+    return { ok: true, json: async () => ({ claimed: true, item: null }) };
+  }
+  if (url.includes("/api/chat/queue")) {
+    if (init?.method === "POST") {
+      const body = JSON.parse(init.body ?? "{}") as { text?: string; mode?: string };
+      return {
+        ok: true,
+        json: async () => ({
+          item: { id: "srv-1", text: body.text ?? "", mode: body.mode ?? "queue" },
+          runId: "run-1",
+        }),
+      };
+    }
+    if (init?.method === "DELETE") {
+      return { ok: true, json: async () => ({ discarded: true }) };
+    }
+    return { ok: true, json: async () => ({ items: [] }) };
+  }
+  if (url.includes("/api/chat/stop")) {
+    return { ok: true, json: async () => ({ stopped: true, status: "stopped" }) };
+  }
+  return null;
+}
+
 vi.mock("@/components/SecureCredentialCard", () => ({
   SecureCredentialCard: () => null,
 }));
@@ -42,8 +69,10 @@ describe("BotConversation (Sala do Bot)", () => {
     const calls: Array<{ url: string; body?: string }> = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string, init?: { body?: string }) => {
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
         calls.push({ url: String(url), body: init?.body });
+        const queueResponse = queueMockResponse(String(url), init);
+        if (queueResponse) return queueResponse;
         if (String(url).includes("/computer")) {
           return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
         }
@@ -93,7 +122,9 @@ describe("BotConversation — raciocínio vivo, fila e stop", () => {
     const encoder = new TextEncoder();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string) => {
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const queueResponse = queueMockResponse(String(url), init);
+        if (queueResponse) return queueResponse;
         if (String(url).includes("/computer")) {
           return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
         }
@@ -153,7 +184,9 @@ describe("BotConversation — raciocínio vivo, fila e stop", () => {
     let chatCalls = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string, init?: { body?: string }) => {
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const queueResponse = queueMockResponse(String(url), init);
+        if (queueResponse) return queueResponse;
         if (String(url).includes("/computer")) {
           return { ok: true, json: async () => ({ chat: { id: "conv-origem" } }) };
         }
@@ -212,5 +245,307 @@ describe("BotConversation — raciocínio vivo, fila e stop", () => {
     await waitFor(() => expect(chatBodies).toHaveLength(2));
     expect(chatBodies[1]).toContain('"conversationId":"conv-origem"');
     expect(chatBodies[1]).not.toContain("conv-trocada");
+  });
+});
+
+describe("BotConversation — fila do servidor, steer, stop e vazio (Fatia E)", () => {
+  function controlledChat() {
+    const encoder = new TextEncoder();
+    const releaseRef: { current: (() => void) | null } = { current: null };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        releaseRef.current = (full = "turno pronto") => {
+          controller.enqueue(
+            encoder.encode(
+              `event: done\ndata: ${JSON.stringify({ full, conversationId: "conv-1" })}\n\n`
+            )
+          );
+          controller.close();
+        };
+      },
+    });
+    return { stream, releaseRef };
+  }
+
+  it("fila do servidor volta no reload e despacha com claim antes do chat", async () => {
+    const order: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        if (u.includes("/api/chat/queue/claim")) {
+          order.push("claim");
+          return { ok: true, json: async () => ({ claimed: true, item: null }) };
+        }
+        if (u.includes("/api/chat/queue")) {
+          return {
+            ok: true,
+            json: async () => ({
+              items: [{ id: "srv-9", text: "pedido que sobreviveu", mode: "queue" }],
+            }),
+          };
+        }
+        order.push("chat");
+        return {
+          ok: true,
+          headers: { get: (): string => "application/json" },
+          json: async () => ({
+            message: { content: "executei o pedido da fila" },
+            conversationId: "conv-1",
+          }),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    expect(await screen.findByText("executei o pedido da fila")).toBeTruthy();
+    expect(order).toEqual(["claim", "chat"]);
+  });
+
+  it("enfileirar grava no servidor redigido, descartar apaga no servidor", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const { stream, releaseRef } = controlledChat();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        calls.push({ url: u, method: init?.method, body: init?.body });
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        return {
+          ok: true,
+          headers: { get: (): string => "text/event-stream" },
+          body: stream,
+          json: async () => ({}),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "primeira tarefa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByRole("button", { name: "Parar" })).toBeTruthy();
+
+    fireEvent.change(input, {
+      target: { value: "use a chave sk-1234567890abcdefghijklmnop depois" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Enfileirar" }));
+    expect(await screen.findByText(/na fila:/)).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.url === "/api/chat/queue" &&
+            c.method === "POST" &&
+            c.body?.includes('"mode":"queue"') &&
+            !c.body.includes("sk-1234567890abcdefghijklmnop")
+        )
+      ).toBe(true)
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Descartar/ }));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.url === "/api/chat/queue" &&
+            c.method === "DELETE" &&
+            c.body?.includes('"itemId":"srv-1"')
+        )
+      ).toBe(true)
+    );
+    releaseRef.current?.();
+  });
+
+  it("enviar agora é steer: POST steer + claim e despacha o item", async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const { stream, releaseRef } = controlledChat();
+    let chatCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        calls.push({ url: u, method: init?.method, body: init?.body });
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        chatCalls += 1;
+        if (chatCalls === 1) {
+          return {
+            ok: true,
+            headers: { get: (): string => "text/event-stream" },
+            body: stream,
+            json: async () => ({}),
+          };
+        }
+        return {
+          ok: true,
+          headers: { get: (): string => "application/json" },
+          json: async () => ({
+            message: { content: "fiz o urgente primeiro" },
+            conversationId: "conv-1",
+          }),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "tarefa longa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByRole("button", { name: "Parar" })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "isso é urgente" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enfileirar" }));
+    expect(await screen.findByText(/na fila: isso é urgente/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Enviar agora/ }));
+    expect(await screen.findByText("fiz o urgente primeiro")).toBeTruthy();
+    expect(
+      calls.some(
+        (c) => c.url === "/api/chat/queue" && c.body?.includes('"mode":"steer"')
+      )
+    ).toBe(true);
+    expect(calls.some((c) => c.url.includes("/api/chat/queue/claim"))).toBe(true);
+    releaseRef.current?.();
+  });
+
+  it("parar chama /api/chat/stop com botId e nomeia a confirmação", async () => {
+    const calls: Array<{ url: string; body?: string }> = [];
+    const { stream, releaseRef } = controlledChat();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        calls.push({ url: u, body: init?.body });
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        return {
+          ok: true,
+          headers: { get: (): string => "text/event-stream" },
+          body: stream,
+          json: async () => ({}),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "abra a loja" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Parar" }));
+
+    expect(await screen.findByText(/Parei a execução no servidor/)).toBeTruthy();
+    expect(
+      calls.some(
+        (c) =>
+          c.url === "/api/chat/stop" &&
+          c.body?.includes('"conversationId":"conv-1"') &&
+          c.body?.includes('"botId":"bot-1"')
+      )
+    ).toBe(true);
+    releaseRef.current?.();
+  });
+
+  it("done vazio na sala vira mensagem nomeada, nunca Feito.", async () => {
+    const encoder = new TextEncoder();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: done\ndata: {"full":"","conversationId":"conv-1"}\n\n'
+              )
+            );
+            controller.close();
+          },
+        });
+        return {
+          ok: true,
+          headers: { get: (): string => "text/event-stream" },
+          body: stream,
+          json: async () => ({}),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "faça algo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByText(/sem devolver resposta/)).toBeTruthy();
+    expect(screen.queryByText("Feito.")).toBeNull();
+  });
+
+  it("teto da fila da sala é o mesmo do chat principal", async () => {
+    const { stream, releaseRef } = controlledChat();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/computer")) {
+          return { ok: true, json: async () => ({ chat: { id: "conv-1" } }) };
+        }
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        return {
+          ok: true,
+          headers: { get: (): string => "text/event-stream" },
+          body: stream,
+          json: async () => ({}),
+        };
+      })
+    );
+
+    render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "tarefa longa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByRole("button", { name: "Parar" })).toBeTruthy();
+    for (const text of ["um", "dois", "três"]) {
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.click(screen.getByRole("button", { name: "Enfileirar" }));
+    }
+    expect(await screen.findByText(/3\/3 · na fila: três/)).toBeTruthy();
+    expect(input.getAttribute("placeholder")).toContain("Fila cheia");
+    releaseRef.current?.();
   });
 });

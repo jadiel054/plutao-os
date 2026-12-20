@@ -30,7 +30,12 @@ import {
   type RunRecord,
 } from "@/lib/runs/runRecorder";
 import { computerSessions } from "@/lib/computer/sessionManager";
-import type { ComputerActionResult, ComputerBrowserAction, ComputerSession } from "@/lib/computer/provider";
+import {
+  ComputerProviderError,
+  type ComputerActionResult,
+  type ComputerBrowserAction,
+  type ComputerSession,
+} from "@/lib/computer/provider";
 import type { ToolName, ToolResult } from "@/lib/runtime/tools/types";
 import {
   getLatestCheckpoint,
@@ -186,6 +191,44 @@ function rememberSnapshot(key: string, snapshot: PageSnapshot): PageSnapshot | n
 
 function toolFailure(tool: string, error: string, message: string): ToolResult {
   return { ok: false, tool, input: "", error, message, durationMs: 0 };
+}
+
+/**
+ * Sessão caiu no meio da ação (Fatia E, caso Wikipedia): o provedor
+ * responde SESSION_NOT_FOUND/SESSION_UNAVAILABLE. Detecção pelo código
+ * tipado quando existe; pela mensagem quando o erro veio achatado
+ * (clique/digitação devolvem só o texto do erro).
+ */
+export function isSessionLostError(err: unknown): boolean {
+  if (err instanceof ComputerProviderError) {
+    return err.reason === "SESSION_NOT_FOUND";
+  }
+  const record =
+    err && typeof err === "object" ? (err as Record<string, unknown>) : null;
+  const code = record?.reason ?? record?.code;
+  if (code === "SESSION_NOT_FOUND" || code === "SESSION_UNAVAILABLE") return true;
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  return /SESSION_NOT_FOUND|SESSION_UNAVAILABLE/.test(message);
+}
+
+/**
+ * Só ação idempotente repete sozinha após reabrir a sessão:
+ * navigate/inspect/read não têm efeito colateral no site. Click/type/
+ * scroll podem ter executado antes da queda — repetir duplicaria o
+ * efeito (enviar formulário duas vezes), então a sessão é reaberta
+ * para o próximo passo e a ação falha nomeada, sem repetir.
+ */
+export function canRetryAfterSessionLoss(kind: string): boolean {
+  return kind === "navigate" || kind === "inspect" || kind === "read";
+}
+
+/** Falha nomeada de sessão (mensagem pronta para a tela, sem código cru). */
+class SessionLostNamedError extends Error {
+  readonly code = "SESSION_UNAVAILABLE";
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionLostNamedError";
+  }
 }
 
 function mergeCheckpoint(
@@ -452,6 +495,10 @@ export async function runComputerAgentStep(opts: {
     );
   }
 
+  // Ref mutável: a recuperação de sessão caída troca a sessão no
+  // meio do passo e os fechamentos leem sempre a vigente.
+  const sessionRef: { current: ComputerSession } = { current: session };
+
   // CONFIRMAÇÃO DURÁVEL definitiva, com a sessão já garantida e ANTES de
   // qualquer comando: humano → pausa; não confirmado → nenhum CDP.
   const durable = await computerSessions
@@ -525,7 +572,9 @@ export async function runComputerAgentStep(opts: {
   };
 
   try {
-    const snap = session.snapshot();
+    // let: recuperação de sessão caída (Fatia E) troca sessão/snapshot
+    // no meio do passo; os fechamentos abaixo leem sempre o vigente.
+    let snap = sessionRef.current.snapshot();
     // "inspect": lê a página atual sem navegar (refreshPageInfo vivo;
     // snapshot como fallback). about:blank = nenhuma página aberta —
     // declarado como tal, nunca como título inventado.
@@ -534,25 +583,28 @@ export async function runComputerAgentStep(opts: {
     const actionFailureRef: { current: { error: string; message: string } | null } = { current: null };
     let destructiveAudit: string | null = null;
     let interventionFailed = false;
-    const snapshotKey = `${opts.conversationId}:${snap.sessionId ?? sessionConversationId}`;
+    // Click/type com sessão caída: reabrir para o próximo passo sem
+    // repetir a ação (efeito pode já ter acontecido antes da queda).
+    let sessionLostDuringAction = false;
+    let snapshotKey = `${opts.conversationId}:${snap.sessionId ?? sessionConversationId}`;
     // Snapshot enxuto com diff após TODA ação (fecha Ler Tela → Loop):
     // navigate/click/type/scroll devolvem a tela, não só URL/título.
     const collectSnapshot = async (): Promise<PageSnapshot | null> => {
-      if (!session.readPage) return null;
-      const snapshot = await session.readPage().catch(() => null);
+      if (!sessionRef.current.readPage) return null;
+      const snapshot = await sessionRef.current.readPage().catch(() => null);
       if (!snapshot) return null;
       const previous = rememberSnapshot(snapshotKey, snapshot);
       pageSnapshotText = formatPageSnapshotDiff(previous, snapshot);
       return snapshot;
     };
     const pageInfoAfter = async (): Promise<ComputerActionResult> => {
-      const info = session.refreshPageInfo
-        ? await session.refreshPageInfo().catch(() => null)
+      const info = sessionRef.current.refreshPageInfo
+        ? await sessionRef.current.refreshPageInfo().catch(() => null)
         : null;
-      const pageUrl = info?.pageUrl ?? session.snapshot().pageUrl ?? null;
-      const pageTitle = info?.pageTitle ?? session.snapshot().pageTitle ?? null;
-      const dom = pageUrl && pageUrl !== "about:blank" && session.detectLoginDom
-        ? await session.detectLoginDom().catch(() => null) : null;
+      const pageUrl = info?.pageUrl ?? sessionRef.current.snapshot().pageUrl ?? null;
+      const pageTitle = info?.pageTitle ?? sessionRef.current.snapshot().pageTitle ?? null;
+      const dom = pageUrl && pageUrl !== "about:blank" && sessionRef.current.detectLoginDom
+        ? await sessionRef.current.detectLoginDom().catch(() => null) : null;
       return {
         pageUrl: pageUrl && pageUrl !== "about:blank" ? pageUrl : undefined,
         pageTitle: pageTitle ?? undefined,
@@ -563,8 +615,8 @@ export async function runComputerAgentStep(opts: {
     if (parsed.action.kind === "click" || parsed.action.kind === "type") {
       const act = parsed.action;
       let targetLabel = act.label ?? null;
-      if ((!targetLabel || act.kind === "type") && session.readPage) {
-        const pre = await session.readPage().catch(() => null);
+      if ((!targetLabel || act.kind === "type") && sessionRef.current.readPage) {
+        const pre = await sessionRef.current.readPage().catch(() => null);
         const target = pre ? matchPageElement(pre.elements, { index: act.index, label: act.label }) : null;
         if (target) {
           targetLabel = target.label;
@@ -588,13 +640,13 @@ export async function runComputerAgentStep(opts: {
         const finishFailure = await finishStep({
           ok: true,
           status: "WAITING_HUMAN_CONFIRMATION",
-          pageUrl: session.snapshot().pageUrl ?? null,
+          pageUrl: sessionRef.current.snapshot().pageUrl ?? null,
         });
         if (finishFailure) return finishFailure;
         await requestHumanIntervention(opts.conversationId, {
           kind: "confirmation",
           gateKind: "approval",
-          pageUrl: session.snapshot().pageUrl ?? null,
+          pageUrl: sessionRef.current.snapshot().pageUrl ?? null,
           userId: opts.userId,
           botId,
           stepId,
@@ -605,9 +657,9 @@ export async function runComputerAgentStep(opts: {
           checkpoint: mergeCheckpoint(
             await getLatestCheckpoint(opts.conversationId).catch(() => null),
             { ...parsed, currentStep: `aguardando confirmação para ${check.kind}`, nextAction: "continuar após confirmação humana" },
-            session.snapshot().pageUrl ?? null,
+            sessionRef.current.snapshot().pageUrl ?? null,
             snap.sessionId,
-            session.snapshot().status
+            sessionRef.current.snapshot().status
           ),
         }).catch(() => { interventionFailed = true; });
         if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "Não consegui registrar o pedido de confirmação na conversa — nada foi executado; tente de novo.");
@@ -615,7 +667,7 @@ export async function runComputerAgentStep(opts: {
           ok: true, tool, input: "",
           output: JSON.stringify({
             status: "WAITING_HUMAN_CONFIRMATION",
-            pageUrl: session.snapshot().pageUrl ?? null,
+            pageUrl: sessionRef.current.snapshot().pageUrl ?? null,
             detail: `Ação de ${check.kind} ("${targetLabel}") sem autorização no objetivo — nada executado; aguardando sua confirmação.`,
             ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
           }),
@@ -626,12 +678,14 @@ export async function runComputerAgentStep(opts: {
         destructiveAudit = destructiveAuditLine({
           kind: check.kind ?? "ação",
           label: targetLabel,
-          pageUrl: session.snapshot().pageUrl ?? null,
+          pageUrl: sessionRef.current.snapshot().pageUrl ?? null,
           botId,
         });
       }
     }
-    const result: (ComputerActionResult & { pageBlank?: boolean }) | void =
+    const executeActionOnce = async (): Promise<
+      (ComputerActionResult & { pageBlank?: boolean }) | void
+    > =>
       parsed.action.kind === "read" || parsed.action.kind === "click" || parsed.action.kind === "type"
         ? await (async () => {
             // Fluxo completo pós-login: ler a tela, identificar
@@ -639,8 +693,8 @@ export async function runComputerAgentStep(opts: {
             // o site em vez de coordenada às cegas ou mandar manual.
             const act = parsed.action;
             if (act.kind === "read") {
-              const snapshot = session.readPage
-                ? await session.readPage().catch(() => null)
+              const snapshot = sessionRef.current.readPage
+                ? await sessionRef.current.readPage().catch(() => null)
                 : null;
               if (!snapshot) {
                 elementDetail = "leitura de tela indisponível nesta sessão — tente inspect/navigate";
@@ -651,14 +705,21 @@ export async function runComputerAgentStep(opts: {
               return { ...info, pageUrl: snapshot.url ?? info.pageUrl, pageTitle: snapshot.title ?? info.pageTitle };
             }
             if (act.kind === "click") {
-              const outcome: { clicked: boolean; label?: string; error?: string } = session.clickElement
-                ? await session.clickElement({ index: act.index, label: act.label })
+              const outcome: { clicked: boolean; label?: string; error?: string } = sessionRef.current.clickElement
+                ? await sessionRef.current.clickElement({ index: act.index, label: act.label })
                     .catch((e: unknown) => ({ clicked: false, error: e instanceof Error ? e.message : "clique falhou" }))
                 : { clicked: false, error: "clique por elemento indisponível nesta sessão" };
               elementDetail = outcome.clicked
                 ? `clicou em "${outcome.label ?? act.label ?? act.index}"`
                 : `clique não executou: ${outcome.error ?? "elemento não encontrado"}`;
-              if (!outcome.clicked) {
+              if (!outcome.clicked && isSessionLostError(outcome.error ?? "")) {
+                sessionLostDuringAction = true;
+                actionFailureRef.current = {
+                  error: "SESSION_UNAVAILABLE",
+                  message:
+                    "A sessão do navegador caiu no meio do clique e eu reabri uma nova, mas não repeti o clique sozinho para não duplicar o efeito — confira a tela e me peça para continuar.",
+                };
+              } else if (!outcome.clicked) {
                 actionFailureRef.current = {
                   error: "ELEMENT_NOT_FOUND",
                   message: `clique não executou: ${outcome.error ?? "elemento não encontrado"} — reler a tela e tentar outro elemento/rótulo`,
@@ -667,8 +728,8 @@ export async function runComputerAgentStep(opts: {
               return pageInfoAfter();
             }
             if (act.kind !== "type") return pageInfoAfter();
-            const outcome: { typed: boolean; label?: string; error?: string } = session.typeIntoElement
-              ? await session.typeIntoElement(
+            const outcome: { typed: boolean; label?: string; error?: string } = sessionRef.current.typeIntoElement
+              ? await sessionRef.current.typeIntoElement(
                   { index: act.index, label: act.label },
                   act.text,
                   { submit: act.submit }
@@ -677,7 +738,14 @@ export async function runComputerAgentStep(opts: {
             elementDetail = outcome.typed
               ? `digitou no campo "${outcome.label ?? act.label ?? act.index}"${act.submit ? " e enviou (Enter)" : ""}`
               : `digitação não executou: ${outcome.error ?? "campo não encontrado"}`;
-            if (!outcome.typed) {
+            if (!outcome.typed && isSessionLostError(outcome.error ?? "")) {
+              sessionLostDuringAction = true;
+              actionFailureRef.current = {
+                error: "SESSION_UNAVAILABLE",
+                message:
+                  "A sessão do navegador caiu no meio da digitação e eu reabri uma nova, mas não repeti a digitação sozinho para não duplicar o efeito — confira a tela e me peça para continuar.",
+              };
+            } else if (!outcome.typed) {
               actionFailureRef.current = {
                 error: "ELEMENT_NOT_FOUND",
                 message: `digitação não executou: ${outcome.error ?? "campo não encontrado"} — reler a tela e tentar outro campo/rótulo`,
@@ -687,14 +755,14 @@ export async function runComputerAgentStep(opts: {
           })()
         : parsed.action.kind === "inspect"
         ? await (async () => {
-            const info = session.refreshPageInfo
-              ? await session.refreshPageInfo().catch(() => null)
+            const info = sessionRef.current.refreshPageInfo
+              ? await sessionRef.current.refreshPageInfo().catch(() => null)
               : null;
             const pageUrl = info?.pageUrl ?? snap.pageUrl ?? null;
             const pageTitle = info?.pageTitle ?? snap.pageTitle ?? null;
             const blank = !pageUrl || pageUrl === "about:blank";
-            const dom = !blank && session.detectLoginDom
-              ? await session.detectLoginDom().catch(() => null) : null;
+            const dom = !blank && sessionRef.current.detectLoginDom
+              ? await sessionRef.current.detectLoginDom().catch(() => null) : null;
             return {
               pageUrl: blank ? undefined : pageUrl,
               pageTitle: blank ? undefined : pageTitle ?? undefined,
@@ -702,16 +770,72 @@ export async function runComputerAgentStep(opts: {
               pageBlank: blank,
             };
           })()
-        : await session.executeAction(parsed.action);
+        : await sessionRef.current.executeAction(parsed.action);
+
+    // RECUPERAÇÃO DE SESSÃO (Fatia E): sessão que cai NO MEIO da ação
+    // (SESSION_NOT_FOUND/SESSION_UNAVAILABLE do provedor) é reaberta
+    // uma vez. Ação idempotente (navigate/inspect/read) repete uma
+    // vez na sessão nova; click/type/scroll NÃO repetem (efeito pode
+    // já ter acontecido) — falham nomeados com a sessão já reaberta
+    // para o próximo passo. Segurança #338 intacta: antes de repetir,
+    // o controle durável é reconfirmado como do agente, e as paradas
+    // de login/desafio/confirmação abaixo valem igual na repetição.
+    const reacquireSession = async (): Promise<boolean> => {
+      const oldEphemeral = ephemeralRef.current;
+      const recovered = await acquireSession().catch(() => null);
+      if (!recovered) return false;
+      sessionRef.current = recovered;
+      snap = sessionRef.current.snapshot();
+      snapshotKey = `${opts.conversationId}:${snap.sessionId ?? sessionConversationId}`;
+      if (oldEphemeral && ephemeralRef.current !== oldEphemeral) {
+        await oldEphemeral.close().catch(() => undefined);
+      }
+      return true;
+    };
+    let result: (ComputerActionResult & { pageBlank?: boolean }) | void;
+    try {
+      result = await executeActionOnce();
+    } catch (err) {
+      if (!isSessionLostError(err)) throw err;
+      if (!(await reacquireSession())) {
+        throw new SessionLostNamedError(
+          "A sessão do navegador caiu no meio da ação e não reabriu agora — peça para continuar que eu tento de novo a partir daqui."
+        );
+      }
+      const durableAfterRecovery = await computerSessions
+        .durableControllerState(sessionConversationId, opts.userId)
+        .catch(() => "unknown" as const);
+      if (durableAfterRecovery !== "agent") {
+        throw new SessionLostNamedError(
+          durableAfterRecovery === "human"
+            ? "A sessão do navegador caiu, reabri uma nova e você está no controle — não executei nada; devolva o controle que eu continuo."
+            : "A sessão do navegador caiu e reabri uma nova, mas não consegui confirmar quem controla a máquina — nenhum comando enviado; tente de novo em instantes."
+        );
+      }
+      if (!canRetryAfterSessionLoss(parsed.action.kind)) {
+        throw new SessionLostNamedError(
+          "A sessão do navegador caiu no meio da ação e eu reabri uma nova, mas não repeti a ação sozinho para não duplicar o efeito — confira a tela e me peça para continuar."
+        );
+      }
+      elementDetail = null;
+      pageSnapshotText = null;
+      actionFailureRef.current = null;
+      result = await executeActionOnce();
+    }
+    if (sessionLostDuringAction) {
+      // Click/type: sessão reaberta para o próximo passo; a falha
+      // nomeada já está em actionFailureRef e sai pelo caminho normal.
+      await reacquireSession();
+    }
     const sessionId = snap.sessionId;
-    let afterSnapshot = await collectSnapshot();
+    let afterSnapshot = sessionLostDuringAction ? null : await collectSnapshot();
     // Banner de cookies: dispensa clicando aceitar (nunca fica mudo no
     // quadro); se o clique falhar, nomeia no detalhe para o próximo passo.
     const cookieAccept = cookieBannerAcceptLabel(afterSnapshot);
     if (cookieAccept !== null) {
       let dismissed = false;
-      if (cookieAccept && session.clickElement) {
-        const outcome = await session.clickElement({ label: cookieAccept }).catch(() => null);
+      if (cookieAccept && sessionRef.current.clickElement) {
+        const outcome = await sessionRef.current.clickElement({ label: cookieAccept }).catch(() => null);
         dismissed = Boolean(outcome?.clicked);
         if (dismissed) afterSnapshot = (await collectSnapshot()) ?? afterSnapshot;
       }
@@ -740,7 +864,7 @@ export async function runComputerAgentStep(opts: {
         parsed,
         result?.pageUrl ?? null,
         sessionId,
-        session.snapshot().status
+        sessionRef.current.snapshot().status
       );
       if (result?.pageUrl || parsed.objective) {
         updated.completedActions = [
@@ -788,7 +912,7 @@ export async function runComputerAgentStep(opts: {
           { ...parsed, currentStep: `aguardando você resolver: ${challenge}`, nextAction: "continuar a tarefa após a devolução do controle" },
           result?.pageUrl ?? afterSnapshot?.url ?? null,
           sessionId,
-          session.snapshot().status
+          sessionRef.current.snapshot().status
         ),
       }).catch(() => { interventionFailed = true; });
       if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "A página pediu verificação, mas não consegui registrar o pedido na conversa — assuma o navegador para resolver.");
@@ -809,7 +933,7 @@ export async function runComputerAgentStep(opts: {
       // loga sozinho server-side e continua; sem, card seguro na
       // conversa atual pergunta o método (F5) — nunca senha no chat.
       const attempt = await attemptAssistedLogin({
-        userId: opts.userId, botId, session, pageUrl: result.pageUrl,
+        userId: opts.userId, botId, session: sessionRef.current, pageUrl: result.pageUrl,
       }).catch(() => null);
       if (attempt?.status === "logged_in") {
         await collectSnapshot();
@@ -862,7 +986,7 @@ export async function runComputerAgentStep(opts: {
           { ...parsed, currentStep: "aguardando login do usuário na página de login", nextAction: "continuar a tarefa após o login (sessão autenticada viva no navegador)" },
           result.pageUrl,
           sessionId,
-          session.snapshot().status
+          sessionRef.current.snapshot().status
         ),
       }).catch(() => { interventionFailed = true; });
       if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "Tela de login detectada, mas não consegui mostrar o card seguro na conversa — tente de novo ou assuma o navegador para logar direto.");
@@ -927,6 +1051,19 @@ export async function runComputerAgentStep(opts: {
       durationMs: 0,
     } satisfies ToolResult;
   } catch (error) {
+    // Sessão caída (inclusive na repetição após reabrir) sai nomeada,
+    // nunca como erro cru do provedor.
+    if (error instanceof SessionLostNamedError || isSessionLostError(error)) {
+      const finishFailure = await finishStep({ ok: false, error: "SESSION_UNAVAILABLE" });
+      if (finishFailure) return finishFailure;
+      return toolFailure(
+        tool,
+        "SESSION_UNAVAILABLE",
+        error instanceof SessionLostNamedError
+          ? error.message
+          : "A sessão do navegador caiu e não se recuperou agora — peça para continuar que eu tento de novo a partir daqui."
+      );
+    }
     const finishFailure = await finishStep({ ok: false, error: "ACTION_FAILED" });
     if (finishFailure) return finishFailure;
     return toolFailure(

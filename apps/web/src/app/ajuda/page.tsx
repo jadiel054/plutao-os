@@ -18,11 +18,11 @@ const FAQ = [
   },
   {
     q: "O que é evidência?",
-    a: "Registro factual do que aconteceu na execução (resultado de ferramenta, erro, checkpoint). Texto do modelo sozinho não fecha uma missão: a conclusão exige evidência compatível com a definição de pronto.",
+    a: "Registro factual do que aconteceu na execução (resultado de ferramenta, erro, ponto de retomada). Texto do modelo sozinho não fecha uma missão: a conclusão exige evidência compatível com a definição de pronto.",
   },
   {
     q: "Como funcionam os conectores?",
-    a: "Conectores ligam contas externas (começando pelo GitHub) com estados claros: desconectado, autorizando, conectado, reconectar ou erro. O token fica criptografado no servidor. Só com status conectado o Executor pode chamar tools daquela conta.",
+    a: "Conectores ligam contas externas (começando pelo GitHub) com estados claros: desconectado, autorizando, conectado, reconectar ou erro. O token fica criptografado no servidor. Só com status conectado o Executor pode chamar as ferramentas daquela conta.",
   },
   {
     q: "Como conectar um agente ao Plutão via MCP?",
@@ -30,7 +30,7 @@ const FAQ = [
   },
   {
     q: "Posso interromper uma missão?",
-    a: "Sim. Use parar missão na interface de execução. O estado passa a CANCELLED (terminal). Não reescreve evidência já gravada.",
+    a: "Sim. Use parar missão na interface de execução. A missão fica cancelada e não roda mais. Não reescreve evidência já gravada.",
   },
   {
     q: "Modo offline faz o quê?",

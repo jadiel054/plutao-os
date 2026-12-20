@@ -5,6 +5,7 @@ import { getDb } from "@/lib/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { extractGateIdsFromMessages, lookupGatesForUser, reconstructMessagesGateStatus } from "@/lib/chat/gateLookup";
 import { sanitizeHistoryMessages } from "@/lib/chat/historySanitize";
+import { filterQueuedFromHistory } from "@/lib/chat/serverQueueServer";
 
 export const runtime = "nodejs";
 
@@ -24,6 +25,7 @@ export async function GET(
       .select({
         id: conversations.id,
         userId: conversations.userId,
+        botId: conversations.botId,
       })
       .from(conversations)
       .where(eq(conversations.id, id))
@@ -33,7 +35,7 @@ export async function GET(
       return NextResponse.json({ error: "Conversa não encontrada" }, { status: 404 });
     }
 
-    const msgRows = await db
+    const allRows = await db
       .select({
         id: messages.id,
         conversationId: messages.conversationId,
@@ -46,15 +48,19 @@ export async function GET(
       .where(eq(messages.conversationId, id))
       .orderBy(asc(messages.createdAt));
 
+    // Fatia E: mensagem ainda na fila do servidor não é turno — fora
+    // do histórico (ela aparece rotulada na fila, via GET /api/chat/queue).
+    const msgRows = filterQueuedFromHistory(allRows);
+
     const gateIds = extractGateIdsFromMessages(msgRows);
     if (gateIds.length === 0) {
-      return NextResponse.json({ messages: sanitizeHistoryMessages(msgRows) });
+      return NextResponse.json({ messages: sanitizeHistoryMessages(msgRows), conversation: { id: convRows[0].id, botId: convRows[0].botId } });
     }
 
     const gateMap = await lookupGatesForUser(user.id, gateIds);
     const updatedMsgRows = reconstructMessagesGateStatus(msgRows, gateMap);
 
-    return NextResponse.json({ messages: sanitizeHistoryMessages(updatedMsgRows) });
+    return NextResponse.json({ messages: sanitizeHistoryMessages(updatedMsgRows), conversation: { id: convRows[0].id, botId: convRows[0].botId } });
   } catch (err) {
     console.error("[GET /api/conversations/[id]/messages]", err);
     return NextResponse.json({ error: "Erro ao buscar mensagens" }, { status: 500 });

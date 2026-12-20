@@ -477,3 +477,35 @@ export async function recordObservationForConversation(
   await recordObservation(active, payload, store);
   return true;
 }
+
+/**
+ * STOP do usuário durante o fluxo (Fatia E): o run mais recente da
+ * conversa está `stopped` E foi parado DEPOIS que este fluxo começou.
+ * O corte por tempo é o que separa "parou esta execução" de "parou uma
+ * execução anterior": pedido novo posterior ao stop tem início depois
+ * do updatedAt do run parado e NÃO é barrado. Pura.
+ */
+export function runStoppedAfterFlowStart(
+  run: Pick<RunRecord, "status" | "updatedAt"> | null,
+  flowStartedAtMs: number
+): boolean {
+  return (
+    run !== null &&
+    run.status === "stopped" &&
+    run.updatedAt.getTime() > flowStartedAtMs
+  );
+}
+
+/**
+ * Leitura do stop para o loop (topo da iteração / antes do dispatch).
+ * Erro de leitura LANÇA: quem chama decide a falha fechada (no modo
+ * navegador, não confirmar = não executar).
+ */
+export async function conversationStoppedAfter(
+  conversationId: string,
+  flowStartedAtMs: number,
+  store: RunStorePort = getRunStore()
+): Promise<boolean> {
+  const latest = await store.findLatestRunForConversation(conversationId);
+  return runStoppedAfterFlowStart(latest, flowStartedAtMs);
+}

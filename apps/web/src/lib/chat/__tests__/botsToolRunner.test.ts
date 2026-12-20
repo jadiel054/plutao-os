@@ -88,7 +88,7 @@ describe("detectAndExecuteBotsTool", () => {
     expect(result.executed).toBe(true);
     expect(result.action).toBe("status");
     expect(result.contextText).toContain("Vendas");
-    expect(result.contextText).toContain("missões 3");
+    expect(result.contextText).toContain("missões: 3 total");
   });
 
   it("delega de verdade com bot resolvido do diretório", async () => {

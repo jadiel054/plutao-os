@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { SettingsAutonomySection } from "@/components/SettingsAutonomySection";
+import { providerDisplayName } from "@/lib/chat/toolLogos";
+import { humanizeActivityText, humanizeStateLabel, humanizeToolName } from "@/lib/chat/humanizeActivity";
 
 type Props = {
   onNotify: (message: string, type?: "success" | "info" | "warning" | "error", title?: string) => void;
@@ -19,7 +21,7 @@ type PendingGate = {
 /**
  * Comportamento = modo de autonomia (fonte única: `SettingsAutonomySection`,
  * que já grava `autonomyMode` em /api/user/preferences) + leitura REAL das
- * confirmações pendentes (Write Gates) do usuário.
+ * confirmações pendentes do usuário.
  */
 export function BehaviorPersonalization({ onNotify }: Props) {
   const [gates, setGates] = useState<PendingGate[] | null>(null);
@@ -64,7 +66,7 @@ export function BehaviorPersonalization({ onNotify }: Props) {
         </div>
 
         {gates === null ? (
-          <p className="text-xs text-[var(--text-muted)]">Não foi possível consultar os Write Gates agora.</p>
+          <p className="text-xs text-[var(--text-muted)]">Não foi possível consultar as confirmações pendentes agora.</p>
         ) : gates.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)]">Nenhuma confirmação pendente.</p>
         ) : (
@@ -72,10 +74,10 @@ export function BehaviorPersonalization({ onNotify }: Props) {
             {gates.slice(0, 8).map((gate) => (
               <li key={gate.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)] px-4 py-3">
                 <p className="text-xs font-mono text-[var(--text-muted)]">
-                  {gate.provider} · {gate.capability} · {gate.status}
+                  {providerDisplayName(gate.provider)} · {humanizeToolName(gate.capability)} · {humanizeStateLabel(gate.status)}
                 </p>
                 {gate.summary ? (
-                  <p className="mt-1 text-sm text-[var(--text-primary)]">{gate.summary}</p>
+                  <p className="mt-1 text-sm text-[var(--text-primary)]">{humanizeActivityText(gate.summary)}</p>
                 ) : null}
               </li>
             ))}
@@ -83,7 +85,7 @@ export function BehaviorPersonalization({ onNotify }: Props) {
         )}
 
         <p className="text-[10px] text-[var(--text-muted)]">
-          A autonomia nunca desliga a denylist: delete, SQL livre e deploys de produção continuam exigindo
+          A autonomia nunca desliga a lista de risco: apagar, SQL livre e deploys de produção continuam exigindo
           confirmação explícita, independentemente do modo.
         </p>
       </section>

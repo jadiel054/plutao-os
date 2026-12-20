@@ -51,3 +51,25 @@ describe("humanizeActivity — R9, zero termo interno/JSON cru", () => {
     expect(sanitizeAssistantHistoryContent(old)).not.toMatch(INTERNAL);
   });
 });
+
+describe("humanizeActivity — termos da bateria D", () => {
+  it("computer solto, write gate, standard e sandbox viram pt-BR", () => {
+    expect(humanizeActivityText("Computer")).toBe("computador");
+    expect(humanizeActivityText("usando o computer agora")).toBe("usando o computador agora");
+    expect(humanizeActivityText("aguardando Write Gate")).toContain("confirmação antes de gravar");
+    expect(humanizeActivityText("Write Gates pendentes")).toContain("confirmações antes de gravar");
+    expect(humanizeActivityText("Autonomia: standard")).toBe("Autonomia padrão");
+    expect(humanizeActivityText("Terminal sandbox no sandbox isolado")).toBe(
+      "terminal isolado no ambiente isolado"
+    );
+    expect(humanizeStateLabel("standard")).toBe("padrão");
+    expect(humanizeStateLabel("write_gate")).toBe("confirmação antes de gravar");
+    expect(humanizeToolName("Computer")).toBe("computador do bot");
+  });
+
+  it("não quebra URL com computer no host", () => {
+    expect(humanizeActivityText("abriu https://computer.exemplo.com/pagina")).toContain(
+      "computer.exemplo.com/pagina"
+    );
+  });
+});

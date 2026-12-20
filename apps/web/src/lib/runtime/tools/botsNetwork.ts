@@ -167,8 +167,8 @@ export async function runBotsStatus(input: string, opts: RunOpts) {
     "bots.status",
     input,
     [
-      `Bot ${targetBotId}: ${status.availability === "busy" ? "OCUPADO" : "DISPONÍVEL"}.`,
-      `Missões: ${status.totalMissions} total | ${status.runningMissions} em execução | ${status.completedMissions} concluídas | ${status.failedMissions} falhadas.`,
+      `Bot ${targetBotId}: ${status.presence?.label ?? (status.availability === "busy" ? "ocupado" : "disponível")}.`,
+      `Execuções ativas: ${status.activeExecutions ?? status.runningMissions} | Missões: ${status.totalMissions} total | ${status.completedMissions} concluídas | ${status.failedMissions} falhadas.`,
       status.lastReport
         ? `Último relatório: ${status.lastReport.body.slice(0, 600)}`
         : "Sem relatórios registrados ainda.",

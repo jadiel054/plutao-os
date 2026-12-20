@@ -16,6 +16,7 @@ import { BotEnvironment } from "@/components/bots/BotEnvironment";
 import { BotFilesSection } from "@/components/bots/BotFilesSection";
 import { BotSkillsSection } from "@/components/bots/BotSkillsSection";
 import { BOT_LIMITS, BOT_TOOL_CATALOG } from "@/lib/bots/constants";
+import { displayBotHandle } from "@/lib/bots/handle";
 import {
   cloudModelOptions,
   fetchJson,
@@ -322,7 +323,7 @@ export default function BotEditorPage() {
             <div className="min-w-0">
               <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[var(--selo)]">AMBIENTE DO BOT</p>
               <h1 className="break-words text-2xl font-black tracking-tight sm:text-3xl">{bot.name || "Bot sem nome"}</h1>
-              <p className="mt-1 break-all font-mono text-[11px] text-[var(--text-muted)]">{bot.handle ?? "endereço interno pendente"}</p>
+              <p className="mt-1 break-all font-mono text-[11px] text-[var(--text-muted)]">{displayBotHandle(bot.handle) ?? "identificador pendente"}</p>
               <p className="text-xs text-[var(--text-muted)]">
                 {bot.isArchived ? "Arquivado — restaure para usar no Chat." : "Disponível no seletor de bot do Chat."}
               </p>
@@ -458,7 +459,7 @@ export default function BotEditorPage() {
             />
           </label>
           <p className="break-all font-mono text-[11px] text-[var(--text-muted)]">
-            Endereço interno: {bot.handle ?? "será atribuído ao salvar"}
+            Identificador do bot: {displayBotHandle(bot.handle) ?? "será atribuído ao salvar"}
           </p>
           <label className="block space-y-1">
             <span className="text-[11px] text-[var(--text-muted)]">Descrição ({bot.description?.length ?? 0}/{BOT_LIMITS.description})</span>
@@ -510,7 +511,7 @@ export default function BotEditorPage() {
 
         <Section
           title="Ferramentas"
-          hint="Somente as marcadas são executadas. Terminal é risco alto e depende de flag do runtime."
+          hint="Somente as marcadas são executadas. O terminal isolado é risco alto e depende da configuração do servidor."
         >
           <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {BOT_TOOL_CATALOG.map((tool) => {
