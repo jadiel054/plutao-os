@@ -7,6 +7,8 @@ export type SearchableConversation = {
   title: string;
   subtitle?: string;
   projectName?: string | null;
+  botName?: string | null;
+  waitingLogin?: boolean;
 };
 
 export function normalizeSearchText(value: string | null | undefined): string {
@@ -25,7 +27,15 @@ export function filterHistory<T extends SearchableConversation>(
   const terms = q.split(/\s+/).filter(Boolean);
   return history.filter((item) => {
     const haystack = normalizeSearchText(
-      [item.title, item.subtitle, item.projectName].filter(Boolean).join(" "),
+      [
+        item.title,
+        item.subtitle,
+        item.projectName,
+        item.botName,
+        item.waitingLogin ? "esperando login card seguro" : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
     );
     return terms.every((t) => haystack.includes(t));
   });

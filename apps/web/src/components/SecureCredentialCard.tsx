@@ -52,6 +52,9 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
     state.manualOnly || (state.origin && isAutomatedLoginForbiddenHost(state.origin))
   );
 
+  // Cofre padrão: bot da conversa/selecionado, senão o bot dono do
+  // run (chat principal sem bot não fica sem cofre nem contraditório).
+  const effectivePreferredBotId = preferredBotId ?? state.runBotId;
   const gateUrl = useCallback(() => {
     const base = `/api/computer/${encodeURIComponent(conversationId)}/gate`;
     return preferredBotId ? `${base}?botId=${encodeURIComponent(preferredBotId)}` : base;
@@ -111,8 +114,8 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         // bot é inequívoco.
         setBotId((current) =>
           current ||
-          (preferredBotId && list.some((b) => b.id === preferredBotId)
-            ? preferredBotId
+          (effectivePreferredBotId && list.some((b) => b.id === effectivePreferredBotId)
+            ? effectivePreferredBotId
             : list.length === 1
               ? list[0]!.id
               : "")
@@ -121,7 +124,15 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         /* sem lista, o card declara abaixo */
       }
     })();
-  }, [state.visible, manualOnly, bots.length, preferredBotId]);
+  }, [state.visible, manualOnly, bots.length, effectivePreferredBotId]);
+
+  // Preferido que chega depois do fetch (run resolvido) também vale,
+  // sem sobrescrever escolha manual já feita.
+  useEffect(() => {
+    if (!botId && effectivePreferredBotId && bots.some((b) => b.id === effectivePreferredBotId)) {
+      setBotId(effectivePreferredBotId);
+    }
+  }, [botId, bots, effectivePreferredBotId]);
 
   // Contas já guardadas para este site no cofre do bot escolhido:
   // várias contas perguntam qual usar, nunca a mais recente sozinha.
@@ -279,6 +290,19 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
   }, [method, state.origin, state.host, username, password, botId, conversationId, refresh]);
 
   if (!state.visible) {
+    // Devolver o controle fecha o gate e a retomada pode abrir outro
+    // segundos depois: sem placeholder o card "sumia" no meio (bateria
+    // B). Run executando = retomando, nomeado, sem gap.
+    if (state.resuming && !feedback) {
+      return (
+        <p
+          className="mt-2 text-[11px] text-[var(--text-secondary)]"
+          data-testid="credential-resuming"
+        >
+          Retomando a tarefa — verificando o login na tela…
+        </p>
+      );
+    }
     // Gate resolvido/cancelado: o card some, mas a confirmação do
     // que aconteceu (guardado/cancelado) não some junto.
     return feedback ? (
@@ -421,14 +445,18 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
                   Guardo só o email e o método — o código é de uso único e nunca fica no cofre.
                 </p>
               )}
-              {bots.length === 1 ? (
+              {botId ? (
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  Guardar no cofre de {bots[0].name}.
+                  Guardar no cofre de {bots.find((b) => b.id === botId)?.name ?? "bot escolhido"}.
                 </p>
-              ) : (
+              ) : bots.length === 0 ? (
                 <p className="text-[11px] text-[var(--text-secondary)]">
                   Ainda não há bot para guardar no cofre — crie um bot no chat ou faça o login
                   manualmente no card de intervenção.
+                </p>
+              ) : (
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Escolha o bot do cofre acima para guardar.
                 </p>
               )}
               <button

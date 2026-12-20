@@ -775,7 +775,11 @@ export async function POST(req: NextRequest) {
         }
         const replyContent = flow.executed
           ? flow.finalText
-          : "Não consegui executar no navegador agora: o modelo não respondeu. Seu pedido ficou registrado; tente de novo em instantes.";
+          : // Motivo real nomeado (build em andamento, estado ilegível,
+            // modelo) — nunca rotular tudo como "modelo não respondeu".
+            "notice" in flow
+              ? flow.notice
+              : "Não consegui executar esse pedido no navegador agora — tente de novo em instantes, que eu retomo daqui.";
         const executedEvidence = flow.executed && flow.steps.some((st) => st.ok) ? ["computer"] : [];
         const decision = decideSimulation({ assistantText: replyContent, executedEvidence });
         const finalReply = decision.blocked ? decision.correction : replyContent;

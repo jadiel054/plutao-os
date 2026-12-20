@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq, desc } from "drizzle-orm";
-import { agents, conversations, projects } from "@plutao/db";
+import { agents, conversations, projects, runGates, runs } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { sanitizeTitle } from "@/lib/security/sanitize";
@@ -30,6 +30,8 @@ export async function GET() {
         // O join exige o mesmo dono: um bot de outro usuário nunca vaza aqui.
         botName: agents.name,
         botAvatar: agents.avatar,
+        // Conversa esperando login é encontrável no histórico (Fatia C).
+        waitingGateId: runGates.id,
         shareToken: conversations.shareToken,
         createdAt: conversations.createdAt,
         updatedAt: conversations.updatedAt,
@@ -37,10 +39,29 @@ export async function GET() {
       .from(conversations)
       .leftJoin(projects, and(eq(conversations.projectId, projects.id), eq(projects.userId, user.id)))
       .leftJoin(agents, and(eq(conversations.botId, agents.id), eq(agents.userId, user.id)))
+      .leftJoin(
+        runs,
+        and(eq(runs.conversationId, conversations.id), eq(runs.userId, user.id))
+      )
+      .leftJoin(
+        runGates,
+        and(eq(runGates.runId, runs.id), eq(runGates.status, "pending"))
+      )
       .where(eq(conversations.userId, user.id))
       .orderBy(desc(conversations.updatedAt));
 
-    return NextResponse.json({ conversations: rows });
+    const byId = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) {
+      const existing = byId.get(row.id);
+      if (!existing || (row.waitingGateId && !existing.waitingGateId)) {
+        byId.set(row.id, row);
+      }
+    }
+    const conversationsOut = [...byId.values()].map(({ waitingGateId, ...row }) => ({
+      ...row,
+      waitingLogin: Boolean(waitingGateId),
+    }));
+    return NextResponse.json({ conversations: conversationsOut });
   } catch (err) {
     console.error("[GET /api/conversations]", err);
     return NextResponse.json({ error: "Erro ao buscar conversas" }, { status: 500 });

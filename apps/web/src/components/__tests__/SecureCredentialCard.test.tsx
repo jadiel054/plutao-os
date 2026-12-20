@@ -199,7 +199,7 @@ describe("SecureCredentialCard — gate de segurança", () => {
     expect(screen.getByTestId("credential-cancel-wait")).toBeTruthy();
   });
 
-  it("sem bot preferido e vários bots: não assume o primeiro", async () => {
+  it("sem bot preferido: cofre é o bot dono do run, sem nota contraditória", async () => {
     installFetch({
       bots: [
         { id: "bot-1", name: "Loja" },
@@ -208,14 +208,16 @@ describe("SecureCredentialCard — gate de segurança", () => {
     });
     render(<SecureCredentialCard conversationId="conv-1" />);
     const select = (await screen.findByTestId("credential-bot")) as HTMLSelectElement;
-    expect(select.value).toBe("");
+    // Run do DTO é do bot-1: identidade manda, não a ordem da lista.
+    await waitFor(() => expect(select.value).toBe("bot-1"));
+    expect(screen.queryByText(/Ainda não há bot/)).toBeNull();
     fireEvent.change(await screen.findByTestId("credential-username"), {
       target: { value: "jadiel@exemplo.com" },
     });
     fireEvent.change(screen.getByTestId("credential-password"), {
       target: { value: "minha-senha" },
     });
-    expect((screen.getByTestId("credential-save") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("credential-save") as HTMLButtonElement).disabled).toBe(false);
     fireEvent.change(select, { target: { value: "bot-2" } });
     expect((screen.getByTestId("credential-save") as HTMLButtonElement).disabled).toBe(false);
     // Deixa a busca de contas do bot escolhido assentar dentro do teste.

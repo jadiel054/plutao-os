@@ -16,6 +16,8 @@
  */
 
 import { chatCompletion } from "@/lib/runtime/model/client";
+import { classifyModelError } from "@/lib/runtime/model/modelCall";
+import { plainComputerError } from "@/lib/computer/sessionPhase";
 import type { ModelConfig, ModelMessage } from "@/lib/runtime/model/types";
 import { runNote } from "@/lib/runtime/tools/note";
 import { runFilesystem } from "@/lib/runtime/tools/filesystem";
@@ -277,6 +279,20 @@ export function extractBuildFiles(result: ToolResult): Array<{ path: string; siz
   }
 }
 
+/** Remove explicitNewRequest de proposta do modelo (só harness supersede). */
+export function stripExplicitNewRequest(input: string): string {
+  try {
+    const parsed = JSON.parse(input) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && "explicitNewRequest" in parsed) {
+      delete parsed.explicitNewRequest;
+      return JSON.stringify(parsed);
+    }
+  } catch {
+    /* input não-JSON segue como veio; o parser da tool recusa */
+  }
+  return input;
+}
+
 /**
  * Executa uma tool do fluxo de criação do Chat, isolada no namespace da conversa.
  * Somente tools sandboxadas/locais: nunca gerência de escrita externa de
@@ -289,6 +305,12 @@ export async function dispatchChatBuildTool(opts: {
   conversationId: string | null;
   /** Bot dono do computador/cofre; ausente = resolvido pela conversa. */
   botId?: string | null;
+  /**
+   * Só o passo determinístico do harness (pedido classificado do
+   * usuário) pode carregar explicitNewRequest. Proposta do modelo
+   * nunca descarta gate sozinha (Fatia C): a flag é removida aqui.
+   */
+  harnessExplicitNewRequest?: boolean;
 }): Promise<ToolResult> {
   const executionId = opts.conversationId || "chat";
   switch (opts.name) {
@@ -302,7 +324,13 @@ export async function dispatchChatBuildTool(opts: {
     case "files.export_html":
       return await runExportTool(opts.name, opts.input, executionId, opts.userId);
     case "computer":
-      return await runComputerAgentStep({ userId: opts.userId, conversationId: opts.conversationId, input: opts.input, tool: opts.name, botId: opts.botId });
+      return await runComputerAgentStep({
+        userId: opts.userId,
+        conversationId: opts.conversationId,
+        input: opts.harnessExplicitNewRequest ? opts.input : stripExplicitNewRequest(opts.input),
+        tool: opts.name,
+        botId: opts.botId,
+      });
     case "github":
     case "vercel": {
       // Escritas externas dentro do escopo aprovado: runGithub/runVercel
@@ -445,7 +473,12 @@ function stepDetail(result: ToolResult): string {
     return (result.output || "(ok)").slice(0, 200);
   }
   const message = (result as { message?: string }).message;
-  return `${result.error}${message ? ` — ${message}` : ""}`.slice(0, 200);
+  // Detalhe de etapa vai para a tela: nunca código cru (SESSION_*,
+  // timeout do Playwright) — linguagem clara com recuperação.
+  return (
+    plainComputerError(`${result.error}${message ? ` — ${message}` : ""}`) ??
+    "o passo falhou — vou tentar outro caminho"
+  ).slice(0, 200);
 }
 
 /**
@@ -608,7 +641,7 @@ export async function runChatBuildFlow(opts: {
   let deterministicDetail: string | null = null;
   let deterministicTitle: string | null = null;
   if (browserMode && loopConversationId) {
-    const targetUrl = extractBrowserRequestUrl(opts.userText) ?? opts.targetUrl ?? null;
+    const targetUrl = opts.targetUrl ?? extractBrowserRequestUrl(opts.userText) ?? null;
     if (!(await isHumanInControl(loopConversationId, opts.userId))) {
       // Com URL: navega. SEM URL (pedido do balão sobre a página já
       // aberta, ex.: "me diga o título exato desta página"): lê a
@@ -640,6 +673,7 @@ export async function runChatBuildFlow(opts: {
         userId: opts.userId,
         conversationId: loopConversationId,
         botId: opts.botId,
+        harnessExplicitNewRequest: Boolean(targetUrl && !opts.resumeLivePage),
       });
       const stepResult: BuildStep = { tool: "computer", ok: result.ok, detail: stepDetail(result) };
       steps.push(stepResult);
@@ -757,7 +791,10 @@ export async function runChatBuildFlow(opts: {
       // vezes emite chamada nativa e o provedor rejeita ("Tool choice is
       // none, but model called a tool" — bateria 3, Wikipedia). Recupera
       // sozinho: 1 retry no modelo primário pedindo JSON puro no texto.
-      if (!modelToolChoiceRetried && /tool choice is none|called a tool/i.test(rawMessage)) {
+      const retryable =
+        /tool choice is none|called a tool/i.test(rawMessage) ||
+        classifyModelError(error, {}).retryable;
+      if (!modelToolChoiceRetried && retryable) {
         modelToolChoiceRetried = true;
         try {
           step = await chatCompletion(loopModelConfig, [
