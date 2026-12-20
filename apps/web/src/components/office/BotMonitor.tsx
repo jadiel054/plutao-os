@@ -230,6 +230,8 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
     runStatus: gateDto?.run?.status ?? null,
     waitingLogin: Boolean(gateDto?.gate),
     gateKind: gateDto?.gate?.kind ?? null,
+    gatePlatform: gateDto?.gate?.platform ?? null,
+    lastGateClosed: gateDto?.lastGateClosed ?? null,
   });
 
   return (
@@ -256,7 +258,9 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
               }`}
               data-testid="monitor-session-status"
             >
-              {presence.waitingLogin ? presence.label : phase.label}
+              {presence.waitingLogin || presence.cancelledWait || presence.tone === "working" || presence.tone === "human"
+                ? presence.label
+                : phase.label}
             </span>
           ) : null}
         </div>
@@ -333,6 +337,13 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
               conversationId={(data.computer?.conversationId ?? data.chat?.id)!}
               controller={data.computer?.controller ?? "agent"}
               knownStatus={data.computer?.status ?? null}
+              hideCloseControl
+              gatePending={Boolean(gateDto?.gate)}
+              gateKind={gateDto?.gate?.kind ?? null}
+              gatePlatform={gateDto?.gate?.platform ?? null}
+              runStatus={gateDto?.run?.status ?? null}
+              lastGateClosed={gateDto?.lastGateClosed ?? null}
+              botId={bot.id}
             />
           </div>
         ) : data ? (
@@ -343,7 +354,11 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
             <span>
               {data.bot.isArchived
                 ? "Bot arquivado: o computador permanece desligado."
-                : phase.phase === "inicializando"
+                : presence.waitingLogin
+                  ? `${presence.label.charAt(0).toUpperCase() + presence.label.slice(1)} — a tarefa parou no login e o card seguro está na conversa. Ligue o computador para ver a tela.`
+                  : presence.cancelledWait
+                    ? "Espera encerrada sem concluir — nenhum passo novo rodou. Pronto para trabalhar num novo pedido."
+                    : phase.phase === "inicializando"
                   ? "Ligando o computador — o primeiro quadro de tela aparece aqui."
                   : phase.phase === "erro"
                     ? data.sessionError
@@ -410,9 +425,15 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
           </div>
         ) : (
           <span className="text-[var(--text-secondary)]" data-testid="monitor-mission-empty">
-            {live
-              ? "Tarefa desta conversa em andamento no navegador."
-              : "Nenhuma missão em execução para este bot agora."}
+            {presence.waitingLogin || presence.executing
+              ? gateDto?.run?.objective
+                ? `Tarefa: ${humanizeActivityText(gateDto.run.objective).slice(0, 140)} — ${presence.label}.`
+                : `Tarefa desta conversa — ${presence.label}.`
+              : presence.cancelledWait
+                ? "Espera encerrada sem concluir — pronto para trabalhar num novo pedido."
+                : live
+                  ? "Computador ligado, sem tarefa em andamento agora."
+                  : "Nenhuma missão em execução para este bot agora."}
           </span>
         )}
       </div>

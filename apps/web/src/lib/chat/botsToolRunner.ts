@@ -142,7 +142,7 @@ export async function detectAndExecuteBotsTool(opts: {
       const status = await getBotOperationalStatus(target, opts.userId);
       const bot = directory.find((entry) => entry.id === target);
       lines.push(
-        `- ${bot?.name ?? target}: ${status.availability === "busy" ? "ocupado" : "disponível"} | missões ${status.totalMissions} (${status.runningMissions} em execução, ${status.completedMissions} concluídas, ${status.failedMissions} falhadas)${status.lastReport ? ` | último relatório: ${status.lastReport.body.slice(0, 160)}` : ""}`
+        `- ${bot?.name ?? target}: ${status.presence?.label ?? (status.availability === "busy" ? "ocupado" : "disponível")} | ${status.activeExecutions ?? status.runningMissions} em execução (missões: ${status.totalMissions} total, ${status.completedMissions} concluídas, ${status.failedMissions} falhadas)${status.lastReport ? ` | último relatório: ${status.lastReport.body.slice(0, 160)}` : ""}`
       );
     }
     return { executed: true, action: "status", contextText: lines.join("\n") };

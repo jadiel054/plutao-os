@@ -13,6 +13,7 @@ import Link from "next/link";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { fetchJson } from "@/lib/bots/client";
 import { humanizeActivityText, humanizeStateLabel } from "@/lib/chat/humanizeActivity";
+import { displayBotHandle } from "@/lib/bots/handle";
 
 export type OfficeBotDTO = {
   id: string;
@@ -26,9 +27,13 @@ export type OfficeBotDTO = {
   isArchived: boolean;
   officeStatus: string;
   presenceLabel?: string;
+  presenceTone?: string;
+  presenceObjective?: string | null;
   waitingLogin?: boolean;
+  cancelledWait?: boolean;
   availability: "busy" | "available";
   runningMissions: number;
+  activeExecutions?: number;
   pendingApprovalMissions: number;
   failedMissions: number;
   completedMissions: number;
@@ -64,8 +69,22 @@ const ATTENTION_LABEL: Record<string, string> = {
   falha_recente: "falha recente — pode precisar de intervenção",
 };
 
-function StatusBadge({ status }: { status: string }) {
-  const style = STATUS_STYLE[status] ?? STATUS_STYLE.disponivel;
+function StatusBadge({ bot }: { bot: OfficeBotDTO }) {
+  const style = STATUS_STYLE[bot.officeStatus] ?? STATUS_STYLE.disponivel;
+  // Selo = projeção única de presença quando ela diz algo acionável
+  // (esperando login nomeado, trabalhando, espera cancelada); o
+  // officeStatus só nomeia o resto (disponível/problema/concluiu).
+  const presenceWins =
+    !bot.isArchived &&
+    Boolean(bot.presenceLabel) &&
+    (bot.waitingLogin ||
+      bot.cancelledWait ||
+      bot.presenceTone === "working" ||
+      bot.presenceTone === "human" ||
+      bot.presenceTone === "waiting");
+  const label = presenceWins
+    ? bot.presenceLabel!.charAt(0).toUpperCase() + bot.presenceLabel!.slice(1)
+    : style.label;
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${style.className}`}
@@ -75,7 +94,7 @@ function StatusBadge({ status }: { status: string }) {
         aria-hidden
         className={`inline-block h-1.5 w-1.5 rounded-full bg-current ${style.pulse ? "animate-pulse" : ""}`}
       />
-      {style.label}
+      {label}
     </span>
   );
 }
@@ -239,10 +258,10 @@ export function OfficeFloor() {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate font-medium text-[var(--text-primary)]">{bot.name}</span>
-                    <StatusBadge status={bot.officeStatus} />
+                    <StatusBadge bot={bot} />
                   </div>
                   <div className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
-                    {bot.description?.slice(0, 90) || (bot.handle ? `@${bot.handle}` : "Sem especialidade definida")}
+                    {bot.description?.slice(0, 90) || displayBotHandle(bot.handle) || "Sem especialidade definida"}
                   </div>
                 </div>
               </div>
@@ -253,11 +272,22 @@ export function OfficeFloor() {
                     {humanizeActivityText(bot.currentMission.objective).slice(0, 80)}
                     {bot.currentMission.delegationRole ? ` · ${humanizeStateLabel(bot.currentMission.delegationRole)}` : ""}
                   </div>
+                ) : (bot.activeExecutions ?? bot.runningMissions) > 0 ? (
+                  // Tarefa do run sem missão: nomeia a tarefa/espera,
+                  // nunca "Sem missão" contradizendo o selo.
+                  <div className="truncate">
+                    <span className="text-[var(--text-primary)]">Tarefa:</span>{" "}
+                    {bot.presenceObjective
+                      ? humanizeActivityText(bot.presenceObjective).slice(0, 80)
+                      : bot.presenceLabel
+                        ? bot.presenceLabel.charAt(0).toUpperCase() + bot.presenceLabel.slice(1)
+                        : "em andamento no navegador"}
+                  </div>
                 ) : (
                   <div>Sem missão em execução</div>
                 )}
                 <div className="flex flex-wrap gap-x-3">
-                  <span>{bot.runningMissions} em execução</span>
+                  <span>{bot.activeExecutions ?? bot.runningMissions} em execução</span>
                   <span>{bot.delegatedMissions} recebidas por delegação</span>
                   {bot.delegationsMade > 0 ? <span>{bot.delegationsMade} delegações feitas</span> : null}
                 </div>

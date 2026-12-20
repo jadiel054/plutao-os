@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
-import { toolLogoFor, type ToolLogoId } from "@/lib/chat/toolLogos";
+import { providerDisplayName, toolLogoFor, type ToolLogoId } from "@/lib/chat/toolLogos";
 
 function GithubMark({ size }: { size: number }) {
   return (
@@ -37,6 +37,15 @@ function BrowserMark({ size }: { size: number }) {
   );
 }
 
+function ComputerMark({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden>
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M9 20h6M12 16v4" />
+    </svg>
+  );
+}
+
 function GenericMark({ size }: { size: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden>
@@ -50,6 +59,7 @@ const MARKS: Record<ToolLogoId, (p: { size: number }) => ReactElement> = {
   vercel: VercelMark,
   neon: NeonMark,
   browser: BrowserMark,
+  computer: ComputerMark,
   generic: GenericMark,
 };
 
@@ -67,7 +77,7 @@ export function ToolLogo({ provider, size = 14, className }: ToolLogoProps) {
   const id = toolLogoFor(provider);
   const Mark = MARKS[id];
   return (
-    <span className={`inline-flex items-center justify-center shrink-0 ${id === "neon" ? "" : "text-current"} ${className ?? ""}`} title={provider}>
+    <span className={`inline-flex items-center justify-center shrink-0 ${id === "neon" ? "" : "text-current"} ${className ?? ""}`} title={providerDisplayName(provider)}>
       <Mark size={size} />
     </span>
   );

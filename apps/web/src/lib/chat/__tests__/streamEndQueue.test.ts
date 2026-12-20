@@ -43,12 +43,12 @@ describe("decideStreamEnd — EOF sem done (bateria C)", () => {
     }
   });
 
-  it("done e erro nomeado não duplicam aviso", () => {
+  it("done com conteúdo e erro nomeado não duplicam aviso", () => {
     expect(
       decideStreamEnd({
         receivedDone: true,
         receivedError: false,
-        contentLength: 0,
+        contentLength: 42,
         toolSucceeded: false,
         sawStep: false,
       }).kind
@@ -62,6 +62,25 @@ describe("decideStreamEnd — EOF sem done (bateria C)", () => {
         sawStep: false,
       }).kind
     ).toBe("completed");
+  });
+});
+
+describe("decideStreamEnd — done vazio (Fatia E)", () => {
+  it("done com texto vazio não é sucesso silencioso, mesmo com ferramenta ok", () => {
+    for (const toolSucceeded of [false, true]) {
+      const decision = decideStreamEnd({
+        receivedDone: true,
+        receivedError: false,
+        contentLength: 0,
+        toolSucceeded,
+        sawStep: true,
+      });
+      expect(decision.kind).toBe("empty_done");
+      if (decision.kind === "empty_done") {
+        expect(decision.message).toContain("sem devolver resposta");
+        expect(decision.message).toContain("peça para continuar");
+      }
+    }
   });
 });
 

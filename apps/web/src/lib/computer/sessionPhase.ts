@@ -126,6 +126,10 @@ export type PresenceTone = "waiting" | "working" | "live" | "human" | "error" | 
 
 export type ComputerPresence = {
   live: boolean;
+  /** Execução efetiva (run/turno) — contadores contam isto, não o status cru. */
+  executing: boolean;
+  /** Gate cancelado/expirado sem passo novo: run "running" fantasma. */
+  cancelledWait: boolean;
   /** Rótulo único de presença (avatar/sala/Escritório/chat). */
   label: string;
   tone: PresenceTone;
@@ -157,7 +161,40 @@ export type PresenceInput = {
   /** Status do run vigente (queued/running/waiting_user/takeover/…). */
   runStatus?: string | null;
   hasMission?: boolean;
+  /** Último fechamento de gate do run (DTO/status) — pós-cancelamento. */
+  lastGateClosed?: { outcome: string; at: string | number } | null;
+  /**
+   * Houve passo novo depois do fechamento? false explícito (status leu
+   * os eventos) prova o fantasma em qualquer idade; undefined usa a
+   * janela recente para não esconder trabalho que o chamador não viu.
+   */
+  hasStepAfterGateClose?: boolean;
 };
+
+/** Janela em que cancelamento sem passo conhecido ainda é fantasma. */
+export const CANCELLED_WAIT_WINDOW_MS = 15 * 60 * 1000;
+
+const PLATFORM_LABELS: Record<string, string> = {
+  kiwify: "Kiwify",
+  hotmart: "Hotmart",
+  mercadolivre: "Mercado Livre",
+  "mercado-livre": "Mercado Livre",
+  shopee: "Shopee",
+  tiktok: "TikTok Shop",
+  "tiktok-shop": "TikTok Shop",
+  cakto: "Cakto",
+  github: "GitHub",
+  vercel: "Vercel",
+  instagram: "Instagram",
+  youtube: "YouTube",
+};
+
+/** Plataforma do gate em nome humano (nunca host/domínio interno cru). */
+export function gatePlatformLabel(raw: string | null | undefined): string | null {
+  const key = (raw ?? "").trim().toLowerCase().replace(/^www\./, "").split(".")[0] ?? "";
+  if (!key || key === "internal" || key === "plutao") return null;
+  return PLATFORM_LABELS[key] ?? (key.charAt(0).toUpperCase() + key.slice(1));
+}
 
 export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
   const now = input.now ?? Date.now();
@@ -166,7 +203,29 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
   const runStatus = (input.runStatus ?? "").toLowerCase();
   const waitingLogin =
     Boolean(input.waitingLogin) || Boolean(input.gateKind) || runStatus === "waiting_user";
-  const runExecuting = runStatus === "running" || runStatus === "queued";
+  // Pós-cancelamento (bateria D): o run volta "running" sem executar
+  // passo nenhum — presença "trabalhando" era falsa. Gate cancelado/
+  // expirado sem passo novo = espera encerrada, pronto para trabalhar.
+  // Turno local executando de verdade (input.executing) vence: é passo.
+  const closedOutcome = (input.lastGateClosed?.outcome ?? "").toLowerCase();
+  const closedAt =
+    typeof input.lastGateClosed?.at === "number"
+      ? input.lastGateClosed.at
+      : input.lastGateClosed?.at
+        ? Date.parse(input.lastGateClosed.at)
+        : NaN;
+  const cancelledWait = Boolean(
+    !waitingLogin &&
+      !input.executing &&
+      (runStatus === "running" || runStatus === "queued") &&
+      (closedOutcome === "cancelled" || closedOutcome === "canceled" || closedOutcome === "expired") &&
+      (input.hasStepAfterGateClose === false ||
+        (input.hasStepAfterGateClose === undefined &&
+          Number.isFinite(closedAt) &&
+          now - closedAt >= 0 &&
+          now - closedAt <= CANCELLED_WAIT_WINDOW_MS))
+  );
+  const runExecuting = !cancelledWait && (runStatus === "running" || runStatus === "queued");
   const executing = Boolean(input.executing) || runExecuting;
   const live =
     frameRecent ||
@@ -174,23 +233,28 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
     phase.phase === "reconectando" ||
     phase.phase === "inicializando" ||
     executing ||
-    waitingLogin;
-  const humanInControl = live && input.controller === "human";
+    waitingLogin ||
+    runStatus === "takeover";
+  const humanInControl = live && (input.controller === "human" || runStatus === "takeover");
   const agentInControl = live && !humanInControl && input.controller !== "unknown";
 
-  const computerLabel = frameRecent && phase.phase !== "ao-vivo"
-    ? "reconectando"
-    : phase.phase === "ao-vivo"
-      ? "conectado"
-      : phase.phase === "reconectando"
-        ? "reconectando"
-        : phase.phase === "inicializando"
-          ? "abrindo"
-          : executing || waitingLogin
-            ? "reconectando"
-            : phase.phase === "erro"
-              ? "falha"
-              : "desligado";
+  // Espera de login vence "desligado"/"falha" em TODAS as superfícies:
+  // sessão fora do ar com gate/run esperando é espera, não desligado.
+  const computerLabel = waitingLogin && phase.phase !== "ao-vivo" && phase.phase !== "inicializando"
+    ? "esperando seu login"
+    : frameRecent && phase.phase !== "ao-vivo"
+      ? "reconectando"
+      : phase.phase === "ao-vivo"
+        ? "conectado"
+        : phase.phase === "reconectando"
+          ? "reconectando"
+          : phase.phase === "inicializando"
+            ? "abrindo"
+            : executing
+              ? "reconectando"
+              : phase.phase === "erro"
+                ? "falha"
+                : "desligado";
   const controllerLabel = humanInControl
     ? "você no controle"
     : input.controller === "unknown" && live
@@ -202,16 +266,27 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
   let label: string;
   let tone: PresenceTone;
   if (waitingLogin) {
+    const platform = gatePlatformLabel(input.gatePlatform);
     label =
       input.gateKind === "manual_login"
-        ? "esperando seu login manual"
-        : "esperando seu login";
+        ? platform
+          ? `esperando seu login manual na ${platform}`
+          : "esperando seu login manual"
+        : platform
+          ? `esperando seu login na ${platform}`
+          : "esperando seu login";
     tone = "waiting";
+  } else if (cancelledWait && !humanInControl) {
+    label = closedOutcome === "expired" ? "espera expirada" : "espera cancelada";
+    tone = "idle";
   } else if (humanInControl) {
     label = "você no controle";
     tone = "human";
   } else if (executing) {
-    label = "trabalhando no navegador";
+    label =
+      runStatus === "queued" && !input.executing
+        ? "na fila para trabalhar"
+        : "trabalhando no navegador";
     tone = "working";
   } else if (phase.phase === "inicializando") {
     label = "abrindo o navegador…";
@@ -232,6 +307,8 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
 
   return {
     live,
+    executing,
+    cancelledWait,
     label,
     tone,
     agentInControl,
@@ -241,7 +318,7 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
     controllerLabel,
     missionLabel: input.hasMission
       ? null
-      : executing || waitingLogin || live
+      : executing || waitingLogin
         ? "Tarefa desta conversa"
         : null,
   };

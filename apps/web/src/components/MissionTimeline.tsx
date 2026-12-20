@@ -11,6 +11,31 @@ export type TimelineEvent = {
   tone?: "neutral" | "active" | "success" | "warning" | "danger";
 };
 
+const KIND_LABEL: Record<TimelineEvent["kind"], string> = {
+  created: "criação",
+  status: "estado",
+  task: "tarefa",
+  execution: "execução",
+  evidence: "evidência",
+  checkpoint: "ponto de retomada",
+};
+
+const SOURCE_LABEL: Record<string, string> = {
+  tool: "ferramenta",
+  observation: "resultado observado",
+  evidence: "evidência",
+  system: "sistema",
+  agent: "agente",
+  user: "você",
+  computer: "computador",
+  checkpoint: "ponto de retomada",
+};
+
+function humanSource(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  return SOURCE_LABEL[key] ?? humanizeStateLabel(raw);
+}
+
 const TONE_DOT: Record<NonNullable<TimelineEvent["tone"]>, string> = {
   neutral: "bg-[var(--text-muted)]",
   active: "bg-[var(--nucleo)]",
@@ -78,7 +103,7 @@ export function buildMissionTimeline(input: {
     id: `created-${input.missionId}`,
     kind: "created",
     label: "Missão criada",
-    detail: input.objective.slice(0, 120),
+    detail: humanizeActivityText(input.objective).slice(0, 120),
     at: input.createdAt,
     tone: "neutral",
   });
@@ -86,7 +111,7 @@ export function buildMissionTimeline(input: {
   events.push({
     id: `status-${input.missionId}-${input.status}`,
     kind: "status",
-    label: `Status: ${input.status}`,
+    label: `Estado: ${humanizeStateLabel(input.status)}`,
     detail: "Estado atual da missão",
     tone: statusTone(input.status),
   });
@@ -121,7 +146,7 @@ export function buildMissionTimeline(input: {
     events.push({
       id: `task-${t.id}`,
       kind: "task",
-      label: t.title,
+      label: humanizeActivityText(t.title),
       detail: `Tarefa · ${humanizeStateLabel(t.status)}`,
       tone: statusTone(t.status),
     });
@@ -131,8 +156,8 @@ export function buildMissionTimeline(input: {
     events.push({
       id: `ev-${e.id}`,
       kind: "evidence",
-      label: `${e.source || "evidence"} · ${e.type || "item"}`,
-      detail: e.content.slice(0, 160),
+      label: `${humanSource(e.source || "evidence")} · ${humanSource(e.type || "item")}`,
+      detail: humanizeActivityText(e.content).slice(0, 160),
       at: e.createdAt,
       tone: "success",
     });
@@ -183,7 +208,7 @@ export function MissionTimeline({
                 </p>
               ) : null}
               <span className="mt-1 inline-block text-xs font-mono uppercase tracking-wide text-[var(--text-muted)]">
-                {ev.kind}
+                {KIND_LABEL[ev.kind]}
               </span>
             </div>
           </li>

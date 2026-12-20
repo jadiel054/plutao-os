@@ -13,7 +13,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { BotAvatar } from "./BotAvatar";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
-import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
+import { BOT_TOOL_CATALOG, botAutonomyLabel } from "@/lib/bots/constants";
+import { displayBotHandle } from "@/lib/bots/handle";
 import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
 import { humanizeActivityText, humanizeStateLabel, humanizeToolName } from "@/lib/chat/humanizeActivity";
 import { COMPUTER_VAULT_PLATFORMS, resolveIntegrationState, resolvePlatformIntegrationState, vaultLoginSaved, type McpServerLike } from "@/lib/connectors/integrationState";
@@ -67,6 +68,8 @@ type BotTask = {
 type BotStatusInfo = {
   availability: "busy" | "available";
   runningMissions: number;
+  activeExecutions?: number;
+  presence?: { label: string; waitingLogin: boolean; cancelledWait?: boolean };
   completedMissions: number;
   failedMissions: number;
   totalMissions: number;
@@ -215,7 +218,7 @@ function OverviewPanel({
           <div className="min-w-0">
             <p className="truncate text-base font-bold">{bot.name}</p>
             <p className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-              {bot.handle ?? "endereço interno pendente"}
+              {displayBotHandle(bot.handle) ?? "identificador pendente"}
             </p>
           </div>
         </div>
@@ -224,7 +227,7 @@ function OverviewPanel({
             Estado: {bot.isArchived || bot.status === "archived" ? "arquivado" : bot.status === "draft" ? "rascunho" : "ativo"}
           </li>
           <li>
-            Disponibilidade: {status ? (status.availability === "busy" ? "ocupado (missão em execução)" : "disponível") : "…"}
+            Disponibilidade: {status ? (status.presence ? status.presence.label : status.availability === "busy" ? `ocupado (${status.activeExecutions ?? status.runningMissions} em execução)` : "disponível") : "…"}
           </li>
           <li>
             Ferramentas:{" "}
@@ -235,7 +238,7 @@ function OverviewPanel({
                 : "nenhuma (somente conversa)";
             })()}
           </li>
-          <li>Autonomia: {bot.autonomyLevel ?? "standard"}</li>
+          <li>{botAutonomyLabel(bot.autonomyLevel)}</li>
         </ul>
       </div>
       <div className={panelClass}>

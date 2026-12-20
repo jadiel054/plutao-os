@@ -7,7 +7,13 @@
  * Regra: conteúdo ou ferramenta concluída recebidos = turno
  * entregue (a confirmação final se perdeu, a resposta não).
  * Nada recebido = interrupção nomeada com recuperação.
+ *
+ * Fatia E: `done` com texto vazio (sem delta e sem full) também
+ * NÃO é sucesso silencioso — é interrupção nomeada, mesmo que uma
+ * ferramenta tenha concluído: sem resposta, não há turno entregue.
  */
+import { EMPTY_DONE_NAMED_MESSAGE } from "./emptyAnswer";
+
 export type StreamEndInput = {
   receivedDone: boolean;
   receivedError: boolean;
@@ -22,10 +28,14 @@ export type StreamEndInput = {
 export type StreamEndDecision =
   | { kind: "completed" }
   | { kind: "delivered_without_confirmation"; message: string }
-  | { kind: "interrupted"; message: string };
+  | { kind: "interrupted"; message: string }
+  | { kind: "empty_done"; message: string };
 
 export function decideStreamEnd(input: StreamEndInput): StreamEndDecision {
-  if (input.receivedDone) return { kind: "completed" };
+  if (input.receivedDone) {
+    if (input.contentLength > 0) return { kind: "completed" };
+    return { kind: "empty_done", message: EMPTY_DONE_NAMED_MESSAGE };
+  }
   if (input.receivedError) return { kind: "completed" }; // erro já nomeado no stream
   if (input.contentLength > 0 || input.toolSucceeded) {
     return {

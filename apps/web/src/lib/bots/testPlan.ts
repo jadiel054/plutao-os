@@ -89,7 +89,7 @@ export function diagnoseBot(
       label: "Ferramenta de risco",
       status: "warn",
       detail:
-        "Terminal sandbox habilitado: continua dependente da flag do runtime e do workspace isolado; use apenas se o bot realmente precisar.",
+        "Terminal isolado habilitado: continua dependente da configuração do servidor e da área isolada; use apenas se o bot realmente precisar.",
     });
   }
 

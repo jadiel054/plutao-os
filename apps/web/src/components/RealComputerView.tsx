@@ -43,9 +43,21 @@ type Props = {
    * (intervenção), o quadro não duplica o botão de devolver.
    */
   hideReleaseControl?: boolean;
+  /** Pai já oferece assumir (intervenção/painel): quadro só mostra a tela. */
+  hideTakeoverControl?: boolean;
+  /** Pai já oferece encerrar sessão (sala): um Encerrar por superfície. */
+  hideCloseControl?: boolean;
+  /** Gate de login pendente: devolver direto MANTÉM a espera (keep). */
+  gatePending?: boolean;
+  gateKind?: string | null;
+  gatePlatform?: string | null;
+  runStatus?: string | null;
+  lastGateClosed?: { outcome: string; at: string } | null;
+  /** Bot dono do run (devolução resolve o gate por identidade). */
+  botId?: string | null;
 };
 
-export function RealComputerView({ conversationId, controller, knownStatus, hideReleaseControl }: Props) {
+export function RealComputerView({ conversationId, controller, knownStatus, hideReleaseControl, hideTakeoverControl, hideCloseControl, gatePending, gateKind, gatePlatform, runStatus, lastGateClosed, botId }: Props) {
   const [status, setStatus] = useState<ComputerViewStatus>("offline");
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,7 +90,13 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
         const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action }),
+          // Devolver direto do quadro com login pendente mantém a
+          // espera aberta (keep) — semântica nomeada no botão.
+          body: JSON.stringify(
+            action === "release" && gatePending
+              ? { action, gateOutcome: "keep", botId: botId ?? undefined }
+              : { action }
+          ),
         });
         if (!res.ok) {
           const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
@@ -91,7 +109,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
         setControlBusy(false);
       }
     },
-    [controlBusy, conversationId]
+    [controlBusy, conversationId, gatePending, botId]
   );
   const esRef = useRef<EventSource | null>(null);
   const statusRef = useRef<ComputerViewStatus>("offline");
@@ -402,6 +420,11 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
     controller: humanControlled ? "human" : "agent",
     frameAt,
     now: nowTick,
+    waitingLogin: Boolean(gatePending),
+    gateKind: gateKind ?? null,
+    gatePlatform: gatePlatform ?? null,
+    runStatus: runStatus ?? null,
+    lastGateClosed: lastGateClosed ?? null,
   });
   const browserStateLostHint =
     status === "reconnecting" || status === "expired"
@@ -412,7 +435,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
     <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-          Tela do computador · {!loaded && !knownLive ? "verificando…" : `${presence.computerLabel} · ${presence.controllerLabel}`}
+          Tela do computador · {!loaded && !knownLive && !presence.waitingLogin ? "verificando…" : presence.waitingLogin ? presence.label : `${presence.computerLabel} · ${presence.controllerLabel}`}
         </p>
         {leaseMsLeft !== null && active ? (
           <span className="text-[11px] text-[var(--text-muted)]">
@@ -503,7 +526,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
             Reconectar
           </button>
         ) : null}
-        {active || displayStatus === "creating" || displayStatus === "reconnecting" ? (
+        {!hideCloseControl && (active || displayStatus === "creating" || displayStatus === "reconnecting") ? (
           confirmingClose ? (
             <>
               <button
@@ -534,7 +557,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
             </button>
           )
         ) : null}
-        {active && !humanControlled ? (
+        {active && !humanControlled && !hideTakeoverControl ? (
           <button
             type="button"
             disabled={controlBusy}
@@ -554,12 +577,16 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
               data-testid="computer-release"
               className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
             >
-              {controlBusy ? "Devolvendo…" : "Devolver controle ao bot"}
+              {controlBusy
+                ? "Devolvendo…"
+                : gatePending
+                  ? "Devolver sem concluir"
+                  : "Devolver controle ao bot"}
             </button>
             <span className="text-[11px] text-[var(--text-muted)]">
-              Você está no controle: toque/clique na tela, arraste para rolar e digite direto
-              no site. Ao devolver, o bot retoma o objetivo — se houver login pendente, a
-              espera continua aberta no card para você concluir ou cancelar.
+              {gatePending
+                ? "Você está no controle. Devolver sem concluir mantém a espera de login aberta no card da conversa — a tarefa não retoma até você concluir ou cancelar o login."
+                : "Você está no controle: toque/clique na tela, arraste para rolar e digite direto no site. Ao devolver, o bot retoma o objetivo."}
             </span>
           </>
         ) : null}

@@ -220,7 +220,7 @@ describe("buildBotContextBlock — composição do system prompt", () => {
     const block = buildBotContextBlock(makeBot({ tools: ["note", "github"] }));
     expect(block).toContain("FERRAMENTAS HABILITADAS NESTE BOT: Notas de trabalho, GitHub.");
     expect(block).toContain("FERRAMENTAS DESABILITADAS NESTE BOT:");
-    expect(block).toContain("Terminal sandbox");
+    expect(block).toContain("Terminal isolado");
     expect(block).toContain("nunca simule a execução");
   });
 

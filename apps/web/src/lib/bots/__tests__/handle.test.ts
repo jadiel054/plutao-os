@@ -9,6 +9,7 @@ import {
   BOT_HANDLE_DOMAIN,
   allocateBotHandle,
   botHandleFromName,
+  displayBotHandle,
   isBotAutonomyLevel,
   isValidBotHandle,
   slugifyHandlePart,
@@ -65,5 +66,15 @@ describe("isBotAutonomyLevel", () => {
   it("aceita apenas níveis definidos", () => {
     expect(isBotAutonomyLevel("standard")).toBe(true);
     expect(isBotAutonomyLevel("god-mode")).toBe(false);
+  });
+});
+
+describe("displayBotHandle — tela sem domínio interno", () => {
+  it("mostra só o handle limpo com @", () => {
+    expect(displayBotHandle("bot-loja.plutao.internal")).toBe("@bot-loja");
+    expect(displayBotHandle("vendas.internal")).toBe("@vendas");
+    expect(displayBotHandle("@vendas")).toBe("@vendas");
+    expect(displayBotHandle(null)).toBeNull();
+    expect(displayBotHandle("")).toBeNull();
   });
 });

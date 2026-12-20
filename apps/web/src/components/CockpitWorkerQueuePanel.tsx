@@ -340,7 +340,7 @@ export function CockpitWorkerQueuePanel({ onNotify }: Props) {
           )}
           {(c?.waitingApproval ?? 0) > 0 && (
             <p className="text-xs text-violet-400/90">
-              {c!.waitingApproval} job(s) aguardando Write Gate — aprove o card no chat ou ative autonomia
+              {c!.waitingApproval} tarefa(s) aguardando sua confirmação antes de gravar — aprove o card no chat ou ative autonomia
               elevada/total em Configurações → Conta.
             </p>
           )}

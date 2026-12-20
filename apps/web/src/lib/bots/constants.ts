@@ -42,20 +42,20 @@ export const BOT_TOOL_CATALOG: readonly BotToolDefinition[] = [
     id: "filesystem",
     label: "Arquivos do workspace",
     description:
-      "Arquivos do workspace durável do bot (bots.workspace.list/read/write, persistidos no banco) e do sandbox da conversa.",
+      "Arquivos da área de trabalho durável do bot e do ambiente isolado da conversa.",
     risk: "medium",
   },
   {
     id: "process",
-    label: "Terminal sandbox",
-    description: "Execução de comandos permitidos no sandbox (depende de flag do runtime).",
+    label: "Terminal isolado",
+    description: "Execução de comandos permitidos no ambiente isolado do bot.",
     risk: "high",
   },
   {
     id: "network",
     label: "Rede interna",
     description:
-      "Comunicação interna real com Nix e outros bots autorizados (bots.search/status/message/delegate/remember), com limites anti-loop.",
+      "Comunicação interna real com Nix e outros bots autorizados, com limites anti-loop.",
     risk: "medium",
   },
   {
@@ -67,7 +67,7 @@ export const BOT_TOOL_CATALOG: readonly BotToolDefinition[] = [
   {
     id: "github",
     label: "GitHub",
-    description: "Consulta e escrita em repositórios do conector GitHub (escrita passa pelo Write Gate).",
+    description: "Consulta e escrita em repositórios do conector GitHub (escrita pede sua confirmação antes de gravar).",
     risk: "medium",
     requiresConnector: true,
   },
@@ -158,4 +158,17 @@ export function unknownBotToolIds(raw: unknown): string[] {
 
 export function isBotStatus(value: unknown): value is BotStatus {
   return typeof value === "string" && (BOT_STATUSES as readonly string[]).includes(value);
+}
+
+/** Rótulo humano do nível de autonomia do bot (nunca "standard" cru). */
+export function botAutonomyLabel(level: string | null | undefined): string {
+  switch ((level ?? "standard").toLowerCase()) {
+    case "supervised":
+      return "Autonomia supervisionada";
+    case "autonomous":
+      return "Autonomia ampla";
+    case "standard":
+    default:
+      return "Autonomia padrão";
+  }
 }

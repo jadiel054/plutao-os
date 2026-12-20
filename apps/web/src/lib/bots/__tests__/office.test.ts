@@ -363,3 +363,43 @@ describe("listChildMissions / countActiveChildMissions", () => {
     await expect(countActiveChildMissions("user-1", "p1")).rejects.toThrow("db off");
   });
 });
+
+describe("getOfficeOverview — run conta como execução (bateria D)", () => {
+  it("tarefa no navegador sem missão: 1 em execução, trabalhando agora", async () => {
+    seedBot();
+    state.statuses.set("bot-1", emptyStatus({
+      availability: "busy",
+      activeExecutions: 1,
+      presence: {
+        label: "esperando seu login na Kiwify", tone: "waiting", waitingLogin: true,
+        executing: false, cancelledWait: false, runStatus: "waiting_user",
+        objective: "entrar na Kiwify", lastGateClosed: null,
+      },
+    }));
+    const overview = await getOfficeOverview("user-1");
+    expect(overview.bots[0].activeExecutions).toBe(1);
+    expect(overview.bots[0].runningMissions).toBe(0);
+    expect(overview.bots[0].officeStatus).toBe("aguardando_login");
+    expect(overview.bots[0].presenceLabel).toBe("esperando seu login na Kiwify");
+    expect(overview.bots[0].presenceObjective).toBe("entrar na Kiwify");
+    expect(overview.team.busy).toBe(1);
+  });
+
+  it("fantasma pós-cancelamento: disponível, 0 trabalhando", async () => {
+    seedBot();
+    state.statuses.set("bot-1", emptyStatus({
+      availability: "available",
+      activeExecutions: 0,
+      presence: {
+        label: "espera cancelada", tone: "idle", waitingLogin: false,
+        executing: false, cancelledWait: true, runStatus: "running",
+        objective: "entrar na Kiwify",
+        lastGateClosed: { outcome: "cancelled", at: "2026-12-20T12:00:00Z" },
+      },
+    }));
+    const overview = await getOfficeOverview("user-1");
+    expect(overview.bots[0].officeStatus).toBe("disponivel");
+    expect(overview.bots[0].activeExecutions).toBe(0);
+    expect(overview.team.busy).toBe(0);
+  });
+});

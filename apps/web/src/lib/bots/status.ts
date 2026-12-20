@@ -17,6 +17,13 @@ export type BotOperationalStatus = {
   /** "busy" quando há missão RUNNING; "available" caso contrário. */
   availability: "busy" | "available";
   runningMissions: number;
+  /**
+   * Execuções ativas de verdade: missões em execução + tarefa do run
+   * (navegador/esperando login/controle humano). Contador único do
+   * Escritório/card — run sem missão conta 1, nunca "0 em execução"
+   * com o bot trabalhando/esperando login.
+   */
+  activeExecutions: number;
   pendingApprovalMissions: number;
   failedMissions: number;
   completedMissions: number;
@@ -30,8 +37,12 @@ export type BotOperationalStatus = {
     label: string;
     tone: PresenceTone;
     waitingLogin: boolean;
+    /** Run/turno executando de verdade (fantasma pós-cancelamento fora). */
+    executing: boolean;
+    cancelledWait: boolean;
     runStatus: string | null;
     objective: string | null;
+    lastGateClosed: { outcome: string; at: string } | null;
   };
   lastReport: {
     id: string;
@@ -51,11 +62,12 @@ export async function getBotOperationalStatus(
     botId,
     availability: "available",
     runningMissions: 0,
+    activeExecutions: 0,
     pendingApprovalMissions: 0,
     failedMissions: 0,
     completedMissions: 0,
     totalMissions: 0,
-    presence: { label: "pronto para trabalhar", tone: "idle", waitingLogin: false, runStatus: null, objective: null },
+    presence: { label: "pronto para trabalhar", tone: "idle", waitingLogin: false, executing: false, cancelledWait: false, runStatus: null, objective: null, lastGateClosed: null },
     lastReport: null,
   };
   try {
@@ -102,38 +114,84 @@ export async function getBotOperationalStatus(
     // Presença do run/gate (falha de leitura não inventa presença:
     // cai para a derivação por missões abaixo).
     let presence = empty.presence;
+    let runCountsAsExecution = false;
     try {
       const store = getRunStore();
       const run = await store.findActiveRunForBot(botId);
       if (run && run.userId === userId) {
         const gate = await store.getPendingGate(run.id);
+        // Sem gate pendente, o último fechamento separa retomada real
+        // do fantasma pós-cancelamento (run volta "running" parado).
+        let lastGateClosed: { outcome: string; at: string } | null = null;
+        let hasStepAfterGateClose: boolean | undefined;
+        if (!gate) {
+          const events = await store.listEvents(run.id).catch(() => []);
+          for (let i = events.length - 1; i >= 0; i--) {
+            const event = events[i]!;
+            if (event.type === "gate_resolved" || event.type === "gate_cancelled") {
+              const outcome =
+                typeof event.payload.gateOutcome === "string"
+                  ? event.payload.gateOutcome
+                  : event.type === "gate_resolved"
+                    ? "resolved"
+                    : "cancelled";
+              lastGateClosed = { outcome, at: event.createdAt.toISOString() };
+              hasStepAfterGateClose = events.some(
+                (e) => e.seq > event.seq && !e.type.startsWith("gate_")
+              );
+              break;
+            }
+          }
+        }
         const derived = deriveComputerPresence({
           runStatus: run.status,
           waitingLogin: Boolean(gate),
           gateKind: gate?.kind ?? null,
-          executing: running > 0,
+          gatePlatform: gate?.platform ?? null,
+          lastGateClosed,
+          hasStepAfterGateClose,
         });
-        presence = {
-          label: derived.label,
-          tone: derived.tone,
-          waitingLogin: derived.waitingLogin,
-          runStatus: run.status,
-          objective: run.objective,
-        };
+        runCountsAsExecution =
+          derived.executing || derived.waitingLogin || derived.humanInControl;
+        presence =
+          derived.cancelledWait && running > 0
+            ? {
+                // Missão executando de verdade vence o fantasma do run.
+                label: "trabalhando",
+                tone: "working",
+                waitingLogin: false,
+                executing: true,
+                cancelledWait: true,
+                runStatus: run.status,
+                objective: run.objective,
+                lastGateClosed,
+              }
+            : {
+                label: derived.label,
+                tone: derived.tone,
+                waitingLogin: derived.waitingLogin,
+                executing: derived.executing,
+                cancelledWait: derived.cancelledWait,
+                runStatus: run.status,
+                objective: run.objective,
+                lastGateClosed,
+              };
       } else if (running > 0) {
-        presence = { label: "trabalhando", tone: "working", waitingLogin: false, runStatus: null, objective: null };
+        presence = { label: "trabalhando", tone: "working", waitingLogin: false, executing: true, cancelledWait: false, runStatus: null, objective: null, lastGateClosed: null };
       }
     } catch {
       if (running > 0) {
-        presence = { label: "trabalhando", tone: "working", waitingLogin: false, runStatus: null, objective: null };
+        presence = { label: "trabalhando", tone: "working", waitingLogin: false, executing: true, cancelledWait: false, runStatus: null, objective: null, lastGateClosed: null };
       }
     }
 
+    const activeExecutions = running + (runCountsAsExecution ? 1 : 0);
     return {
       botId,
-      availability: running > 0 || presence.runStatus ? "busy" : "available",
+      availability: activeExecutions > 0 ? "busy" : "available",
       presence,
       runningMissions: running,
+      activeExecutions,
       pendingApprovalMissions: 0,
       failedMissions: failed,
       completedMissions: completed,

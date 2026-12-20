@@ -32,6 +32,10 @@ type ComputerStatusResponse = {
 export function ComputerInterventionCard({ conversationId, preferredBotId }: Props) {
   const [controller, setController] = useState<"agent" | "human" | "unknown" | null>(null);
   const [waiting, setWaiting] = useState(false);
+  const [gateKind, setGateKind] = useState<string | null>(null);
+  const [gatePlatform, setGatePlatform] = useState<string | null>(null);
+  const [runStatus, setRunStatus] = useState<string | null>(null);
+  const [lastGateClosed, setLastGateClosed] = useState<{ outcome: string; at: string } | null>(null);
   const [reason, setReason] = useState<string | null>(null);
   const [objective, setObjective] = useState<string | null>(null);
   const [supersededObjective, setSupersededObjective] = useState<string | null>(null);
@@ -66,6 +70,10 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
       if (res.ok) {
         const data = (await res.json()) as PendingGateDto;
         setWaiting(Boolean(data.gate));
+        setGateKind(data.gate?.kind ?? null);
+        setGatePlatform(data.gate?.platform ?? null);
+        setRunStatus(data.run?.status ?? null);
+        setLastGateClosed(data.lastGateClosed ?? null);
         setReason(data.gate?.reason ? humanizeActivityText(data.gate.reason) : null);
         setObjective(data.run?.objective ? humanizeActivityText(data.run.objective) : null);
         setSupersededObjective(data.superseded?.objective || null);
@@ -219,6 +227,14 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
           conversationId={conversationId}
           controller={humanInControl ? "human" : "agent"}
           hideReleaseControl
+          hideTakeoverControl
+          hideCloseControl
+          gatePending={waiting}
+          gateKind={gateKind}
+          gatePlatform={gatePlatform}
+          runStatus={runStatus}
+          lastGateClosed={lastGateClosed}
+          botId={preferredBotId ?? null}
         />
       ) : null}
 

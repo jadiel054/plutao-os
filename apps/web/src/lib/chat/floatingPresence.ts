@@ -49,7 +49,9 @@ export type PresenceBrowserInput = {
   /** Gate de login pendente do run (Fatia D: presença lê o gate). */
   waitingLogin?: boolean;
   gateKind?: string | null;
+  gatePlatform?: string | null;
   runStatus?: string | null;
+  lastGateClosed?: { outcome: string; at: string } | null;
 } | null;
 
 export type PresenceInput = {
@@ -102,13 +104,12 @@ export function deriveFloatingPresence(input: PresenceInput): FloatingPresence {
       frameAt: browser.frameAt,
       waitingLogin: true,
       gateKind: browser.gateKind,
+      gatePlatform: browser.gatePlatform,
       runStatus: browser.runStatus,
     });
     return {
       kind: "approval",
-      label: presence.label === "esperando seu login manual"
-        ? "Esperando seu login manual"
-        : "Esperando seu login",
+      label: presence.label.charAt(0).toUpperCase() + presence.label.slice(1),
       avatarState: "idle",
       active: true,
     };
@@ -173,6 +174,7 @@ export function deriveFloatingPresence(input: PresenceInput): FloatingPresence {
       controller: browser.controller,
       frameAt: browser.frameAt,
       runStatus: browser.runStatus,
+      lastGateClosed: browser.lastGateClosed,
     });
     if (presence.live && presence.tone !== "idle") {
       return {
@@ -225,7 +227,9 @@ export function deriveBrowserCardView(input: {
   browserToolExecuting: boolean;
   waitingLogin?: boolean;
   gateKind?: string | null;
+  gatePlatform?: string | null;
   runStatus?: string | null;
+  lastGateClosed?: { outcome: string; at: string } | null;
 }): BrowserCardView {
   const { sessionStatus, controller, hasFrame, browserToolExecuting } = input;
   const presence = deriveComputerPresence({
@@ -238,7 +242,9 @@ export function deriveBrowserCardView(input: {
     executing: browserToolExecuting,
     waitingLogin: input.waitingLogin,
     gateKind: input.gateKind,
+    gatePlatform: input.gatePlatform,
     runStatus: input.runStatus,
+    lastGateClosed: input.lastGateClosed,
   });
 
   if (!presence.live && !browserToolExecuting) {
@@ -246,9 +252,7 @@ export function deriveBrowserCardView(input: {
   }
 
   const statusLabel = presence.waitingLogin
-    ? presence.label === "esperando seu login manual"
-      ? "Esperando seu login manual no navegador"
-      : "Esperando seu login no navegador"
+    ? `${presence.label.charAt(0).toUpperCase() + presence.label.slice(1)} no navegador`
     : !sessionStatus && browserToolExecuting
       ? "Usando o navegador…"
       : presence.computerLabel === "conectado"

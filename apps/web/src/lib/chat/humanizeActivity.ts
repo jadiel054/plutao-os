@@ -82,6 +82,28 @@ const STATE_LABELS: Record<string, string> = {
   pending: "pendente",
   available: "disponível",
   busy: "ocupado",
+  standard: "padrão",
+  supervised: "supervisionada",
+  autonomous: "ampla",
+  elevated: "elevada",
+  full: "total",
+  checkpoint: "ponto de retomada",
+  sandbox: "ambiente isolado",
+  write_gate: "confirmação antes de gravar",
+  gate_pending: "aguardando sua aprovação",
+  waiting_login: "esperando seu login",
+  manual_login: "login manual",
+  computer: "computador",
+  blocked: "bloqueado",
+  verifying: "verificando resultado",
+  planning: "planejando",
+  understanding: "entendendo o pedido",
+  correcting: "corrigindo",
+  inconclusive: "inconclusivo",
+  created: "criado",
+  archived: "arquivado",
+  draft: "rascunho",
+  active: "ativo",
 };
 
 export function humanizeStateLabel(raw: string | null | undefined): string {
@@ -201,7 +223,20 @@ const TERM_REPLACEMENTS: Array<[RegExp, string | ((match: string, ...groups: str
   [/\bwaiting_approval\b/gi, "aguardando sua aprovação"],
   [/\bsem bot da conversa\b/gi, "escolha no card qual bot guarda o login"],
   [/\bcheckpoint\b/gi, "ponto de retomada"],
-  [/\bsandbox\b/gi, "área de prévia"],
+  // Confirmação antes de gravar (nunca "Write Gate" na tela).
+  [/\bwrite[ _-]?gates\b/gi, "confirmações antes de gravar"],
+  [/\bwrite[ _-]?gate\b/gi, "confirmação antes de gravar"],
+  [/\bterminal sandbox\b/gi, "terminal isolado"],
+  [/\bsandbox isolado\b/gi, "ambiente isolado"],
+  [/\bsandbox\b/gi, "ambiente isolado"],
+  // Autonomia crua em texto ("Autonomia: standard").
+  [/\bautonomia:\s*standard\b/gi, "Autonomia padrão"],
+  [/\bautonomia:\s*supervised\b/gi, "Autonomia supervisionada"],
+  [/\bautonomia:\s*autonomous\b/gi, "Autonomia ampla"],
+  [/\bstandard\b/gi, "padrão"],
+  // Ferramenta solta em inglês vira Computador (capitalização da frase
+  // é do chamador; aqui o termo nunca fica "computer" cru).
+  [/(?<![\w./-])computer(?![\w/-]|\.[a-z])/gi, "computador"],
   [/\bbrowser_(navigate|click|type|snapshot|screenshot|scroll|wait|back|forward|reload|evaluate|step)\b/gi,
     (_m: string, verb: string) => humanizeToolName(`browser_${verb.toLowerCase()}`)],
   // Host interno do bot nunca aparece: é o computador dele, não um site.

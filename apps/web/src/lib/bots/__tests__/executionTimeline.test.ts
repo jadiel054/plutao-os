@@ -61,3 +61,29 @@ describe("buildExecutionTimeline — estado real (bateria 2026-12-19)", () => {
     expect(labels).toContain("Esperando você");
   });
 });
+
+describe("buildExecutionTimeline — presença do run/gate", () => {
+  it("esperando login vence computador desligado e nomeia a plataforma", () => {
+    const items = buildExecutionTimeline({
+      computerStatus: "offline",
+      presence: {
+        runStatus: "waiting_user", waitingLogin: true, gateKind: "login_password",
+        gatePlatform: "kiwify", objective: "entrar na Kiwify", since: "2026-12-20T12:00:00Z",
+      },
+    });
+    expect(items[0]?.label).toBe("Esperando seu login na Kiwify");
+    expect(JSON.stringify(items)).not.toContain("Computador desligado");
+  });
+
+  it("fantasma pós-cancelamento não vira trabalhando", () => {
+    const items = buildExecutionTimeline({
+      computerStatus: "ready",
+      presence: {
+        runStatus: "running",
+        lastGateClosed: { outcome: "cancelled", at: new Date(Date.now() - 60_000).toISOString() },
+      },
+    });
+    expect(items.some((i) => i.label === "Espera cancelada")).toBe(true);
+    expect(JSON.stringify(items)).not.toContain("Trabalhando no navegador");
+  });
+});

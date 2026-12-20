@@ -95,15 +95,30 @@ import {
 } from "@/lib/chat/turnTimeline";
 import {
   captureQueuedContext,
+  COMPOSER_QUEUE_MAX,
   COMPOSER_QUEUE_STORAGE_KEY,
   enqueueComposerMessage,
   nextQueuedAfterTurn,
   parsePersistedComposerQueue,
   queuedMessageLabel,
   serializeComposerQueue,
-  type TurnEndReason,
 } from "@/lib/chat/composerQueue";
 import { decideStreamEnd } from "@/lib/chat/streamEnd";
+import { EMPTY_DONE_NAMED_MESSAGE } from "@/lib/chat/emptyAnswer";
+import {
+  claimServerQueueItem,
+  deleteServerQueueItem,
+  fetchServerQueue,
+  mergeServerQueueItems,
+  postChatStop,
+  postServerQueueItem,
+  QUEUE_CLAIM_FAILED_MESSAGE,
+  QUEUE_CLAIM_TAKEN_MESSAGE,
+  QUEUE_TAB_FALLBACK_LABEL,
+  QUEUE_TAB_FALLBACK_TOAST,
+  stopOutcomeMessage,
+  type QueuePersistence,
+} from "@/lib/chat/serverQueue";
 import { usePendingGate } from "@/components/chat/usePendingGate";
 import { isStopAbort } from "@/lib/chat/stopAbort";
 
@@ -168,10 +183,15 @@ type QuickSendContext = {
 };
 
 type QueuedMessage = {
+  /** clientId local (idempotência na fila do servidor). */
   id: string;
   text: string;
   artifacts?: ArtifactRef[];
   context?: QuickSendContext;
+  /** Id do item no servidor, quando a fila confirmou a gravação. */
+  serverId?: string;
+  /** "server" = gravada no servidor; "tab" = fallback só nesta aba. */
+  persisted?: QueuePersistence;
 };
 
 type MissionListItem = {
@@ -190,7 +210,7 @@ type ConversationListItem = {
   projectId?: string | null;
   projectName?: string | null;
   shareToken?: string | null;
-  /** Bot que conduz a conversa (null/ausente = Nix). */
+  /** Bot que conduz a conversa (null/ausente = agente principal). */
   botId?: string | null;
   botName?: string | null;
   botAvatar?: string | null;
@@ -213,7 +233,9 @@ function ChatPageInner() {
   const [guestMessagesRemaining, setGuestMessagesRemaining] = useState<number | null>(null);
   const [guestSecondsRemaining, setGuestSecondsRemaining] = useState<number | null>(null);
   const [guestLimitReached, setGuestLimitReached] = useState(false);
-  const [agentName, setAgentName] = useState("Nix");
+  // Nome do agente principal vem de /api/agent (persona ativa); sem
+  // nome fixo no cliente — antes do carregar, a tela usa "Plutão".
+  const [agentName, setAgentName] = useState("");
   const [agentAvatar, setAgentAvatar] = useState<PersonaAvatarId>("nix");
   const [agentPersonaId, setAgentPersonaId] = useState<string | null>(null);
   // Foto/nome trocados no perfil refletem no chat sem recarregar.
@@ -228,7 +250,7 @@ function ChatPageInner() {
     return () => window.removeEventListener(USER_IDENTITY_EVENT, onIdentity);
   }, []);
   const [agentIdentity, setAgentIdentity] = useState("operador do Plutão OS, assistente pessoal do usuário");
-  // Bots personalizados (independentes do Nix). selectedBotId null = Nix.
+  // Bots personalizados. selectedBotId null = agente principal.
   const [bots, setBots] = useState<BotListItem[]>([]);
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
   const selectedBotIdRef = useRef<string | null>(null);
@@ -442,10 +464,14 @@ function ChatPageInner() {
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const queueRef = useRef<QueuedMessage[]>([]);
   queueRef.current = queue;
-  // Fila sobrevive a reload/interrupção (Fatia D): restaura rotulada
-  // e despacha quando não há turno — pedido enfileirado não se perde.
+  // Fila no servidor (Fatia E): enfileirar grava no servidor e
+  // sobrevive a reload/outro aparelho. sessionStorage é SÓ fallback
+  // nomeado ("só nesta aba") quando o servidor não confirma.
   const queueRestoredRef = useRef(false);
   const queueRestoredPendingRef = useRef(false);
+  const serverQueuePendingRef = useRef(false);
+  const queueSyncRef = useRef(new Map<string, Promise<string | null>>());
+  const queueDispatchingRef = useRef(false);
   useEffect(() => {
     if (queueRestoredRef.current) return;
     queueRestoredRef.current = true;
@@ -461,6 +487,7 @@ function ChatPageInner() {
             : restored.map((item) => ({
                 id: item.id,
                 text: item.text,
+                persisted: "tab" as const,
                 context: item.conversationId
                   ? { conversationId: item.conversationId }
                   : undefined,
@@ -474,37 +501,136 @@ function ChatPageInner() {
   useEffect(() => {
     if (!queueRestoredRef.current) return;
     try {
-      if (queue.length === 0) {
+      // Só o fallback de aba persiste aqui; item do servidor volta
+      // pelo GET da fila (persistir os dois duplicaria no reload).
+      const tabOnly = queue.filter((item) => item.persisted !== "server");
+      if (tabOnly.length === 0) {
         window.sessionStorage.removeItem(COMPOSER_QUEUE_STORAGE_KEY);
       } else {
         window.sessionStorage.setItem(
           COMPOSER_QUEUE_STORAGE_KEY,
-          serializeComposerQueue(queue)
+          serializeComposerQueue(tabOnly)
         );
       }
     } catch {
       /* idem */
     }
   }, [queue]);
-  // Fila restaurada sem turno em andamento despacha sozinha.
-  useEffect(() => {
-    if (sending || queue.length === 0 || loading) return;
-    if (!queueRestoredPendingRef.current) return;
-    const timer = window.setTimeout(() => {
-      if (prevSendingRef.current || !queueRestoredPendingRef.current) return;
-      queueRestoredPendingRef.current = false;
-      const { next: nextMsg, rest } = nextQueuedAfterTurn(queueRef.current, "completed", {
-        anotherTurnRunning: false,
-      });
-      if (nextMsg && !prevSendingRef.current) {
-        setQueue(rest);
+
+  /** Grava o item enfileirado no servidor; falha = fallback de aba nomeado. */
+  function syncQueuedToServer(item: QueuedMessage) {
+    const conversationId = item.context?.conversationId ?? null;
+    if (!conversationId || isGuest) {
+      // Sem conversa ainda (primeiro turno) ou convidado: não há onde
+      // gravar no servidor — o rótulo "só nesta aba" nomeia isso.
+      if (!isGuest) addToast(QUEUE_TAB_FALLBACK_TOAST, "warning");
+      return;
+    }
+    const sync = postServerQueueItem({
+      conversationId,
+      text: item.text,
+      mode: "queue",
+      clientId: item.id,
+    }).then((result) => {
+      if (result.ok) {
+        setQueue((prev) =>
+          prev.map((queued) =>
+            queued.id === item.id
+              ? { ...queued, serverId: result.value.item.id, persisted: "server" as const }
+              : queued
+          )
+        );
+        return result.value.item.id;
+      }
+      addToast(QUEUE_TAB_FALLBACK_TOAST, "warning");
+      return null;
+    });
+    queueSyncRef.current.set(item.id, sync);
+    void sync.finally(() => queueSyncRef.current.delete(item.id));
+  }
+
+  /** Ao abrir/recarregar a conversa, busca a fila do servidor rotulada. */
+  async function loadServerQueue(conversationId: string) {
+    const result = await fetchServerQueue(conversationId);
+    if (!result.ok || result.value.length === 0) return;
+    serverQueuePendingRef.current = true;
+    setQueue((prev) =>
+      mergeServerQueueItems(prev, result.value, (item) => ({
+        id: item.id,
+        text: item.text,
+        serverId: item.id,
+        persisted: "server" as const,
+        context: { conversationId },
+      }))
+    );
+  }
+
+  /**
+   * Despacho da fila com claim ANTES do executeSend: claim recusado
+   * (outra aba/aparelho assumiu) remove sem duplicar e tenta o
+   * próximo; claim sem resposta segura o item na fila, nomeado.
+   */
+  async function dispatchNextQueued() {
+    if (
+      queueDispatchingRef.current ||
+      prevSendingRef.current ||
+      activeControllerRef.current
+    )
+      return;
+    queueDispatchingRef.current = true;
+    try {
+      for (;;) {
+        const { next: nextMsg } = nextQueuedAfterTurn(queueRef.current, "completed", {
+          anotherTurnRunning: false,
+        });
+        if (!nextMsg) return;
+        const pendingSync = queueSyncRef.current.get(nextMsg.id);
+        const syncedServerId = pendingSync ? await pendingSync : null;
+        const serverId = nextMsg.serverId ?? syncedServerId ?? undefined;
+        const conversationId = nextMsg.context?.conversationId ?? null;
+        if (serverId && conversationId) {
+          const claim = await claimServerQueueItem({
+            conversationId,
+            itemId: serverId,
+          });
+          if (claim.kind === "taken") {
+            setQueue((prev) => prev.filter((queued) => queued.id !== nextMsg.id));
+            queueRef.current = queueRef.current.filter(
+              (queued) => queued.id !== nextMsg.id
+            );
+            addToast(QUEUE_CLAIM_TAKEN_MESSAGE, "info");
+            continue;
+          }
+          if (claim.kind === "failed") {
+            addToast(QUEUE_CLAIM_FAILED_MESSAGE, "warning");
+            return;
+          }
+        }
+        setQueue((prev) => prev.filter((queued) => queued.id !== nextMsg.id));
         void executeSend(
           nextMsg.text,
           nextMsg.artifacts ?? [],
           nextMsg.context?.history,
           nextMsg.context
         );
+        return;
       }
+    } finally {
+      queueDispatchingRef.current = false;
+    }
+  }
+
+  // Fila restaurada (aba) ou carregada do servidor, sem turno em
+  // andamento, despacha sozinha — com claim, nunca duplicada.
+  useEffect(() => {
+    if (sending || queue.length === 0 || loading) return;
+    if (!queueRestoredPendingRef.current && !serverQueuePendingRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (prevSendingRef.current) return;
+      if (!queueRestoredPendingRef.current && !serverQueuePendingRef.current) return;
+      queueRestoredPendingRef.current = false;
+      serverQueuePendingRef.current = false;
+      void dispatchNextQueued();
     }, 600);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -557,7 +683,7 @@ function ChatPageInner() {
 
   function notifyResponseReady(body: string) {
     if (typeof document === "undefined" || !document.hidden) return;
-    const botName = activeBot?.name ?? agentName;
+    const botName = activeBot?.name ?? (agentName.trim() || "Plutão");
     if (originalTitleRef.current === null) originalTitleRef.current = document.title;
     document.title = `${botName} respondeu — Plutão`;
     void dispatchAppNotification({
@@ -804,14 +930,31 @@ function ChatPageInner() {
       scrollRestoreRef.current = null;
       return [];
     }
-    // A conversa manda: ao abrir um histórico, o seletor reflete o bot dela.
+    // A conversa manda: ao abrir um histórico, o seletor reflete o bot
+    // dela. Lookup falho (lista ainda não carregada/conversa fora da
+    // lista) NÃO derruba a conversa do bot para o agente principal:
+    // mantém o bot já resolvido (deep link/seleção) até a conversa
+    // carregada dizer o botId dela.
     const conv = serverConversationsRef.current.find((c) => c.id === id);
-    const convBotId = conv?.botId ?? null;
-    setSelectedBotId(convBotId);
+    if (conv) setSelectedBotId(conv.botId ?? null);
     try {
       const res = await fetch(`/api/conversations/${id}/messages`, { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
+        // Bot da conversa carregada vence o lookup da lista.
+        const loadedBotId =
+          typeof data.conversation?.botId === "string"
+            ? data.conversation.botId
+            : typeof data.botId === "string"
+              ? data.botId
+              : undefined;
+        if (loadedBotId !== undefined) {
+          setSelectedBotId(loadedBotId);
+        } else if (data.conversation && "botId" in data.conversation) {
+          setSelectedBotId(null);
+        }
+        // Fila do servidor desta conversa volta rotulada (Fatia E).
+        void loadServerQueue(id);
         if (Array.isArray(data.messages)) {
           const loaded: Message[] = data.messages.map((m: {
             id: string;
@@ -914,7 +1057,9 @@ function ChatPageInner() {
       setSuggestedPlan(null);
       setSuggestedConnectors([]);
       setError(null);
-      const label = botId ? bots.find((b) => b.id === botId)?.name ?? "bot" : "Nix";
+      const label = botId
+        ? bots.find((b) => b.id === botId)?.name ?? "bot"
+        : agentName.trim() || "Plutão";
       addToast(`Nova conversa com ${label}`, "info");
     }
   };
@@ -1023,7 +1168,7 @@ function ChatPageInner() {
         if (shownAvatar) {
           announceAgentAvatar({
             avatar: shownAvatar,
-            name: shown?.name ?? "Nix",
+            name: shown?.name ?? "Plutão",
             personaId: typeof shown?.personaId === "string" ? shown.personaId : null,
           });
         }
@@ -1217,29 +1362,15 @@ function ChatPageInner() {
       // cancelamento manual ou "enviar agora" que já terminou) —
       // antes, cancelamento/enviar-agora encalhavam a fila para
       // sempre e o despacho perdia o contexto da mensagem.
-      const reason: TurnEndReason = isSendNowAbortRef.current
-        ? "send_now_abort"
-        : isManualCancelRef.current
-          ? "manual_cancel"
-          : "completed";
       isSendNowAbortRef.current = false;
       isManualCancelRef.current = false;
-      const { next: nextMsg, rest } = nextQueuedAfterTurn(queueRef.current, reason, {
-        // sending acabou de cair: nenhum outro turno está rodando.
-        anotherTurnRunning: false,
-      });
-      if (nextMsg) {
-        setQueue(rest);
-        setTimeout(() => {
-          void executeSend(
-            nextMsg.text,
-            nextMsg.artifacts ?? [],
-            nextMsg.context?.history,
-            nextMsg.context
-          );
-        }, 50);
-      }
+      // Despacho com claim no servidor antes do executeSend (Fatia
+      // E): sending acabou de cair, nenhum outro turno está rodando.
+      setTimeout(() => {
+        void dispatchNextQueued();
+      }, 50);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sending]);
 
 
@@ -1331,10 +1462,30 @@ function ChatPageInner() {
     if (selectedLocalModel && selectedLocalModel !== "cloud") {
       await stopLocalChatCompletion();
       setSending(false);
+      addToast(
+        "Parei o modelo local aqui. Me peça para continuar que eu retomo a tarefa.",
+        "info"
+      );
       return;
     }
     activeControllerRef.current?.abort();
     abortController?.abort();
+    // Stop no servidor (Fatia E), além do abort e da missão: o toast
+    // nomeia o que o servidor confirmou. Gate pendente não fecha.
+    const stopConversationId =
+      activeConversationIdRef.current ?? activeConversationId;
+    if (stopConversationId) {
+      const outcome = await postChatStop({
+        conversationId: stopConversationId,
+        botId: selectedBotIdRef.current,
+      });
+      addToast(
+        stopOutcomeMessage(outcome),
+        outcome.kind === "stopped" ? "info" : "warning"
+      );
+    } else {
+      addToast(stopOutcomeMessage({ kind: "not_stopped", status: null }), "warning");
+    }
     if (!activeMissionId) return;
     try {
       const res = await fetch(`/api/missions/${encodeURIComponent(activeMissionId)}/stop`, {
@@ -1480,7 +1631,7 @@ function ChatPageInner() {
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id !== assistantId) return m;
-            return { ...m, content: localResponse };
+            return { ...m, content: localResponse.trim() ? localResponse : EMPTY_DONE_NAMED_MESSAGE };
           })
         );
         // Chat v2: avisa só se a aba estiver oculta (som + título da aba).
@@ -1610,7 +1761,8 @@ function ChatPageInner() {
         let buffer = "";
         let receivedDoneEvent = false;
         let receivedErrorEvent = false;
-        let streamContentLength = 0;
+        let streamDeltaLength = 0;
+        let streamDoneFullLength = 0;
         let streamToolSucceeded = false;
         let streamSawStep = false;
 
@@ -1728,7 +1880,7 @@ function ChatPageInner() {
                   });
                 }
               } else if (eventName === "content_delta") {
-                streamContentLength += typeof parsed.text === "string" ? parsed.text.length : 0;
+                streamDeltaLength += typeof parsed.text === "string" ? parsed.text.length : 0;
                 setMessages((prev) =>
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
@@ -1737,7 +1889,8 @@ function ChatPageInner() {
                 );
               } else if (eventName === "done") {
                 receivedDoneEvent = true;
-                streamContentLength += typeof parsed.full === "string" ? parsed.full.length : 0;
+                streamDoneFullLength =
+                  typeof parsed.full === "string" ? parsed.full.trim().length : 0;
                 if (parsed.conversationId) {
                   setActiveConversationId(parsed.conversationId);
                   syncConversationUrl(parsed.conversationId);
@@ -1844,11 +1997,23 @@ function ChatPageInner() {
         const streamEnd = decideStreamEnd({
           receivedDone: receivedDoneEvent,
           receivedError: receivedErrorEvent,
-          contentLength: streamContentLength,
+          contentLength: Math.max(streamDeltaLength, streamDoneFullLength),
           toolSucceeded: streamToolSucceeded,
           sawStep: streamSawStep,
         });
-        if (streamEnd.kind === "interrupted") {
+        if (streamEnd.kind === "empty_done") {
+          // Done com texto vazio não é sucesso silencioso (Fatia E):
+          // a bolha vazia vira a interrupção nomeada com recuperação.
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId && !m.content.trim()
+                ? { ...m, content: streamEnd.message }
+                : m
+            )
+          );
+          setError(streamEnd.message);
+          addToast(streamEnd.message, "warning");
+        } else if (streamEnd.kind === "interrupted") {
           setError(streamEnd.message);
           addToast(streamEnd.message, "warning");
         } else if (streamEnd.kind === "delivered_without_confirmation") {
@@ -1910,7 +2075,11 @@ function ChatPageInner() {
             const avatarId = resolvePersonaAvatarId(uiEffect.avatar);
             if (avatarId) {
               setAgentAvatar(avatarId);
-              announceAgentAvatar({ avatar: avatarId, name: agentName, personaId: agentPersonaId });
+              announceAgentAvatar({
+              avatar: avatarId,
+              name: agentName.trim() || "Plutão",
+              personaId: agentPersonaId,
+            });
             }
           } else if (uiEffect?.type === "palette" && uiEffect.palette) {
             writeAppearancePrefs({ palette: uiEffect.palette as never });
@@ -1936,7 +2105,7 @@ function ChatPageInner() {
           // Chat v2: avisa só se a aba estiver oculta (som + título da aba).
           notifyResponseReady(reply.slice(0, 80) + (reply.length > 80 ? "…" : ""));
         } else {
-          const errMsg = "Resposta vazia do servidor. Tente novamente.";
+          const errMsg = EMPTY_DONE_NAMED_MESSAGE;
           setError(errMsg);
           addToast(errMsg, "error");
         }
@@ -1968,7 +2137,11 @@ function ChatPageInner() {
       }
     } catch (err) {
       if (isStopAbort(err, controller.signal.aborted)) {
-        addToast("Transmissão cancelada — peça para continuar que eu retomo a tarefa.", "info");
+        // Stop manual e "enviar agora" já nomearam a interrupção no
+        // próprio botão; aqui só o abort sem dono ganha toast.
+        if (!isManualCancelRef.current && !isSendNowAbortRef.current) {
+          addToast("Transmissão cancelada — peça para continuar que eu retomo a tarefa.", "info");
+        }
       } else {
         const errMsg = "Erro de rede ao enviar";
         setError(errMsg);
@@ -1996,7 +2169,7 @@ function ChatPageInner() {
     if (!textRaw && activeArtifacts.length === 0) return;
 
     if (sending) {
-      if (queue.length >= 3) {
+      if (queue.length >= COMPOSER_QUEUE_MAX) {
         addToast("Aguarde o Plutão responder", "warning");
         return;
       }
@@ -2019,10 +2192,14 @@ function ChatPageInner() {
         // Origem capturada ao enfileirar: o despacho pós-turno não pode
         // cair na conversa que estiver ativa quando a fila andar.
         context: captureQueuedContext(sendContext, activeConversationIdRef.current),
+        // Nasce fallback de aba; vira "server" quando a fila do
+        // servidor confirmar a gravação (texto já redigido acima).
+        persisted: "tab",
       };
       setQueue((prev) => enqueueComposerMessage(prev, newQueued).queue);
       setInputMessage("");
       setPendingArtifacts([]);
+      syncQueuedToServer(newQueued);
       return;
     }
 
@@ -2039,15 +2216,95 @@ function ChatPageInner() {
     }
   }
 
-  function handleSendNow(index = 0) {
+  /**
+   * "Enviar agora" = steer (Fatia E): POST mode:"steer" com o mesmo
+   * clientId, claim, aborta o turno atual e despacha — sem fechar
+   * gate pendente. Claim recusado/sem resposta não despacha
+   * duplicado; item só-de-aba sem confirmação do servidor despacha
+   * local, nomeado.
+   */
+  async function handleSendNow(index = 0) {
     if (queueRef.current.length === 0) return;
     const targetItem = queueRef.current[index] ?? queueRef.current[0];
-    setQueue((prev) => prev.filter((_, i) => i !== index));
-    void executeSend(targetItem.text, targetItem.artifacts ?? [], targetItem.context?.history, targetItem.context);
+    if (!targetItem) return;
+    const pendingSync = queueSyncRef.current.get(targetItem.id);
+    const syncedServerId = pendingSync ? await pendingSync : null;
+    let serverId = targetItem.serverId ?? syncedServerId ?? undefined;
+    const conversationId = targetItem.context?.conversationId ?? null;
+    if (conversationId && !isGuest) {
+      const steer = await postServerQueueItem({
+        conversationId,
+        text: targetItem.text,
+        mode: "steer",
+        clientId: targetItem.id,
+      });
+      if (steer.ok) {
+        serverId = steer.value.item.id;
+      } else if (serverId) {
+        addToast(QUEUE_CLAIM_FAILED_MESSAGE, "warning");
+        return;
+      } else {
+        addToast(QUEUE_TAB_FALLBACK_TOAST, "warning");
+      }
+      if (serverId) {
+        const claim = await claimServerQueueItem({
+          conversationId,
+          itemId: serverId,
+        });
+        if (claim.kind === "taken") {
+          setQueue((prev) => prev.filter((queued) => queued.id !== targetItem.id));
+          addToast(QUEUE_CLAIM_TAKEN_MESSAGE, "info");
+          return;
+        }
+        if (claim.kind === "failed") {
+          addToast(QUEUE_CLAIM_FAILED_MESSAGE, "warning");
+          return;
+        }
+      }
+    }
+    setQueue((prev) => prev.filter((queued) => queued.id !== targetItem.id));
+    if (sending) {
+      isSendNowAbortRef.current = true;
+      activeControllerRef.current?.abort();
+      abortController?.abort();
+      addToast(
+        pendingGates.length > 0
+          ? "Enviando agora — interrompi o turno atual; a aprovação pendente continua aberta."
+          : "Enviando agora — interrompi o turno atual.",
+        "info"
+      );
+    }
+    await executeSend(
+      targetItem.text,
+      targetItem.artifacts ?? [],
+      targetItem.context?.history,
+      targetItem.context
+    );
   }
 
   function handleDiscardQueue(index = 0) {
+    const targetItem = queueRef.current[index];
     setQueue((prev) => prev.filter((_, i) => i !== index));
+    const conversationId = targetItem?.context?.conversationId ?? null;
+    if (!targetItem || !conversationId) return;
+    // Descartar durante a gravação: espera o sync e apaga no servidor
+    // também, senão o item reaparece no reload.
+    const pendingSync = queueSyncRef.current.get(targetItem.id);
+    void (async () => {
+      const serverId =
+        targetItem.serverId ?? (pendingSync ? await pendingSync : null);
+      if (!serverId) return;
+      const result = await deleteServerQueueItem({
+        conversationId,
+        itemId: serverId,
+      });
+      if (!result.ok) {
+        addToast(
+          "Descartei aqui, mas não consegui apagar a mensagem da fila no servidor — ela pode reaparecer ao recarregar a conversa.",
+          "warning"
+        );
+      }
+    })();
   }
 
   function handleStartEditMessage(msg: Message) {
@@ -2213,9 +2470,36 @@ function ChatPageInner() {
 
   const charCount = inputMessage.length;
   const showLongInputHint = charCount >= 1500;
-  const activeBot = bots.find((b) => b.id === selectedBotId) ?? null;
+  // Identidade do cabeçalho (Fatia E): conversa do bot não cai para o
+  // agente principal quando o lookup na lista de bots falha — resolve
+  // pelo botId/botName/botAvatar da conversa carregada.
+  const activeConversation =
+    serverConversations.find((c) => c.id === activeConversationId) ?? null;
+  const listedBot = bots.find((b) => b.id === selectedBotId) ?? null;
+  const activeBot =
+    listedBot ??
+    (activeConversation?.botId
+      ? {
+          id: activeConversation.botId,
+          name: activeConversation.botName?.trim() || "Bot",
+          description: null,
+          avatar: activeConversation.botAvatar ?? null,
+          model: null,
+          welcomeMessage: null,
+        }
+      : selectedBotId && activeConversationId
+        ? {
+            id: selectedBotId,
+            name: "Bot",
+            description: null,
+            avatar: null,
+            model: null,
+            welcomeMessage: null,
+          }
+        : null);
+  const shownAgentName = agentName.trim() || "Plutão";
   const conversationHasBot = Boolean(
-    activeConversationId && serverConversations.find((c) => c.id === activeConversationId)?.botId
+    activeConversationId && (activeConversation?.botId || selectedBotId)
   );
 
   // Presença flutuante: atividade real do turno corrente (última
@@ -2319,7 +2603,7 @@ function ChatPageInner() {
               />
               <ComposerLiveButton
                 variant="call"
-                disabled={guestLimitReached || queue.length >= 3}
+                disabled={guestLimitReached || queue.length >= COMPOSER_QUEUE_MAX}
               />
             </>
           }
@@ -2337,7 +2621,7 @@ function ChatPageInner() {
       {/* Seletor de modelo no topo, perto do balão de nova conversa
           (Jadiel, 2026-12-17): no compositor espremia o campo. */}
 
-      {/* Bot que conduz esta conversa (Nix por padrão) */}
+      {/* Bot que conduz esta conversa (agente principal por padrão) */}
       {!isGuest ? (
         <BotSelector
           bots={bots.map((b) => ({
@@ -2357,7 +2641,7 @@ function ChatPageInner() {
             andamento; na tela inicial quem apresenta é o WelcomeHero).
             Minimiza no ocioso, ao rolar para reler e ao digitar. */}
         <FloatingAgentPresence
-          agentName={agentName}
+          agentName={shownAgentName}
           agentAvatar={agentAvatar}
           bot={activeBot ? { name: activeBot.name, avatar: activeBot.avatar } : null}
           presence={floatingPresence}
@@ -2366,7 +2650,7 @@ function ChatPageInner() {
         {messages.length === 0 && !activeConversationId ? (
           <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <WelcomeHero
-            agentName={activeBot?.name ?? agentName}
+            agentName={activeBot?.name ?? shownAgentName}
             agentAvatar={activeBot ? undefined : agentAvatar}
             agentIdentity={activeBot?.description ?? agentIdentity}
             localMode={Boolean(selectedLocalModel && selectedLocalModel !== "cloud")}
@@ -2483,7 +2767,7 @@ function ChatPageInner() {
                         <span
                           className="plutao-reaction absolute -bottom-2.5 left-2 flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[13px] shadow"
                           role="img"
-                          aria-label={`Reação de ${agentName}: ${pickAgentReaction(m.content)}`}
+                          aria-label={`Reação de ${shownAgentName}: ${pickAgentReaction(m.content)}`}
                         >
                           {pickAgentReaction(m.content)}
                         </span>
@@ -2510,7 +2794,7 @@ function ChatPageInner() {
                 isStreamingMsg || hasFailure
                   ? deriveAgentActivity(toolCalls, isStreamingMsg, m.content.length > 0, latestReasoning)
                   : null;
-              const agentDisplayName = activeBot?.name ?? agentName;
+              const agentDisplayName = activeBot?.name ?? shownAgentName;
 
               return (
                 <div key={m.id} className="group chat-bubble flex gap-2.5 justify-start" style={{ "--chat-enter-delay": `${messageEntranceDelayMs(messageIndex)}ms` } as React.CSSProperties}>
@@ -2522,7 +2806,7 @@ function ChatPageInner() {
                         avatar={agentAvatar}
                         size={28}
                         state={isStreamingMsg ? "thinking" : undefined}
-                        fallbackLabel={agentName}
+                        fallbackLabel={shownAgentName}
                       />
                     )}
                   </div>
@@ -2583,19 +2867,11 @@ function ChatPageInner() {
                       (chat principal e chat do bot, mesmo componente). */}
                   <SecureCredentialCard
                     conversationId={activeConversationId}
-                    preferredBotId={
-                      selectedBotId ??
-                      serverConversations.find((c) => c.id === activeConversationId)?.botId ??
-                      null
-                    }
+                    preferredBotId={selectedBotId ?? activeConversation?.botId ?? null}
                   />
                   <ComputerInterventionCard
                     conversationId={activeConversationId}
-                    preferredBotId={
-                      selectedBotId ??
-                      serverConversations.find((c) => c.id === activeConversationId)?.botId ??
-                      null
-                    }
+                    preferredBotId={selectedBotId ?? activeConversation?.botId ?? null}
                   />
                 </>
               ) : null;
@@ -2617,7 +2893,7 @@ function ChatPageInner() {
                 <span>
                   {selectedLocalModel && selectedLocalModel !== "cloud"
                     ? "Modelo local executando no dispositivo…"
-                    : `${activeBot?.name ?? agentName} trabalhando…`}
+                    : `${activeBot?.name ?? shownAgentName} trabalhando…`}
                 </span>
                 {(abortController || (selectedLocalModel && selectedLocalModel !== "cloud")) && (
                   <button
@@ -2785,7 +3061,7 @@ function ChatPageInner() {
         )}
         {messages.length > 0 && (
           <div className="text-center text-[11px] text-[var(--text-muted)] py-0.5 pointer-events-none select-none">
-            {agentName} é uma IA e pode cometer erros.
+            {shownAgentName} é uma IA e pode cometer erros.
           </div>
         )}
         <form onSubmit={handleSend} className="space-y-2 pb-[env(safe-area-inset-bottom)]">
@@ -2815,6 +3091,12 @@ function ChatPageInner() {
                     </span>
                     <span className="truncate text-[var(--text-primary)] font-medium">
                       {queuedMessageLabel(queued, queueIndex, queue.length)}
+                      {queued.persisted === "tab" ? (
+                        <span className="text-[var(--text-muted)]">
+                          {" "}
+                          ({QUEUE_TAB_FALLBACK_LABEL})
+                        </span>
+                      ) : null}
                     </span>
                     {queued.artifacts && queued.artifacts.length > 0 && (
                       <span className="shrink-0 text-[10px] text-[var(--text-muted)] font-mono">
@@ -2825,7 +3107,7 @@ function ChatPageInner() {
                   <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
                     <button
                       type="button"
-                      onClick={() => handleSendNow(queueIndex)}
+                      onClick={() => void handleSendNow(queueIndex)}
                       className="flex min-h-11 items-center gap-1 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
                     >
                       ↑ Enviar agora
@@ -2904,32 +3186,32 @@ function ChatPageInner() {
               onChange={(e) => setInputMessage(e.target.value)}
               onKeyDown={handleKeyDown}
               enterKeyHint="send"
-              aria-label={`Mensagem para ${activeBot?.name ?? agentName}`}
+              aria-label={`Mensagem para ${activeBot?.name ?? shownAgentName}`}
               placeholder={
                 guestLimitReached
                   ? "Limite do modo Convidado atingido. Faça login para continuar."
-                  : queue.length >= 3
+                  : queue.length >= COMPOSER_QUEUE_MAX
                     ? "Aguarde o Plutão responder…"
                     : sending
                       ? "Executando… digite e toque em Enfileirar para a próxima"
                       : pendingArtifacts.length
                       ? "Instrução sobre o arquivo…"
-                      : `Mensagem para ${activeBot?.name ?? agentName}…`
+                      : `Mensagem para ${activeBot?.name ?? shownAgentName}…`
               }
-              disabled={guestLimitReached || queue.length >= 3}
+              disabled={guestLimitReached || queue.length >= COMPOSER_QUEUE_MAX}
               className="min-h-[44px] min-w-0 max-h-[320px] flex-1 resize-none bg-transparent px-1 py-2 text-base leading-6 placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50"
             />
             {/* Botão único à direita (Jadiel, 2026-12-18): vazio grava
                 (ditado real), digitando envia, executando para. Sem
                 microfone separado; ligação por voz fica no topo. */}
             {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending ? (
-              <ComposerMicButton disabled={guestLimitReached || queue.length >= 3} />
+              <ComposerMicButton disabled={guestLimitReached || queue.length >= COMPOSER_QUEUE_MAX} />
             ) : (
               <SendMessageButton
                 isProcessing={sending}
                 hasDraft={Boolean(inputMessage.trim()) || pendingArtifacts.length > 0}
                 onStop={() => void stopAgentExecution()}
-                disabled={guestLimitReached || queue.length >= 3 || (!inputMessage.trim() && pendingArtifacts.length === 0)}
+                disabled={guestLimitReached || queue.length >= COMPOSER_QUEUE_MAX || (!inputMessage.trim() && pendingArtifacts.length === 0)}
               />
             )}
           </div>
@@ -2948,7 +3230,7 @@ function ChatPageInner() {
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center">
           <div className="plutao-sheet-up max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] p-6 text-center space-y-5 shadow-2xl">
             <div className="mx-auto flex h-12 w-12 items-center justify-center">
-              <PersonaAvatar avatar={agentAvatar} size={56} state="wave" fallbackLabel={agentName} />
+              <PersonaAvatar avatar={agentAvatar} size={56} state="wave" fallbackLabel={shownAgentName} />
             </div>
             <div className="space-y-2">
               <h3 className="text-lg font-semibold text-[var(--text-primary)]">
