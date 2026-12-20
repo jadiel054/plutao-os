@@ -84,6 +84,12 @@ export function plainComputerError(raw: string | null | undefined): string | nul
   if (/PERSISTENCE_UNAVAILABLE|persistência|durável indisponível/i.test(text)) {
     return "Não consegui confirmar o estado do computador agora, então nada foi executado. Tente de novo em instantes.";
   }
+  if (/SESSION_(UNAVAILABLE|NOT_FOUND|CLOSED|EXPIRED)/i.test(text)) {
+    return "A sessão do navegador caiu e não consegui reconectar neste passo. Ligue o computador de novo ou peça para continuar que eu reabro e retomo o objetivo.";
+  }
+  if (/^[A-Z][A-Z0-9_]+(\s*[—:-]\s*.*)?$/.test(text) && /_/.test(text.split(/[\s—:-]/)[0])) {
+    return "O computador não respondeu como esperado neste passo. Tente de novo — o objetivo ficou salvo para retomar.";
+  }
   if (/^[A-Z][A-Z0-9_]+$/.test(text)) {
     return "O computador não respondeu como esperado. Tente novamente.";
   }

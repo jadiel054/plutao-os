@@ -102,11 +102,18 @@ export function classifyRecovery(input: {
   if (/human_in_control|controle humano|waiting_human|wainting_human_login|waiting_human_login/.test(hay)) {
     return { action: "waiting_human", reason: "controle humano ativo ou login aguardando você" };
   }
+  if (/session_unavailable|session_not_found/.test(hay)) {
+    return {
+      action: "blocked",
+      reason:
+        "a sessão do navegador caiu e não consegui reconectar neste passo — ligue o computador de novo ou peça para continuar que eu reabro e retomo o objetivo",
+    };
+  }
   const maxRepeats = input.maxRepeats ?? 3;
   if ((input.repeatCount ?? 0) >= maxRepeats) {
     return {
       action: "blocked",
-      reason: `a mesma falha se repetiu ${input.repeatCount} vezes (${input.error ?? "erro"}) — parei para não girar em loop`,
+      reason: `a mesma falha se repetiu ${input.repeatCount} vezes — parei para não girar em loop; o objetivo ficou salvo para retomar`,
     };
   }
   if (/timeout|timed out|navigation|net::|target closed|session.*(closed|expired)|popup|nova aba|new tab|element.*(not found|não encontrado)|seletor|selector|not visible|intercept|invalid_input|action_failed/.test(hay)) {

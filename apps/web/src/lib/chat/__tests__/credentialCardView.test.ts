@@ -97,7 +97,11 @@ describe("credentialCardStateFromGate (Fatia B)", () => {
     const semGate = credentialCardStateFromGate({ gate: null, run: gateDto().run });
     expect(semGate.visible).toBe(false);
     expect(semGate.gateId).toBeNull();
-    expect(semGate.objective).toBeNull();
+    // Fatia C: run executando sem gate = retomando (sem gap visual),
+    // objetivo e bot do run preservados por identidade.
+    expect(semGate.resuming).toBe(true);
+    expect(semGate.objective).toBe("ver produtos na loja");
+    expect(semGate.runBotId).toBeTruthy();
     expect(credentialCardStateFromGate(null).visible).toBe(false);
     expect(credentialCardStateFromGate(undefined).visible).toBe(false);
   });

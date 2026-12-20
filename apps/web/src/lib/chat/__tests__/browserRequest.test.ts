@@ -68,3 +68,47 @@ describe("site nomeado no chat principal (bateria 2026-12-19)", () => {
     });
   });
 });
+
+describe("Fatia C — classificador do harness (frases das baterias)", () => {
+  it("R2: negação tem escopo — nega o ML, afirma a Kiwify", () => {
+    expect(detectChatBrowserRequest("não abra o Mercado Livre, abra a Kiwify")).toEqual({
+      url: "https://kiwify.com.br/",
+    });
+    expect(detectChatBrowserRequest("não abra o Mercado Livre nem a Kiwify")).toBeNull();
+  });
+  it("dois sites: vale o último afirmado, na ordem do texto", () => {
+    expect(detectChatBrowserRequest("abra a Kiwify, depois o Mercado Livre")?.url).toContain(
+      "mercadolivre"
+    );
+    expect(detectChatBrowserRequest("abra o Mercado Livre, depois a Kiwify")?.url).toContain(
+      "kiwify"
+    );
+  });
+  it("R3: vai para X é pedido novo, não retomada do checkpoint velho", async () => {
+    const { classifyBrowserIntent, detectContinueRequest } = await import("../browserRequest");
+    expect(classifyBrowserIntent("vai para a Kiwify e vê produtos")).toEqual({
+      kind: "new_request",
+      url: "https://kiwify.com.br/",
+    });
+    expect(detectContinueRequest("vai para a Kiwify e vê produtos")).toBe(false);
+    expect(detectContinueRequest("vai, continua aí")).toBe(true);
+  });
+  it("R6: quero ver produtos na Kiwify executa sem verbo clássico", () => {
+    expect(detectChatBrowserRequest("Quero ver produtos na Kiwify")).toEqual({
+      url: "https://kiwify.com.br/",
+    });
+  });
+});
+
+describe("Fatia C — modelo nunca descarta gate sozinho", () => {
+  it("stripExplicitNewRequest remove a flag de proposta do modelo", async () => {
+    const { stripExplicitNewRequest } = await import("../buildRunner");
+    const out = JSON.parse(
+      stripExplicitNewRequest(
+        JSON.stringify({ kind: "navigate", url: "https://kiwify.com.br/", explicitNewRequest: true })
+      )
+    ) as Record<string, unknown>;
+    expect(out.explicitNewRequest).toBeUndefined();
+    expect(out.url).toContain("kiwify");
+  });
+});

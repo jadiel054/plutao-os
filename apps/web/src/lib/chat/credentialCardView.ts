@@ -73,6 +73,10 @@ export type CredentialCardState = {
   manualOnly: boolean;
   /** Método que o gate já sabe (login_code/login_password), pré-selecionado. */
   preselectedMethod: CredentialLoginMethod | null;
+  /** Bot dono do run (cofre padrão quando a conversa não tem bot). */
+  runBotId: string | null;
+  /** Gate fechou e o run segue executando: retomada em curso, sem gap. */
+  resuming: boolean;
 };
 
 const EMPTY_STATE: CredentialCardState = {
@@ -88,6 +92,8 @@ const EMPTY_STATE: CredentialCardState = {
   accountLabel: null,
   manualOnly: false,
   preselectedMethod: null,
+  runBotId: null,
+  resuming: false,
 };
 
 /**
@@ -100,7 +106,17 @@ export function credentialCardStateFromGate(
   dto: PendingGateDto | null | undefined
 ): CredentialCardState {
   const gate = dto?.gate ?? null;
-  if (!gate) return { ...EMPTY_STATE };
+  if (!gate) {
+    const status = dto?.run?.status ?? null;
+    return {
+      ...EMPTY_STATE,
+      runBotId: dto?.run?.botId ?? null,
+      objective: dto?.run?.objective || null,
+      resuming: Boolean(
+        status && ["running", "takeover", "waiting_user", "waiting_approval"].includes(status)
+      ),
+    };
+  }
   const origin = normalizeSiteOrigin(gate.origin);
   const manualOnly = gate.kind === "manual_login";
   return {
@@ -115,6 +131,8 @@ export function credentialCardStateFromGate(
     platform: gate.platform ?? null,
     accountLabel: gate.accountLabel ?? null,
     manualOnly,
+    runBotId: dto?.run?.botId ?? null,
+    resuming: false,
     preselectedMethod: manualOnly
       ? null
       : gate.kind === "login_code"

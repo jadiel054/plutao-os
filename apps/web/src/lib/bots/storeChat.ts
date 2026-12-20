@@ -37,6 +37,7 @@ import {
 } from "./storeChatContext";
 import { pickStoreChatReaction } from "./storeChatReaction";
 import { detectChatBrowserRequest, detectContinueRequest } from "@/lib/chat/browserRequest";
+import { sanitizeHistoryMessages } from "@/lib/chat/historySanitize";
 import { getLatestCheckpoint } from "@/lib/chat/computerFlow";
 import { resumeAfterHumanReturn } from "@/lib/chat/computerResume";
 import { runChatBuildFlow } from "@/lib/chat/buildRunner";
@@ -290,7 +291,7 @@ export async function getStoreChatState(userId: string): Promise<StoreChatState>
       avatar: agent.avatar ?? STORE_BOT_AVATAR,
       handle: agent.handle,
     },
-    messages: history,
+    messages: sanitizeHistoryMessages(history),
     cards,
   };
 }

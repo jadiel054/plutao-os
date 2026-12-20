@@ -189,6 +189,7 @@ type ConversationListItem = {
   botId?: string | null;
   botName?: string | null;
   botAvatar?: string | null;
+  waitingLogin?: boolean;
   createdAt?: string;
   updatedAt?: string;
 };
@@ -497,6 +498,20 @@ function ChatPageInner() {
   const localOutboxRef = useRef<Map<string, { convId: string | null; userText: string; assistantText: string; model: string | null }>>(new Map());
   const localOutboxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flushingOutboxRef = useRef(false);
+  // Conversa vigente na URL (Fatia C): reload volta para a mesma
+  // conversa — inclusive a do gate — em vez de cair numa nova.
+  const syncConversationUrl = useCallback((id: string | null) => {
+    try {
+      const url = new URL(window.location.href);
+      if (id) url.searchParams.set("conversation", id);
+      else url.searchParams.delete("conversation");
+      url.searchParams.delete("new");
+      window.history.replaceState(null, "", url.toString());
+    } catch {
+      /* URL é conveniência; estado segue no componente */
+    }
+  }, []);
+
   const flushLocalOutbox = useCallback(async () => {
     if (flushingOutboxRef.current) return;
     flushingOutboxRef.current = true;
@@ -514,6 +529,7 @@ function ChatPageInner() {
             if (createRes.ok && createData.conversation?.id) {
               convId = createData.conversation.id as string;
               setActiveConversationId(convId);
+              syncConversationUrl(convId);
             } else {
               break;
             }
@@ -535,7 +551,7 @@ function ChatPageInner() {
     } finally {
       flushingOutboxRef.current = false;
     }
-  }, []);
+  }, [syncConversationUrl]);
   const enqueueLocalOutbox = useCallback(
     (id: string, convId: string | null, userText: string, assistantText: string, model: string | null) => {
       localOutboxRef.current.set(id, { convId, userText, assistantText, model });
@@ -702,6 +718,7 @@ function ChatPageInner() {
       saveChatScrollPosition(previousId, container.scrollTop);
     }
     setActiveConversationId(id);
+    syncConversationUrl(id);
     if (!id) {
       // Nova conversa: mantém o bot escolhido no seletor.
       setMessages([]);
@@ -743,7 +760,7 @@ function ChatPageInner() {
       addToast("Erro ao carregar mensagens da conversa", "error");
     }
     return [];
-  }, []);
+  }, [syncConversationUrl]);
 
   const handleRenameConversation = async (id: string, newTitle: string) => {
     const res = await fetch(`/api/conversations/${id}`, {
@@ -1411,6 +1428,7 @@ function ChatPageInner() {
               if (createRes.ok && createData.conversation?.id) {
                 convId = createData.conversation.id as string;
                 setActiveConversationId(convId);
+                syncConversationUrl(convId);
                 void refreshConversations();
               } else {
                 enqueueLocalOutbox(clientMessageId, null, text, localResponse, localModelName);
@@ -1627,6 +1645,7 @@ function ChatPageInner() {
                 receivedDoneEvent = true;
                 if (parsed.conversationId) {
                   setActiveConversationId(parsed.conversationId);
+                  syncConversationUrl(parsed.conversationId);
                   void refreshConversations();
                   void updateConversationTitle(parsed.conversationId);
                 }
@@ -1734,6 +1753,7 @@ function ChatPageInner() {
 
         if (data.conversationId) {
           setActiveConversationId(data.conversationId);
+          syncConversationUrl(data.conversationId);
           void refreshConversations();
           void updateConversationTitle(data.conversationId);
         }
@@ -2141,6 +2161,7 @@ function ChatPageInner() {
             shareToken: c.shareToken,
             botId: c.botId ?? null,
             botName: c.botName ?? null,
+            waitingLogin: c.waitingLogin ?? false,
           }))}
           bots={bots.map((b) => ({ id: b.id, name: b.name, avatar: b.avatar }))}
           onNewChat={() => {

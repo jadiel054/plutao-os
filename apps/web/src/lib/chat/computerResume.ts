@@ -19,7 +19,11 @@ import { getDb } from "@/lib/db";
 import { getModelConfig } from "@/lib/runtime/model/config";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import { emitComputerState } from "./computer";
-import { getLatestCheckpoint, type ComputerCheckpoint } from "./computerFlow";
+import {
+  getLatestCheckpoint,
+  getPendingLoginIntervention,
+  type ComputerCheckpoint,
+} from "./computerFlow";
 import {
   decideBrowserHandoff,
   type BrowserHandoffDecision,
@@ -158,12 +162,22 @@ export async function resumeAfterHumanReturn(opts: {
   /** Bot dono do computador/cofre, quando o chamador sabe (sala/Bot Loja). */
   botId?: string | null;
 }): Promise<ResumeOutcome> {
-  const [checkpoint, conversation] = await Promise.all([
+  const pendingGate = await getPendingLoginIntervention(opts.conversationId, {
+    botId: opts.botId ?? null,
+    userId: opts.userId,
+  }).catch(() => null);
+  const [rawCheckpoint, conversation] = await Promise.all([
     getLatestCheckpoint(opts.conversationId).catch(() => null),
     opts.contextConversationId === null
       ? Promise.resolve({ title: null, messages: [] as HandoffMessage[] })
       : loadConversationContext(opts.contextConversationId ?? opts.conversationId),
   ]);
+  // Retomada por identidade (Fatia C): com gate pendente, o objetivo é
+  // o do run vigente — checkpoint velho de run superseded nunca dirige.
+  const checkpoint =
+    rawCheckpoint && pendingGate?.objective
+      ? { ...rawCheckpoint, objective: pendingGate.objective }
+      : rawCheckpoint;
   const decision = decideBrowserHandoff({
     instruction: opts.context,
     // Sem seleção e sem pedido: balão pergunta — checkpoint/contexto da

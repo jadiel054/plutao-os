@@ -21,6 +21,7 @@ export type ChatHistoryItem = {
   /** Bot que conduz a conversa (null = agente principal Nix). */
   botId?: string | null;
   botName?: string | null;
+  waitingLogin?: boolean;
 };
 
 /** Filtro do histórico por bot: "all" | "primary" (Nix) | id de bot. */
@@ -271,9 +272,10 @@ export function ChatHistoryDrawer({
               {h.title}
             </span>
           </div>
-          {(h.subtitle || h.projectName || h.at || h.botName) && (
+          {(h.subtitle || h.projectName || h.at || h.botName || h.waitingLogin) && (
             <span className="block text-[11px] text-[var(--text-muted)] truncate mt-0.5">
               {[
+                h.waitingLogin ? "🔐 esperando login" : null,
                 h.botName ? `🤖 ${h.botName}` : null,
                 h.projectName ? `📂 ${h.projectName}` : null,
                 h.subtitle,

@@ -225,8 +225,12 @@ describe("R2/R3 — pedido novo supersede gate ML e abre run Kiwify", () => {
     expect(mlRun!.status).toBe("waiting_user");
     expect((await store.getPendingGate(mlRun!.id))?.kind).toBe("manual_login");
 
-    // Pedido novo (frases R2/R3): nesta fatia a rota determinística com
-    // URL alvo produz explicitNewRequest; classificar a frase é Fatia C.
+    // Pedido novo (frase exata R2): o classificador do harness resolve
+    // o alvo (negação com escopo) — nada de targetUrl injetado à mão.
+    const detectedKiwify = detectChatBrowserRequest(
+      "não abra o Mercado Livre, abra a Kiwify e veja produtos"
+    );
+    expect(detectedKiwify?.url).toContain("kiwify");
     h.navigatedUrls = [];
     const flowKiwify = await runChatBuildFlow({
       userId: "user-1",
@@ -235,7 +239,7 @@ describe("R2/R3 — pedido novo supersede gate ML e abre run Kiwify", () => {
       history: [],
       modelConfig: MODEL,
       mode: "browser",
-      targetUrl: "https://kiwify.com.br/",
+      targetUrl: detectedKiwify!.url,
       botId: null,
     });
     if (!flowKiwify.executed) throw new Error("esperava fluxo executado");

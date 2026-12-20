@@ -4,6 +4,7 @@ import { conversations, messages } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { extractGateIdsFromMessages, lookupGatesForUser, reconstructMessagesGateStatus } from "@/lib/chat/gateLookup";
+import { sanitizeHistoryMessages } from "@/lib/chat/historySanitize";
 
 export const runtime = "nodejs";
 
@@ -47,13 +48,13 @@ export async function GET(
 
     const gateIds = extractGateIdsFromMessages(msgRows);
     if (gateIds.length === 0) {
-      return NextResponse.json({ messages: msgRows });
+      return NextResponse.json({ messages: sanitizeHistoryMessages(msgRows) });
     }
 
     const gateMap = await lookupGatesForUser(user.id, gateIds);
     const updatedMsgRows = reconstructMessagesGateStatus(msgRows, gateMap);
 
-    return NextResponse.json({ messages: updatedMsgRows });
+    return NextResponse.json({ messages: sanitizeHistoryMessages(updatedMsgRows) });
   } catch (err) {
     console.error("[GET /api/conversations/[id]/messages]", err);
     return NextResponse.json({ error: "Erro ao buscar mensagens" }, { status: 500 });
