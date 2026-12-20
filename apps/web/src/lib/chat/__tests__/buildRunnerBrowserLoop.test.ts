@@ -86,9 +86,9 @@ describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
       targetUrl: "https://kiwify.com.br/",
     });
     if (!flow.executed) throw new Error("esperava fluxo executado");
-    // Não parou no anúncio: chamou o modelo de novo, executou o clique e
-    // parou DURO no login (sem nova chamada ao modelo depois do gate).
-    expect(chatCompletionMock).toHaveBeenCalledTimes(2);
+    // Clique determinístico em "Login" chegou à tela de login sem
+    // depender do modelo anunciar passo; parou DURO no gate.
+    expect(chatCompletionMock).not.toHaveBeenCalled();
     expect(computerStepMock).toHaveBeenCalledTimes(2);
     expect(flow.status).toBe("waiting_login");
     expect(flow.loopState).toBe("esperando_login");
@@ -178,5 +178,79 @@ describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
     expect(flow.status).toBe("blocked");
     expect(flow.loopState).toBe("bloqueado_nomeado");
     expect(flow.finalText).toContain("bloqueio");
+  });
+});
+
+describe("fluxo completo pós-bateria 2026-12-19", () => {
+  beforeEach(() => {
+    chatCompletionMock.mockReset();
+    computerStepMock.mockReset();
+  });
+
+  it("clique determinístico em Entrar chega ao login sem depender do modelo", async () => {
+    computerStepMock
+      .mockResolvedValueOnce(
+        computerOk({
+          status: "ACTION_OK",
+          pageUrl: "https://kiwify.com.br/",
+          pageTitle: "Kiwify",
+          page: '[0] link "Entrar" [1] link "Preços"',
+        })
+      )
+      .mockResolvedValueOnce(
+        computerOk({
+          status: "WAITING_HUMAN_LOGIN",
+          pageUrl: "https://dashboard.kiwify.com.br/login",
+          page: '[0] input "Email"',
+        })
+      );
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra a Kiwify e liste meus produtos e checkout, só lendo",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      targetUrl: "https://kiwify.com.br/",
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+    expect(flow.status).toBe("waiting_login");
+    const clickInput = JSON.parse(computerStepMock.mock.calls[1][0].input ?? computerStepMock.mock.calls[1][1] ?? "{}");
+    expect(JSON.stringify(computerStepMock.mock.calls[1])).toContain("Entrar");
+    void clickInput;
+  });
+
+  it("orçamento esgotado com progresso continua sozinho (continuing), sem pedir continue", async () => {
+    computerStepMock.mockResolvedValue(
+      computerOk({
+        status: "ACTION_OK",
+        pageUrl: "https://kiwify.com.br/",
+        pageTitle: "Kiwify",
+        page: '[0] link "Preços"',
+      })
+    );
+    chatCompletionMock.mockResolvedValue({
+      content: "",
+      toolProposal: {
+        name: "computer",
+        input: JSON.stringify({ kind: "read", objective: "listar produtos" }),
+      },
+    });
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra a Kiwify e liste meus produtos",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      targetUrl: "https://kiwify.com.br/",
+      maxIterations: 2,
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(flow.status).toBe("continuing");
+    expect(flow.continuationState?.browserSlices).toBe(1);
+    expect(flow.finalText).toContain("Continuando automaticamente");
+    expect(flow.finalText).not.toContain("me peça para continuar");
   });
 });

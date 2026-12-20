@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { RealComputerView } from "@/components/RealComputerView";
 
 (globalThis as unknown as { React: typeof React }).React = React;
@@ -31,6 +31,50 @@ describe("RealComputerView — estado consistente com o card (pós-#306)", () =>
     expect(screen.getByText(/Tela do computador · conectado/)).toBeTruthy();
     expect(screen.queryByText("Ligar computador")).toBeNull();
     expect(screen.queryByText(/desligado/)).toBeNull();
+  });
+
+  it("stream cai (canal em outra instância): tenta de novo sozinho sem clique", async () => {
+    vi.useFakeTimers();
+    try {
+      const sources: Array<{ listeners: Record<string, () => void>; close: () => void }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => ({
+          ok: true,
+          json: async () => ({
+            controller: "agent",
+            session: { status: "ready", controller: "agent", channelOwner: "elsewhere" },
+          }),
+        }))
+      );
+      vi.stubGlobal(
+        "EventSource",
+        class {
+          listeners: Record<string, () => void> = {};
+          constructor() {
+            sources.push(this as never);
+          }
+          addEventListener(name: string, fn: () => void) {
+            this.listeners[name] = fn;
+          }
+          close() {}
+        }
+      );
+      render(<RealComputerView conversationId="conv-1" controller="agent" knownStatus="ready" />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(sources.length).toBe(1);
+      // 409 CHANNEL_BUSY: EventSource dispara error.
+      act(() => sources[0]!.listeners["error"]?.());
+      expect(screen.getByText(/aberta em outra janela/)).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(3_000);
+      });
+      expect(sources.length).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("antes da primeira leitura: verificando…, sem Ligar nem desligado", () => {

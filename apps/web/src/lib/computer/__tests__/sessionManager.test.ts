@@ -305,6 +305,82 @@ describe("Computador do Plutão — gerenciador de sessões (fase 3+4)", () => {
       expect(viewB.error).toBeNull();
       expect(b.activeFor("conv-1", "user-1")).not.toBeNull();
     });
+
+    it("instância velha NÃO serve quadro/input: ensure null enquanto o lease é da outra; reassume quando expira", async () => {
+      let now = NOW;
+      const store = new MemorySessionStore({ now: () => now });
+      const mk = (instance: string) =>
+        new ComputerSessionManager({
+          now: () => now,
+          providerFactory: fakeProviderFactory(COUNTERS_FREE, "browserless"),
+          store,
+          channelInstance: instance,
+        });
+      const a = mk("inst-A");
+      const b = mk("inst-B");
+      await a.reserve({ conversationId: "conv-1", userId: "user-1" });
+      now += 13_000;
+      const assumed = await b.ensureSession("conv-1", "user-1");
+      expect(assumed).not.toBeNull();
+      // A ainda tem a entrada local, mas o canal é de B: ensure de A é
+      // null (stream retenta/anexa efêmero), nunca o CDP velho.
+      expect(await a.ensureSession("conv-1", "user-1")).toBeNull();
+      const viewA = await a.durableView("conv-1", "user-1");
+      expect(viewA.channelOwner).toBe("elsewhere");
+      expect(viewA.pageUrl).toBeNull();
+      // Lease de B expira sem renovação: view diz canal livre (não
+      // "outra janela" eterna) e A reassume sem recriar navegador.
+      const createdBefore = COUNTERS_FREE.created;
+      now += 13_000;
+      expect((await a.durableView("conv-1", "user-1")).channelOwner).toBe("free");
+      const reassumed = await a.ensureSession("conv-1", "user-1");
+      expect(reassumed).not.toBeNull();
+      expect(COUNTERS_FREE.created).toBe(createdBefore);
+      expect((await a.durableView("conv-1", "user-1")).channelOwner).toBe("here");
+    });
+
+    it("prévia (read-only) nunca rouba o lease: sem canal local, ensure renewChannel=false é null", async () => {
+      let now = NOW;
+      const store = new MemorySessionStore({ now: () => now });
+      const mk = (instance: string) =>
+        new ComputerSessionManager({
+          now: () => now,
+          providerFactory: fakeProviderFactory(COUNTERS_FREE, "browserless"),
+          store,
+          channelInstance: instance,
+        });
+      const a = mk("inst-A");
+      const preview = mk("inst-preview");
+      await a.reserve({ conversationId: "conv-1", userId: "user-1" });
+      // Mesmo com o lease expirado, a prévia não assume o canal.
+      now += 13_000;
+      expect(
+        await preview.ensureSession("conv-1", "user-1", { renewChannel: false })
+      ).toBeNull();
+      const record = await store.findLiveByConversation("conv-1");
+      expect(record?.channelInstance).toBe("inst-A");
+      // O espectador principal reassume normalmente depois.
+      expect(await a.ensureSession("conv-1", "user-1")).not.toBeNull();
+    });
+
+    it("heartbeat sincroniza o controller local com o durável (takeover em outra tela)", async () => {
+      const store = new MemorySessionStore({ now: () => NOW });
+      const mk = (instance: string) =>
+        new ComputerSessionManager({
+          now: () => NOW,
+          providerFactory: fakeProviderFactory(COUNTERS_FREE, "browserless"),
+          store,
+          channelInstance: instance,
+        });
+      const a = mk("inst-A");
+      const b = mk("inst-B");
+      await a.reserve({ conversationId: "conv-1", userId: "user-1" });
+      await b.takeHumanControl("conv-1", "user-1");
+      const session = a.activeFor("conv-1", "user-1")!;
+      expect(session.snapshot().controller).toBe("agent");
+      await a.heartbeat(session);
+      expect(session.snapshot().controller).toBe("human");
+    });
   });
 
   describe("B. bloquear uma segunda sessão simultânea", () => {

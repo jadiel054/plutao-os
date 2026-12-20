@@ -340,6 +340,7 @@ export async function runComputerAgentStep(opts: {
     let elementDetail: string | null = null;
     const actionFailureRef: { current: { error: string; message: string } | null } = { current: null };
     let destructiveAudit: string | null = null;
+    let interventionFailed = false;
     const snapshotKey = `${opts.conversationId}:${snap.sessionId ?? sessionConversationId}`;
     // Snapshot enxuto com diff após TODA ação (fecha Ler Tela → Loop):
     // navigate/click/type/scroll devolvem a tela, não só URL/título.
@@ -401,7 +402,8 @@ export async function runComputerAgentStep(opts: {
             snap.sessionId,
             session.snapshot().status
           ),
-        }).catch(() => undefined);
+        }).catch(() => { interventionFailed = true; });
+        if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "Não consegui registrar o pedido de confirmação na conversa — nada foi executado; tente de novo.");
         return {
           ok: true, tool, input: "",
           output: JSON.stringify({
@@ -553,7 +555,8 @@ export async function runComputerAgentStep(opts: {
           sessionId,
           session.snapshot().status
         ),
-      }).catch(() => undefined);
+      }).catch(() => { interventionFailed = true; });
+      if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "A página pediu verificação, mas não consegui registrar o pedido na conversa — assuma o navegador para resolver.");
       return {
         ok: true, tool, input: "",
         output: JSON.stringify({
@@ -597,7 +600,8 @@ export async function runComputerAgentStep(opts: {
           sessionId,
           session.snapshot().status
         ),
-      }).catch(() => undefined);
+      }).catch(() => { interventionFailed = true; });
+      if (interventionFailed) return toolFailure(tool, "INTERVENTION_EMIT_FAILED", "Tela de login detectada, mas não consegui mostrar o card seguro na conversa — tente de novo ou assuma o navegador para logar direto.");
       return {
         ok: true,
         tool,

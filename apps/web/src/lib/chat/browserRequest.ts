@@ -28,15 +28,22 @@ const NEGATED_BROWSER = /\b(n[ãa]o|nunca|sem)\b[^.!?]{0,40}\bnavegador\b/i;
  * de navegador navega, para na tela de login e pede método/card
  * seguro (F5/F6) — Mercado Livre nunca tem sessão logada automatizada.
  */
-const NAMED_SITES: Array<{ pattern: RegExp; url: string }> = [
-  { pattern: /\bmercado\s*livre\b/i, url: "https://www.mercadolivre.com.br/" },
-  { pattern: /\bshopee\b/i, url: "https://shopee.com.br/" },
-  { pattern: /\btiktok\s*shop\b|\btiktok\b/i, url: "https://www.tiktok.com/" },
-  { pattern: /\bkiwify\b/i, url: "https://kiwify.com.br/" },
-  { pattern: /\bcakto\b/i, url: "https://cakto.com.br/" },
-  { pattern: /\bamazon\b/i, url: "https://www.amazon.com.br/" },
+const NAMED_SITES: Array<{ pattern: RegExp; url: string; taskVerbOk?: boolean }> = [
+  { pattern: /\bmercado\s*livre\b/i, url: "https://www.mercadolivre.com.br/", taskVerbOk: true },
+  { pattern: /\bshopee\b/i, url: "https://shopee.com.br/", taskVerbOk: true },
+  { pattern: /\btiktok\s*shop\b|\btiktok\b/i, url: "https://www.tiktok.com/", taskVerbOk: true },
+  { pattern: /\bkiwify\b/i, url: "https://kiwify.com.br/", taskVerbOk: true },
+  { pattern: /\bcakto\b/i, url: "https://cakto.com.br/", taskVerbOk: true },
+  { pattern: /\bamazon\b/i, url: "https://www.amazon.com.br/", taskVerbOk: true },
   { pattern: /\byoutube\b/i, url: "https://www.youtube.com/" },
   { pattern: /\binstagram\b/i, url: "https://www.instagram.com/" },
+  { pattern: /\bwikip[ée]dia\b/i, url: "https://pt.wikipedia.org/" },
+  { pattern: /\bgoogle\b/i, url: "https://www.google.com.br/" },
+  { pattern: /\bgithub\b/i, url: "https://github.com/" },
+  { pattern: /\bvercel\b/i, url: "https://vercel.com/" },
+  { pattern: /\bnotion\b/i, url: "https://www.notion.so/" },
+  { pattern: /\bhotmart\b/i, url: "https://hotmart.com/pt-br", taskVerbOk: true },
+  { pattern: /\bwhatsapp\b/i, url: "https://web.whatsapp.com/" },
 ];
 const LOGIN_WORD = /\b(login|logar|logue|entrar na conta|acessar a conta|minha conta)\b/i;
 /** Tarefa no site nomeado ("gere o link de afiliado no Mercado Livre",
@@ -56,7 +63,24 @@ export function detectChatBrowserRequest(text: string): { url: string } | null {
   }
   if (!ACTION_VERB.test(clean) && !LOGIN_WORD.test(clean) && !SITE_TASK_VERB.test(clean)) return null;
   const site = NAMED_SITES.find((entry) => entry.pattern.test(clean));
-  return site ? { url: site.url } : null;
+  if (site && (ACTION_VERB.test(clean) || LOGIN_WORD.test(clean) || site.taskVerbOk)) {
+    return { url: site.url };
+  }
+  // Site nomeado fora da lista, dito explicitamente ("abra o site da
+  // Wikipedia", "abra a Wikipedia no navegador"): executa no
+  // computador do agente em vez de cair no modelo que navega o
+  // usuário para /navegador (falha da bateria 2026-12-19).
+  const generic =
+    clean.match(/\bsite\s+(?:da|do|de)\s+([A-Za-zÀ-ÿ][\wÀ-ÿ-]{2,30})\b/i) ??
+    (BROWSER_WORD.test(clean)
+      ? clean.match(/\b(?:abra|abre|acesse|acessa|entre|visite)\s+(?:o|a)\s+([A-Za-zÀ-ÿ][\wÀ-ÿ-]{2,30})\b/i)
+      : null);
+  const name = generic?.[1]?.toLowerCase();
+  if (name && !/^(navegador|site|link|p[áa]gina|computador)$/.test(name)) {
+    const slug = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    return { url: `https://www.${slug}.com.br/` };
+  }
+  return null;
 }
 
 const CURRENT_PAGE =

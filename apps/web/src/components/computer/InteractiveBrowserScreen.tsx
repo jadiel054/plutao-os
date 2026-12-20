@@ -22,6 +22,7 @@ import {
   ComputerInputQueue,
   keyPayloadFor,
   mapPointToViewport,
+  mapPointToViewportClamped,
 } from "@/lib/computer/browserInput";
 
 type Props = {
@@ -56,6 +57,13 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
     if (!img) return null;
     return mapPointToViewport(clientX, clientY, img.getBoundingClientRect());
   }, []);
+  // Rolagem usa ponto clampado: faixa preta do letterbox também rola a
+  // página do bot, em vez de o gesto morrer/rolar a página do Plutão.
+  const scrollPointFor = useCallback((clientX: number, clientY: number) => {
+    const img = imgRef.current;
+    if (!img) return null;
+    return mapPointToViewportClamped(clientX, clientY, img.getBoundingClientRect());
+  }, []);
 
   // Roda do mouse (desktop): listener não-passivo para não rolar a página
   // do Plutão junto com a página do bot.
@@ -64,7 +72,7 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
     if (!img || !interactive) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const point = pointFor(e.clientX, e.clientY);
+      const point = scrollPointFor(e.clientX, e.clientY);
       if (!point) return;
       void queueRef.current?.enqueue({
         kind: "scroll",
@@ -76,16 +84,22 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
     };
     img.addEventListener("wheel", onWheel, { passive: false });
     return () => img.removeEventListener("wheel", onWheel);
-  }, [interactive, pointFor, frameSrc]);
+  }, [interactive, scrollPointFor, frameSrc]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (!interactive) return;
-    const point = pointFor(e.clientX, e.clientY);
-    if (!point) return;
     if (e.pointerType === "touch") {
+      // Gesto começa mesmo na faixa preta do letterbox: arrastar dali
+      // rola a página do bot (ponto clampado no move); tap na faixa não
+      // vira clique (ponto estrito null no up).
+      // Foco também no toque: sem ele o teclado físico (tablet/desktop
+      // touch) nunca digitava na página depois de tocar na tela.
+      imgRef.current?.focus({ preventScroll: true });
       touchRef.current = { x: e.clientX, y: e.clientY, at: Date.now(), lastX: e.clientX, lastY: e.clientY };
       return;
     }
+    const point = pointFor(e.clientX, e.clientY);
+    if (!point) return;
     imgRef.current?.focus();
     send({
       kind: "mouse",
@@ -105,7 +119,7 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
       const dx = e.clientX - touch.lastX;
       const dy = e.clientY - touch.lastY;
       if (Math.hypot(e.clientX - touch.x, e.clientY - touch.y) > 12) {
-        const point = pointFor(e.clientX, e.clientY);
+        const point = scrollPointFor(e.clientX, e.clientY);
         if (point) {
           send({ kind: "scroll", x: point.x, y: point.y, deltaX: -dx * 2, deltaY: -dy * 2 });
         }

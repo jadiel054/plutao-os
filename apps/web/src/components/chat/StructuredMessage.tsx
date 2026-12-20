@@ -6,6 +6,7 @@ import { groupConsecutiveByProvider } from "@/lib/chat/toolGroups";
 import { parseVisualBlocks } from "@/lib/chat/visualBlocks";
 import { providerDisplayName } from "@/lib/chat/toolLogos";
 import { ReasoningBlock, type ReasoningStepItem } from "./ReasoningBlock";
+import { deriveTimelineReasoning } from "@/lib/chat/turnTimeline";
 import { ActionCards, type ToolCallItem } from "./ActionCards";
 import { ToolLogo } from "./ToolLogos";
 import { CodeBlock } from "./CodeBlock";
@@ -72,10 +73,10 @@ export function StructuredMessage({
     );
   }
 
-  const reasoningSteps: ReasoningStepItem[] =
-    steps
-      ?.filter((step): step is { type: "reasoning"; reasoning: ReasoningStepItem } => step.type === "reasoning")
-      .map((step) => step.reasoning) ?? [];
+  // Timeline real: reasoning + observações das ferramentas (passos do
+  // navegador/conector), deduplicada — nunca só texto genérico quando
+  // houve action/observation no turno.
+  const reasoningSteps: ReasoningStepItem[] = deriveTimelineReasoning(steps);
 
   const toolCallSteps: ToolCallItem[] =
     steps

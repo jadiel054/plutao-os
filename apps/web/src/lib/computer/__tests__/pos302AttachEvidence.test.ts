@@ -73,7 +73,7 @@ function makeProvider(calls: { attachOnly?: boolean }[], closed: { count: number
 }
 
 describe("attach efêmero entre instâncias (pós-#302)", () => {
-  it("beginHumanAction em outra instância anexa sem disputar o lease e fecha no fim", async () => {
+  it("beginHumanAction em outra instância anexa sem disputar o lease e reaproveita o attach entre ações", async () => {
     const store = new MemorySessionStore({ now: () => NOW });
     const callsA: { attachOnly?: boolean }[] = [];
     const callsB: { attachOnly?: boolean }[] = [];
@@ -108,6 +108,15 @@ describe("attach efêmero entre instâncias (pós-#302)", () => {
       expect(result?.pageTitle).toBe("DuckDuckGo");
       await b.endHumanAction(begin.session.id, begin.actionId);
     }
+    // Attach fica quente entre ações: não fecha no fim de cada clique/
+    // tecla (era um attach CDP novo por ação) e a próxima ação reusa.
+    expect(closedB.count).toBe(0);
+    const begin2 = await b.beginHumanAction("conv-1", "user-1");
+    expect(begin2.ok).toBe(true);
+    expect(callsB).toEqual([{ attachOnly: true }]);
+    if (begin2.ok) await b.endHumanAction(begin2.session.id, begin2.actionId);
+    expect(closedB.count).toBe(0);
+    b.resetForTests();
     expect(closedB.count).toBe(1);
   });
 

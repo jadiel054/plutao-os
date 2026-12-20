@@ -14,7 +14,7 @@ import { useRouter } from "next/navigation";
 import { BotAvatar } from "./BotAvatar";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
 import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
-import { COMPUTER_VAULT_PLATFORMS, computerVaultLabel, resolveIntegrationState, vaultLoginSaved } from "@/lib/connectors/integrationState";
+import { COMPUTER_VAULT_PLATFORMS, resolveIntegrationState, resolvePlatformIntegrationState, vaultLoginSaved, type McpServerLike } from "@/lib/connectors/integrationState";
 import {
   BOT_CREDENTIAL_PURPOSE_LABELS,
   parseBotVaultBody,
@@ -878,15 +878,19 @@ function NetworkPanel({
 
 function IntegrationsPanel({ bot }: { bot: BotDetail }) {
   const [connectors, setConnectors] = useState<ConnectorView[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerLike[]>([]);
   const [vaultCreds, setVaultCreds] = useState<BotCredentialRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
-    fetchJson<{ connectors: ConnectorView[] }>("/api/connectors")
+    fetchJson<{ connectors: ConnectorView[]; mcpServers?: McpServerLike[] }>("/api/connectors")
       .then((data) => {
-        if (alive) setConnectors(data.connectors ?? []);
+        if (alive) {
+          setConnectors(data.connectors ?? []);
+          setMcpServers(data.mcpServers ?? []);
+        }
       })
       .catch((err) => {
         if (alive) setError(err instanceof Error ? err.message : "Falha ao carregar conectores.");
@@ -956,15 +960,18 @@ function IntegrationsPanel({ bot }: { bot: BotDetail }) {
         })}
         {COMPUTER_VAULT_PLATFORMS.map((platform) => {
           const saved = vaultCreds === null ? null : vaultLoginSaved(vaultCreds, platform.hostIncludes);
+          // Verdade única: MCP da plataforma (ex.: Kiwify conectado em
+          // /conectores) vence o rótulo computador+cofre aqui também.
+          const integration = resolvePlatformIntegrationState({ platform, mcpServers, vaultSaved: saved });
           return (
             <li key={platform.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium">{platform.label}</span>
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${saved ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
-                  {computerVaultLabel(saved)}
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${integration.connected ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
+                  {integration.label}
                 </span>
               </div>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">Sem conector: o bot abre no computador dele e usa o login do cofre, parando no card seguro quando precisar.</p>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{integration.source === "mcp" ? "Conector MCP da plataforma — mesmo estado de Conectores. No navegador, o bot também para no card seguro quando precisar de login." : "Sem conector: o bot abre no computador dele e usa o login do cofre, parando no card seguro quando precisar."}</p>
             </li>
           );
         })}

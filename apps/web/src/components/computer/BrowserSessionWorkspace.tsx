@@ -128,12 +128,17 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
       try {
         const data = JSON.parse((msg as MessageEvent).data) as {
           status?: Status;
+          controller?: "agent" | "human";
           error?: string | null;
           leaseExpiresAt?: number | null;
           pageUrl?: string | null;
           pageTitle?: string | null;
         };
-        if (data.status) setStatus(data.status);
+        if (data.status) {
+          statusRef.current = data.status;
+          setStatus(data.status);
+        }
+        if (data.controller) setController(data.controller);
         // Página real vem do stream — evidência/barra não dependem mais
         // do resultado de um input para saber onde o navegador está.
         if (data.pageUrl) {
@@ -148,6 +153,16 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
     es.addEventListener("bye", () => {
       es.close();
       if (esRef.current === es) esRef.current = null;
+      // Canal assumido por outra instância/teto do stream: reanexa
+      // sozinho enquanto a sessão estiver viva.
+      if (statusRef.current !== "closed" && statusRef.current !== "expired") {
+        if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = window.setTimeout(() => {
+          if (statusRef.current !== "closed" && statusRef.current !== "expired") {
+            startStream();
+          }
+        }, 1_500);
+      }
     });
     es.addEventListener("error", () => {
       es.close();
@@ -187,7 +202,10 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         controller?: "agent" | "human";
       };
       // Durante o encerramento, polling não ressuscita "pronta".
-      if (data.session?.status && !closingRef.current) setStatus(data.session.status);
+      if (data.session?.status && !closingRef.current) {
+        statusRef.current = data.session.status;
+        setStatus(data.session.status);
+      }
       setSessionId(data.session?.sessionId ?? null);
       setError(data.session?.error ?? null);
       setLeaseExpiresAt(data.session?.leaseExpiresAt ?? null);
@@ -417,6 +435,11 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
             `controle passado ao agente (${resume.label ?? "contexto"}) e execução iniciada`,
             "agent"
           );
+        } else if (resume?.reason === "resume_scheduled") {
+          // Controle já devolvido; a retomada roda no servidor sem travar
+          // esta tela (antes a resposta esperava modelo+navegador).
+          onNotify("Controle com o agente — ele está retomando a tarefa", "success", "Navegador");
+          void persistEvidence("controle passado ao agente e retomada iniciada no servidor", "agent");
         } else if (resume?.reason === "needs_instruction") {
           setBalloonOpen(true);
         } else {

@@ -6,6 +6,7 @@ import { getSessionUser } from "@/lib/auth/session";
 import { BOT_KIND } from "@/lib/bots/constants";
 import { createBotForUser } from "@/lib/bots/createBot";
 import { parseBotTools } from "@/lib/bots/context";
+import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
 import { getBotStatuses } from "@/lib/bots/status";
 
 export const runtime = "nodejs";
@@ -39,6 +40,9 @@ function toListItem(row: BotListRow) {
     handle: row.handle,
     autonomyLevel: row.autonomyLevel,
     tools: parseBotTools(row.tools),
+    // Ferramentas reais (allowlist + executor do Bot Loja): /bots não
+    // mostra "Somente conversa" para bot que executa de verdade.
+    toolSummary: deriveBotToolSummary(row),
     model: row.model,
     memoryEnabled: row.memoryEnabled,
     welcomeMessage: row.welcomeMessage,

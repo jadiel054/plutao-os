@@ -88,6 +88,17 @@ import { applyMessageView, type MessageViewMode } from "@/lib/chat/messageView";
 import { deriveAgentActivity } from "@/lib/chat/activityState";
 import { providerDisplayName } from "@/lib/chat/toolLogos";
 import { resolveBotDeepLinkConversation } from "@/lib/chat/botDeepLink";
+import {
+  appendReasoningStep,
+  mergeDoneSteps,
+  upsertToolResult,
+} from "@/lib/chat/turnTimeline";
+import {
+  enqueueComposerMessage,
+  nextQueuedAfterTurn,
+  queuedMessageLabel,
+  type TurnEndReason,
+} from "@/lib/chat/composerQueue";
 
 type PendingWriteGate = {
   id: string;
@@ -1104,19 +1115,30 @@ function ChatPageInner() {
     prevSendingRef.current = sending;
 
     if (wasSending && !sending) {
-      if (isSendNowAbortRef.current) {
-        isSendNowAbortRef.current = false;
-        return;
-      }
-      if (isManualCancelRef.current) {
-        isManualCancelRef.current = false;
-        return;
-      }
-      if (queueRef.current.length > 0) {
-        const nextMsg = queueRef.current[0];
-        setQueue((prev) => prev.slice(1));
+      // Fila processa ao fim de QUALQUER turno (concluído, erro,
+      // cancelamento manual ou "enviar agora" que já terminou) —
+      // antes, cancelamento/enviar-agora encalhavam a fila para
+      // sempre e o despacho perdia o contexto da mensagem.
+      const reason: TurnEndReason = isSendNowAbortRef.current
+        ? "send_now_abort"
+        : isManualCancelRef.current
+          ? "manual_cancel"
+          : "completed";
+      isSendNowAbortRef.current = false;
+      isManualCancelRef.current = false;
+      const { next: nextMsg, rest } = nextQueuedAfterTurn(queueRef.current, reason, {
+        // sending acabou de cair: nenhum outro turno está rodando.
+        anotherTurnRunning: false,
+      });
+      if (nextMsg) {
+        setQueue(rest);
         setTimeout(() => {
-          void executeSend(nextMsg.text, nextMsg.artifacts ?? []);
+          void executeSend(
+            nextMsg.text,
+            nextMsg.artifacts ?? [],
+            nextMsg.context?.history,
+            nextMsg.context
+          );
         }, 50);
       }
     }
@@ -1516,12 +1538,14 @@ function ChatPageInner() {
                 setMessages((prev) =>
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
-                    const prevSteps = m.steps ?? [];
-                    const stepItem: StructuredStep = {
-                      type: "reasoning",
-                      reasoning: { id: parsed.id, index: parsed.index, text: parsed.text },
+                    return {
+                      ...m,
+                      steps: appendReasoningStep(m.steps ?? [], {
+                        id: parsed.id,
+                        index: parsed.index,
+                        text: parsed.text,
+                      }),
                     };
-                    return { ...m, steps: [...prevSteps, stepItem] };
                   })
                 );
               } else if (eventName === "tool_start") {
@@ -1559,26 +1583,17 @@ function ChatPageInner() {
                 setMessages((prev) =>
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
-                    const prevSteps = (m.steps ?? []).map((s) => {
-                      if (s.type === "tool_call" && s.toolCall.id === parsed.id) {
-                        const tcStatus = detectedGate ? "GATE_PENDING" : parsed.status;
-                        return {
-                          ...s,
-                          toolCall: {
-                            ...s.toolCall,
-                            provider: parsed.provider || s.toolCall.provider,
-                            status: tcStatus,
-                            summaryOutput: parsed.summaryOutput,
-                            fullInput: parsed.fullInput,
-                            fullOutput: parsed.fullOutput,
-                            durationMs: parsed.durationMs,
-                            ...(detectedGate ? { gateId: detectedGate.id } : {}),
-                          },
-                        };
-                      }
-                      return s;
-                    });
-                    return { ...m, steps: prevSteps };
+                    // Observation real nunca é descartada: o navegador
+                    // emite tool_result sem tool_start (action+
+                    // observation juntos) e o passo entra na timeline.
+                    return {
+                      ...m,
+                      steps: upsertToolResult(m.steps ?? [], {
+                        ...parsed,
+                        status: detectedGate ? "GATE_PENDING" : parsed.status,
+                        ...(detectedGate ? { gateId: detectedGate.id } : {}),
+                      }),
+                    };
                   })
                 );
                 const outText =
@@ -1616,17 +1631,15 @@ function ChatPageInner() {
                 setMessages((prev) =>
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
-                    const normalizedSteps = Array.isArray(parsed.steps)
-                      ? parsed.steps.map((step: StructuredStep) => {
-                          if (step.type === "tool_call") {
-                            return {
-                              ...step,
-                              toolCall: normalizeToolCallGate(step.toolCall),
-                            };
-                          }
-                          return step;
-                        })
-                      : m.steps;
+                    // done.steps do navegador é string[] (detalhes
+                    // reais): merge deduplicado, nunca substituir a
+                    // timeline viva por strings e apagá-la.
+                    const normalizedSteps = mergeDoneSteps(m.steps ?? [], parsed.steps).map(
+                      (step) =>
+                        step.type === "tool_call"
+                          ? { ...step, toolCall: normalizeToolCallGate(step.toolCall) }
+                          : step
+                    );
 
                     const normalizedTrace = parsed.trace?.toolCalls
                       ? {
@@ -1876,7 +1889,7 @@ function ChatPageInner() {
         artifacts: activeArtifacts.length > 0 ? activeArtifacts : undefined,
         context: sendContext,
       };
-      setQueue((prev) => [...prev, newQueued]);
+      setQueue((prev) => enqueueComposerMessage(prev, newQueued).queue);
       setInputMessage("");
       setPendingArtifacts([]);
       return;
@@ -2644,43 +2657,45 @@ function ChatPageInner() {
             }
           />
           {queue.length > 0 && (
-            <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--selo)]/40 bg-[var(--surface)]/90 text-xs shadow-sm">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[var(--selo)]/15 text-[var(--selo)]">
-                  Fila
-                </span>
-                {queue.length > 1 && (
-                  <span className="shrink-0 text-[10px] font-mono text-[var(--text-muted)] border border-[var(--border)] px-1.5 py-0.5 rounded">
-                    {queue.length} na fila
-                  </span>
-                )}
-                <span className="truncate text-[var(--text-primary)] font-medium">
-                  {queue[0].text || (queue[0].artifacts?.length ? "Anexo(s)" : "")}
-                </span>
-                {queue[0].artifacts && queue[0].artifacts.length > 0 && (
-                  <span className="shrink-0 text-[10px] text-[var(--text-muted)] font-mono">
-                    (+{queue[0].artifacts.length} {queue[0].artifacts.length === 1 ? "anexo" : "anexos"})
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => handleSendNow(0)}
-                  className="flex min-h-11 items-center gap-1 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+            <ul aria-label="Mensagens na fila" className="space-y-1.5">
+              {queue.map((queued, queueIndex) => (
+                <li
+                  key={queued.id}
+                  className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--selo)]/40 bg-[var(--surface)]/90 text-xs shadow-sm"
                 >
-                  ↑ Enviar agora
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDiscardQueue(0)}
-                  className="min-h-11 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]/50 transition-colors cursor-pointer"
-                  title="Descartar mensagem enfileirada"
-                >
-                  🗑 Descartar
-                </button>
-              </div>
-            </div>
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[var(--selo)]/15 text-[var(--selo)]">
+                      Fila
+                    </span>
+                    <span className="truncate text-[var(--text-primary)] font-medium">
+                      {queuedMessageLabel(queued, queueIndex, queue.length)}
+                    </span>
+                    {queued.artifacts && queued.artifacts.length > 0 && (
+                      <span className="shrink-0 text-[10px] text-[var(--text-muted)] font-mono">
+                        (+{queued.artifacts.length} {queued.artifacts.length === 1 ? "anexo" : "anexos"})
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => handleSendNow(queueIndex)}
+                      className="flex min-h-11 items-center gap-1 px-4 rounded-xl bg-[var(--selo)] text-[var(--base)] text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer"
+                    >
+                      ↑ Enviar agora
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDiscardQueue(queueIndex)}
+                      className="min-h-11 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]/50 transition-colors cursor-pointer"
+                      title="Descartar mensagem enfileirada"
+                    >
+                      🗑 Descartar
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
           {pendingArtifacts.length > 0 && (
             <div className="flex flex-wrap gap-2">

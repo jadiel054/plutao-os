@@ -347,7 +347,10 @@ export async function sendStoreChatMessage(
   if (browserRequest) {
     let replyContent: string;
     try {
-      const flow = await runChatBuildFlow({
+      // Fatias automáticas: orçamento esgotado com progresso continua
+      // sozinho no mesmo pedido (checkpoint + tela viva), sem exigir
+      // "continue" do usuário. Teto de fatias vem do próprio runner.
+      let flow = await runChatBuildFlow({
         userId,
         conversationId: conversation.id,
         userText: message,
@@ -360,6 +363,19 @@ export async function sendStoreChatMessage(
         mode: "browser",
         botId: agent.id,
       });
+      while (flow.executed && flow.status === "continuing" && flow.continuationState) {
+        flow = await runChatBuildFlow({
+          userId,
+          conversationId: conversation.id,
+          userText: message,
+          history: [],
+          modelConfig: groqChatConfig(),
+          mode: "browser",
+          botId: agent.id,
+          initialState: flow.continuationState,
+          resumeLivePage: true,
+        });
+      }
       replyContent =
         flow.executed && flow.finalText.trim()
           ? flow.finalText.trim()

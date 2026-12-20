@@ -257,7 +257,8 @@ describe("closeLocal — confirmação durável sem falha silenciosa (caminho re
     expect(mgr.activeFor("conv-bot-1", "user-1")?.id).toBe(session.id);
 
     store.failClose = false;
-    await expect(mgr.heartbeat(session)).resolves.toBeUndefined();
+    // false = esta instância não é dona do canal (sessão encerrada).
+    await expect(mgr.heartbeat(session)).resolves.toBe(false);
     expect(mgr.activeFor("conv-bot-1", "user-1")).toBeNull();
   });
 

@@ -145,17 +145,39 @@ export async function GET(
         send("frame", { data: frame.data, width: frame.width, height: frame.height, capturedAt: frame.capturedAt }, ++lastFrameIndex);
       });
 
+      const finish = () => {
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            /* já fechado */
+          }
+        }
+        // Cleanup SEMPRE — inclusive quando `closed` já era true (ex.: caminho
+        // do watchdog pós-cancel): timers/listener não podem sobreviver.
+        cleanup();
+      };
+
       statusTimer = setInterval(() => {
         const snap = session.snapshot();
         // Heartbeat do canal para o store durável (mantém o lease da
-        // instância viva enquanto existir espectador conectado). Fire-and-
-        // forget porque o próximo tick retenta — mas a falha é REGISTRADA,
-        // nunca engolida em silêncio.
+        // instância viva enquanto existir espectador conectado). Se o
+        // canal foi assumido por outra instância (ou o lease da prévia
+        // expirou), este stream NÃO serve quadro velho: encerra com bye
+        // e o cliente reanexa (409+retry ou attach efêmero da prévia).
+        // Attach efêmero não é dono do canal por definição — fica.
         void computerSessions
           .heartbeat(session, { renewChannel: !isPreview })
+          .then((ownsChannel) => {
+            if (!ownsChannel && !ephemeral && !closed) {
+              send("bye", { status: snap.status, reason: "channel_lost" });
+              finish();
+            }
+          })
           .catch((error) => {
-          console.error("[computer/stream] heartbeat periódico falhou (próximo tick retenta):", error);
-        });
+            console.error("[computer/stream] heartbeat periódico falhou (próximo tick retenta):", error);
+          });
         send("status", { status: snap.status, controller: snap.controller, leaseExpiresAt: snap.leaseExpiresAt, error: snap.error, pageUrl: snap.pageUrl ?? null, pageTitle: snap.pageTitle ?? null });
       }, 2000);
 
@@ -175,20 +197,6 @@ export async function GET(
         capture();
         captureTimer = setInterval(capture, 4000);
       }
-
-      const finish = () => {
-        if (!closed) {
-          closed = true;
-          try {
-            controller.close();
-          } catch {
-            /* já fechado */
-          }
-        }
-        // Cleanup SEMPRE — inclusive quando `closed` já era true (ex.: caminho
-        // do watchdog pós-cancel): timers/listener não podem sobreviver.
-        cleanup();
-      };
 
       watchdogTimer = setInterval(() => {
         const snap = session.snapshot();

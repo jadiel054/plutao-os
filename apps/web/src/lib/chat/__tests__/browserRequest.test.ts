@@ -55,3 +55,16 @@ describe("detectCurrentPageRequest", () => {
     expect(detectCurrentPageRequest("oi, tudo bem?")).toBe(false);
   });
 });
+
+describe("site nomeado no chat principal (bateria 2026-12-19)", () => {
+  it("Wikipedia por nome executa no navegador do agente", () => {
+    expect(detectChatBrowserRequest("Nix, abra a Wikipedia no navegador")).toEqual({
+      url: "https://pt.wikipedia.org/",
+    });
+  });
+  it("site fora da lista dito explicitamente também executa", () => {
+    expect(detectChatBrowserRequest("abra o site da Kabum no navegador")).toEqual({
+      url: "https://www.kabum.com.br/",
+    });
+  });
+});

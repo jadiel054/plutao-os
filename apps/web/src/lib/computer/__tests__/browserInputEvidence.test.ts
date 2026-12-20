@@ -10,6 +10,7 @@ import {
   ComputerInputQueue,
   keyPayloadFor,
   mapPointToViewport,
+  mapPointToViewportClamped,
 } from "../browserInput";
 import {
   buildBrowserEvidence,
@@ -25,6 +26,11 @@ describe("mapPointToViewport — clique/toque cai onde a página está", () => {
   });
   it("toque na barra preta → null (não inventa clique)", () => {
     expect(mapPointToViewport(320, 10, rect)).toBeNull();
+  });
+  it("rolagem na barra preta clampa para a borda (não morre nem rola a página do Plutão)", () => {
+    expect(mapPointToViewportClamped(320, 10, rect)).toEqual({ x: 640, y: 0 });
+    expect(mapPointToViewportClamped(320, 710, rect)).toEqual({ x: 640, y: 720 });
+    expect(mapPointToViewportClamped(320, 360, rect)).toEqual({ x: 640, y: 360 });
   });
   it("celular estreito mapeia proporcional", () => {
     const phone = { left: 0, top: 0, width: 360, height: 340 };

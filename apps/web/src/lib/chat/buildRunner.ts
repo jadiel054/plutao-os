@@ -140,6 +140,8 @@ export type PersistedChatBuildState = {
   files: Array<{ path: string; size?: number }>;
   toolContextMessages: ModelMessage[];
   pendingGate?: { gateId: string; provider: string; capability: string } | null;
+  /** Fatias de orçamento já consumidas neste objetivo (browser). */
+  browserSlices?: number;
 };
 
 /** GATE_PENDING do guard de escrita: nada executou; o build PAUSA aqui. */
@@ -159,6 +161,24 @@ export function parseComputerToolStatus(output: string): string | null {
     return null;
   }
   return null;
+}
+
+/**
+ * Entrada de login visível no snapshot ("Entrar", "Login", "Já tenho
+ * conta") quando o objetivo exige conta. Clique determinístico até a
+ * tela de login: depender só do modelo escolher o clique fez o loop
+ * morrer na home por orçamento antes do gate disparar (bateria
+ * 2026-12-19). O clique passa pela mesma tool/gate de sempre.
+ */
+export function findLoginEntryLabel(
+  snapshotText: string | null | undefined,
+  objective: string
+): string | null {
+  if (!snapshotText) return null;
+  if (!/\b(login|entrar|acessar|conta|produtos?|checkout|pedidos?|vendas?|afiliado)\b/i.test(objective)) return null;
+  const labels = [...snapshotText.matchAll(/\[\d+\]\s+\w+\s+"([^"]{1,60})"/g)].map((m) => m[1].trim());
+  const entry = /^(entrar|login|log in|sign in|acessar( a conta)?|já tenho conta|ja tenho conta|minha conta|entrar na conta)$/i;
+  return labels.find((label) => entry.test(label)) ?? null;
 }
 
 /** Evidência observada de um output da tool computer (nunca invenção). */
@@ -431,7 +451,10 @@ export async function runChatBuildFlow(opts: {
   resumeLivePage?: boolean;
 }): Promise<ChatBuildResult | ChatBuildSkip> {
   const startedAt = Date.now();
-  const deadlineMs = opts.budgetMs ?? CHAT_BUILD_MAX_DURATION_MS;
+  let deadlineMs = opts.budgetMs ?? CHAT_BUILD_MAX_DURATION_MS;
+  const sliceStartIterations = opts.initialState?.iterations ?? 0;
+  let lastProgressFingerprint = "";
+  let sameScreenSteps = 0;
   const maxIterations = opts.maxIterations ?? CHAT_BUILD_MAX_ITERATIONS;
   const steps: BuildStep[] = [];
   const files: Array<{ path: string; size?: number }> = [...(opts.initialState?.files ?? [])];
@@ -564,7 +587,7 @@ export async function runChatBuildFlow(opts: {
               nextAction: "executar o objetivo a partir do snapshot da tela",
             }
       );
-      const result = await dispatchChatBuildTool({
+      let result = await dispatchChatBuildTool({
         name: "computer",
         input,
         userId: opts.userId,
@@ -599,6 +622,44 @@ export async function runChatBuildFlow(opts: {
           loopState = "esperando_humano";
         }
       }
+      // Clique determinístico até a tela de login (máx. 2 entradas:
+      // home → "Entrar" → "Já tenho conta"): o gate/card seguro só
+      // dispara NA tela de login; esperar o modelo escolher o clique
+      // esgotava o orçamento na home (bateria 2026-12-19).
+      for (let entryClick = 0; entryClick < 2 && result.ok && !waitingLogin && !waitingHuman; entryClick++) {
+        const label = findLoginEntryLabel(loopEvidence.snapshotText, opts.userText);
+        if (!label) break;
+        const clickResult = await dispatchChatBuildTool({
+          name: "computer",
+          input: JSON.stringify({
+            kind: "click",
+            label,
+            objective: opts.userText.slice(0, 200),
+            currentStep: `clicar em "${label}" para chegar à tela de login`,
+            nextAction: "parar no card seguro ou continuar o objetivo após o login",
+          }),
+          userId: opts.userId,
+          conversationId: loopConversationId,
+          botId: opts.botId,
+        });
+        const clickStep: BuildStep = { tool: "computer", ok: clickResult.ok, detail: stepDetail(clickResult) };
+        steps.push(clickStep);
+        await opts.onStep?.(clickStep);
+        result = clickResult;
+        if (!clickResult.ok) break;
+        deterministicDetail = clickResult.output || clickStep.detail;
+        absorbEvidence(clickResult.output || "");
+        lastComputerOutput = clickResult.output || null;
+        loopEvidence.successfulSteps = (loopEvidence.successfulSteps ?? 0) + 1;
+        const clickStatus = parseComputerToolStatus(clickResult.output || "");
+        if (clickStatus === "WAITING_HUMAN_LOGIN") {
+          waitingLogin = true;
+          loopState = "esperando_login";
+        } else if (clickStatus === "WAITING_HUMAN_CHALLENGE" || clickStatus === "WAITING_HUMAN_CONFIRMATION") {
+          waitingHuman = true;
+          loopState = "esperando_humano";
+        }
+      }
       toolContextMessages.push({
         role: "user",
         content: result.ok
@@ -611,7 +672,7 @@ export async function runChatBuildFlow(opts: {
   const loopModelConfig = opts.modelConfig;
   while (
     loopModelConfig &&
-    iterations < maxIterations &&
+    iterations - sliceStartIterations < maxIterations &&
     !waitingLogin &&
     !waitingHuman &&
     !blockedReason
@@ -805,6 +866,20 @@ export async function runChatBuildFlow(opts: {
         lastComputerOutput = result.output || null;
         loopEvidence.successfulSteps = (loopEvidence.successfulSteps ?? 0) + 1;
         if (loopState === "retomando") loopState = "executando";
+        // Progresso verificável (tela mudou) renova o orçamento até o
+        // teto absoluto da rota; tela igual repetida não renova e, no
+        // limite, vira bloqueio nomeado anti-loop.
+        const fingerprint = `${loopEvidence.pageUrl ?? ""}|${(loopEvidence.snapshotText ?? "").slice(0, 400)}`;
+        if (fingerprint !== lastProgressFingerprint) {
+          lastProgressFingerprint = fingerprint;
+          sameScreenSteps = 0;
+          if (browserMode && opts.budgetMs === undefined) {
+            deadlineMs = Math.min(deadlineMs + 60_000, 270_000);
+          }
+        } else if (++sameScreenSteps >= 4 && browserMode) {
+          blockedReason = "a tela não mudou em vários passos seguidos — parei para não girar em loop sem progresso";
+          loopState = "bloqueado_nomeado";
+        }
       }
     }
 
@@ -902,8 +977,15 @@ export async function runChatBuildFlow(opts: {
   // continuação automática com checkpoint no job durável.
   const budgetExhausted =
     !pausedForHuman && !waitingGate && !waitingLogin && !waitingHuman && !finalText && iterations > 0;
-  if (browserMode && budgetExhausted && !blockedReason) {
-    blockedReason = "orçamento de passos/tempo deste turno esgotado com o objetivo ainda aberto";
+  // Browser com progresso NÃO bloqueia pedindo "continue": continua
+  // sozinho em fatias com checkpoint (o chamador re-invoca no mesmo
+  // pedido). Sem progresso ou fatias esgotadas → bloqueio nomeado.
+  const browserSlices = opts.initialState?.browserSlices ?? 0;
+  const browserCanContinue =
+    browserMode && budgetExhausted && !blockedReason &&
+    (loopEvidence.successfulSteps ?? 0) > 0 && browserSlices < 3;
+  if (browserMode && budgetExhausted && !blockedReason && !browserCanContinue) {
+    blockedReason = "orçamento de passos/tempo esgotado sem progresso suficiente para continuar sozinho";
     loopState = "bloqueado_nomeado";
   }
 
@@ -912,6 +994,8 @@ export async function runChatBuildFlow(opts: {
       ? humanizeComputerToolOutput(lastComputerOutput ?? deterministicDetail ?? JSON.stringify({ status: "WAITING_HUMAN_LOGIN", pageUrl: loopEvidence.pageUrl }))
       : waitingHuman
       ? "Parei esperando você no navegador (verificação/confirmação). Assuma o navegador, resolva e devolva o controle que eu retomo o objetivo daqui, sem repetir o pedido."
+      : browserCanContinue
+      ? "Continuando automaticamente do ponto onde parei, sem você precisar pedir — o objetivo segue aberto e eu retomo daqui com a tela atual."
       : blockedReason
       ? `Travei aqui e vou nomear o bloqueio: ${blockedReason}. O objetivo ficou salvo no checkpoint — assuma o navegador ou me peça para continuar que eu retomo daqui.`
       : waitingGate
@@ -1000,7 +1084,7 @@ export async function runChatBuildFlow(opts: {
       artifactsPersisted = 0;
     }
   }
-  const continuing = budgetExhausted && !browserMode;
+  const continuing = budgetExhausted && (!browserMode || browserCanContinue);
   // "completed" exige evidência real: pelo menos um arquivo no sandbox
   // (novo ou vindo do checkpoint — arquivos só existem após um passo ok) ou
   // entregue como artifact. Um modelo que só responde em texto, sem arquivo
@@ -1041,8 +1125,9 @@ export async function runChatBuildFlow(opts: {
           continuationState: {
             iterations,
             files,
-            toolContextMessages,
+            toolContextMessages: toolContextMessages.slice(-12),
             pendingGate: waitingGate,
+            browserSlices: browserSlices + 1,
           } as PersistedChatBuildState,
         }
       : {}),

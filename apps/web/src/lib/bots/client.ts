@@ -4,6 +4,9 @@
  */
 import { PRESET_MODELS } from "@plutao/domain";
 import type { BotStatus } from "./constants";
+import type { BotToolSummary } from "./toolSummary";
+
+export type { BotToolSummary };
 
 export type BotListItem = {
   id: string;
@@ -15,6 +18,8 @@ export type BotListItem = {
   autonomyLevel?: string;
   operationalStatus?: BotOperationalStatusDTO | null;
   tools: string[];
+  /** Derivado no servidor (toolSummary): allowlist + executor real. */
+  toolSummary?: BotToolSummary;
   model: string | null;
   memoryEnabled: boolean;
   welcomeMessage: string | null;
