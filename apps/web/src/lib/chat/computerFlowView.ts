@@ -31,6 +31,19 @@ export type ComputerCheckpoint = {
 export type HumanInterventionRequest = {
   /** Tipo da espera; login tem parada dura no servidor. */
   kind?: "login" | "challenge" | "confirmation";
+  /**
+   * Fatia A: gate tipado do run (login_password/login_code/manual_login/
+   * approval/challenge). Ausente = derivado de `kind` no computerFlow.
+   */
+  gateKind?: "login_password" | "login_code" | "manual_login" | "approval" | "challenge";
+  /** URL da página do gate (platform/origin derivam dela; query nunca grava). */
+  pageUrl?: string | null;
+  userId?: string | null;
+  botId?: string | null;
+  /** Correlação do passo que abriu o gate (idempotência do registro). */
+  stepId?: string;
+  /** Run vigente já resolvido pelo passo; ausente = recorder resolve/cria. */
+  run?: { id: string; epoch: number };
   /** Motivo — ex.: "tela de login sem credencial autorizada". */
   reason: string;
   /** Instrução para o usuário (ex.: faça o login no navegador, não no chat). */

@@ -1,0 +1,407 @@
+/**
+ * RUN RECORDER — ponte loop atual → runs/run_events/gates (Fatia A).
+ *
+ * O loop velho (computerAgentTool/computerFlow/buildRunner, chat
+ * principal + sala/Bot Loja) passa a criar o run e registrar eventos
+ * tipados EM PARALELO: a leitura de card/gate continua a velha até a
+ * Fatia B, a UX não muda, e a segurança da #338 fica intacta (host
+ * manual vira gate manual_login; senha/código nunca entram no payload).
+ *
+ * Falha fechada: erro de leitura/escrita de estado LANÇA (ou vira
+ * toolFailure nomeado no passo) — o loop nunca executa ação fingindo
+ * que registrou. Ordem de produção: migration 0057 aplicada ANTES do
+ * merge/deploy deste código (ver PENDING_MIGRATIONS.md).
+ */
+import {
+  isTerminalRunStatus,
+  originOfUrl,
+  platformOfUrl,
+  RunTransitionError,
+  StaleRunEpochError,
+  type GateKind,
+} from "@plutao/domain";
+import {
+  appendRunEvent,
+  closeGate,
+  createRun,
+  getRunStore,
+  openGate,
+  type RunRecord,
+  type RunStorePort,
+} from "./runStore";
+
+export type { RunRecord };
+
+function isUniqueViolation(err: unknown): boolean {
+  const msg = err instanceof Error ? `${err.message} ${String(err.cause ?? "")}` : String(err);
+  return /unique|duplicate|23505/i.test(msg);
+}
+
+/** Kind do gate a partir da intervenção velha + método/host manual. */
+export function gateKindForIntervention(input: {
+  kind: "login" | "challenge" | "confirmation" | undefined;
+  manualOnly?: boolean;
+  method?: "email_password" | "email_code" | null;
+}): GateKind {
+  if (input.kind === "challenge") return "challenge";
+  if (input.kind === "confirmation") return "approval";
+  if (input.manualOnly) return "manual_login";
+  return input.method === "email_code" ? "login_code" : "login_password";
+}
+
+async function supersedeRun(
+  store: RunStorePort,
+  run: RunRecord,
+  reason: string,
+  actor: "user" | "harness" = "user"
+): Promise<RunRecord> {
+  const { run: updated } = await appendRunEvent(store, {
+    runId: run.id,
+    epoch: run.epoch,
+    type: "run_superseded",
+    actor,
+    payload: { reason },
+  });
+  return updated;
+}
+
+/**
+ * Run vigente da conversa para o passo atual: reusa o ativo; pedido
+ * novo explícito (ou troca de bot) supersede o anterior de forma
+ * explícita e cria run novo ligado por supersedes_run_id.
+ */
+export async function ensureRunForStep(input: {
+  userId: string | null;
+  botId: string | null;
+  conversationId: string;
+  objective: string;
+  explicitNewRequest?: boolean;
+  store?: RunStorePort;
+}): Promise<RunRecord> {
+  const store = input.store ?? getRunStore();
+  const active = await store.findActiveRunForConversation(input.conversationId);
+  if (active && !input.explicitNewRequest && active.botId === input.botId) {
+    return active;
+  }
+  let supersedesRunId: string | null = null;
+  if (active) {
+    const superseded = await supersedeRun(
+      store,
+      active,
+      input.explicitNewRequest
+        ? "pedido novo explícito substituiu o run anterior"
+        : "bot da conversa mudou; run anterior substituído"
+    );
+    supersedesRunId = superseded.id;
+  } else {
+    const latest = await store.findLatestRunForConversation(input.conversationId);
+    if (latest?.status === "superseded") supersedesRunId = latest.id;
+  }
+  try {
+    return await createRun(store, {
+      userId: input.userId,
+      botId: input.botId,
+      conversationId: input.conversationId,
+      objective: input.objective,
+      createdBy: "user",
+      supersedesRunId,
+    });
+  } catch (err) {
+    // Corrida de criação: outro passo criou o run vigente primeiro.
+    if (isUniqueViolation(err)) {
+      const raced = await store.findActiveRunForConversation(input.conversationId);
+      if (raced) return raced;
+    }
+    throw err;
+  }
+}
+
+/** Supersede o run vigente da conversa (pedido novo sobre gate velho). */
+export async function supersedeActiveRunForConversation(
+  conversationId: string,
+  reason: string,
+  store: RunStorePort = getRunStore()
+): Promise<RunRecord | null> {
+  const active = await store.findActiveRunForConversation(conversationId);
+  if (!active) return null;
+  return supersedeRun(store, active, reason);
+}
+
+export async function recordToolStarted(
+  run: RunRecord,
+  input: {
+    stepId: string;
+    actionKind: string;
+    objective?: string;
+    currentStep?: string;
+    pageUrl?: string | null;
+    store?: RunStorePort;
+  }
+): Promise<RunRecord> {
+  const store = input.store ?? getRunStore();
+  const { run: updated } = await appendRunEvent(store, {
+    runId: run.id,
+    epoch: run.epoch,
+    type: "tool_started",
+    actor: "tool",
+    correlationId: input.stepId,
+    idempotencyKey: `${input.stepId}:tool_started`,
+    payload: {
+      tool: "computer",
+      actionKind: input.actionKind,
+      objective: input.objective,
+      currentStep: input.currentStep,
+      pageUrl: input.pageUrl ?? undefined,
+    },
+  });
+  return updated;
+}
+
+/**
+ * Fim do passo. Se o run foi superseded/parado no meio do passo, a
+ * saída tardia é registrada como descartada pelo fencing e devolvemos
+ * { discarded: true } — nunca aplicada ao run novo, nunca silenciosa.
+ * Outro erro de escrita lança (falha fechada).
+ */
+export async function recordToolFinished(
+  run: RunRecord,
+  input: {
+    stepId: string;
+    actionKind: string;
+    ok: boolean;
+    status?: string;
+    error?: string;
+    pageUrl?: string | null;
+    pageTitle?: string | null;
+    store?: RunStorePort;
+  }
+): Promise<{ run: RunRecord; discarded: boolean }> {
+  const store = input.store ?? getRunStore();
+  try {
+    const { run: updated } = await appendRunEvent(store, {
+      runId: run.id,
+      epoch: run.epoch,
+      type: "tool_finished",
+      actor: "tool",
+      correlationId: input.stepId,
+      idempotencyKey: `${input.stepId}:tool_finished`,
+      payload: {
+        tool: "computer",
+        actionKind: input.actionKind,
+        ok: input.ok,
+        status: input.status,
+        error: input.error,
+        pageUrl: input.pageUrl ?? undefined,
+        pageTitle: input.pageTitle ?? undefined,
+      },
+    });
+    return { run: updated, discarded: false };
+  } catch (err) {
+    if (err instanceof StaleRunEpochError || err instanceof RunTransitionError) {
+      const current = await store.getRun(run.id);
+      return { run: current ?? run, discarded: true };
+    }
+    throw err;
+  }
+}
+
+export async function recordObservation(
+  run: RunRecord,
+  payload: Record<string, unknown>,
+  store: RunStorePort = getRunStore()
+): Promise<RunRecord> {
+  const { run: updated } = await appendRunEvent(store, {
+    runId: run.id,
+    epoch: run.epoch,
+    type: "observation",
+    actor: "harness",
+    payload,
+  });
+  return updated;
+}
+
+/**
+ * Abre o gate da intervenção (login/desafio/confirmação) no run
+ * vigente, criando o run se o caminho velho chegou aqui sem um
+ * (legado pré-Fatia A). Idempotente para o mesmo gate.
+ */
+export async function recordGateOpened(input: {
+  conversationId: string;
+  userId: string | null;
+  botId: string | null;
+  objective: string;
+  gateKind: GateKind;
+  pageUrl: string | null;
+  reason: string;
+  stepId?: string;
+  run?: { id: string; epoch: number };
+  store?: RunStorePort;
+}): Promise<RunRecord> {
+  const store = input.store ?? getRunStore();
+  const run = input.run
+    ? await store.getRun(input.run.id).then((found) => {
+        if (!found) throw new Error(`run não encontrado: ${input.run!.id}`);
+        return found;
+      })
+    :
+    (await ensureRunForStep({
+      userId: input.userId,
+      botId: input.botId,
+      conversationId: input.conversationId,
+      objective: input.objective,
+      store,
+    }));
+  await openGate(store, {
+    runId: run.id,
+    epoch: run.epoch,
+    kind: input.gateKind,
+    platform: platformOfUrl(input.pageUrl),
+    origin: originOfUrl(input.pageUrl),
+    actor: "harness",
+    correlationId: input.stepId ?? null,
+    idempotencyKey: input.stepId ? `${input.stepId}:gate_opened` : null,
+    payload: { reason: input.reason, pageUrl: input.pageUrl ?? undefined },
+  });
+  const updated = await store.getRun(run.id);
+  if (!updated) throw new Error(`run sumiu após abrir gate: ${run.id}`);
+  return updated;
+}
+
+/**
+ * Passo barrado pela parada dura (gate de login pendente no caminho
+ * velho): garante run+gate registrados (ponte do legado) e registra a
+ * observação do bloqueio. Não cria gate duplicado.
+ */
+export async function recordBlockedByGate(input: {
+  conversationId: string;
+  userId: string | null;
+  botId: string | null;
+  objective: string;
+  gateKind: GateKind;
+  pageUrl: string | null;
+  store?: RunStorePort;
+}): Promise<RunRecord> {
+  const store = input.store ?? getRunStore();
+  let run = await ensureRunForStep({
+    userId: input.userId,
+    botId: input.botId,
+    conversationId: input.conversationId,
+    objective: input.objective,
+    store,
+  });
+  const pending = await store.getPendingGate(run.id);
+  if (!pending && run.status === "running") {
+    run = await recordGateOpened({
+      conversationId: input.conversationId,
+      userId: input.userId,
+      botId: input.botId,
+      objective: input.objective,
+      gateKind: input.gateKind,
+      pageUrl: input.pageUrl,
+      reason: "gate de login pendente (parada dura)",
+      run,
+      store,
+    });
+  }
+  return recordObservation(
+    run,
+    {
+      blockedByGate: true,
+      platform: platformOfUrl(input.pageUrl),
+      pageUrl: input.pageUrl ?? undefined,
+    },
+    store
+  );
+}
+
+/** Gate resolvido/cancelado na conversa (card, devolução, supersede). */
+export async function recordGateClosedForConversation(input: {
+  conversationId: string;
+  outcome: "resolved" | "cancelled";
+  actor?: "user" | "harness";
+  note?: string | null;
+  store?: RunStorePort;
+}): Promise<boolean> {
+  const store = input.store ?? getRunStore();
+  const active = await store.findActiveRunForConversation(input.conversationId);
+  if (!active) return false;
+  const { closed } = await closeGate(store, {
+    runId: active.id,
+    epoch: active.epoch,
+    outcome: input.outcome,
+    actor: input.actor ?? "user",
+    payload: input.note ? { note: input.note } : {},
+  });
+  return closed;
+}
+
+/** Takeover/devolução no run vigente; repetir o mesmo estado é no-op. */
+export async function recordTakeoverForConversation(input: {
+  conversationId: string;
+  started: boolean;
+  store?: RunStorePort;
+}): Promise<boolean> {
+  const store = input.store ?? getRunStore();
+  const active = await store.findActiveRunForConversation(input.conversationId);
+  if (!active) return false;
+  if (input.started && active.status === "takeover") return true;
+  if (!input.started && active.status !== "takeover") return true;
+  await appendRunEvent(store, {
+    runId: active.id,
+    epoch: active.epoch,
+    type: input.started ? "takeover_started" : "takeover_ended",
+    actor: "user",
+    payload: {},
+  });
+  return true;
+}
+
+/**
+ * Desfecho que o loop velho já sabe (buildRunner browser): conclusão
+ * com evidência, falha nomeada ou stop. Sem run vigente é no-op
+ * (nenhum passo de navegador rodou). Conclusão a partir de espera não
+ * acontece aqui: quem espera continua esperando o gate.
+ */
+export async function recordRunOutcomeForConversation(input: {
+  conversationId: string;
+  outcome: "completed" | "failed" | "stopped";
+  evidence?: string[];
+  reason?: string;
+  store?: RunStorePort;
+}): Promise<boolean> {
+  const store = input.store ?? getRunStore();
+  const active = await store.findActiveRunForConversation(input.conversationId);
+  if (!active || isTerminalRunStatus(active.status)) return false;
+  if (input.outcome === "completed" && active.status !== "running") return false;
+  await appendRunEvent(store, {
+    runId: active.id,
+    epoch: active.epoch,
+    type:
+      input.outcome === "completed"
+        ? "run_completed"
+        : input.outcome === "failed"
+          ? "run_failed"
+          : "run_stopped",
+    actor: "harness",
+    payload: {
+      ...(input.evidence?.length ? { evidence: input.evidence } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
+    },
+    ...(input.outcome === "completed" && input.evidence?.length
+      ? { dod: { evidence: input.evidence } }
+      : {}),
+  });
+  return true;
+}
+
+/** Observação no run vigente da conversa; sem run vigente é no-op. */
+export async function recordObservationForConversation(
+  conversationId: string,
+  payload: Record<string, unknown>,
+  store: RunStorePort = getRunStore()
+): Promise<boolean> {
+  const active = await store.findActiveRunForConversation(conversationId);
+  if (!active) return false;
+  await recordObservation(active, payload, store);
+  return true;
+}

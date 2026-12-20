@@ -300,3 +300,31 @@ export {
   listExecutableAgentTools,
   validateAgentToolRegistry,
 } from "./tools";
+
+export type {
+  RunStatus,
+  RunEventType,
+  RunActor,
+  GateKind,
+  GateStatus,
+  RunFoldState,
+  RunEventLike,
+} from "./runs";
+export {
+  RUN_STATUSES,
+  TERMINAL_RUN_STATUSES,
+  isTerminalRunStatus,
+  RUN_EVENT_TYPES,
+  RUN_ACTORS,
+  GATE_KINDS,
+  GATE_STATUSES,
+  INITIAL_RUN_FOLD,
+  RunTransitionError,
+  StaleRunEpochError,
+  nextRunFoldState,
+  foldRunEvents,
+  safeUrlForRunLog,
+  originOfUrl,
+  platformOfUrl,
+  sanitizeRunPayload,
+} from "./runs";

@@ -29,6 +29,8 @@ vi.mock("@/lib/events/appendConversationEvent", () => ({
 }));
 
 import { runChatBuildFlow } from "../buildRunner";
+import { FakeRunStore } from "@/lib/runs/fakeRunStore";
+import { setRunStoreForTests } from "@/lib/runs/runStore";
 
 const MODEL = { provider: "gemini" as const, apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:9" };
 
@@ -38,6 +40,7 @@ function computerOk(output: Record<string, unknown>) {
 
 describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
   beforeEach(() => {
+    setRunStoreForTests(new FakeRunStore());
     chatCompletionMock.mockReset();
     computerStepMock.mockReset();
   });
@@ -183,6 +186,7 @@ describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
 
 describe("fluxo completo pós-bateria 2026-12-19", () => {
   beforeEach(() => {
+    setRunStoreForTests(new FakeRunStore());
     chatCompletionMock.mockReset();
     computerStepMock.mockReset();
   });
