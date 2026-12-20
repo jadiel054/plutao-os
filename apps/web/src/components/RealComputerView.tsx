@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sendComputerInputDetailed } from "@/lib/computer/client";
 import { InteractiveBrowserScreen } from "@/components/computer/InteractiveBrowserScreen";
-import { formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase";
+import { deriveComputerPresence, formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase";
 
 export type ComputerViewStatus =
   | "offline"
@@ -24,16 +24,6 @@ export type ComputerViewStatus =
   | "expired"
   | "closed"
   | "error";
-
-const STATUS_LABELS: Record<ComputerViewStatus, string> = {
-  offline: "desligado",
-  creating: "ligando…",
-  ready: "conectado",
-  reconnecting: "reconectando…",
-  expired: "sessão encerrada pelo tempo limite",
-  closed: "encerrada",
-  error: "erro",
-};
 
 /** Sem quadro neste prazo, reconecta sozinho (até 3x) antes de pedir clique. */
 const FRAME_RETRY_MS = 8_000;
@@ -48,9 +38,14 @@ type Props = {
    * #306) até o próprio poll responder — ou para sempre, se falhasse.
    */
   knownStatus?: string | null;
+  /**
+   * Fatia D: quando o card pai já oferece a devolução com diálogo
+   * (intervenção), o quadro não duplica o botão de devolver.
+   */
+  hideReleaseControl?: boolean;
 };
 
-export function RealComputerView({ conversationId, controller, knownStatus }: Props) {
+export function RealComputerView({ conversationId, controller, knownStatus, hideReleaseControl }: Props) {
   const [status, setStatus] = useState<ComputerViewStatus>("offline");
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -402,6 +397,12 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
   // Fase 4 (honestidade do Free): contagem regressiva quando o limite chega.
   const leaseMsLeft = active && leaseExpiresAt !== null ? Math.max(0, leaseExpiresAt - nowTick) : null;
   const leaseNearLimit = leaseMsLeft !== null && leaseMsLeft < 30_000;
+  const presence = deriveComputerPresence({
+    status: displayStatus,
+    controller: humanControlled ? "human" : "agent",
+    frameAt,
+    now: nowTick,
+  });
   const browserStateLostHint =
     status === "reconnecting" || status === "expired"
       ? "Reconectar abre um navegador novo — páginas abertas e logins da sessão anterior não são preservados."
@@ -411,7 +412,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
     <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-          Tela do computador · {!loaded && !knownLive ? "verificando…" : STATUS_LABELS[displayStatus]}
+          Tela do computador · {!loaded && !knownLive ? "verificando…" : `${presence.computerLabel} · ${presence.controllerLabel}`}
         </p>
         {leaseMsLeft !== null && active ? (
           <span className="text-[11px] text-[var(--text-muted)]">
@@ -544,7 +545,7 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
             {controlBusy ? "Assumindo…" : "Assumir navegador"}
           </button>
         ) : null}
-        {active && humanControlled ? (
+        {active && humanControlled && !hideReleaseControl ? (
           <>
             <button
               type="button"
@@ -557,7 +558,8 @@ export function RealComputerView({ conversationId, controller, knownStatus }: Pr
             </button>
             <span className="text-[11px] text-[var(--text-muted)]">
               Você está no controle: toque/clique na tela, arraste para rolar e digite direto
-              no site. Ao devolver, o bot retoma o objetivo sozinho.
+              no site. Ao devolver, o bot retoma o objetivo — se houver login pendente, a
+              espera continua aberta no card para você concluir ou cancelar.
             </span>
           </>
         ) : null}

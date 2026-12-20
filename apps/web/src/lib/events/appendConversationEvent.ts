@@ -9,6 +9,7 @@ import { desc, eq, gt, and, asc } from "drizzle-orm";
 import { conversationEvents, eventArtifacts } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { scrubText, scrubValue, buildTruncatedPreview } from "./scrub";
+import { humanizeEventPreview } from "@/lib/chat/humanizeActivity";
 import {
   ARTIFACT_CHAR_THRESHOLD,
   PREVIEW_HEAD,
@@ -105,7 +106,10 @@ export async function appendConversationEvent(
 
   if (needsArtifact && scrubbedFull.length > 0) {
     const trunc = buildTruncatedPreview(scrubbedFull, PREVIEW_HEAD, PREVIEW_TAIL);
-    preview = trunc.preview;
+    preview =
+      input.type === "user_message" || input.type === "assistant_message"
+        ? trunc.preview
+        : humanizeEventPreview(trunc.preview, { maxLength: 4_000 });
     const db = getDb();
     const art = await db
       .insert(eventArtifacts)
@@ -120,7 +124,14 @@ export async function appendConversationEvent(
     payload.charCount = scrubbedFull.length;
     if (artifactId) payload.artifactId = artifactId;
   } else {
-    preview = scrubText(input.preview ?? scrubbedFull).slice(0, 4_000);
+    const rawPreview = scrubText(input.preview ?? scrubbedFull).slice(0, 4_000);
+    // Fatia D: preview de atividade nasce humanizado (JSON/termo
+    // interno nunca gravado para a tela); mensagem do usuário/
+    // assistente preserva o texto original.
+    preview =
+      input.type === "user_message" || input.type === "assistant_message"
+        ? rawPreview
+        : humanizeEventPreview(rawPreview, { maxLength: 4_000 });
   }
 
   const source = (input.source || "runtime").slice(0, 120);

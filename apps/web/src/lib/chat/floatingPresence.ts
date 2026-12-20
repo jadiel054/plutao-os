@@ -9,6 +9,7 @@
  * Sem atividade real = ocioso (a UI minimiza, nunca inventa tarefa).
  */
 import { deriveAgentActivity, type ActivityToolCall } from "./activityState";
+import { deriveComputerPresence } from "@/lib/computer/sessionPhase";
 import { providerDisplayName } from "./toolLogos";
 import type { PersonaAvatarState } from "@/components/personalization/PersonaAvatar";
 
@@ -44,6 +45,11 @@ export type PresenceBrowserInput = {
   /** Status real da sessão (creating/ready/reconnecting/…); null = sem sessão. */
   status: string | null;
   controller?: "agent" | "human" | "unknown" | null;
+  frameAt?: number | null;
+  /** Gate de login pendente do run (Fatia D: presença lê o gate). */
+  waitingLogin?: boolean;
+  gateKind?: string | null;
+  runStatus?: string | null;
 } | null;
 
 export type PresenceInput = {
@@ -87,6 +93,26 @@ export function deriveFloatingPresence(input: PresenceInput): FloatingPresence {
 
   // 1) Aprovação pendente é o estado mais urgente: o agente está parado
   //    esperando o usuário (gate no turno ou barra de aprovação).
+  // Gate de login pendente vence tudo: é a espera real do run, não
+  // "No navegador" genérico (contradição da bateria C).
+  if (browser?.waitingLogin) {
+    const presence = deriveComputerPresence({
+      status: browser.status,
+      controller: browser.controller,
+      frameAt: browser.frameAt,
+      waitingLogin: true,
+      gateKind: browser.gateKind,
+      runStatus: browser.runStatus,
+    });
+    return {
+      kind: "approval",
+      label: presence.label === "esperando seu login manual"
+        ? "Esperando seu login manual"
+        : "Esperando seu login",
+      avatarState: "idle",
+      active: true,
+    };
+  }
   const gatePending =
     pendingApprovals > 0 || toolCalls.some((t) => t.status === "GATE_PENDING");
   if (gatePending) {
@@ -141,24 +167,24 @@ export function deriveFloatingPresence(input: PresenceInput): FloatingPresence {
 
   // 4) Sessão de navegador viva fora de um turno (o agente está lá,
   //    ou esperando o usuário devolver o controle).
-  if (browser?.status === "creating" || browser?.status === "reconnecting") {
-    return {
-      kind: "browser",
-      label: browser.status === "creating" ? "Abrindo o navegador…" : "Reconectando o navegador…",
-      avatarState: "thinking",
-      active: true,
-    };
-  }
-  if (browser?.status === "ready" && !sending) {
-    return {
-      kind: "browser",
-      label:
-        browser.controller === "human"
-          ? "Aguardando você no navegador"
-          : "No navegador",
-      avatarState: "idle",
-      active: true,
-    };
+  if (browser && !sending) {
+    const presence = deriveComputerPresence({
+      status: browser.status,
+      controller: browser.controller,
+      frameAt: browser.frameAt,
+      runStatus: browser.runStatus,
+    });
+    if (presence.live && presence.tone !== "idle") {
+      return {
+        kind: "browser",
+        label:
+          presence.label === "você no controle"
+            ? "Aguardando você no navegador"
+            : presence.label.charAt(0).toUpperCase() + presence.label.slice(1),
+        avatarState: presence.tone === "working" ? "thinking" : "idle",
+        active: true,
+      };
+    }
   }
 
   // 5) Streaming sem ferramenta: pensando/gerando, com o passo real do
@@ -195,32 +221,39 @@ export function deriveBrowserCardView(input: {
   sessionStatus: string | null;
   controller?: "agent" | "human" | "unknown" | null;
   hasFrame: boolean;
+  frameAt?: number | null;
   browserToolExecuting: boolean;
+  waitingLogin?: boolean;
+  gateKind?: string | null;
+  runStatus?: string | null;
 }): BrowserCardView {
   const { sessionStatus, controller, hasFrame, browserToolExecuting } = input;
-  const liveSession =
-    sessionStatus === "creating" ||
-    sessionStatus === "ready" ||
-    sessionStatus === "reconnecting";
+  const presence = deriveComputerPresence({
+    status: sessionStatus,
+    controller,
+    frameAt:
+      sessionStatus === "closed" || sessionStatus === "offline" || sessionStatus === "expired"
+        ? null
+        : (input.frameAt ?? (hasFrame ? Date.now() : null)),
+    executing: browserToolExecuting,
+    waitingLogin: input.waitingLogin,
+    gateKind: input.gateKind,
+    runStatus: input.runStatus,
+  });
 
-  if (!liveSession && !browserToolExecuting) {
+  if (!presence.live && !browserToolExecuting) {
     return { visible: false, statusLabel: "", hasFrame: false, framePlaceholder: "" };
   }
 
-  let statusLabel: string;
-  if (sessionStatus === "creating") statusLabel = "Abrindo a sessão…";
-  else if (sessionStatus === "reconnecting") statusLabel = "Reconectando a sessão…";
-  else if (sessionStatus === "ready") {
-    statusLabel =
-      controller === "human"
-        ? "Sessão pronta · você no controle"
-        : controller === "unknown"
-          ? "Sessão pronta · confirmando o controle…"
-          : "Sessão pronta · agente no controle";
-  } else {
-    // Ação de navegador no turno, sessão ainda não confirmada pelo poll.
-    statusLabel = "Usando o navegador…";
-  }
+  const statusLabel = presence.waitingLogin
+    ? presence.label === "esperando seu login manual"
+      ? "Esperando seu login manual no navegador"
+      : "Esperando seu login no navegador"
+    : !sessionStatus && browserToolExecuting
+      ? "Usando o navegador…"
+      : presence.computerLabel === "conectado"
+      ? `Sessão pronta · ${presence.controllerLabel}`
+      : presence.label.charAt(0).toUpperCase() + presence.label.slice(1);
 
   return {
     visible: true,

@@ -40,6 +40,16 @@ type Props = {
 
 export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, alt, currentUrl, onInput }: Props) {
   const [address, setAddress] = useState(currentUrl ?? "");
+  const [addressFocused, setAddressFocused] = useState(false);
+  // Exibição humanizada (Fatia D): domínio interno e query longa
+  // nunca na barra; ao focar para editar, o endereço público real.
+  const displayAddress = addressFocused
+    ? address
+    : /\.internal\b/i.test(address)
+      ? "computador do bot"
+      : address
+        ? shortUrlForDisplay(address)
+        : "";
   const [addressError, setAddressError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const addressFocusedRef = useRef(false);
@@ -302,7 +312,7 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
           autoComplete="off"
           spellCheck={false}
           enterKeyHint="go"
-          value={address}
+          value={displayAddress}
           disabled={!interactive}
           onChange={(e) => {
             setAddress(e.target.value);
@@ -310,9 +320,11 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
           }}
           onFocus={() => {
             addressFocusedRef.current = true;
+            setAddressFocused(true);
           }}
           onBlur={() => {
             addressFocusedRef.current = false;
+            setAddressFocused(false);
           }}
           placeholder="Endereço do site (ex.: kiwify.com.br)"
           aria-label="Endereço do site"

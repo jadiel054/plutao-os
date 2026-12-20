@@ -127,7 +127,7 @@ describe("ComputerInterventionCard — gate pendente (Fatia B)", () => {
     fireEvent.click(await screen.findByTestId("intervention-takeover"));
     await waitFor(() => expect(screen.getByTestId("real-view-stub")).toBeTruthy());
     expect(screen.getByTestId("intervention-release-open").textContent).toContain(
-      "Devolver controle a Nix"
+      "Devolver controle"
     );
     expect(screen.getByText(/você está no controle/i)).toBeTruthy();
     expect(screen.getByText(/login detectada/i)).toBeTruthy();

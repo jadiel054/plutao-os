@@ -95,11 +95,16 @@ import {
 } from "@/lib/chat/turnTimeline";
 import {
   captureQueuedContext,
+  COMPOSER_QUEUE_STORAGE_KEY,
   enqueueComposerMessage,
   nextQueuedAfterTurn,
+  parsePersistedComposerQueue,
   queuedMessageLabel,
+  serializeComposerQueue,
   type TurnEndReason,
 } from "@/lib/chat/composerQueue";
+import { decideStreamEnd } from "@/lib/chat/streamEnd";
+import { usePendingGate } from "@/components/chat/usePendingGate";
 import { isStopAbort } from "@/lib/chat/stopAbort";
 
 type PendingWriteGate = {
@@ -272,6 +277,13 @@ function ChatPageInner() {
     activeConversationId,
     !isGuest && Boolean(activeConversationId)
   );
+  // Presença única (Fatia D): gate/run por identidade alimenta o
+  // avatar — "esperando seu login" vence "No navegador" genérico.
+  const { dto: pendingGateDto } = usePendingGate(
+    activeConversationId,
+    selectedBotId,
+    !isGuest && Boolean(activeConversationId)
+  );
   const handleGateResolved = (g: PendingWriteGate, result: GateResolution) => {
     // Atualiza timeline de mensagens/cards quando o estado do gate muda
     setMessages((prevMessages) =>
@@ -430,6 +442,73 @@ function ChatPageInner() {
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const queueRef = useRef<QueuedMessage[]>([]);
   queueRef.current = queue;
+  // Fila sobrevive a reload/interrupção (Fatia D): restaura rotulada
+  // e despacha quando não há turno — pedido enfileirado não se perde.
+  const queueRestoredRef = useRef(false);
+  const queueRestoredPendingRef = useRef(false);
+  useEffect(() => {
+    if (queueRestoredRef.current) return;
+    queueRestoredRef.current = true;
+    try {
+      const restored = parsePersistedComposerQueue(
+        window.sessionStorage.getItem(COMPOSER_QUEUE_STORAGE_KEY)
+      );
+      if (restored.length > 0) {
+        queueRestoredPendingRef.current = true;
+        setQueue((prev) =>
+          prev.length > 0
+            ? prev
+            : restored.map((item) => ({
+                id: item.id,
+                text: item.text,
+                context: item.conversationId
+                  ? { conversationId: item.conversationId }
+                  : undefined,
+              }))
+        );
+      }
+    } catch {
+      /* sessionStorage indisponível: fila segue em memória */
+    }
+  }, []);
+  useEffect(() => {
+    if (!queueRestoredRef.current) return;
+    try {
+      if (queue.length === 0) {
+        window.sessionStorage.removeItem(COMPOSER_QUEUE_STORAGE_KEY);
+      } else {
+        window.sessionStorage.setItem(
+          COMPOSER_QUEUE_STORAGE_KEY,
+          serializeComposerQueue(queue)
+        );
+      }
+    } catch {
+      /* idem */
+    }
+  }, [queue]);
+  // Fila restaurada sem turno em andamento despacha sozinha.
+  useEffect(() => {
+    if (sending || queue.length === 0 || loading) return;
+    if (!queueRestoredPendingRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (prevSendingRef.current || !queueRestoredPendingRef.current) return;
+      queueRestoredPendingRef.current = false;
+      const { next: nextMsg, rest } = nextQueuedAfterTurn(queueRef.current, "completed", {
+        anotherTurnRunning: false,
+      });
+      if (nextMsg && !prevSendingRef.current) {
+        setQueue(rest);
+        void executeSend(
+          nextMsg.text,
+          nextMsg.artifacts ?? [],
+          nextMsg.context?.history,
+          nextMsg.context
+        );
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue.length, sending, loading]);
   activeConversationIdRef.current = activeConversationId;
   serverConversationsRef.current = serverConversations;
   const isSendNowAbortRef = useRef(false);
@@ -1530,14 +1609,22 @@ function ChatPageInner() {
         const decoder = new TextDecoder("utf-8");
         let buffer = "";
         let receivedDoneEvent = false;
+        let receivedErrorEvent = false;
+        let streamContentLength = 0;
+        let streamToolSucceeded = false;
+        let streamSawStep = false;
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
+          if (done) {
+            // Resto do buffer pode conter o evento final sem \n\n.
+            buffer += decoder.decode();
+            if (!buffer.trim()) break;
+          } else {
+            buffer += decoder.decode(value, { stream: true });
+          }
           const parts = buffer.split("\n\n");
-          buffer = parts.pop() ?? "";
+          buffer = done ? "" : (parts.pop() ?? "");
 
           for (const part of parts) {
             if (!part.trim()) continue;
@@ -1555,6 +1642,7 @@ function ChatPageInner() {
               const parsed = JSON.parse(dataStr);
 
               if (eventName === "reasoning_step") {
+                streamSawStep = true;
                 setMessages((prev) =>
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
@@ -1569,6 +1657,7 @@ function ChatPageInner() {
                   })
                 );
               } else if (eventName === "tool_start") {
+                streamSawStep = true;
                 setMessages((prev) =>
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
@@ -1590,6 +1679,10 @@ function ChatPageInner() {
                   })
                 );
               } else if (eventName === "tool_result") {
+                streamSawStep = true;
+                if (parsed.status === "success" || parsed.status === "ok") {
+                  streamToolSucceeded = true;
+                }
                 const toolOutText =
                   (typeof parsed.fullOutput === "string" ? parsed.fullOutput : "") ||
                   (typeof parsed.summaryOutput === "string" ? parsed.summaryOutput : "");
@@ -1635,6 +1728,7 @@ function ChatPageInner() {
                   });
                 }
               } else if (eventName === "content_delta") {
+                streamContentLength += typeof parsed.text === "string" ? parsed.text.length : 0;
                 setMessages((prev) =>
                   prev.map((m) => {
                     if (m.id !== assistantId) return m;
@@ -1643,6 +1737,7 @@ function ChatPageInner() {
                 );
               } else if (eventName === "done") {
                 receivedDoneEvent = true;
+                streamContentLength += typeof parsed.full === "string" ? parsed.full.length : 0;
                 if (parsed.conversationId) {
                   setActiveConversationId(parsed.conversationId);
                   syncConversationUrl(parsed.conversationId);
@@ -1731,6 +1826,7 @@ function ChatPageInner() {
                   );
                 }
               } else if (eventName === "error") {
+                receivedErrorEvent = true;
                 const streamErr = parsed.error || "Erro durante transmissão";
                 setError(streamErr);
                 addToast(streamErr, "error");
@@ -1743,10 +1839,21 @@ function ChatPageInner() {
           }
         }
 
-        if (!receivedDoneEvent) {
-          const eofMsg = "Conexão de streaming interrompida antes da conclusão.";
-          setError(eofMsg);
-          addToast(eofMsg, "warning");
+        // EOF sem `done`: resposta entregue não vira erro falso;
+        // nada entregue vira interrupção nomeada com recuperação.
+        const streamEnd = decideStreamEnd({
+          receivedDone: receivedDoneEvent,
+          receivedError: receivedErrorEvent,
+          contentLength: streamContentLength,
+          toolSucceeded: streamToolSucceeded,
+          sawStep: streamSawStep,
+        });
+        if (streamEnd.kind === "interrupted") {
+          setError(streamEnd.message);
+          addToast(streamEnd.message, "warning");
+        } else if (streamEnd.kind === "delivered_without_confirmation") {
+          addToast(streamEnd.message, "info");
+          void refreshConversations();
         }
       } else {
         const data = await res.json().catch(() => ({}));
@@ -1861,7 +1968,7 @@ function ChatPageInner() {
       }
     } catch (err) {
       if (isStopAbort(err, controller.signal.aborted)) {
-        addToast("Transmissão cancelada — peça para continuar que eu retomo do checkpoint.", "info");
+        addToast("Transmissão cancelada — peça para continuar que eu retomo a tarefa.", "info");
       } else {
         const errMsg = "Erro de rede ao enviar";
         setError(errMsg);
@@ -2128,7 +2235,14 @@ function ChatPageInner() {
     latestReasoning: currentReasoning,
     pendingApprovals: pendingGates.length,
     live: { status: liveState.status, phase: liveState.phase, muted: liveState.muted },
-    browser: { status: browserPresence.status, controller: browserPresence.controller },
+    browser: {
+      status: browserPresence.status,
+      controller: browserPresence.controller,
+      frameAt: browserPresence.frameAt,
+      waitingLogin: Boolean(pendingGateDto?.gate),
+      gateKind: pendingGateDto?.gate?.kind ?? null,
+      runStatus: pendingGateDto?.run?.status ?? null,
+    },
   });
   const browserToolExecuting = hasExecutingBrowserTool(currentToolCalls);
 
@@ -2475,7 +2589,14 @@ function ChatPageInner() {
                       null
                     }
                   />
-                  <ComputerInterventionCard conversationId={activeConversationId} />
+                  <ComputerInterventionCard
+                    conversationId={activeConversationId}
+                    preferredBotId={
+                      selectedBotId ??
+                      serverConversations.find((c) => c.id === activeConversationId)?.botId ??
+                      null
+                    }
+                  />
                 </>
               ) : null;
             })()}

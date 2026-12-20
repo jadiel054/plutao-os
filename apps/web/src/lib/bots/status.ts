@@ -9,6 +9,8 @@
 import { and, desc, eq, count } from "drizzle-orm";
 import { botMessages, missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
+import { getRunStore } from "@/lib/runs/runStore";
+import { deriveComputerPresence, type PresenceTone } from "@/lib/computer/sessionPhase";
 
 export type BotOperationalStatus = {
   botId: string;
@@ -19,6 +21,18 @@ export type BotOperationalStatus = {
   failedMissions: number;
   completedMissions: number;
   totalMissions: number;
+  /**
+   * Fatia D: presença única do bot derivada do run/gate vigente —
+   * a mesma projeção da sala/chat/quadro. Missão sozinha dizia
+   * "Disponível" com o bot parado em login (bateria C).
+   */
+  presence: {
+    label: string;
+    tone: PresenceTone;
+    waitingLogin: boolean;
+    runStatus: string | null;
+    objective: string | null;
+  };
   lastReport: {
     id: string;
     body: string;
@@ -41,6 +55,7 @@ export async function getBotOperationalStatus(
     failedMissions: 0,
     completedMissions: 0,
     totalMissions: 0,
+    presence: { label: "pronto para trabalhar", tone: "idle", waitingLogin: false, runStatus: null, objective: null },
     lastReport: null,
   };
   try {
@@ -84,9 +99,40 @@ export async function getBotOperationalStatus(
       .orderBy(desc(botMessages.createdAt))
       .limit(1);
 
+    // Presença do run/gate (falha de leitura não inventa presença:
+    // cai para a derivação por missões abaixo).
+    let presence = empty.presence;
+    try {
+      const store = getRunStore();
+      const run = await store.findActiveRunForBot(botId);
+      if (run && run.userId === userId) {
+        const gate = await store.getPendingGate(run.id);
+        const derived = deriveComputerPresence({
+          runStatus: run.status,
+          waitingLogin: Boolean(gate),
+          gateKind: gate?.kind ?? null,
+          executing: running > 0,
+        });
+        presence = {
+          label: derived.label,
+          tone: derived.tone,
+          waitingLogin: derived.waitingLogin,
+          runStatus: run.status,
+          objective: run.objective,
+        };
+      } else if (running > 0) {
+        presence = { label: "trabalhando", tone: "working", waitingLogin: false, runStatus: null, objective: null };
+      }
+    } catch {
+      if (running > 0) {
+        presence = { label: "trabalhando", tone: "working", waitingLogin: false, runStatus: null, objective: null };
+      }
+    }
+
     return {
       botId,
-      availability: running > 0 ? "busy" : "available",
+      availability: running > 0 || presence.runStatus ? "busy" : "available",
+      presence,
       runningMissions: running,
       pendingApprovalMissions: 0,
       failedMissions: failed,

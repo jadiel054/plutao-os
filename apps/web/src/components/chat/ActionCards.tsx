@@ -4,6 +4,7 @@ import { useState } from "react";
 import { providerDisplayName } from "@/lib/chat/toolLogos";
 import { groupConsecutiveByProvider } from "@/lib/chat/toolGroups";
 import { extractResultLinks } from "@/lib/chat/resultLinks";
+import { humanizeActivityText, humanizeToolName } from "@/lib/chat/humanizeActivity";
 import { ToolLogo } from "./ToolLogos";
 
 export type ToolCallItem = {
@@ -24,13 +25,11 @@ type ActionCardsProps = {
 };
 
 function formatPayload(value: unknown): string {
+  // Fatia D: detalhe expansível também é humanizado — payload cru
+  // (JSON de tool) nunca vai para a tela, nem escondido no detalhe.
   if (value === undefined || value === null) return "";
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
+  if (typeof value === "string") return humanizeActivityText(value);
+  return humanizeActivityText(JSON.stringify(value));
 }
 
 function humanOperation(provider: string, capability: string): string {
@@ -54,7 +53,7 @@ function humanOperation(provider: string, capability: string): string {
     actions_list: "Listar actions",
   };
 
-  return map[cleanCap] ?? map[capability] ?? (cleanCap.replace(/_/g, " ") || capability);
+  return map[cleanCap] ?? map[capability] ?? humanizeToolName(cleanCap || capability);
 }
 
 function statusLabel(status: ToolCallItem["status"]): string {
@@ -90,16 +89,19 @@ function OperationRow({ tc }: { tc: ToolCallItem }) {
 
   const requestText =
     formatPayload(tc.fullInput) ||
-    (tc.summaryInput ? String(tc.summaryInput) : "");
+    (tc.summaryInput ? humanizeActivityText(String(tc.summaryInput)) : "");
 
   const responseText =
     formatPayload(tc.fullOutput) ||
-    (tc.summaryOutput ? String(tc.summaryOutput) : "");
+    (tc.summaryOutput ? humanizeActivityText(String(tc.summaryOutput)) : "");
   const hasDetails = Boolean(requestText || responseText);
   const isPendingGate = tc.status === "GATE_PENDING";
   // Resultado clicável (PR criada, deploy, etc.): link direto no card,
   // sem precisar abrir o detalhe da operação.
-  const resultLinks = extractResultLinks(responseText || requestText);
+  const rawForLinks = [tc.fullOutput, tc.summaryOutput, tc.fullInput, tc.summaryInput]
+    .map((v) => (typeof v === "string" ? v : v ? JSON.stringify(v) : ""))
+    .join("\n");
+  const resultLinks = extractResultLinks(rawForLinks);
 
   return (
     <li key={tc.id} className="min-w-0">

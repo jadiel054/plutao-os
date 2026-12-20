@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mergeEvents, nextBackoffMs, type PanelEvent } from "@/lib/events/eventsPanelLogic";
+import { humanizeActivityText, humanizeToolName } from "@/lib/chat/humanizeActivity";
 
 type Status = "idle" | "connecting" | "live" | "reconnecting" | "error";
 
@@ -170,15 +171,15 @@ export function ConversationEventsPanel({
             >
               <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-zinc-500 mb-0.5">
                 <span>#{ev.seq}</span>
-                <span className="min-w-0 truncate text-zinc-400">{ev.type}</span>
-                <span className="min-w-0 truncate">{ev.source}</span>
-                {ev.artifactId ? <span className="text-amber-600">artifact</span> : null}
+                <span className="min-w-0 truncate text-zinc-400">{humanizeToolName(ev.type)}</span>
+                <span className="min-w-0 truncate">{humanizeToolName(ev.source)}</span>
+                {ev.artifactId ? <span className="text-amber-600">resultado</span> : null}
                 <span className="ml-auto">
                   {ev.createdAt ? new Date(ev.createdAt).toLocaleTimeString("pt-BR") : ""}
                 </span>
               </div>
               <div className="whitespace-pre-wrap break-words text-zinc-300 line-clamp-4">
-                {ev.preview || "—"}
+                {humanizeActivityText(ev.preview) || "—"}
               </div>
             </div>
           ))}

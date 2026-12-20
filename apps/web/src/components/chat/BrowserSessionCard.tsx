@@ -24,9 +24,11 @@ export type BrowserSessionPresence = {
   status: string | null;
   controller: "agent" | "human" | "unknown" | null;
   frameSrc: string;
+  /** Quando o último quadro real chegou (presença: quadro vence poll). */
+  frameAt?: number | null;
 };
 
-const EMPTY: BrowserSessionPresence = { loaded: false, status: null, controller: null, frameSrc: "" };
+const EMPTY: BrowserSessionPresence = { loaded: false, status: null, controller: null, frameSrc: "", frameAt: null };
 const FRAME_MIN_INTERVAL_MS = 1500;
 
 /**
@@ -64,7 +66,7 @@ export function useBrowserSessionPresence(
           if (!data?.data) return;
           lastFrameAtRef.current = now;
           const src = `data:image/jpeg;base64,${data.data}`;
-          setPresence((prev) => (prev.frameSrc === src ? prev : { ...prev, frameSrc: src }));
+          setPresence((prev) => (prev.frameSrc === src ? prev : { ...prev, frameSrc: src, frameAt: now }));
         } catch {
           /* quadro corrompido é ignorado */
         }
@@ -117,6 +119,7 @@ export function useBrowserSessionPresence(
           controller,
           // Quadro só vale para sessão viva; encerrada limpa a prévia.
           frameSrc: status === "ready" || status === "reconnecting" ? prev.frameSrc : "",
+          frameAt: status === "ready" || status === "reconnecting" ? prev.frameAt : null,
         }));
         if (status === "ready") startStream(conversationId);
         else stopStream();
@@ -149,6 +152,7 @@ export function BrowserSessionCard({ session, browserToolExecuting, onOpen }: Ca
     sessionStatus: session.status,
     controller: session.controller,
     hasFrame: Boolean(session.frameSrc),
+    frameAt: session.frameAt,
     browserToolExecuting,
   });
   if (!view.visible) return null;

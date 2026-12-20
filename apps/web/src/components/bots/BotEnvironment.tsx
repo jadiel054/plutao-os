@@ -15,6 +15,7 @@ import { BotAvatar } from "./BotAvatar";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
 import { BOT_TOOL_CATALOG } from "@/lib/bots/constants";
 import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
+import { humanizeActivityText, humanizeStateLabel, humanizeToolName } from "@/lib/chat/humanizeActivity";
 import { COMPUTER_VAULT_PLATFORMS, resolveIntegrationState, resolvePlatformIntegrationState, vaultLoginSaved, type McpServerLike } from "@/lib/connectors/integrationState";
 import {
   BOT_CREDENTIAL_PURPOSE_LABELS,
@@ -440,7 +441,7 @@ function TasksPanel({
                         : "bg-sky-500/15 text-sky-300"
                   }`}
                 >
-                  {task.currentState}
+                  {humanizeStateLabel(task.currentState)}
                 </span>
               </div>
               <p className="mt-1 text-[10px] text-[var(--text-muted)]">
@@ -866,7 +867,7 @@ function NetworkPanel({
             return (
               <li key={message.id} className="rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3 text-xs">
                 <p className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)]">
-                  <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[var(--selo)]">{message.kind}</span>
+                  <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[var(--selo)]">{humanizeToolName(message.kind)}</span>
                   {partyLabel(message.senderKind, message.senderLabel)} → {partyLabel(message.recipientKind, message.recipientLabel)}
                   {badge.label ? (
                     <span className={`rounded-full px-2 py-0.5 font-semibold ${badge.className}`}>{badge.label}</span>
@@ -1019,11 +1020,11 @@ function ActivityPanel({ bot }: { bot: BotDetail }) {
   type ActivityItem = { when: string | null; label: string; detail: string };
   const timeline = useMemo<ActivityItem[]>(() => {
     const items: ActivityItem[] = [
-      ...tasks.map((task) => ({ when: task.updatedAt, label: "Tarefa", detail: `${task.currentState} — ${task.objective}` })),
+      ...tasks.map((task) => ({ when: task.updatedAt, label: "Tarefa", detail: `${humanizeStateLabel(task.currentState)} — ${humanizeActivityText(task.objective)}` })),
       ...messages.map((message) => ({
         when: message.createdAt,
-        label: `Comunicação (${message.kind})`,
-        detail: `${partyLabel(message.senderKind, message.senderLabel)} → ${partyLabel(message.recipientKind, message.recipientLabel)}: ${message.body.slice(0, 120)}`,
+        label: `Comunicação (${humanizeToolName(message.kind)})`,
+        detail: `${partyLabel(message.senderKind, message.senderLabel)} → ${partyLabel(message.recipientKind, message.recipientLabel)}: ${humanizeActivityText(message.body).slice(0, 120)}`,
       })),
       ...files.map((file) => ({ when: file.updatedAt, label: "Arquivo", detail: file.path })),
     ];

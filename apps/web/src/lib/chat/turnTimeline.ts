@@ -20,6 +20,7 @@
  */
 import type { ToolCallItem } from "@/components/chat/ActionCards";
 import type { ReasoningStepItem } from "@/components/chat/ReasoningBlock";
+import { humanizeActivityText } from "./humanizeActivity";
 
 export type TimelineStep =
   | { type: "reasoning"; reasoning: ReasoningStepItem }
@@ -194,7 +195,7 @@ export function deriveTimelineReasoning(
   for (const step of steps) {
     let item: ReasoningStepItem | null = null;
     if (step.type === "reasoning" && step.reasoning.text.trim()) {
-      item = step.reasoning;
+      item = { ...step.reasoning, text: humanizeActivityText(step.reasoning.text) };
     } else if (step.type === "tool_call") {
       const observation =
         step.toolCall.summaryOutput?.trim() ||
@@ -205,7 +206,7 @@ export function deriveTimelineReasoning(
         item = {
           id: `observation-${step.toolCall.id}`,
           index: timeline.length,
-          text: observation,
+          text: humanizeActivityText(observation),
         };
       }
     }

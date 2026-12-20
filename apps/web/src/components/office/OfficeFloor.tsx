@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { fetchJson } from "@/lib/bots/client";
+import { humanizeActivityText, humanizeStateLabel } from "@/lib/chat/humanizeActivity";
 
 export type OfficeBotDTO = {
   id: string;
@@ -24,6 +25,8 @@ export type OfficeBotDTO = {
   memoryEnabled: boolean;
   isArchived: boolean;
   officeStatus: string;
+  presenceLabel?: string;
+  waitingLogin?: boolean;
   availability: "busy" | "available";
   runningMissions: number;
   pendingApprovalMissions: number;
@@ -49,6 +52,7 @@ const STATUS_STYLE: Record<string, { label: string; className: string; pulse?: b
   trabalhando: { label: "Trabalhando", className: "bg-[var(--selo)]/15 text-[var(--selo)]", pulse: true },
   colaborando: { label: "Colaborando", className: "bg-indigo-500/15 text-indigo-300", pulse: true },
   aguardando_aprovacao: { label: "Aguardando você", className: "bg-amber-500/15 text-amber-400" },
+  aguardando_login: { label: "Esperando seu login", className: "bg-amber-500/15 text-amber-400", pulse: true },
   problema: { label: "Com problema", className: "bg-red-500/15 text-red-400" },
   concluiu: { label: "Concluiu", className: "bg-emerald-500/10 text-emerald-300" },
   arquivado: { label: "Arquivado", className: "bg-white/5 text-[var(--text-muted)]" },
@@ -56,6 +60,7 @@ const STATUS_STYLE: Record<string, { label: string; className: string; pulse?: b
 
 const ATTENTION_LABEL: Record<string, string> = {
   aguardando_aprovacao: "aguardando sua aprovação",
+  aguardando_login: "esperando seu login no card seguro",
   falha_recente: "falha recente — pode precisar de intervenção",
 };
 
@@ -245,8 +250,8 @@ export function OfficeFloor() {
                 {bot.currentMission ? (
                   <div className="truncate">
                     <span className="text-[var(--text-primary)]">Missão:</span>{" "}
-                    {bot.currentMission.objective.slice(0, 80)}
-                    {bot.currentMission.delegationRole ? ` · ${bot.currentMission.delegationRole}` : ""}
+                    {humanizeActivityText(bot.currentMission.objective).slice(0, 80)}
+                    {bot.currentMission.delegationRole ? ` · ${humanizeStateLabel(bot.currentMission.delegationRole)}` : ""}
                   </div>
                 ) : (
                   <div>Sem missão em execução</div>

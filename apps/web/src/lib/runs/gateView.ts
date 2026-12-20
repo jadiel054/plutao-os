@@ -34,6 +34,7 @@ import {
   type RunRecord,
   type RunStorePort,
 } from "./runStore";
+import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
 
 export interface PendingGateResolution {
   /** Gate pendente vigente; null = nenhum (ou acabou de expirar). */
@@ -46,6 +47,17 @@ export interface PendingGateResolution {
   expired: boolean;
   /** De onde o run veio; null quando não há run. */
   source: "conversation" | "bot" | null;
+  /**
+   * Fatia D: tarefa anterior substituída por este run (supersede
+   * VISÍVEL — bateria C: o card antigo só sumia, sem rótulo).
+   */
+  superseded: { objective: string; finishedAt: string | null } | null;
+  /**
+   * Fatia D: último fechamento de gate deste run. É o que separa
+   * "retomando de verdade" (resolved recente) do fantasma
+   * pós-cancelamento/reload (cancelled/expired nunca é retomada).
+   */
+  lastGateClosed: { outcome: string; at: string } | null;
 }
 
 const EMPTY: PendingGateResolution = {
@@ -54,6 +66,8 @@ const EMPTY: PendingGateResolution = {
   reason: null,
   expired: false,
   source: null,
+  superseded: null,
+  lastGateClosed: null,
 };
 
 export interface ResolvePendingGateInput {
@@ -115,9 +129,9 @@ async function gateReason(
  * Gate pendente do run vigente da conversa (fallback bot), com lazy
  * expiry. Lança em falha de estado (falha fechada).
  */
-export async function resolvePendingGate(
+async function resolvePendingGateCore(
   input: ResolvePendingGateInput
-): Promise<PendingGateResolution> {
+): Promise<Omit<PendingGateResolution, "superseded" | "lastGateClosed">> {
   const store = input.store ?? getRunStore();
   const resolved = await resolveActiveRun(store, input);
   if (!resolved) return { ...EMPTY };
@@ -174,6 +188,49 @@ export async function resolvePendingGate(
     expired: false,
     source,
   };
+}
+
+/**
+ * Resolução completa com projeção da Fatia D: supersede visível e
+ * último fechamento de gate, lidos por identidade do run vigente.
+ */
+export async function resolvePendingGate(
+  input: ResolvePendingGateInput
+): Promise<PendingGateResolution> {
+  const store = input.store ?? getRunStore();
+  const core = await resolvePendingGateCore({ ...input, store });
+  if (!core.run) return { ...core, superseded: null, lastGateClosed: null };
+
+  let superseded: PendingGateResolution["superseded"] = null;
+  if (core.run.supersedesRunId) {
+    const previous = await store.getRun(core.run.supersedesRunId).catch(() => null);
+    if (previous && previous.status === "superseded") {
+      superseded = {
+        objective: humanizeActivityText(previous.objective, { maxLength: 140 }),
+        finishedAt: previous.finishedAt ? previous.finishedAt.toISOString() : null,
+      };
+    }
+  }
+
+  let lastGateClosed: PendingGateResolution["lastGateClosed"] = null;
+  if (!core.gate) {
+    const events = await store.listEvents(core.run.id).catch(() => []);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i]!;
+      if (event.type === "gate_resolved" || event.type === "gate_cancelled") {
+        const outcome =
+          typeof event.payload.gateOutcome === "string"
+            ? event.payload.gateOutcome
+            : event.type === "gate_resolved"
+              ? "resolved"
+              : "cancelled";
+        lastGateClosed = { outcome, at: event.createdAt.toISOString() };
+        break;
+      }
+    }
+  }
+
+  return { ...core, superseded, lastGateClosed };
 }
 
 export type CancelPendingGateResult =
@@ -259,6 +316,7 @@ export interface GateRunDto {
   objective: string;
   botId: string | null;
   conversationId: string | null;
+  updatedAt: string;
 }
 
 export function gateToDto(
@@ -273,7 +331,8 @@ export function gateToDto(
     accountLabel: gate.accountLabel,
     expiresAt: gate.expiresAt ? gate.expiresAt.toISOString() : null,
     createdAt: gate.createdAt.toISOString(),
-    reason,
+    // Motivo é texto do harness: humanizado na projeção, nunca cru.
+    reason: reason ? humanizeActivityText(reason, { maxLength: 240 }) : null,
   };
 }
 
@@ -281,21 +340,26 @@ export function runToGateDto(run: RunRecord): GateRunDto {
   return {
     id: run.id,
     status: run.status,
-    objective: run.objective,
+    objective: humanizeActivityText(run.objective, { maxLength: 200 }),
     botId: run.botId,
     conversationId: run.conversationId,
+    updatedAt: run.updatedAt.toISOString(),
   };
 }
 
-/** Corpo exato do GET do contrato: { gate, run }. */
+/** Corpo do GET: { gate, run, superseded, lastGateClosed } (Fatia D). */
 export function pendingGateToDto(resolution: PendingGateResolution): {
   gate: GateDto | null;
   run: GateRunDto | null;
+  superseded: PendingGateResolution["superseded"];
+  lastGateClosed: PendingGateResolution["lastGateClosed"];
 } {
   return {
     gate: resolution.gate
       ? gateToDto(resolution.gate, resolution.reason)
       : null,
     run: resolution.run ? runToGateDto(resolution.run) : null,
+    superseded: resolution.superseded,
+    lastGateClosed: resolution.lastGateClosed,
   };
 }

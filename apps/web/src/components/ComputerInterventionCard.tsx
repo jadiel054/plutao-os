@@ -17,20 +17,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { RealComputerView } from "@/components/RealComputerView";
 import type { PendingGateDto } from "@/lib/chat/credentialCardView";
+import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
 
 type Props = {
   conversationId: string;
+  /** Bot da conversa/selecionado — mesma resolução do card seguro. */
+  preferredBotId?: string | null;
 };
 
 type ComputerStatusResponse = {
   controller?: string | null;
 };
 
-export function ComputerInterventionCard({ conversationId }: Props) {
+export function ComputerInterventionCard({ conversationId, preferredBotId }: Props) {
   const [controller, setController] = useState<"agent" | "human" | "unknown" | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [reason, setReason] = useState<string | null>(null);
   const [objective, setObjective] = useState<string | null>(null);
+  const [supersededObjective, setSupersededObjective] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [note, setNote] = useState("");
@@ -54,20 +58,22 @@ export function ComputerInterventionCard({ conversationId }: Props) {
       /* polling recupera */
     }
     try {
+      const gateBase = `/api/computer/${encodeURIComponent(conversationId)}/gate`;
       const res = await fetch(
-        `/api/computer/${encodeURIComponent(conversationId)}/gate`,
+        preferredBotId ? `${gateBase}?botId=${encodeURIComponent(preferredBotId)}` : gateBase,
         { cache: "no-store" }
       );
       if (res.ok) {
         const data = (await res.json()) as PendingGateDto;
         setWaiting(Boolean(data.gate));
-        setReason(data.gate?.reason ?? null);
-        setObjective(data.run?.objective || null);
+        setReason(data.gate?.reason ? humanizeActivityText(data.gate.reason) : null);
+        setObjective(data.run?.objective ? humanizeActivityText(data.run.objective) : null);
+        setSupersededObjective(data.superseded?.objective || null);
       }
     } catch {
       /* polling recupera */
     }
-  }, [conversationId]);
+  }, [conversationId, preferredBotId]);
 
   useEffect(() => {
     if (!conversationId) return;
@@ -112,6 +118,7 @@ export function ComputerInterventionCard({ conversationId }: Props) {
             action: "release",
             context: note.trim() || undefined,
             gateOutcome,
+            botId: preferredBotId ?? undefined,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -149,7 +156,7 @@ export function ComputerInterventionCard({ conversationId }: Props) {
         setBusy(false);
       }
     },
-    [conversationId, note, refresh]
+    [conversationId, note, refresh, preferredBotId]
   );
 
   if (!waiting && !expanded && !humanInControl) {
@@ -183,6 +190,11 @@ export function ComputerInterventionCard({ conversationId }: Props) {
           Tarefa em andamento: {objective}
         </p>
       ) : null}
+      {supersededObjective ? (
+        <p className="text-[10px] font-mono text-[var(--text-muted)]" data-testid="intervention-superseded">
+          Tarefa anterior substituída por este pedido: {supersededObjective}
+        </p>
+      ) : null}
       {waiting && !humanInControl ? (
         <p className="text-[11px] text-[var(--text-secondary)]">
           Faça a ação necessária DIRETO no navegador isolado. NUNCA cole senha e nem token no
@@ -206,6 +218,7 @@ export function ComputerInterventionCard({ conversationId }: Props) {
         <RealComputerView
           conversationId={conversationId}
           controller={humanInControl ? "human" : "agent"}
+          hideReleaseControl
         />
       ) : null}
 
@@ -217,7 +230,7 @@ export function ComputerInterventionCard({ conversationId }: Props) {
           className="min-h-11 px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-semibold disabled:opacity-40"
           data-testid="intervention-release-open"
         >
-          Devolver controle a Nix
+          Devolver controle
         </button>
       ) : null}
 

@@ -38,6 +38,13 @@ export type BotOperationalStatusDTO = {
   failedMissions: number;
   completedMissions: number;
   totalMissions: number;
+  presence?: {
+    label: string;
+    tone: string;
+    waitingLogin: boolean;
+    runStatus: string | null;
+    objective: string | null;
+  };
   lastReport: {
     id: string;
     body: string;

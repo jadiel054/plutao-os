@@ -42,6 +42,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [accounts, setAccounts] = useState<SavedAccount[]>([]);
@@ -203,7 +204,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
 
   const cancelWait = useCallback(async () => {
     if (!state.gateId) return;
-    setBusy(true);
+    setCancelBusy(true);
     setFeedback(null);
     try {
       const res = await fetch(gateUrl(), {
@@ -226,7 +227,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
     } catch {
       setFeedback("Falha de rede ao cancelar a espera — ela continua aberta. Tente de novo.");
     } finally {
-      setBusy(false);
+      setCancelBusy(false);
     }
   }, [state.gateId, gateUrl, refresh]);
 
@@ -341,6 +342,14 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
       {state.objective ? (
         <p className="text-[10px] font-mono text-[var(--text-muted)]">
           Tarefa em andamento: {state.objective}
+        </p>
+      ) : null}
+      {state.supersededObjective ? (
+        <p
+          className="text-[10px] font-mono text-[var(--text-muted)]"
+          data-testid="credential-superseded"
+        >
+          Tarefa anterior substituída por este pedido: {state.supersededObjective}
         </p>
       ) : null}
 
@@ -480,12 +489,12 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         <div>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || cancelBusy}
             onClick={() => void cancelWait()}
             className="min-h-11 px-2 py-2 text-[11px] font-semibold text-[var(--text-muted)] underline underline-offset-2 disabled:opacity-40"
             data-testid="credential-cancel-wait"
           >
-            Cancelar esta espera
+            {cancelBusy ? "Cancelando…" : "Cancelar esta espera"}
           </button>
         </div>
       ) : null}

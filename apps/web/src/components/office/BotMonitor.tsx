@@ -20,7 +20,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
-import { computerSessionPhase, plainComputerError } from "@/lib/computer/sessionPhase";
+import { computerSessionPhase, deriveComputerPresence, plainComputerError } from "@/lib/computer/sessionPhase";
+import { humanizeActivityText, humanizeStateLabel } from "@/lib/chat/humanizeActivity";
+import { usePendingGate } from "@/components/chat/usePendingGate";
 import { RealComputerView } from "@/components/RealComputerView";
 
 type MonitorData = {
@@ -74,7 +76,7 @@ const MISSION_STATE_LABEL: Record<string, string> = {
 };
 
 function stateLabel(state: string): string {
-  return MISSION_STATE_LABEL[state.toUpperCase()] ?? state.toLowerCase();
+  return MISSION_STATE_LABEL[state.toUpperCase()] ?? humanizeStateLabel(state);
 }
 
 export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
@@ -216,6 +218,19 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
     phase.phase === "ao-vivo" ||
     phase.phase === "reconectando" ||
     phase.phase === "inicializando";
+  // Presença única (Fatia D): gate/run + sessão, mesma projeção da sala.
+  const { dto: gateDto } = usePendingGate(
+    data?.computer?.conversationId ?? data?.chat?.id ?? null,
+    bot.id,
+    Boolean(data)
+  );
+  const presence = deriveComputerPresence({
+    status: data?.computer?.status,
+    controller: data?.computer?.controller,
+    runStatus: gateDto?.run?.status ?? null,
+    waitingLogin: Boolean(gateDto?.gate),
+    gateKind: gateDto?.gate?.kind ?? null,
+  });
 
   return (
     <section
@@ -241,7 +256,7 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
               }`}
               data-testid="monitor-session-status"
             >
-              {phase.label}
+              {presence.waitingLogin ? presence.label : phase.label}
             </span>
           ) : null}
         </div>
@@ -362,14 +377,14 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
           <div className="space-y-1" data-testid="monitor-mission">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-[var(--text-primary)]">
-                Missão em andamento: {data.mission.objective.slice(0, 140)}
+                Missão em andamento: {humanizeActivityText(data.mission.objective).slice(0, 140)}
               </span>
               <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[11px] text-[var(--selo)]">
                 {stateLabel(data.mission.currentState)}
               </span>
               {data.mission.delegationRole ? (
                 <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[11px] text-[var(--selo)]">
-                  papel: {data.mission.delegationRole}
+                  papel: {humanizeStateLabel(data.mission.delegationRole)}
                 </span>
               ) : null}
               {data.mission.parentMissionId ? (
@@ -381,12 +396,12 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
                 {data.childMissions.map((child) => (
                   <li key={child.id} className="flex flex-wrap items-center gap-2">
                     <span className="text-[var(--text-secondary)]">↳</span>
-                    <span className="text-[var(--text-primary)]">{child.objective.slice(0, 110)}</span>
+                    <span className="text-[var(--text-primary)]">{humanizeActivityText(child.objective).slice(0, 110)}</span>
                     <span className="rounded-full bg-[var(--selo)]/10 px-2 py-0.5 text-[11px] text-[var(--selo)]">
                       {stateLabel(child.currentState)}
                     </span>
                     {child.delegationRole ? (
-                      <span className="text-[11px] text-[var(--text-secondary)]">papel: {child.delegationRole}</span>
+                      <span className="text-[11px] text-[var(--text-secondary)]">papel: {humanizeStateLabel(child.delegationRole)}</span>
                     ) : null}
                   </li>
                 ))}

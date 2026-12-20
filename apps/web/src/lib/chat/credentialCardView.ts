@@ -51,7 +51,12 @@ export type PendingGateDto = {
     objective: string | null;
     botId: string | null;
     conversationId: string;
+    updatedAt?: string | null;
   } | null;
+  /** Fatia D: tarefa anterior substituída por este run (rótulo visível). */
+  superseded?: { objective: string; finishedAt: string | null } | null;
+  /** Fatia D: último fechamento de gate (resolved/cancelled/expired). */
+  lastGateClosed?: { outcome: string; at: string } | null;
 };
 
 export type CredentialCardState = {
@@ -77,6 +82,8 @@ export type CredentialCardState = {
   runBotId: string | null;
   /** Gate fechou e o run segue executando: retomada em curso, sem gap. */
   resuming: boolean;
+  /** Objetivo da tarefa substituída por este pedido (supersede visível). */
+  supersededObjective: string | null;
 };
 
 const EMPTY_STATE: CredentialCardState = {
@@ -94,6 +101,7 @@ const EMPTY_STATE: CredentialCardState = {
   preselectedMethod: null,
   runBotId: null,
   resuming: false,
+  supersededObjective: null,
 };
 
 /**
@@ -102,19 +110,37 @@ const EMPTY_STATE: CredentialCardState = {
  * sempre o do run vigente que acompanha o gate — nunca herdado de
  * checkpoint/evento de outra missão.
  */
+/** Janela da retomada real: gate resolvido há pouco + run executando. */
+export const RESUMING_WINDOW_MS = 180_000;
+
 export function credentialCardStateFromGate(
-  dto: PendingGateDto | null | undefined
+  dto: PendingGateDto | null | undefined,
+  now: number = Date.now()
 ): CredentialCardState {
   const gate = dto?.gate ?? null;
+  const supersededObjective = dto?.superseded?.objective || null;
   if (!gate) {
     const status = dto?.run?.status ?? null;
+    // Fatia D: "Retomando a tarefa" só quando um gate foi RESOLVIDO
+    // há pouco e o run segue executando. Cancelar/expirar nunca é
+    // retomada (fantasma pós-cancelamento/reload da bateria C), e
+    // run ativo sem gate nenhum também não é.
+    const closed = dto?.lastGateClosed ?? null;
+    const closedAt = closed ? Date.parse(closed.at) : NaN;
+    const resuming = Boolean(
+      closed?.outcome === "resolved" &&
+        Number.isFinite(closedAt) &&
+        now - closedAt >= 0 &&
+        now - closedAt <= RESUMING_WINDOW_MS &&
+        status &&
+        ["running", "takeover"].includes(status)
+    );
     return {
       ...EMPTY_STATE,
       runBotId: dto?.run?.botId ?? null,
       objective: dto?.run?.objective || null,
-      resuming: Boolean(
-        status && ["running", "takeover", "waiting_user", "waiting_approval"].includes(status)
-      ),
+      resuming,
+      supersededObjective,
     };
   }
   const origin = normalizeSiteOrigin(gate.origin);
@@ -133,6 +159,7 @@ export function credentialCardStateFromGate(
     manualOnly,
     runBotId: dto?.run?.botId ?? null,
     resuming: false,
+    supersededObjective,
     preselectedMethod: manualOnly
       ? null
       : gate.kind === "login_code"

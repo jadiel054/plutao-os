@@ -619,7 +619,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
                 onClick={() => void changeControl("release")}
                 className="min-h-11 rounded-lg border border-[var(--border)] px-4 py-2 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
               >
-                Passar ao agente
+                Devolver controle
               </button>
             ) : (
               <button
