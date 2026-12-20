@@ -1,22 +1,22 @@
 "use client";
 
 /**
- * FLUXO DE INTERVENÇÃO HUMANA do Computador do Plutão (Parte 2 da auditoria).
+ * FLUXO DE INTERVENÇÃO HUMANA do Computador do Plutão (Parte 2 da auditoria;
+ * Fatia B 2026-12-20).
  *
- * O card aparece na MENSAGEM do Chat que pede a intervenção (última resposta
- * do agente com estado `waiting_human` durável). O usuário assume mouse e
- * teclado reais (CAS durável + fencing token) e faz login DIRETO no navegador
- * isolado — NUNCA colando senha no chat. "Devolver controle" abre diálogo com
- * texto OPCIONAL; ao confirmar: contexto persistido no checkpoint durável,
- * controle liberado com CAS durável, retomada automática da tarefa e a UI
- * volta ao Chat automaticamente (estilo Manus).
+ * Espera/motivo/objetivo vêm do gate pendente
+ * (`GET /api/computer/[conversationId]/gate`, polling 4s) — nunca da
+ * janela de eventos; quem controla vem da rota do computador (lease).
+ * O usuário assume mouse e teclado reais (CAS durável + fencing
+ * token) e faz login DIRETO no navegador isolado — NUNCA colando
+ * senha no chat; assumir NÃO apaga o gate. "Devolver controle" abre
+ * diálogo com texto OPCIONAL e duas saídas explícitas: "Devolver e
+ * retomar tarefa" (gateOutcome=resolved) ou "Devolver sem concluir"
+ * (gateOutcome=keep — a espera/card continuam abertos).
  */
 import { useCallback, useEffect, useState } from "react";
 import { RealComputerView } from "@/components/RealComputerView";
-import {
-  readInterventionStateFromEvents,
-  type InterventionEventLike,
-} from "@/lib/chat/computerFlowView";
+import type { PendingGateDto } from "@/lib/chat/credentialCardView";
 
 type Props = {
   conversationId: string;
@@ -30,9 +30,7 @@ export function ComputerInterventionCard({ conversationId }: Props) {
   const [controller, setController] = useState<"agent" | "human" | "unknown" | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [reason, setReason] = useState<string | null>(null);
-  const [instruction, setInstruction] = useState<string | null>(null);
   const [objective, setObjective] = useState<string | null>(null);
-  const [nextAction, setNextAction] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [note, setNote] = useState("");
@@ -57,17 +55,14 @@ export function ComputerInterventionCard({ conversationId }: Props) {
     }
     try {
       const res = await fetch(
-        `/api/conversations/${encodeURIComponent(conversationId)}/events?limit=30&latest=1`,
+        `/api/computer/${encodeURIComponent(conversationId)}/gate`,
         { cache: "no-store" }
       );
       if (res.ok) {
-        const data = (await res.json()) as { events?: InterventionEventLike[] };
-        const view = readInterventionStateFromEvents(data.events ?? []);
-        setWaiting(view.waiting);
-        setReason(view.reason);
-        setInstruction(view.instruction);
-        setObjective(view.checkpoint?.objective || null);
-        setNextAction(view.checkpoint?.nextAction || null);
+        const data = (await res.json()) as PendingGateDto;
+        setWaiting(Boolean(data.gate));
+        setReason(data.gate?.reason ?? null);
+        setObjective(data.run?.objective || null);
       }
     } catch {
       /* polling recupera */
@@ -105,47 +100,68 @@ export function ComputerInterventionCard({ conversationId }: Props) {
     }
   }, [conversationId]);
 
-  const release = useCallback(async () => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "release", context: note.trim() || undefined }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        controller?: string;
-        message?: string;
-        resume?: { resumed?: boolean; reason?: string; browserNotice?: string };
-      };
-      if (res.ok) {
-        if (data.controller) setController(data.controller as "agent" | "human");
-        setDialogOpen(false);
-        setNote("");
-        // Volta ao Chat automaticamente: colapsa o computador no card.
-        setExpanded(false);
-        setFeedback(
-          data.resume?.browserNotice
-            ? data.resume.browserNotice
-            : data.resume?.resumed
-              ? "Tarefa retomada pelo agente — você está de volta ao Chat."
-              : data.resume?.reason === "resume_scheduled"
-                ? "Controle devolvido — o agente está retomando a tarefa. Você está de volta ao Chat."
-                : "Controle devolvido — o agente retoma na próxima mensagem."
-        );
-      } else {
-        setFeedback(data.message ?? "não foi possível devolver o controle agora");
+  const release = useCallback(
+    async (gateOutcome: "resolved" | "keep") => {
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "release",
+            context: note.trim() || undefined,
+            gateOutcome,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          controller?: string;
+          message?: string;
+          resume?: { resumed?: boolean; reason?: string; browserNotice?: string };
+        };
+        if (res.ok) {
+          if (data.controller) setController(data.controller as "agent" | "human");
+          setDialogOpen(false);
+          setNote("");
+          // Volta ao Chat automaticamente: colapsa o computador no card.
+          setExpanded(false);
+          setFeedback(
+            gateOutcome === "keep"
+              ? "Controle devolvido sem concluir — a espera continua aberta e o card de login segue na conversa para você concluir ou cancelar." +
+                  (data.resume?.browserNotice ? ` ${data.resume.browserNotice}` : "")
+              : data.resume?.browserNotice
+                ? data.resume.browserNotice
+                : data.resume?.resumed
+                  ? "Tarefa retomada pelo agente — você está de volta ao Chat."
+                  : data.resume?.reason === "resume_scheduled"
+                    ? "Controle devolvido — o agente está retomando a tarefa. Você está de volta ao Chat."
+                    : "Controle devolvido — o agente retoma na próxima mensagem."
+          );
+          // Gate/controller são a verdade pós-devolução: resolved some
+          // com a espera; keep mantém card e espera na tela.
+          await refresh();
+        } else {
+          setFeedback(data.message ?? "não foi possível devolver o controle agora");
+        }
+      } catch {
+        setFeedback("falha de rede ao devolver o controle");
+      } finally {
+        setBusy(false);
       }
-    } catch {
-      setFeedback("falha de rede ao devolver o controle");
-    } finally {
-      setBusy(false);
-    }
-  }, [conversationId, note]);
+    },
+    [conversationId, note, refresh]
+  );
 
   if (!waiting && !expanded && !humanInControl) {
-    return null;
+    // Espera encerrada: o card some, a confirmação não some junto.
+    return feedback ? (
+      <p
+        className="mt-2 text-[10px] font-mono text-[var(--text-muted)]"
+        data-testid="intervention-feedback"
+      >
+        {feedback}
+      </p>
+    ) : null;
   }
 
   return (
@@ -165,13 +181,12 @@ export function ComputerInterventionCard({ conversationId }: Props) {
       {objective ? (
         <p className="text-[10px] font-mono text-[var(--text-muted)]">
           Tarefa em andamento: {objective}
-          {nextAction ? ` · próximo passo: ${nextAction}` : ""}
         </p>
       ) : null}
       {waiting && !humanInControl ? (
         <p className="text-[11px] text-[var(--text-secondary)]">
-          {instruction ??
-            "Faça a ação necessária DIRETO no navegador isolado. NUNCA cole senha e nem token no chat."}
+          Faça a ação necessária DIRETO no navegador isolado. NUNCA cole senha e nem token no
+          chat.
         </p>
       ) : null}
 
@@ -180,7 +195,7 @@ export function ComputerInterventionCard({ conversationId }: Props) {
           type="button"
           disabled={busy}
           onClick={() => void takeover()}
-          className="px-3 py-1.5 rounded-lg bg-[var(--selo)] text-[var(--base)] text-xs font-semibold disabled:opacity-40"
+          className="min-h-11 px-3 py-1.5 rounded-lg bg-[var(--selo)] text-[var(--base)] text-xs font-semibold disabled:opacity-40"
           data-testid="intervention-takeover"
         >
           Assumir controle
@@ -199,7 +214,7 @@ export function ComputerInterventionCard({ conversationId }: Props) {
           type="button"
           disabled={busy}
           onClick={() => setDialogOpen(true)}
-          className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-semibold disabled:opacity-40"
+          className="min-h-11 px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-semibold disabled:opacity-40"
           data-testid="intervention-release-open"
         >
           Devolver controle a Nix
@@ -220,12 +235,12 @@ export function ComputerInterventionCard({ conversationId }: Props) {
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 text-xs text-[var(--text-primary)] outline-none"
             data-testid="intervention-note"
           />
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={busy}
-              onClick={() => void release()}
-              className="px-3 py-1.5 rounded-lg bg-[var(--selo)] text-[var(--base)] text-xs font-semibold disabled:opacity-40"
+              onClick={() => void release("resolved")}
+              className="min-h-11 px-3 py-1.5 rounded-lg bg-[var(--selo)] text-[var(--base)] text-xs font-semibold disabled:opacity-40"
               data-testid="intervention-release-confirm"
             >
               Devolver e retomar tarefa
@@ -233,12 +248,24 @@ export function ComputerInterventionCard({ conversationId }: Props) {
             <button
               type="button"
               disabled={busy}
+              onClick={() => void release("keep")}
+              className="min-h-11 px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-semibold disabled:opacity-40"
+              data-testid="intervention-release-keep"
+            >
+              Devolver sem concluir
+            </button>
+            <button
+              type="button"
+              disabled={busy}
               onClick={() => setDialogOpen(false)}
-              className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-semibold disabled:opacity-40"
+              className="min-h-11 px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs font-semibold disabled:opacity-40"
             >
               Cancelar
             </button>
           </div>
+          <p className="text-[10px] text-[var(--text-muted)]">
+            Sem concluir, a espera continua aberta: o card de login segue na conversa.
+          </p>
         </div>
       ) : null}
 

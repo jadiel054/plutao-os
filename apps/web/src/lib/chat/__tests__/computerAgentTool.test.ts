@@ -64,6 +64,39 @@ vi.mock("../computerFlow", () => ({
 import { parseAgentComputerInput, registrableDomain, runComputerAgentStep } from "../computerAgentTool";
 import { FakeRunStore } from "@/lib/runs/fakeRunStore";
 import { setRunStoreForTests } from "@/lib/runs/runStore";
+import { ensureRunForStep, recordGateOpened } from "@/lib/runs/runRecorder";
+
+let runStore: FakeRunStore;
+
+/** Run+gate reais no fake: o bloqueio por identidade grava NESSE run. */
+async function seedPendingGate(input: {
+  gateKind: "login_password" | "manual_login";
+  pageUrl: string;
+  objective: string;
+}) {
+  const run = await ensureRunForStep({
+    userId: "user-1",
+    botId: null,
+    conversationId: "conv-1",
+    objective: input.objective,
+    explicitNewRequest: true,
+    store: runStore,
+  });
+  await recordGateOpened({
+    conversationId: "conv-1",
+    userId: "user-1",
+    botId: null,
+    objective: input.objective,
+    gateKind: input.gateKind,
+    pageUrl: input.pageUrl,
+    reason: "login pendente",
+    run,
+    store: runStore,
+  });
+  const gate = await runStore.getPendingGate(run.id);
+  if (!gate) throw new Error("gate não abriu no setup");
+  return { run, gate };
+}
 import type { ComputerSession } from "@/lib/computer/provider";
 
 function fakeSession(status = "ready"): ComputerSession {
@@ -103,7 +136,8 @@ const BASE = { userId: "user-1", conversationId: "conv-1" };
 
 beforeEach(() => {
   // Fatia A: recorder do loop sobre fake fiel (sem banco).
-  setRunStoreForTests(new FakeRunStore());
+  runStore = new FakeRunStore();
+  setRunStoreForTests(runStore);
   h.isHumanInControl.mockResolvedValue(false);
   h.durableControllerState.mockResolvedValue("agent");
   h.getLatestCheckpoint.mockResolvedValue(null);
@@ -378,9 +412,18 @@ describe("gate de segurança — mouse/key do agente e parada dura", () => {
   });
 
   it("intervenção de login pendente → WAITING_HUMAN_LOGIN sem executar nada", async () => {
+    const seeded = await seedPendingGate({
+      gateKind: "login_password",
+      pageUrl: "https://kiwify.com.br/login",
+      objective: "ver produtos na Kiwify",
+    });
     h.getPendingLoginIntervention.mockResolvedValue({
       reason: "Parei numa tela de login",
       pageUrl: "https://kiwify.com.br/login",
+      objective: "ver produtos na Kiwify",
+      gateId: seeded.gate.id,
+      runId: seeded.run.id,
+      kind: "login_password",
     });
     const result = await runComputerAgentStep({
       ...BASE,
@@ -399,10 +442,18 @@ describe("gate de segurança — mouse/key do agente e parada dura", () => {
   });
 
   it("gate ML pendente + pedido novo explícito Kiwify supersede e executa (bateria 3)", async () => {
-    h.getPendingLoginIntervention.mockResolvedValue({
-      reason: "login manual",
+    const seeded = await seedPendingGate({
+      gateKind: "manual_login",
       pageUrl: "https://www.mercadolivre.com.br/login",
       objective: "Abra o Mercado Livre",
+    });
+    h.getPendingLoginIntervention.mockResolvedValue({
+      reason: "login manual",
+      pageUrl: "https://www.mercadolivre.com.br",
+      objective: "Abra o Mercado Livre",
+      gateId: seeded.gate.id,
+      runId: seeded.run.id,
+      kind: "manual_login",
     });
     h.ensureSession.mockResolvedValue(fakeSession());
     h.executeAction.mockResolvedValue({
@@ -422,20 +473,33 @@ describe("gate de segurança — mouse/key do agente e parada dura", () => {
     });
     expect(result.ok).toBe(true);
     expect(h.executeAction).toHaveBeenCalled();
-    expect(h.supersedePendingLoginIntervention).toHaveBeenCalledWith("conv-1", {
-      objective: "Abra a Kiwify e vá até produtos",
-      pageUrl: "https://kiwify.com.br/",
-    });
+    // Supersede por identidade: mira o run DO GATE (Fatia B).
+    expect(h.supersedePendingLoginIntervention).toHaveBeenCalledWith(
+      "conv-1",
+      {
+        objective: "Abra a Kiwify e vá até produtos",
+        pageUrl: "https://kiwify.com.br/",
+      },
+      { runId: seeded.run.id }
+    );
     const out = result.ok ? result.output : "";
     expect(out).not.toContain("WAITING_HUMAN_LOGIN");
     expect(out).not.toContain("Mercado Livre");
   });
 
   it("sem flag de pedido novo, navigate para outro site continua barrado pelo gate", async () => {
-    h.getPendingLoginIntervention.mockResolvedValue({
-      reason: "login manual",
+    const seeded = await seedPendingGate({
+      gateKind: "manual_login",
       pageUrl: "https://www.mercadolivre.com.br/login",
       objective: "Abra o Mercado Livre",
+    });
+    h.getPendingLoginIntervention.mockResolvedValue({
+      reason: "login manual",
+      pageUrl: "https://www.mercadolivre.com.br",
+      objective: "Abra o Mercado Livre",
+      gateId: seeded.gate.id,
+      runId: seeded.run.id,
+      kind: "manual_login",
     });
     const result = await runComputerAgentStep({
       ...BASE,
@@ -446,6 +510,17 @@ describe("gate de segurança — mouse/key do agente e parada dura", () => {
     });
     expect(h.executeAction).not.toHaveBeenCalled();
     expect(h.supersedePendingLoginIntervention).not.toHaveBeenCalled();
+  });
+
+  it("erro de leitura do gate → RUN_STATE_UNAVAILABLE, nada executa (falha fechada, Fatia B)", async () => {
+    h.getPendingLoginIntervention.mockRejectedValue(new Error("conexão caiu"));
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "navigate", url: "https://kiwify.com.br/" }),
+    });
+    expect(result).toMatchObject({ ok: false, error: "RUN_STATE_UNAVAILABLE" });
+    expect(h.executeAction).not.toHaveBeenCalled();
+    expect(h.ensureSession).not.toHaveBeenCalled();
   });
 
   it("registrableDomain junta subdomínios do mesmo site", () => {

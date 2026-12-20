@@ -149,8 +149,17 @@ export interface RunStorePort {
   findActiveRunForConversation(conversationId: string): Promise<RunRecord | null>;
   /** Run mais recente da conversa, qualquer status (para supersedes_run_id). */
   findLatestRunForConversation(conversationId: string): Promise<RunRecord | null>;
+  /**
+   * Run vigente (não-terminal) mais recente do bot, em qualquer conversa
+   * (Fatia B: a sala pode falar numa conversa e o computador viver em
+   * outra — o gate é achado por identidade do bot, com dono conferido
+   * por quem chama).
+   */
+  findActiveRunForBot(botId: string): Promise<RunRecord | null>;
   listEvents(runId: string): Promise<RunEventRecord[]>;
   getPendingGate(runId: string): Promise<GateRecord | null>;
+  /** Gate por identidade, qualquer status (null se não existir). */
+  getGate(gateId: string): Promise<GateRecord | null>;
   getEventByIdempotencyKey(
     runId: string,
     idempotencyKey: string
@@ -491,6 +500,10 @@ export async function openGate(
         origin: input.origin,
         ...(input.accountLabel ? { accountLabel: input.accountLabel } : {}),
         ...input.payload,
+        // Identidade do gate no log (Fatia B): a leitura do card acha o
+        // motivo DESTE gate pelo payload, nunca por janela de eventos.
+        // Depois do spread: payload do chamador não forja outro gateId.
+        gateId,
       },
       gateOp: {
         kind: "open",
@@ -522,6 +535,9 @@ export async function openGate(
 /**
  * Fecha o gate pendente (resolved/cancelled/expired). Sem gate
  * pendente é no-op idempotente (devolução de controle chama sempre).
+ * Com `expectedGateId` (Fatia B: cancelamento/expiração por identidade),
+ * pendente DIFERENTE do esperado NÃO fecha — devolve closed:false e o
+ * chamador relê para responder o conflito nomeado.
  */
 export async function closeGate(
   store: RunStorePort,
@@ -533,10 +549,14 @@ export async function closeGate(
     payload?: Record<string, unknown>;
     correlationId?: string | null;
     idempotencyKey?: string | null;
+    expectedGateId?: string;
   }
 ): Promise<{ closed: boolean }> {
   const pending = await store.getPendingGate(input.runId);
   if (!pending) return { closed: false };
+  if (input.expectedGateId && pending.id !== input.expectedGateId) {
+    return { closed: false };
+  }
   await appendRunEventInner(store, {
     runId: input.runId,
     epoch: input.epoch,
@@ -549,6 +569,7 @@ export async function closeGate(
       platform: pending.platform,
       gateOutcome: input.outcome,
       ...input.payload,
+      gateId: pending.id,
     },
     gateOp: { kind: "close", gateId: pending.id, status: input.outcome },
   });
@@ -698,6 +719,21 @@ export class DrizzleRunStore implements RunStorePort {
     return rows[0] ? toRunRecord(rows[0]) : null;
   }
 
+  async findActiveRunForBot(botId: string): Promise<RunRecord | null> {
+    const rows = await this.db
+      .select()
+      .from(runs)
+      .where(
+        and(
+          eq(runs.botId, botId),
+          notInArray(runs.status, ["completed", "failed", "stopped", "superseded"])
+        )
+      )
+      .orderBy(desc(runs.createdAt))
+      .limit(1);
+    return rows[0] ? toRunRecord(rows[0]) : null;
+  }
+
   async listEvents(runId: string): Promise<RunEventRecord[]> {
     const rows = await this.db
       .select()
@@ -712,6 +748,15 @@ export class DrizzleRunStore implements RunStorePort {
       .select()
       .from(runGates)
       .where(and(eq(runGates.runId, runId), eq(runGates.status, "pending")))
+      .limit(1);
+    return rows[0] ? toGateRecord(rows[0]) : null;
+  }
+
+  async getGate(gateId: string): Promise<GateRecord | null> {
+    const rows = await this.db
+      .select()
+      .from(runGates)
+      .where(eq(runGates.id, gateId))
       .limit(1);
     return rows[0] ? toGateRecord(rows[0]) : null;
   }

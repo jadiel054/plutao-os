@@ -32,6 +32,14 @@ import {
 
 export type { RunRecord };
 
+/**
+ * TTL padrão do gate de login (Fatia B): espera não é eterna — passado
+ * o prazo, a leitura fecha o gate como `expired` (lazy expiry em
+ * gateView) e o run volta a rodar. Gate pré-Fatia B sem expiresAt não
+ * expira sozinho (legado); todo gate novo nasce com prazo.
+ */
+export const GATE_TTL_MS = 24 * 60 * 60 * 1000;
+
 function isUniqueViolation(err: unknown): boolean {
   const msg = err instanceof Error ? `${err.message} ${String(err.cause ?? "")}` : String(err);
   return /unique|duplicate|23505/i.test(msg);
@@ -125,6 +133,21 @@ export async function supersedeActiveRunForConversation(
   const active = await store.findActiveRunForConversation(conversationId);
   if (!active) return null;
   return supersedeRun(store, active, reason);
+}
+
+/**
+ * Supersede um run POR IDENTIDADE (Fatia B): o gate pendente pode viver
+ * no run do bot em outra conversa — pedido novo substitui ESSE run, não
+ * o que estiver na conversa atual. Run já terminal/inexistente: no-op.
+ */
+export async function supersedeRunById(
+  runId: string,
+  reason: string,
+  store: RunStorePort = getRunStore()
+): Promise<RunRecord | null> {
+  const run = await store.getRun(runId);
+  if (!run || isTerminalRunStatus(run.status)) return run;
+  return supersedeRun(store, run, reason);
 }
 
 export async function recordToolStarted(
@@ -236,6 +259,10 @@ export async function recordGateOpened(input: {
   stepId?: string;
   run?: { id: string; epoch: number };
   store?: RunStorePort;
+  /** Prazo do gate; ausente = agora + GATE_TTL_MS; null explícito = sem prazo. */
+  expiresAt?: Date | null;
+  /** Relógio injetável (testes de TTL/expiração). */
+  now?: Date;
 }): Promise<RunRecord> {
   const store = input.store ?? getRunStore();
   const run = input.run
@@ -257,6 +284,10 @@ export async function recordGateOpened(input: {
     kind: input.gateKind,
     platform: platformOfUrl(input.pageUrl),
     origin: originOfUrl(input.pageUrl),
+    expiresAt:
+      input.expiresAt !== undefined
+        ? input.expiresAt
+        : new Date((input.now ?? new Date()).getTime() + GATE_TTL_MS),
     actor: "harness",
     correlationId: input.stepId ?? null,
     idempotencyKey: input.stepId ? `${input.stepId}:gate_opened` : null,
@@ -280,8 +311,27 @@ export async function recordBlockedByGate(input: {
   gateKind: GateKind;
   pageUrl: string | null;
   store?: RunStorePort;
+  /**
+   * Run do gate pendente já resolvido por identidade (Fatia B): a
+   * observação do bloqueio vai NESSE run (pode ser o do bot em outra
+   * conversa), sem criar run novo na conversa atual.
+   */
+  runId?: string | null;
 }): Promise<RunRecord> {
   const store = input.store ?? getRunStore();
+  if (input.runId) {
+    const identified = await store.getRun(input.runId);
+    if (!identified) throw new Error(`run não encontrado: ${input.runId}`);
+    return recordObservation(
+      identified,
+      {
+        blockedByGate: true,
+        platform: platformOfUrl(input.pageUrl),
+        pageUrl: input.pageUrl ?? undefined,
+      },
+      store
+    );
+  }
   let run = await ensureRunForStep({
     userId: input.userId,
     botId: input.botId,
@@ -314,16 +364,25 @@ export async function recordBlockedByGate(input: {
   );
 }
 
-/** Gate resolvido/cancelado na conversa (card, devolução, supersede). */
+/**
+ * Gate resolvido/cancelado (card, devolução, supersede). Com `runId`
+ * fecha o gate DESSE run (identidade, Fatia B — o gate pode viver no
+ * run do bot em outra conversa); sem ele, o run vigente da conversa.
+ */
 export async function recordGateClosedForConversation(input: {
   conversationId: string;
   outcome: "resolved" | "cancelled";
   actor?: "user" | "harness";
   note?: string | null;
   store?: RunStorePort;
+  runId?: string | null;
+  /** Só fecha se o pendente for este gate (identidade estrita). */
+  expectedGateId?: string;
 }): Promise<boolean> {
   const store = input.store ?? getRunStore();
-  const active = await store.findActiveRunForConversation(input.conversationId);
+  const active = input.runId
+    ? await store.getRun(input.runId)
+    : await store.findActiveRunForConversation(input.conversationId);
   if (!active) return false;
   const { closed } = await closeGate(store, {
     runId: active.id,
@@ -331,18 +390,31 @@ export async function recordGateClosedForConversation(input: {
     outcome: input.outcome,
     actor: input.actor ?? "user",
     payload: input.note ? { note: input.note } : {},
+    expectedGateId: input.expectedGateId,
   });
   return closed;
 }
 
-/** Takeover/devolução no run vigente; repetir o mesmo estado é no-op. */
+/**
+ * Takeover/devolução no run vigente; repetir o mesmo estado é no-op.
+ * Fatia B: sem run ativo na conversa, fallback para o run ativo do bot
+ * com dono conferido (sala ≠ conversa da sessão) — assumir/devolver
+ * transiciona o run DO GATE, e devolução com gate pendente volta para
+ * waiting_user sem fechar o gate (R4).
+ */
 export async function recordTakeoverForConversation(input: {
   conversationId: string;
   started: boolean;
   store?: RunStorePort;
+  botId?: string | null;
+  userId?: string | null;
 }): Promise<boolean> {
   const store = input.store ?? getRunStore();
-  const active = await store.findActiveRunForConversation(input.conversationId);
+  let active = await store.findActiveRunForConversation(input.conversationId);
+  if (!active && input.botId && input.userId) {
+    const botRun = await store.findActiveRunForBot(input.botId);
+    if (botRun && botRun.userId === input.userId) active = botRun;
+  }
   if (!active) return false;
   if (input.started && active.status === "takeover") return true;
   if (!input.started && active.status !== "takeover") return true;

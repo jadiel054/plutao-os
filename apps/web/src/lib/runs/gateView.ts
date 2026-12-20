@@ -1,0 +1,301 @@
+/**
+ * GATE VIEW — leitura do gate pendente POR IDENTIDADE (Fatia B, §5.2).
+ *
+ * O card seguro/manual e a parada dura deixam de inferir a espera do
+ * último evento de `conversation_events` (janela de 30 que qualquer
+ * emissor apaga — causa das 4 baterias): a verdade é a linha
+ * `gates.status='pending'` do run vigente. Eventos de conversa,
+ * takeover, ligar/desligar o computador e erro de observação NÃO
+ * fecham gate — só resolução, cancelamento e expiração explícitos.
+ *
+ * Resolução do run vigente, nesta ordem:
+ *   1. run ativo DA CONVERSA (se o dono confere: run.userId nulo é
+ *      legado pré-Fatia A e é aceito; dono diferente nunca vaza);
+ *   2. fallback: run ativo DO BOT (a sala fala numa conversa, o
+ *      computador vive em outra) — SÓ se `run.userId === userId`
+ *      estrito, sem userId não há fallback.
+ * Havendo run ativo da conversa, o fallback NÃO é consultado: a
+ * conversa é a verdade, mesmo sem gate pendente nela.
+ *
+ * Lazy expiry: gate com `expiresAt <= now` fecha como `expired` na
+ * leitura (evento gate_cancelled com gateOutcome=expired, run volta a
+ * running — ou segue takeover) e a leitura devolve gate null com
+ * `expired: true`. Gate legado sem expiresAt não expira sozinho.
+ *
+ * Falha fechada: erro de leitura/escrita de estado LANÇA. Quem chama
+ * decide o bloqueio nomeado (503/toolFailure) — nunca gate inventado,
+ * nunca null silencioso fingindo que não há espera.
+ */
+import type { GateKind, RunStatus } from "@plutao/domain";
+import {
+  closeGate,
+  getRunStore,
+  type GateRecord,
+  type RunRecord,
+  type RunStorePort,
+} from "./runStore";
+
+export interface PendingGateResolution {
+  /** Gate pendente vigente; null = nenhum (ou acabou de expirar). */
+  gate: GateRecord | null;
+  /** Run vigente resolvido; null = nenhum run ativo alcançável. */
+  run: RunRecord | null;
+  /** Motivo do gate (payload.reason do gate_opened deste gate). */
+  reason: string | null;
+  /** True só quando ESTA leitura fechou o gate por expiração. */
+  expired: boolean;
+  /** De onde o run veio; null quando não há run. */
+  source: "conversation" | "bot" | null;
+}
+
+const EMPTY: PendingGateResolution = {
+  gate: null,
+  run: null,
+  reason: null,
+  expired: false,
+  source: null,
+};
+
+export interface ResolvePendingGateInput {
+  conversationId: string;
+  botId?: string | null;
+  userId?: string | null;
+  store?: RunStorePort;
+  now?: Date;
+}
+
+async function resolveActiveRun(
+  store: RunStorePort,
+  input: ResolvePendingGateInput
+): Promise<{ run: RunRecord; source: "conversation" | "bot" } | null> {
+  const conversationRun = await store.findActiveRunForConversation(
+    input.conversationId
+  );
+  if (conversationRun) {
+    // Dono diferente do run da conversa: não vaza gate nem run, e o
+    // fallback do bot não contorna isso (a conversa já tem verdade).
+    if (
+      input.userId &&
+      conversationRun.userId &&
+      conversationRun.userId !== input.userId
+    ) {
+      return null;
+    }
+    return { run: conversationRun, source: "conversation" };
+  }
+  if (input.botId && input.userId) {
+    const botRun = await store.findActiveRunForBot(input.botId);
+    if (botRun && botRun.userId === input.userId) {
+      return { run: botRun, source: "bot" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Motivo do gate: payload.reason do evento gate_opened DESTE gate
+ * (payload.gateId, gravado desde a Fatia B). Gate aberto antes disso
+ * não tem gateId no payload — vale o último gate_opened do run (um
+ * gate pendente por run garante que é o dele).
+ */
+async function gateReason(
+  store: RunStorePort,
+  runId: string,
+  gateId: string
+): Promise<string | null> {
+  const events = await store.listEvents(runId);
+  const opened = events.filter((e) => e.type === "gate_opened");
+  const own =
+    opened.find((e) => e.payload.gateId === gateId) ?? opened[opened.length - 1];
+  const reason = own?.payload.reason;
+  return typeof reason === "string" && reason.trim() ? reason : null;
+}
+
+/**
+ * Gate pendente do run vigente da conversa (fallback bot), com lazy
+ * expiry. Lança em falha de estado (falha fechada).
+ */
+export async function resolvePendingGate(
+  input: ResolvePendingGateInput
+): Promise<PendingGateResolution> {
+  const store = input.store ?? getRunStore();
+  const resolved = await resolveActiveRun(store, input);
+  if (!resolved) return { ...EMPTY };
+  const { run, source } = resolved;
+
+  const gate = await store.getPendingGate(run.id);
+  if (!gate) {
+    return { gate: null, run, reason: null, expired: false, source };
+  }
+
+  const now = input.now ?? new Date();
+  if (gate.expiresAt && gate.expiresAt.getTime() <= now.getTime()) {
+    // Expiração explícita na leitura: fecha ESTE gate (identidade) e o
+    // run volta a rodar. Corrida com resolução/cancelamento simultâneo:
+    // se o pendente já não é este gate, o desfecho do outro vale e a
+    // leitura só relê — nunca fecha o gate novo por engano.
+    let closed = false;
+    try {
+      ({ closed } = await closeGate(store, {
+        runId: run.id,
+        epoch: run.epoch,
+        outcome: "expired",
+        actor: "harness",
+        expectedGateId: gate.id,
+        payload: { reason: "gate expirado (TTL) sem resposta do usuário" },
+      }));
+    } catch (err) {
+      const current = await store.getPendingGate(run.id);
+      if (current?.id === gate.id) throw err; // continua pendente: falha fechada
+    }
+    const freshRun = (await store.getRun(run.id)) ?? run;
+    if (!closed) {
+      // Outro caminho fechou/trocou o gate entre a leitura e o fechamento:
+      // devolve a verdade atual em vez de afirmar expiração.
+      const current = await store.getPendingGate(run.id);
+      if (current) {
+        return {
+          gate: current,
+          run: freshRun,
+          reason: await gateReason(store, run.id, current.id),
+          expired: false,
+          source,
+        };
+      }
+      return { gate: null, run: freshRun, reason: null, expired: false, source };
+    }
+    return { gate: null, run: freshRun, reason: null, expired: true, source };
+  }
+
+  return {
+    gate,
+    run,
+    reason: await gateReason(store, run.id, gate.id),
+    expired: false,
+    source,
+  };
+}
+
+export type CancelPendingGateResult =
+  | { ok: true; gate: null; run: RunRecord }
+  | {
+      ok: false;
+      /** no_pending_gate: nada pendente (incl. já cancelado/expirado). */
+      reason: "no_pending_gate" | "gate_mismatch";
+      /** Gate pendente atual quando houve mismatch (para a tela reler). */
+      pendingGateId: string | null;
+      run: RunRecord | null;
+    };
+
+/**
+ * Cancelamento por identidade estrita: só cancela se o gate pendente
+ * for EXATAMENTE `gateId`. Id diferente não cancela nada (409 na rota);
+ * sem gate pendente também é conflito nomeado — cancelar de novo não é
+ * sucesso silencioso, a tela relê o estado (decisão documentada no
+ * teste de integração).
+ */
+export async function cancelPendingGate(
+  input: ResolvePendingGateInput & { gateId: string }
+): Promise<CancelPendingGateResult> {
+  const store = input.store ?? getRunStore();
+  const resolution = await resolvePendingGate({ ...input, store });
+  if (!resolution.gate || !resolution.run) {
+    return {
+      ok: false,
+      reason: "no_pending_gate",
+      pendingGateId: null,
+      run: resolution.run,
+    };
+  }
+  if (resolution.gate.id !== input.gateId) {
+    return {
+      ok: false,
+      reason: "gate_mismatch",
+      pendingGateId: resolution.gate.id,
+      run: resolution.run,
+    };
+  }
+  const { closed } = await closeGate(store, {
+    runId: resolution.run.id,
+    epoch: resolution.run.epoch,
+    outcome: "cancelled",
+    actor: "user",
+    expectedGateId: input.gateId,
+    payload: { reason: "gate cancelado pelo usuário" },
+  });
+  if (!closed) {
+    // Corrida: o pendente mudou entre resolver e fechar — relê e nomeia.
+    const current = await resolvePendingGate({ ...input, store });
+    return {
+      ok: false,
+      reason: current.gate ? "gate_mismatch" : "no_pending_gate",
+      pendingGateId: current.gate?.id ?? null,
+      run: current.run,
+    };
+  }
+  const run = (await store.getRun(resolution.run.id)) ?? resolution.run;
+  return { ok: true, gate: null, run };
+}
+
+// ---------------------------------------------------------------------------
+// DTO do contrato HTTP (GET /api/computer/[conversationId]/gate).
+// Sem segredo: só identidade/metadados do gate e do run.
+// ---------------------------------------------------------------------------
+
+export interface GateDto {
+  id: string;
+  kind: GateKind;
+  platform: string | null;
+  origin: string | null;
+  accountLabel: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  reason: string | null;
+}
+
+export interface GateRunDto {
+  id: string;
+  status: RunStatus;
+  objective: string;
+  botId: string | null;
+  conversationId: string | null;
+}
+
+export function gateToDto(
+  gate: GateRecord,
+  reason: string | null
+): GateDto {
+  return {
+    id: gate.id,
+    kind: gate.kind,
+    platform: gate.platform,
+    origin: gate.origin,
+    accountLabel: gate.accountLabel,
+    expiresAt: gate.expiresAt ? gate.expiresAt.toISOString() : null,
+    createdAt: gate.createdAt.toISOString(),
+    reason,
+  };
+}
+
+export function runToGateDto(run: RunRecord): GateRunDto {
+  return {
+    id: run.id,
+    status: run.status,
+    objective: run.objective,
+    botId: run.botId,
+    conversationId: run.conversationId,
+  };
+}
+
+/** Corpo exato do GET do contrato: { gate, run }. */
+export function pendingGateToDto(resolution: PendingGateResolution): {
+  gate: GateDto | null;
+  run: GateRunDto | null;
+} {
+  return {
+    gate: resolution.gate
+      ? gateToDto(resolution.gate, resolution.reason)
+      : null,
+    run: resolution.run ? runToGateDto(resolution.run) : null,
+  };
+}

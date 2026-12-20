@@ -217,7 +217,8 @@ export function extractDeployUrl(messages: ModelMessage[]): string | null {
 export type ChatBuildSkip =
   | { executed: false; reason: "not_build_intent" }
   | { executed: false; reason: "model_not_configured"; notice: string }
-  | { executed: false; reason: "build_already_running"; notice: string };
+  | { executed: false; reason: "build_already_running"; notice: string }
+  | { executed: false; reason: "run_state_unavailable"; notice: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -573,12 +574,27 @@ export async function runChatBuildFlow(opts: {
   }
   if (opts.conversationId) {
     // Parada dura: intervenção de login pendente não pode ser apagada
-    // por um "working" de turno novo — o gate do servidor lê o último
-    // evento. Com pendência, o passo determinístico retorna
+    // por um "working" de turno novo — o gate é lido por identidade
+    // (Fatia B). Com pendência, o passo determinístico retorna
     // WAITING_HUMAN_LOGIN sem executar e o loop para esperando login.
-    const pendingLogin = browserMode
-      ? await getPendingLoginIntervention(opts.conversationId).catch(() => null)
-      : null;
+    // Erro de leitura de estado = bloqueio nomeado (falha fechada):
+    // nunca seguir fingindo que não há espera.
+    let pendingLogin: Awaited<ReturnType<typeof getPendingLoginIntervention>> = null;
+    if (browserMode) {
+      try {
+        pendingLogin = await getPendingLoginIntervention(opts.conversationId, {
+          botId: opts.botId ?? null,
+          userId: opts.userId,
+        });
+      } catch {
+        return {
+          executed: false,
+          reason: "run_state_unavailable",
+          notice:
+            "Não consegui ler o estado da espera de login agora — nenhuma ação executada; tente de novo em instantes.",
+        } as ChatBuildSkip;
+      }
+    }
     if (!pendingLogin) {
       await emitComputerState(opts.conversationId, "working", browserMode ? "agente executando no navegador" : "fluxo de criação iniciado");
     }
@@ -1160,6 +1176,8 @@ export async function runChatBuildFlow(opts: {
       await recordTakeoverForConversation({
         conversationId: opts.conversationId,
         started: true,
+        botId: opts.botId ?? null,
+        userId: opts.userId,
       });
     } else if (!waitingLogin && !waitingHuman && !waitingGate) {
       if (continuing) {

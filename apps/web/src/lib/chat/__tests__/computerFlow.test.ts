@@ -59,6 +59,9 @@ import {
 } from "../computerFlow";
 import { FakeRunStore } from "@/lib/runs/fakeRunStore";
 import { setRunStoreForTests } from "@/lib/runs/runStore";
+import { ensureRunForStep, recordGateOpened } from "@/lib/runs/runRecorder";
+
+let runStore: FakeRunStore;
 
 function checkpointPart(override: Partial<ComputerCheckpoint> = {}): ComputerCheckpoint {
   return {
@@ -79,7 +82,8 @@ function fakeEvent(type: string, payload: Record<string, unknown>) {
 }
 
 beforeEach(() => {
-  setRunStoreForTests(new FakeRunStore());
+  runStore = new FakeRunStore();
+  setRunStoreForTests(runStore);
   h.rows = [];
   h.savedEvents.length = 0;
   h.appendConversationEvent.mockReset();
@@ -253,6 +257,61 @@ describe("parada dura — intervenção de login pendente no servidor", () => {
   it("legado sem kind mas motivo de login → pendente (fail-closed)", async () => {
     h.rows = [waiting(null)];
     expect(await getPendingLoginIntervention("conv-1")).not.toBeNull();
+  });
+
+  it("Fatia B: gate por identidade vence o legado (gateId/runId/kind, origem sem query)", async () => {
+    const run = await ensureRunForStep({
+      userId: "user-1",
+      botId: null,
+      conversationId: "conv-1",
+      objective: "ver produtos na Kiwify",
+      explicitNewRequest: true,
+      store: runStore,
+    });
+    await recordGateOpened({
+      conversationId: "conv-1",
+      userId: "user-1",
+      botId: null,
+      objective: "ver produtos na Kiwify",
+      gateKind: "login_password",
+      pageUrl: "https://dashboard.kiwify.com.br/login?next=/produtos",
+      reason: "Parei numa tela de login da Kiwify",
+      run,
+      store: runStore,
+    });
+    // Evento legado de OUTRO site não sequestra: identidade manda.
+    h.rows = [waiting("login", "login velho do Mercado Livre")];
+    const pending = await getPendingLoginIntervention("conv-1", {
+      userId: "user-1",
+    });
+    expect(pending?.kind).toBe("login_password");
+    expect(pending?.runId).toBe(run.id);
+    expect(pending?.gateId).toBeTruthy();
+    expect(pending?.pageUrl).toBe("https://dashboard.kiwify.com.br");
+    expect(pending?.objective).toBe("ver produtos na Kiwify");
+    expect(pending?.reason).toContain("Kiwify");
+  });
+
+  it("Fatia B: run ativo sem gate de login → null, mesmo com waiting_human velho nos eventos", async () => {
+    await ensureRunForStep({
+      userId: "user-1",
+      botId: null,
+      conversationId: "conv-1",
+      objective: "tarefa nova",
+      explicitNewRequest: true,
+      store: runStore,
+    });
+    h.rows = [waiting("login")];
+    expect(
+      await getPendingLoginIntervention("conv-1", { userId: "user-1" })
+    ).toBeNull();
+  });
+
+  it("Fatia B: erro de leitura do gate lança (falha fechada, nunca null silencioso)", async () => {
+    runStore.failNextRead = new Error("conexão caiu");
+    await expect(getPendingLoginIntervention("conv-1")).rejects.toThrow(
+      "conexão caiu"
+    );
   });
 
   it("challenge pendente não é login; resolvido (working depois) → null", async () => {

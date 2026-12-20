@@ -51,6 +51,7 @@ export type ResumeOutcome = {
     | "no_checkpoint"
     | "model_not_configured"
     | "build_already_running"
+    | "run_state_unavailable"
     | "resume_failed";
   /** De onde veio o contexto que o agente recebeu. */
   source?: BrowserHandoffDecision["kind"];
@@ -236,14 +237,25 @@ export async function resumeAfterHumanReturn(opts: {
         userVisible,
         flow.reason === "build_already_running"
           ? "Já há uma execução em andamento nesta conversa — seu pedido entra assim que ela terminar."
-          : "Não consegui executar agora: o modelo não respondeu. Seu pedido ficou registrado aqui; me peça de novo em instantes."
+          : flow.reason === "run_state_unavailable"
+            ? "Não consegui ler o estado da espera de login agora — nenhuma ação executada. Seu pedido ficou registrado aqui; me peça de novo em instantes."
+            : "Não consegui executar agora: o modelo não respondeu. Seu pedido ficou registrado aqui; me peça de novo em instantes."
       );
       return {
         resumed: false,
-        reason: flow.reason === "build_already_running" ? "build_already_running" : "model_not_configured",
+        reason:
+          flow.reason === "build_already_running"
+            ? "build_already_running"
+            : flow.reason === "run_state_unavailable"
+              ? "run_state_unavailable"
+              : "model_not_configured",
         source: decision.kind,
         label: decision.label,
-        detail: flow.reason === "build_already_running" ? flow.notice : undefined,
+        detail:
+          flow.reason === "build_already_running" ||
+          flow.reason === "run_state_unavailable"
+            ? flow.notice
+            : undefined,
         browserNotice,
       };
     }
