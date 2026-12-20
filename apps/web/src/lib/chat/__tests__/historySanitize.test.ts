@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { sanitizeAssistantHistoryContent, sanitizeHistoryMessages } from "../historySanitize";
 
 describe("sanitizador central de histórico (R9)", () => {
+  it("texto vazio/espaços continua vazio (validação 400 da rota local)", () => {
+    expect(sanitizeAssistantHistoryContent("")).toBe("");
+    expect(sanitizeAssistantHistoryContent("  ")).toBe("  ");
+  });
   it("JSON cru antigo vira frase, sem URL longa", () => {
     const out = sanitizeAssistantHistoryContent(
       '{"status":"ACTION_OK","pageUrl":"https://www.mercadolivre.com.br/login?challenge=abc123456789&token=xyz","pageTitle":"Mercado Livre"}'

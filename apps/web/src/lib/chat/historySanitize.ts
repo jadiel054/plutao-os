@@ -167,7 +167,7 @@ export function scrubEvidenceJson(text: string): string {
 }
 
 export function sanitizeAssistantHistoryContent(content: string): string {
-  if (!content) return content;
+  if (!content.trim()) return content;
   const out = humanizeActivityText(scrubEvidenceJson(content));
   return out || "Registrei o resultado da ação. Veja os detalhes na aba Execução.";
 }
