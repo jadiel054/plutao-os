@@ -49,6 +49,8 @@ export function GlobalPendingConfirmations() {
   const [runGates, setRunGates] = useState<RunGate[]>([]);
   const [snoozedIds, setSnoozedIds] = useState<ReadonlySet<string>>(new Set());
   const [runReviewId, setRunReviewId] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const review = useApprovalReview(writeGates);
   const mountedRef = useRef(true);
 
@@ -125,17 +127,28 @@ export function GlobalPendingConfirmations() {
       : [];
 
   const cancelRunGate = async (gate: RunGate) => {
-    if (!gate.conversationId) return;
-    await fetch(
-      `/api/computer/${encodeURIComponent(gate.conversationId)}/gate`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "cancel", gateId: gate.id }),
-      }
-    ).catch(() => null);
-    setRunReviewId(null);
-    void refresh();
+    if (!gate.conversationId || cancelling) return;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await fetch(
+        `/api/computer/${encodeURIComponent(gate.conversationId)}/gate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "cancel", gateId: gate.id }),
+        }
+      );
+      if (!res.ok) throw new Error("cancel failed");
+      setRunReviewId(null);
+      void refresh();
+    } catch {
+      setCancelError(
+        "Não consegui cancelar agora. A espera continua aberta — tente de novo."
+      );
+    } finally {
+      setCancelling(false);
+    }
   };
 
   return (
@@ -168,23 +181,29 @@ export function GlobalPendingConfirmations() {
                 onClick={() => setRunReviewId(null)}
                 className="absolute inset-0 bg-black/60 backdrop-blur-sm cursor-pointer"
               />
-              <div className="plutao-sheet-up relative max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-3 shadow-2xl sm:p-4">
-                <div className="mb-3 flex items-center justify-between gap-3 px-1">
-                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                    Analisar confirmação
-                  </h2>
+              <div className="plutao-sheet-up relative max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-[1.75rem] border border-[var(--selo)]/30 bg-[linear-gradient(160deg,color-mix(in_srgb,var(--surface-elevated)_93%,var(--selo)_7%),var(--surface-elevated)_42%)] p-4 shadow-[0_28px_70px_color-mix(in_srgb,var(--base)_78%,transparent)] sm:p-5">
+                <div className="mb-4 flex items-start justify-between gap-3 px-1">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-extrabold tracking-[0.14em] text-[var(--selo)] uppercase">
+                      Confirmação pendente
+                    </p>
+                    <h2 className="mt-1 text-base font-bold tracking-[-0.01em] text-[var(--text-primary)]">
+                      Analisar confirmação
+                    </h2>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setRunReviewId(null)}
                     aria-label="Fechar"
-                    className="flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-[var(--border)] text-sm text-[var(--text-secondary)]"
+                    className="plutao-press flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_72%,transparent)] text-sm text-[var(--text-secondary)] transition hover:border-[var(--selo)]/55 hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] cursor-pointer"
                   >
                     ✕
                   </button>
                 </div>
                 {runReview.objective ? (
-                  <p className="px-1 pb-2 text-xs text-[var(--text-muted)]">
-                    Tarefa: {runReview.objective}
+                  <p className="mb-3 rounded-2xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--base)_72%,transparent)] px-3.5 py-3 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                    <span className="font-bold text-[var(--text-primary)]">Tarefa:</span>{" "}
+                    {runReview.objective}
                   </p>
                 ) : null}
                 {/* Confirmar = o próprio card (guardar/usar login, assumir
@@ -197,12 +216,18 @@ export function GlobalPendingConfirmations() {
                   conversationId={runReview.conversationId}
                   preferredBotId={runReview.botId}
                 />
+                {cancelError ? (
+                  <p role="alert" className="mt-3 rounded-2xl border border-red-400/35 bg-red-500/10 px-3.5 py-3 text-[13px] leading-relaxed text-red-200">
+                    {cancelError}
+                  </p>
+                ) : null}
                 <button
                   type="button"
+                  disabled={cancelling}
                   onClick={() => void cancelRunGate(runReview)}
-                  className="mt-3 min-h-11 w-full rounded-xl border border-red-500/50 px-4 text-sm font-semibold text-red-300"
+                  className="plutao-press mt-3 inline-flex min-h-11 w-full items-center justify-center rounded-full border border-red-400/45 bg-red-500/10 px-5 text-[13px] font-bold text-red-200 transition hover:bg-red-500/16 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-300 disabled:cursor-wait disabled:opacity-60 cursor-pointer"
                 >
-                  Rejeitar — cancelar esta espera
+                  {cancelling ? "Cancelando…" : "Rejeitar — cancelar esta espera"}
                 </button>
               </div>
             </div>,

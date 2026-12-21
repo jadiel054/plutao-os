@@ -73,9 +73,9 @@ export function LongInputModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-[10000] flex items-end justify-center bg-black/70 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] backdrop-blur-sm sm:items-center sm:p-4">
       <div
-        className="w-full max-w-3xl bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 shadow-2xl space-y-4 flex flex-col max-h-[90vh]"
+        className="plutao-sheet-up flex max-h-[calc(100dvh-1.5rem)] w-full max-w-3xl flex-col space-y-4 rounded-[1.75rem] border border-[var(--selo)]/25 bg-[linear-gradient(160deg,color-mix(in_srgb,var(--surface-elevated)_93%,var(--selo)_7%),var(--surface-elevated)_42%)] p-4 shadow-[0_28px_70px_color-mix(in_srgb,var(--base)_78%,transparent)] sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-3 border-b border-[var(--border)] shrink-0">
@@ -87,7 +87,7 @@ export function LongInputModal({
               Textos longos são salvos como arquivo. O chat envia apenas a referência.
             </p>
           </div>
-          <button type="button" onClick={onClose} className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1">
+          <button type="button" onClick={onClose} className="plutao-press flex min-h-11 min-w-11 items-center justify-center rounded-full text-sm text-[var(--text-muted)] transition hover:bg-[var(--surface-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--selo)] cursor-pointer">
             ✕
           </button>
         </div>
@@ -104,7 +104,7 @@ export function LongInputModal({
           />
         </div>
 
-        <div className="flex items-center justify-between gap-3 pt-3 border-t border-[var(--border)] shrink-0">
+        <div className="flex shrink-0 flex-col gap-2 border-t border-[var(--border)] pt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
           {onOpenFileSelector ? (
             <button
               type="button"
@@ -113,17 +113,17 @@ export function LongInputModal({
                 onClose();
                 onOpenFileSelector();
               }}
-              className="px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--base)] hover:bg-[var(--surface)] text-xs font-medium text-[var(--text-secondary)] transition-colors disabled:opacity-50 cursor-pointer"
+              className="plutao-press min-h-11 rounded-full border border-[var(--border)] bg-[var(--base)] px-4 text-[13px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--selo)]/55 hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] disabled:opacity-50 cursor-pointer"
             >
               📁 Selecionar arquivo local
             </button>
           ) : <div />}
-          <div className="flex items-center gap-3">
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-3">
             <button
               type="button"
               disabled={isTransforming}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-[var(--border)] bg-[var(--base)] hover:bg-[var(--surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-50 cursor-pointer"
+              className="plutao-press min-h-11 rounded-full border border-[var(--border)] bg-[var(--base)] px-5 text-[13px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--selo)]/55 hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] disabled:opacity-50 cursor-pointer"
             >
               Cancelar
             </button>
@@ -131,7 +131,7 @@ export function LongInputModal({
               type="button"
               disabled={isTransforming || !content.trim()}
               onClick={() => void handleTransform()}
-              className="px-5 py-2 rounded-xl bg-[var(--selo)] hover:bg-[var(--nucleo)] text-[var(--base)] text-xs font-semibold transition-colors flex items-center gap-2 disabled:opacity-50 shadow-sm cursor-pointer"
+              className="plutao-press inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[linear-gradient(135deg,var(--user-gradient-start),var(--user-gradient-end))] px-6 text-[13px] font-extrabold text-[var(--base)] shadow-[0_10px_24px_color-mix(in_srgb,var(--selo)_30%,transparent)] transition md:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
               {isTransforming ? "Salvando…" : "Salvar arquivo"}
             </button>

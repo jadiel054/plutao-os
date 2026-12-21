@@ -977,9 +977,10 @@ export function BotConversation({
         {pendingArtifacts.length > 0 ? (
           <ul aria-label="Arquivos anexados" className="mb-2 flex flex-wrap gap-1.5">
             {pendingArtifacts.map((art) => (
-              <li key={art.id} className="flex items-center gap-1 rounded-full border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--text-secondary)]">
-                📎 {art.name}
-                <button type="button" aria-label={`Remover ${art.name}`} className="min-h-6 min-w-6" onClick={() => setPendingArtifacts((prev) => prev.filter((a) => a.id !== art.id))}>✕</button>
+              <li key={art.id} className="flex min-h-11 max-w-full items-center gap-2 rounded-full border border-[var(--selo)]/40 bg-[color-mix(in_srgb,var(--surface-elevated)_90%,var(--selo)_10%)] py-1 pr-1 pl-3 text-xs font-semibold text-[var(--text-secondary)] shadow-sm">
+                <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-[var(--selo)] shadow-[0_0_10px_var(--selo)]" />
+                <span className="min-w-0 truncate">{art.name}</span>
+                <button type="button" aria-label={`Remover ${art.name}`} className="plutao-press flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--selo)] cursor-pointer" onClick={() => setPendingArtifacts((prev) => prev.filter((a) => a.id !== art.id))}>✕</button>
               </li>
             ))}
           </ul>

@@ -114,21 +114,26 @@ export function ApprovalReviewSheet({
         onClick={onClose}
         className="absolute inset-0 bg-black/60 backdrop-blur-sm cursor-pointer"
       />
-      <div className="plutao-sheet-up relative max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-3 shadow-2xl sm:p-4">
+      <div className="plutao-sheet-up relative max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-[1.75rem] border border-[var(--selo)]/30 bg-[linear-gradient(160deg,color-mix(in_srgb,var(--surface-elevated)_93%,var(--selo)_7%),var(--surface-elevated)_42%)] p-4 shadow-[0_28px_70px_color-mix(in_srgb,var(--base)_78%,transparent)] sm:p-5">
         <div className="mb-3 flex min-w-0 items-center justify-between gap-3 px-1">
-          <h2 className="min-w-0 text-sm font-semibold text-[var(--text-primary)]">
+          <div className="min-w-0">
+            <p className="text-[11px] font-extrabold tracking-[0.14em] text-[var(--selo)] uppercase">
+              Confirmação pendente
+            </p>
+            <h2 className="mt-1 min-w-0 text-base font-bold tracking-[-0.01em] text-[var(--text-primary)]">
             Analisar aprovação
             {total > 1 ? (
               <span className="ml-2 text-xs font-medium text-[var(--text-muted)]">
                 {position} de {total}
               </span>
             ) : null}
-          </h2>
+            </h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fechar"
-            className="plutao-press flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-sm text-[var(--text-secondary)] cursor-pointer"
+            className="plutao-press flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_72%,transparent)] text-sm text-[var(--text-secondary)] transition md:hover:border-[var(--selo)]/55 md:hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] cursor-pointer"
           >
             ✕
           </button>
@@ -145,7 +150,7 @@ export function ApprovalReviewSheet({
           detail={gate.detail ?? null}
           onResolved={(result) => onResolved(gate, result)}
         />
-        <p className="px-1 pt-3 text-xs text-[var(--text-muted)]">
+        <p className="px-1 pt-3 text-[13px] leading-relaxed text-[var(--text-muted)]">
           Fechar sem decidir mantém a pendência na barra acima do campo.
         </p>
       </div>

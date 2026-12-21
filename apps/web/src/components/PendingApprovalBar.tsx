@@ -22,7 +22,7 @@ export function PendingApprovalBar({
   return (
     <div
       role="status"
-      className="plutao-stagger-in flex min-w-0 items-center justify-between gap-3 rounded-2xl border border-[var(--selo)]/45 bg-[var(--selo)]/10 px-3 py-2"
+      className="plutao-stagger-in flex min-w-0 items-center justify-between gap-3 rounded-[1.35rem] border border-[var(--selo)]/45 bg-[linear-gradient(145deg,color-mix(in_srgb,var(--surface-elevated)_92%,var(--selo)_8%),var(--surface-elevated))] px-4 py-3 shadow-[0_16px_38px_color-mix(in_srgb,var(--base)_55%,transparent)]"
     >
       <p className="min-w-0 text-xs font-semibold text-[var(--text-primary)]">
         <span aria-hidden="true">● </span>
@@ -32,9 +32,9 @@ export function PendingApprovalBar({
         type="button"
         onClick={onAnalyze}
         aria-haspopup="dialog"
-        className="plutao-press min-h-11 shrink-0 rounded-xl border border-[var(--selo)]/60 bg-[var(--selo)]/15 px-4 text-xs font-semibold text-[var(--selo)] cursor-pointer"
+        className="plutao-press inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[linear-gradient(135deg,var(--user-gradient-start),var(--user-gradient-end))] px-5 text-[13px] font-extrabold text-[var(--base)] shadow-[0_10px_24px_color-mix(in_srgb,var(--selo)_30%,transparent)] transition md:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] cursor-pointer"
       >
-        Analisar
+        Analisar <span aria-hidden className="text-base leading-none">→</span>
       </button>
     </div>
   );
