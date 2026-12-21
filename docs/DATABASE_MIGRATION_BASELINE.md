@@ -73,3 +73,10 @@ Post-replay catalog comparison against production returned zero differences for:
 Foreign-key constraint names are not identical between the historical production schema and the fresh Drizzle baseline, but the table/column relationships and ON DELETE semantics match exactly. Unique and primary-key names are aligned. This is intentional: the baseline is a clean reconstruction of the same schema, not a replay of legacy naming accidents.
 
 This proves the baseline DDL can build the complete schema in an empty namespace. Production still has no Drizzle migration ledger; adoption/stamping and a subsequent real migration remain separate validation steps. The production migration command remains blocked until those steps are tested safely.
+## Real migrator and existing-schema adoption tests
+
+The GitHub baseline workflow now runs the real Drizzle migrator against a fresh PostgreSQL 17 service. It applies the generated baseline, verifies the public table count and migration ledger, then runs a second smoke migration through a copied journal/config. Both steps passed: the baseline was recorded once, and the second migration was applied as the next ledger entry.
+
+A separate disposable Neon clone of production was used to simulate adoption of an already-existing schema. The exact baseline SQL SHA-256 and journal timestamp were stamped into a test-only Drizzle ledger without replaying baseline DDL. A subsequent probe-table migration was then applied and recorded. The clone retained the original operational row counts (643 messages, 44 executions, 56 runs, 30 gates); only the probe table and test ledger were added.
+
+No ledger was created or stamped in production. Production's `drizzle.__drizzle_migrations` remains absent, and the production migration command remains blocked pending final review/approval of the adoption procedure.
