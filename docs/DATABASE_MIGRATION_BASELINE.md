@@ -11,10 +11,24 @@
 - Production also contains 73 foreign keys, 62 primary keys, 12 unique constraints, 9 check constraints, 218 indexes, one trigger (`computer_sessions_close_on_bot_unlink`), and two public functions. The application trigger/function pair `computer_sessions_close_on_bot_unlink` / `close_bot_session_on_unlink()` must be represented in the canonical baseline as custom SQL, because Drizzle table declarations alone do not capture them. `show_db_tree()` is an operator helper and must be classified separately rather than assumed to be application schema.
 - Production `executions` had 44 rows and zero orphaned `user_id` values.
 - The missing FK `executions.user_id -> users.id ON DELETE CASCADE` was added and validated in production using Neon’s temporary-branch migration workflow. It is represented by migration `0058_executions_user_fk.sql` in this branch.
+- Production drift was also reconciled additively: three missing indexes, four missing foreign keys, and the `sessions.created_at DEFAULT now()` were tested on disposable Neon branches before application. All four foreign keys were validated; the preflight found zero orphan rows for each relationship. These changes are recorded in `0059_production_schema_reconciliation.sql` and the journal.
 
 ## Mandatory safety rule
 
 The normal `drizzle-kit migrate` command is deliberately blocked until baseline adoption is implemented and verified. With no production ledger, Drizzle may treat historical migrations as unapplied and attempt to replay them. Do not run `drizzle-kit migrate`, `drizzle-kit push`, or replay the historical SQL against production.
+
+## Verified schema parity
+
+On a disposable clone of the current production branch, the following catalog comparisons now match the Drizzle modules:
+
+- 63/63 public tables.
+- 712/712 columns, including PostgreSQL types, nullability, and default-presence checks.
+- 77/77 foreign keys, including `ON DELETE` actions.
+- 9/9 CHECK constraints.
+- 218/218 indexes, including partial and expression indexes.
+- 62 primary keys and 12 unique constraints are represented in the Drizzle model.
+
+The baseline generator is isolated at `packages/db/drizzle.baseline.config.ts` and writes to `packages/db/drizzle-baseline/`, leaving the historical migration directory untouched. The `DB Baseline Generation` workflow produces and retains the SQL + Drizzle snapshot artifact. The generated baseline still needs the verified `computer_sessions_close_on_bot_unlink` trigger and `close_bot_session_on_unlink()` function appended as custom SQL; the operator helper `show_db_tree()` is intentionally excluded.
 
 ## Baseline adoption procedure
 
