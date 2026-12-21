@@ -1256,7 +1256,7 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {
         "mcp_oauth_registration_limits_ip_hash_window_start_pk": {
-          "name": "mcp_oauth_registration_limits_ip_hash_window_start_pk",
+          "name": "mcp_oauth_registration_limits_pkey",
           "columns": [
             "ip_hash",
             "window_start"
@@ -4687,8 +4687,8 @@
             {
               "expression": "updated_at",
               "isExpression": false,
-              "asc": true,
-              "nulls": "last"
+              "asc": false,
+              "nulls": "first"
             }
           ],
           "isUnique": false,
@@ -7842,7 +7842,7 @@
               "expression": "created_at",
               "isExpression": false,
               "asc": false,
-              "nulls": "last"
+              "nulls": "first"
             }
           ],
           "isUnique": false,
@@ -8013,7 +8013,7 @@
               "expression": "period_end",
               "isExpression": false,
               "asc": false,
-              "nulls": "last"
+              "nulls": "first"
             }
           ],
           "isUnique": false,
@@ -8172,7 +8172,7 @@
               "expression": "published_at",
               "isExpression": false,
               "asc": false,
-              "nulls": "last"
+              "nulls": "first"
             }
           ],
           "isUnique": false,
@@ -8404,7 +8404,7 @@
               "expression": "created_at",
               "isExpression": false,
               "asc": false,
-              "nulls": "last"
+              "nulls": "first"
             }
           ],
           "isUnique": false,
@@ -8637,7 +8637,7 @@
               "expression": "created_at",
               "isExpression": false,
               "asc": false,
-              "nulls": "last"
+              "nulls": "first"
             }
           ],
           "isUnique": false,
