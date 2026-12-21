@@ -12,6 +12,7 @@ import {
   primaryKey,
 } from "drizzle-orm/pg-core";
 import { users } from "./schema";
+import { sql } from "drizzle-orm";
 
 export const mcpOauthClients = pgTable(
   "mcp_oauth_clients",
@@ -61,6 +62,9 @@ export const mcpOauthGrants = pgTable(
   (t) => [
     index("mcp_oauth_grants_user_id_idx").on(t.userId),
     index("mcp_oauth_grants_client_id_idx").on(t.clientId),
+    index("mcp_oauth_grants_refresh_hash_idx")
+      .on(t.refreshTokenHash)
+      .where(sql`refresh_token_hash IS NOT NULL`),
   ]
 );
 
