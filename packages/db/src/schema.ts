@@ -48,7 +48,7 @@ export const users = pgTable("users", {
   preferences: jsonb("preferences").notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [index("idx_users_stripe_customer_id").on(t.stripeCustomerId)]);
 
 export const consentRecords = pgTable(
   "consent_records",
@@ -63,6 +63,7 @@ export const consentRecords = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    index("consent_records_scope_idx").on(t.scope),
     index("consent_records_user_scope_idx").on(t.userId, t.scope),
     index("consent_records_user_id_idx").on(t.userId),
   ]
@@ -114,7 +115,6 @@ export const magicLinkTokens = pgTable(
   },
   (t) => [
     index("magic_link_tokens_email_idx").on(t.email),
-    uniqueIndex("magic_link_tokens_token_uidx").on(t.token),
   ]
 );
 
@@ -169,12 +169,11 @@ export const billingEvents = pgTable(
   "billing_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    stripeEventId: text("stripe_event_id").notNull().unique(),
+    stripeEventId: text("stripe_event_id").notNull().unique("billing_events_stripe_event_id_key"),
     type: text("type").notNull(),
     payload: jsonb("payload").notNull(),
     processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("billing_events_stripe_event_id_uidx").on(t.stripeEventId)]
 );
 
 export const sessions = pgTable(
@@ -269,7 +268,10 @@ export const agents = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("agents_user_kind_idx").on(t.userId, t.kind)]
+  (t) => [
+    index("agents_user_kind_idx").on(t.userId, t.kind),
+    uniqueIndex("agents_user_handle_uidx").on(t.userId, t.handle),
+  ]
 );
 
 export const missions = pgTable(
@@ -309,7 +311,7 @@ export const missions = pgTable(
       onDelete: "set null",
     }),
     isPinned: boolean("is_pinned").notNull().default(false),
-    shareToken: text("share_token"),
+    shareToken: text("share_token").unique("conversations_share_token_key"),
     status: text("status").notNull().default("CREATED"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -494,7 +496,6 @@ export const conversations = pgTable(
   (t) => [
     index("conversations_user_updated_idx").on(t.userId, t.updatedAt),
     index("conversations_bot_id_idx").on(t.botId),
-    uniqueIndex("conversations_share_token_uidx").on(t.shareToken),
   ]
 );
 
@@ -512,6 +513,9 @@ export const messages = pgTable(
   },
   (t) => [
     index("messages_conversation_created_idx").on(t.conversationId, t.createdAt),
+    uniqueIndex("messages_local_client_msg_uidx")
+      .on(t.conversationId, t.role, sql`(${t.metadata}->>'clientMessageId')`)
+      .where(sql`(${t.metadata}->>'clientMessageId') IS NOT NULL`),
   ]
 );
 
@@ -553,6 +557,9 @@ export const runtimeJobs = pgTable(
     index("runtime_jobs_mission_id_idx").on(t.missionId),
     index("runtime_jobs_user_id_idx").on(t.userId),
     index("runtime_jobs_locked_at_idx").on(t.lockedAt),
+    uniqueIndex("runtime_jobs_chat_build_active_uidx")
+      .on(t.userId, sql`(${t.payload}->>'conversationId')`)
+      .where(sql`kind = 'chat_build' AND status IN ('PENDING','RUNNING','WAITING_APPROVAL') AND (${t.payload}->>'conversationId') IS NOT NULL`),
   ]
 );
 
