@@ -10,7 +10,7 @@ export default defineConfig({
   out: "./drizzle-baseline",
   dialect: "postgresql",
   dbCredentials: {
-    url: process.env.DATABASE_URL ?? "postgresql://baseline:baseline@127.0.0.1:5432/baseline",
+    url: process.env.DATABASE_URL_UNPOOLED ?? "postgresql://baseline:baseline@127.0.0.1:5432/baseline",
   },
   verbose: true,
   strict: true,
