@@ -62,7 +62,7 @@ jobs:
               tag: "0000_plutao_baseline",
               breakpoints: true,
             });
-            fs.writeFileSync(journalPath, JSON.stringify(journal, null, 2) + "\\n");
+            fs.writeFileSync(journalPath, JSON.stringify(journal, null, 2) + "\n");
           }
           NODE
 
