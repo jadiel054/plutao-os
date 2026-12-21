@@ -803,6 +803,7 @@ export async function POST(req: NextRequest) {
           mode: "browser",
           connectorBlock: connectorSummary,
           botId: activeBot?.id ?? null,
+          autoModelFallback: autoFallbackEnabled,
           onStep,
         });
         // Continuação automática em fatias no mesmo pedido: orçamento
@@ -818,6 +819,7 @@ export async function POST(req: NextRequest) {
             mode: "browser",
             connectorBlock: connectorSummary,
             botId: activeBot?.id ?? null,
+            autoModelFallback: autoFallbackEnabled,
             onStep,
             initialState: flow.continuationState,
             resumeLivePage: true,
