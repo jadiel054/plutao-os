@@ -169,18 +169,19 @@ describe("pickFallbackConfigs — lista ordenada distinta para a cadeia", () => 
       baseUrl: "https://api.x.ai/v1",
     };
     const configs = pickFallbackConfigs(primary);
-    expect(configs.map((c) => c.baseUrl)).toEqual([
-      "https://api.groq.com/openai/v1",
-      "https://gateway.example/v1",
-      "https://generativelanguage.googleapis.com/v1beta/openai",
-      "https://api.x.ai/v1",
+    expect(configs.map((c) => c.model)).toEqual([
+      "openai/gpt-oss-20b",
+      "openai/gpt-oss-120b",
+      "modelo-global",
+      "gemini-3.1-flash-lite",
+      "grok-4.3",
     ]);
-    expect(configs[0].model).toBe("openai/gpt-oss-120b");
+    expect(configs[0].model).toBe("openai/gpt-oss-20b");
     // Wrapper de compatibilidade = primeiro da lista.
     expect(pickFallbackConfig(primary)).toEqual(configs[0]);
   });
 
-  it("rota de base distinta vem antes do irmão da mesma rota", () => {
+  it("rota provada da sala vem antes de base distinta e do irmão", () => {
     stubAllKeys();
     vi.stubEnv("GEMINI_API_KEY", "gk-gemini");
     vi.stubEnv("GROQ_API_KEY", "gk-groq");
@@ -192,11 +193,11 @@ describe("pickFallbackConfigs — lista ordenada distinta para a cadeia", () => 
       baseUrl: "https://api.groq.com/openai/v1",
     };
     const configs = pickFallbackConfigs(primary);
-    // Gemini (base distinta) primeiro; irmão gpt-oss-20b uma vez só,
-    // por último — não gasta a primeira vaga da cadeia.
+    // Rota provada da sala (gpt-oss-20b) primeiro — bateria #348:
+    // atrás de rotas mortas ela nunca era tentada.
     expect(configs.map((c) => c.model)).toEqual([
-      "gemini-3.1-flash-lite",
       "openai/gpt-oss-20b",
+      "gemini-3.1-flash-lite",
     ]);
   });
 
@@ -228,5 +229,38 @@ describe("pickFallbackConfigs — lista ordenada distinta para a cadeia", () => 
   it("402 (sem saldo) dispara contingência; 402 não é transitório", () => {
     expect(shouldAttemptModelFallback(errWith(402))).toBe(true);
     expect(isTransientCloudFailure(errWith(402))).toBe(false);
+  });
+});
+
+describe("rota provada da sala na contingência (bateria #348)", () => {
+  it("primária xAI + GROQ_API_KEY: gpt-oss-20b é a primeira contingência", () => {
+    vi.stubEnv("GROQ_API_KEY", "gk_test");
+    vi.stubEnv("GEMINI_API_KEY", "gem_test");
+    vi.stubEnv("XAI_API_KEY", "xai_test");
+    vi.mocked(getModelConfig).mockReturnValue(null);
+    const primary: ModelConfig = {
+      provider: "xai",
+      apiKey: "k",
+      model: "grok-4.6",
+      baseUrl: "https://api.x.ai/v1",
+    };
+    const chain = pickFallbackConfigs(primary);
+    expect(chain[0]?.model).toBe("openai/gpt-oss-20b");
+    expect(chain.slice(0, 3).map((c) => c.model)).toContain("openai/gpt-oss-20b");
+  });
+
+  it("primária Groq 120b: 20b primeiro, não atrás de rotas mortas", () => {
+    vi.stubEnv("GROQ_API_KEY", "gk_test");
+    vi.stubEnv("GEMINI_API_KEY", "gem_test");
+    vi.stubEnv("XAI_API_KEY", "xai_test");
+    vi.stubEnv("OPENAI_API_KEY", "oai_test");
+    vi.mocked(getModelConfig).mockReturnValue(null);
+    const primary: ModelConfig = {
+      provider: "openai",
+      apiKey: "gk_test",
+      model: "openai/gpt-oss-120b",
+      baseUrl: "https://api.groq.com/openai/v1",
+    };
+    expect(pickFallbackConfigs(primary)[0]?.model).toBe("openai/gpt-oss-20b");
   });
 });

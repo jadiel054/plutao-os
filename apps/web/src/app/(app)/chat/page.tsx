@@ -2426,7 +2426,8 @@ function ChatPageInner() {
         return;
       }
       if (textRaw.length > 4000) {
-        addToast("Mensagem excede 4.000 caracteres.", "error");
+        // Texto grande vira anexo, nunca erro travando o fluxo.
+        setIsLongInputModalOpen(true);
         return;
       }
       const redacted = redactSecrets(textRaw);
@@ -2458,7 +2459,7 @@ function ChatPageInner() {
     }
 
     if (textRaw.length > 4000) {
-      addToast("Mensagem excede 4.000 caracteres.", "error");
+      setIsLongInputModalOpen(true);
       return;
     }
     const redacted = redactSecrets(textRaw);
@@ -3471,7 +3472,6 @@ function ChatPageInner() {
             <textarea
               ref={textareaRef}
               rows={1}
-              maxLength={4000}
               value={inputMessage}
               onChange={(e) => {
                 inputMessageRef.current = e.target.value;

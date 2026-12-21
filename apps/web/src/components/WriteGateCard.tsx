@@ -186,12 +186,12 @@ export function WriteGateCard({
         </pre>
       ) : null}
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
-      <div className="flex flex-wrap gap-2">
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
         <button
           type="button"
           disabled={busy !== null || expired}
           onClick={() => void act("approve")}
-          className="plutao-press min-h-11 rounded-xl bg-[var(--selo,theme(colors.emerald.600))] px-4 text-xs font-semibold text-[var(--base,#0a0a0a)] disabled:opacity-50 cursor-pointer"
+          className="plutao-press inline-flex min-h-11 items-center justify-center rounded-full bg-[linear-gradient(135deg,var(--user-gradient-start),var(--user-gradient-end))] px-5 text-[13px] font-extrabold text-[var(--base)] shadow-[0_10px_24px_color-mix(in_srgb,var(--selo)_30%,transparent)] transition md:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
         >
           {busy === "approve" ? "Executando…" : "Aprovar"}
         </button>
@@ -199,7 +199,7 @@ export function WriteGateCard({
           type="button"
           disabled={busy !== null || expired}
           onClick={() => void act("reject")}
-          className="plutao-press min-h-11 rounded-xl border border-[var(--border)] px-4 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+          className="plutao-press inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--surface)_72%,transparent)] px-5 text-[13px] font-semibold text-[var(--text-secondary)] transition md:hover:border-[var(--selo)]/55 md:hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
         >
           {busy === "reject" ? "…" : "Recusar"}
         </button>

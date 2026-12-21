@@ -18,6 +18,10 @@ export interface ToastMessage {
   message: string;
   /** Tempo até sumir sozinho (ms). Padrão 4000. */
   durationMs?: number;
+  /** Ação clicável (ex.: Analisar confirmação pendente). */
+  action?: { label: string; onClick: () => void };
+  /** Não some sozinho: confirmação pendente espera a decisão. */
+  persistent?: boolean;
 }
 
 export interface ToastContainerProps {
@@ -65,7 +69,7 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
   useEffect(() => setMounted(true), []);
   if (!mounted) return null;
   return createPortal(
-    <div className="pointer-events-none fixed inset-x-4 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-[9999] flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-full md:max-w-sm">
+    <div className="pointer-events-none fixed inset-x-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-[9999] flex flex-col gap-2 sm:inset-x-4 md:inset-x-auto md:right-5 md:bottom-5 md:w-full md:max-w-[24rem]">
       {coalesceToasts(toasts).map(({ toast, ids }) => (
         <ToastItem
           key={toast.id}
@@ -94,12 +98,13 @@ function ToastItem({ toast, onDismiss }: { toast: ToastMessage; onDismiss: (id: 
   onDismissRef.current = onDismiss;
 
   useEffect(() => {
+    if (toast.persistent) return;
     const timer = setTimeout(() => {
       setExiting(true);
       setTimeout(() => onDismissRef.current(toast.id), 200);
     }, duration);
     return () => clearTimeout(timer);
-  }, [toast.id, duration]);
+  }, [toast.id, duration, toast.persistent]);
 
   const dismiss = () => {
     setExiting(true);
@@ -109,36 +114,85 @@ function ToastItem({ toast, onDismiss }: { toast: ToastMessage; onDismiss: (id: 
   return (
     <div
       role={toast.type === "error" ? "alert" : "status"}
-      className={`pointer-events-auto relative overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] shadow-xl transition-all duration-200 ${
+      className={`plutao-stagger-in pointer-events-auto relative overflow-hidden rounded-[1.35rem] border backdrop-blur-sm transition-all duration-200 ${
         exiting ? "translate-y-2 opacity-0" : "translate-y-0 opacity-100"
       }`}
+      style={{
+        borderColor: toast.persistent
+          ? "color-mix(in srgb, var(--selo) 46%, var(--border-strong))"
+          : "var(--border-strong)",
+        background:
+          "linear-gradient(145deg, color-mix(in srgb, var(--surface-elevated) 94%, var(--selo) 6%), var(--surface-elevated))",
+        boxShadow: toast.persistent
+          ? "0 22px 55px color-mix(in srgb, var(--base) 72%, transparent), 0 0 0 1px color-mix(in srgb, var(--selo) 12%, transparent), 0 12px 34px color-mix(in srgb, var(--selo) 16%, transparent)"
+          : "0 18px 44px color-mix(in srgb, var(--base) 62%, transparent)",
+      }}
     >
-      <div className="flex items-start gap-3 p-3.5">
+      <span
+        aria-hidden
+        className="absolute inset-y-0 left-0 w-1"
+        style={{
+          background: `linear-gradient(180deg, color-mix(in srgb, ${token.color} 72%, white), ${token.color})`,
+        }}
+      />
+      <div className="flex items-start gap-3 py-3.5 pr-2.5 pl-4 sm:py-4 sm:pl-5">
         <span
           aria-hidden
-          className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold"
-          style={{ color: token.color, border: `1.5px solid ${token.color}` }}
+          className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[13px] font-black shadow-inner"
+          style={{
+            color: "var(--base)",
+            background: `linear-gradient(145deg, color-mix(in srgb, ${token.color} 78%, white), ${token.color})`,
+            boxShadow: `0 7px 18px color-mix(in srgb, ${token.color} 32%, transparent), inset 0 1px 0 rgba(255,255,255,.45)`,
+          }}
         >
           {token.icon}
         </span>
-        <div className="min-w-0 flex-1 text-xs leading-relaxed text-[var(--text-primary)]">
-          {toast.title && <div className="mb-0.5 font-semibold">{toast.title}</div>}
-          <div className="break-words">{toast.message}</div>
+        <div className="min-w-0 flex-1 pt-0.5">
+          {toast.title && (
+            <div className="text-[13px] leading-tight font-bold tracking-[-0.01em] text-[var(--text-primary)]">
+              {toast.title}
+            </div>
+          )}
+          <div className="mt-1 text-[13px] leading-relaxed break-words text-[var(--text-secondary)]">
+            {toast.message}
+          </div>
+          {toast.action ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                onClick={toast.action.onClick}
+                className="plutao-press inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full bg-[linear-gradient(135deg,var(--user-gradient-start),var(--user-gradient-end))] px-5 text-[13px] font-extrabold whitespace-nowrap text-[var(--base)] shadow-[0_10px_24px_color-mix(in_srgb,var(--selo)_30%,transparent)] transition md:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] sm:flex-none sm:min-w-32 cursor-pointer"
+              >
+                {toast.action.label}
+                <span aria-hidden className="text-base leading-none">→</span>
+              </button>
+              <button
+                type="button"
+                onClick={dismiss}
+                className="plutao-press inline-flex min-h-11 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--surface)_72%,transparent)] px-4 text-[13px] font-semibold whitespace-nowrap text-[var(--text-secondary)] transition hover:border-[var(--selo)]/55 hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] cursor-pointer"
+              >
+                Depois
+              </button>
+            </div>
+          ) : null}
         </div>
         <button
           type="button"
           onClick={dismiss}
-          className="-m-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-sm text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+          className="plutao-press -mt-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-sm text-[var(--text-muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)] cursor-pointer"
           aria-label="Fechar notificação"
         >
           ✕
         </button>
       </div>
-      <div
-        aria-hidden
-        className="plutao-toast-bar absolute bottom-0 left-0 h-0.5 w-full"
-        style={{ background: token.color, animationDuration: `${duration}ms` }}
-      />
+      {toast.persistent ? null : (
+        <div
+          aria-hidden
+          className="plutao-toast-bar absolute bottom-0 left-0 h-0.5 w-full"
+          style={{ background: token.color, animationDuration: `${duration}ms` }}
+        />
+      )}
     </div>
   );
 }

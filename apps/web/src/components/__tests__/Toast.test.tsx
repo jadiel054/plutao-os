@@ -123,3 +123,42 @@ describe("ToastContainer — dedupe de mensagem+tipo idênticos", () => {
     expect(groups[0].toast.title).toBe("novo");
   });
 });
+
+describe("ToastContainer — confirmação pendente", () => {
+  it("persistente não expira, Analisar abre e Depois adia", () => {
+    vi.useFakeTimers();
+    try {
+      const onAnalyze = vi.fn();
+      const onDismiss = vi.fn();
+      render(
+        <ToastContainer
+          toasts={[
+            {
+              id: "confirm-1",
+              type: "warning",
+              title: "Confirmação pendente",
+              message: "Uma tarefa precisa da sua confirmação.",
+              persistent: true,
+              action: { label: "Analisar", onClick: onAnalyze },
+            },
+          ]}
+          onDismiss={onDismiss}
+        />,
+      );
+      act(() => {
+        vi.advanceTimersByTime(30000);
+      });
+      expect(screen.getByText("Confirmação pendente")).toBeTruthy();
+      expect(document.querySelector(".plutao-toast-bar")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Analisar/ }));
+      expect(onAnalyze).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Depois" }));
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(onDismiss).toHaveBeenCalledWith("confirm-1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

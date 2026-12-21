@@ -57,13 +57,31 @@ describe("fronteira pós-stop (restos pós-Fatia E)", () => {
     ).toBe(false);
   });
 
-  it("run concluído/ativo não corta histórico normal", () => {
+  it("run terminal (concluído/falhou) corta objetivo sem referência; ativo não", () => {
+    const history = [
+      { role: "user" as const, content: "abra a Wikipedia e leia o artigo inteiro" },
+      { role: "assistant" as const, content: "Li o artigo inteiro da Wikipedia." },
+      { role: "user" as const, content: "responda só: MARCADOR-CERTO" },
+    ];
+    for (const status of ["completed", "failed"]) {
+      const cut = applyStoppedRunContextCut(history, {
+        status,
+        objective: "abra a Wikipedia e leia o artigo inteiro",
+      });
+      expect(cut.cut).toBe(true);
+      expect(cut.history.map((m) => m.content)).toEqual([
+        "responda só: MARCADOR-CERTO",
+      ]);
+    }
+  });
+
+  it("run ativo não corta histórico normal", () => {
     const history = [
       { role: "user" as const, content: "abra a Wikipedia" },
       { role: "assistant" as const, content: "Abri." },
       { role: "user" as const, content: "e agora?" },
     ];
-    for (const status of ["completed", "running", "waiting_user"]) {
+    for (const status of ["running", "waiting_user"]) {
       const cut = applyStoppedRunContextCut(history, { status, objective: "abra a Wikipedia" });
       expect(cut.history).toEqual(history);
       expect(cut.cut).toBe(false);

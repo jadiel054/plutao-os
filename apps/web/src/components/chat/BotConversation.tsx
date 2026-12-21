@@ -12,6 +12,7 @@
  * login. JSON cru de ferramenta nunca é renderizado como resposta.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LongInputModal, type ArtifactRef } from "@/components/LongInputModal";
 import { SecureCredentialCard } from "@/components/SecureCredentialCard";
 import { ComputerInterventionCard } from "@/components/ComputerInterventionCard";
 import { BotAvatar } from "@/components/bots/BotAvatar";
@@ -44,6 +45,12 @@ import {
   runOriginLabel,
 } from "@/lib/computer/sessionPhase";
 import { announceGateChanged, usePendingGate } from "./usePendingGate";
+import { PendingApprovalBar } from "@/components/PendingApprovalBar";
+import {
+  ApprovalReviewSheet,
+  useApprovalReview,
+  type ApprovalReviewGate,
+} from "@/components/ApprovalReview";
 
 /** Campos aditivos do DTO do gate (presença/origem; card ignora). */
 type GateDtoExtra = {
@@ -72,6 +79,7 @@ type QueuedBotMessage = {
   /** Id do item no servidor, quando a fila confirmou a gravação. */
   serverId?: string;
   persisted: QueuePersistence;
+  artifacts?: ArtifactRef[];
 };
 
 /** JSON cru/termo interno nunca vai para a tela (humanizador central). */
@@ -92,6 +100,10 @@ export function BotConversation({
   );
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
+  // Texto grande vira anexo também na sala (método do Jadiel, igual ao
+  // chat principal): nunca erro de 4000 travando o fluxo.
+  const [pendingArtifacts, setPendingArtifacts] = useState<ArtifactRef[]>([]);
+  const [longInputOpen, setLongInputOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -161,6 +173,24 @@ export function BotConversation({
     originLabel
   );
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Confirmação na sala também: barra + folha na conversa (fora dela,
+  // o toast global cobre — spec do Jadiel).
+  const [writeGates, setWriteGates] = useState<ApprovalReviewGate[]>([]);
+  const approvalReview = useApprovalReview(writeGates);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const res = await fetch("/api/gates", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { gates?: ApprovalReviewGate[] };
+        if (alive) setWriteGates(Array.isArray(data.gates) ? data.gates : []);
+      } catch { /* mantém a última lista */ }
+    };
+    void load();
+    const timer = setInterval(() => { if (!document.hidden) void load(); }, 15000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
 
   const loadMessages = useCallback(async (id: string) => {
     const res = await fetch(`/api/conversations/${encodeURIComponent(id)}/messages`, {
@@ -253,7 +283,11 @@ export function BotConversation({
   /** Enfileira durante a execução: grava no servidor (fallback de aba nomeado). */
   function enqueueDraft() {
     const raw = draftRef.current.trim();
-    if (!raw) return;
+    if (!raw && pendingArtifacts.length === 0) return;
+    if (raw.length > 4000) {
+      setLongInputOpen(true);
+      return;
+    }
     if (queueRef.current.length >= COMPOSER_QUEUE_MAX) {
       setNotice(
         `Fila cheia (${COMPOSER_QUEUE_MAX} mensagens) — aguarde o turno terminar ou descarte uma da fila.`
@@ -269,10 +303,12 @@ export function BotConversation({
     }
     const item: QueuedBotMessage = {
       id: crypto.randomUUID(),
-      text: redacted.text,
+      text: redacted.text || "Leia o arquivo anexado e siga a instrução dele.",
       conversationId,
       persisted: "tab",
+      artifacts: pendingArtifacts.length > 0 ? pendingArtifacts : undefined,
     };
+    setPendingArtifacts([]);
     queueRef.current = [...queueRef.current, item];
     setQueue(queueRef.current);
     draftRef.current = "";
@@ -347,7 +383,7 @@ export function BotConversation({
       }
       queueRef.current = queueRef.current.filter((queued) => queued.id !== next.id);
       setQueue(queueRef.current);
-      await send(next.text, next.conversationId, { alreadyPersisted: Boolean(serverId) });
+      await send(next.text, next.conversationId, { alreadyPersisted: Boolean(serverId), artifacts: next.artifacts });
     } finally {
       dispatchingRef.current = false;
     }
@@ -425,7 +461,7 @@ export function BotConversation({
           ? "Redirecionei para a sua mensagem nova — a tarefa anterior ficou no histórico e a espera de login continua aberta no card seguro."
           : "Redirecionei para a sua mensagem nova — a tarefa anterior ficou registrada no histórico."
       );
-      await send(item.text, item.conversationId, { alreadyPersisted: Boolean(serverId) });
+      await send(item.text, item.conversationId, { alreadyPersisted: Boolean(serverId), artifacts: item.artifacts });
     } finally {
       dispatchingRef.current = false;
       sendNowInFlightRef.current.delete(item.id);
@@ -457,10 +493,14 @@ export function BotConversation({
   async function send(
     rawText?: string,
     originConversationId?: string | null,
-    opts: { alreadyPersisted?: boolean } = {}
+    opts: { alreadyPersisted?: boolean; artifacts?: ArtifactRef[] } = {}
   ) {
     const raw = (rawText ?? draftRef.current).trim();
-    if (!raw) return;
+    if (!raw && !(opts.artifacts?.length || pendingArtifacts.length)) return;
+    if (rawText === undefined && raw.length > 4000) {
+      setLongInputOpen(true);
+      return;
+    }
     if (
       rawText === undefined &&
       (sendingRef.current || presenceExecutingRef.current)
@@ -475,7 +515,10 @@ export function BotConversation({
         "Credencial detectada e mascarada. Use Conectores para ligar APIs e revogue a chave se vazou em texto claro."
       );
     }
-    const text = redacted.text;
+    const artifacts = opts.artifacts ?? pendingArtifacts;
+    const text =
+      redacted.text ||
+      "Leia o arquivo anexado e siga a instrução dele.";
     const turn = ++turnRef.current;
     setSending(true);
     sendingRef.current = true;
@@ -484,12 +527,16 @@ export function BotConversation({
     if (rawText === undefined) {
       draftRef.current = "";
       setDraft("");
+      setPendingArtifacts([]);
     }
     queueHoldRef.current = false;
     const userMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: "user",
-      content: text,
+      content:
+        artifacts.length > 0
+          ? `${text}\n${artifacts.map((a) => `[Arquivo anexado: ${a.name}]`).join("\n")}`
+          : text,
     };
     const historyWithUser = [...messagesRef.current, userMsg];
     messagesRef.current = historyWithUser;
@@ -542,6 +589,7 @@ export function BotConversation({
           conversationId: id,
           botId,
           stream: true,
+          artifactIds: artifacts.map((a) => a.id),
         }),
       });
 
@@ -862,6 +910,9 @@ export function BotConversation({
             ) : null}
           </div>
         )}
+        <div className="mt-4">
+          <PendingApprovalBar count={writeGates.length} onAnalyze={() => approvalReview.open()} />
+        </div>
         {conversationId ? (
           <div className="mt-4">
             <SecureCredentialCard conversationId={conversationId} preferredBotId={botId} />
@@ -923,6 +974,17 @@ export function BotConversation({
             ))}
           </ul>
         ) : null}
+        {pendingArtifacts.length > 0 ? (
+          <ul aria-label="Arquivos anexados" className="mb-2 flex flex-wrap gap-1.5">
+            {pendingArtifacts.map((art) => (
+              <li key={art.id} className="flex min-h-11 max-w-full items-center gap-2 rounded-full border border-[var(--selo)]/40 bg-[color-mix(in_srgb,var(--surface-elevated)_90%,var(--selo)_10%)] py-1 pr-1 pl-3 text-xs font-semibold text-[var(--text-secondary)] shadow-sm">
+                <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-[var(--selo)] shadow-[0_0_10px_var(--selo)]" />
+                <span className="min-w-0 truncate">{art.name}</span>
+                <button type="button" aria-label={`Remover ${art.name}`} className="plutao-press flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--selo)] cursor-pointer" onClick={() => setPendingArtifacts((prev) => prev.filter((a) => a.id !== art.id))}>✕</button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {/* min-w-0 no textarea: sem ele o flex estourava em tela
             estreita e o Enfileirar saía da tela (app/mobile e desktop). */}
         <div className="flex min-w-0 items-end gap-2">
@@ -962,7 +1024,7 @@ export function BotConversation({
           <button
             type="submit"
             disabled={
-              !draft.trim() ||
+              (!draft.trim() && pendingArtifacts.length === 0) ||
               (presence.executing &&
                 queue.length >= COMPOSER_QUEUE_MAX)
             }
@@ -972,6 +1034,29 @@ export function BotConversation({
           </button>
         </div>
       </form>
+      <ApprovalReviewSheet
+        gate={approvalReview.reviewGate}
+        position={approvalReview.position}
+        total={approvalReview.total}
+        onClose={approvalReview.close}
+        onResolved={(gate) => {
+          approvalReview.advanceAfter(gate.id);
+          setWriteGates((prev) => prev.filter((g) => g.id !== gate.id));
+        }}
+      />
+      <LongInputModal
+        isOpen={longInputOpen}
+        initialText={draft}
+        onClose={() => setLongInputOpen(false)}
+        onConfirmTransform={(artifact) => {
+          setPendingArtifacts((prev) => [...prev, artifact]);
+          draftRef.current = "";
+          setDraft("");
+          setLongInputOpen(false);
+          setNotice(`Arquivo "${artifact.name}" anexado — escreva uma instrução curta e envie.`);
+        }}
+        onError={(msg) => setNotice(msg)}
+      />
     </section>
   );
 }

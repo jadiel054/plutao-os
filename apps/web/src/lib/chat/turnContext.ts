@@ -21,6 +21,7 @@ export type TurnMessage = { role: "user" | "assistant"; content: string };
 const STOP_BOUNDARY_PREFIXES = [
   "parei porque você pediu para parar",
   "parei a execução no servidor",
+  "parei a tarefa",
   "parei o modelo local aqui",
   "interrompi aqui, mas o servidor não confirmou",
 ];
@@ -140,7 +141,10 @@ export function applyStoppedRunContextCut<T extends TurnMessage>(
     return { history, cut: false };
   }
   const stoppedOrSuperseded =
-    run?.status === "stopped" || run?.status === "superseded";
+    run?.status === "stopped" ||
+    run?.status === "superseded" ||
+    run?.status === "completed" ||
+    run?.status === "failed";
   const currentText =
     opts.currentText ??
     [...history].reverse().find((m) => m.role === "user")?.content ??
