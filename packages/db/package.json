@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "generate": "drizzle-kit generate",
     "migrate": "echo 'BLOCKED: production migration history has no reconciled Drizzle ledger. Do not run drizzle-kit migrate until the baseline adoption plan is completed.' >&2; exit 1",
-    "studio": "drizzle-kit studio"
+    "studio": "drizzle-kit studio",
+    "generate:baseline": "drizzle-kit generate --config=drizzle.baseline.config.ts --name=plutao_baseline"
   },
   "dependencies": {
     "@neondatabase/serverless": "^0.10.0",
