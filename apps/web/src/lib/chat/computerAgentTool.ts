@@ -65,6 +65,8 @@ import { checkDestructiveAction, destructiveAuditLine } from "./destructiveActio
 import { detectHumanChallenge } from "./agentLoopState";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { isLoginScreen } from "@/lib/computer/urlGuard";
+import { gatePlatformLabel } from "@/lib/computer/sessionPhase";
+import { loginPlatformPhrase } from "./humanizeActivity";
 import { and, eq } from "drizzle-orm";
 import { conversations } from "@plutao/db";
 import { getDb } from "@/lib/db";
@@ -234,6 +236,33 @@ class SessionLostNamedError extends Error {
     super(message);
     this.name = "SessionLostNamedError";
   }
+}
+
+/**
+ * Sessão caiu/sem sessão com alvo conhecido de login: host proibido
+ * (Mercado Livre, #338) ou intenção de login conhecida (URL de login
+ * ou objetivo/etapa nomeando login/conta). Nesse caso a espera nasce
+ * mesmo sem sessão — run+gate manual_login nomeado pela plataforma,
+ * orientação manual, nada guardado nem automatizado. Sem alvo/login
+ * conhecido, segue a falha nomeada de sessão (sem gate inventado).
+ */
+export function sessionLostLoginTarget(
+  parsed: ParsedAgentComputerInput,
+  checkpointPageUrl: string | null | undefined
+): { targetUrl: string; forbiddenHost: boolean } | null {
+  const targetUrl =
+    parsed.action.kind === "navigate" ? parsed.action.url : checkpointPageUrl ?? null;
+  if (!targetUrl) return null;
+  const forbiddenHost = isAutomatedLoginForbiddenHost(targetUrl);
+  const intentText = [parsed.objective, parsed.currentStep, parsed.nextAction]
+    .filter(Boolean)
+    .join(" ");
+  const loginIntent =
+    isLoginScreen(targetUrl, null) ||
+    /\b(login|entrar|acessar|conta|produtos?|checkout|pedidos?|vendas?|afiliado)\b/i.test(
+      intentText
+    );
+  return forbiddenHost || loginIntent ? { targetUrl, forbiddenHost } : null;
 }
 
 function mergeCheckpoint(
@@ -465,7 +494,7 @@ export async function runComputerAgentStep(opts: {
           status: "WAITING_HUMAN_LOGIN",
           pageUrl: pendingLogin.pageUrl,
           detail:
-            "Login aguardando você no card seguro/conversa — nenhuma ação executada. Após o login, a tarefa continua do checkpoint. Um pedido novo para outro site substitui esta espera.",
+            "Login aguardando você no card seguro/conversa — nenhuma ação executada. Após o login, eu retomo a tarefa daqui. Um pedido novo para outro site substitui esta espera.",
         }),
         durationMs: 0,
       } satisfies ToolResult;
@@ -477,7 +506,7 @@ export async function runComputerAgentStep(opts: {
     return toolFailure(
       tool,
       "INVALID_INPUT",
-      "Use {\"kind\":\"navigate\"|\"read\"|\"click\"|\"type\"|\"inspect\"|\"scroll\", ...}. \"read\" lê a tela (texto + botões/campos numerados); \"click\"/\"type\" agem pelo index ou label da leitura — mouse/tecla por coordenada não existem para o agente. Informe objective/currentStep/nextAction junto da ação para manter o checkpoint."
+      "Use {\"kind\":\"navigate\"|\"read\"|\"click\"|\"type\"|\"inspect\"|\"scroll\", ...}. \"read\" lê a tela (texto + botões/campos numerados); \"click\"/\"type\" agem pelo index ou label da leitura — mouse/tecla por coordenada não existem para o agente. Informe objective/currentStep/nextAction junto da ação para eu retomar a tarefa daqui."
     );
   }
 
@@ -515,6 +544,92 @@ export async function runComputerAgentStep(opts: {
   }
   if (!session) {
     await ephemeralRef.current?.close().catch(() => undefined);
+    // SESSÃO CAIU com alvo de login conhecido (host proibido/ML ou
+    // intenção de login): a espera não morre com a sessão — nasce
+    // run+gate manual_login NOMEADO pela plataforma mesmo sem sessão,
+    // com orientação manual. Nada é guardado nem automatizado (#338
+    // intacta: ML nunca oferece método/cofre, e sem sessão nenhuma
+    // tela foi verificada para coletar credencial). Não-ML idem:
+    // card nomeado + orientação manual nesta conversa.
+    const loginTarget = sessionLostLoginTarget(
+      parsed,
+      (await getLatestCheckpoint(opts.conversationId).catch(() => null))?.pageUrl
+    );
+    if (loginTarget) {
+      if (opts.flowStartedAtMs !== undefined) {
+        let stopped = false;
+        try {
+          stopped = await conversationStoppedAfter(
+            opts.conversationId,
+            opts.flowStartedAtMs
+          );
+        } catch {
+          return toolFailure(
+            tool,
+            "RUN_STATE_UNAVAILABLE",
+            "Não consegui confirmar se você pediu para parar — nenhuma espera foi criada; tente de novo."
+          );
+        }
+        if (stopped) return toolFailure(tool, "STOPPED_BY_USER", RUN_STOPPED_MESSAGE);
+      }
+      const platform = gatePlatformLabel(loginTarget.targetUrl);
+      const where = loginPlatformPhrase(platform);
+      const reason =
+        `A sessão do navegador caiu antes de abrir o login${where}. ` +
+        "Login manual direto no navegador, sem guardar nem automatizar nada.";
+      const instruction =
+        `Card de login manual${where} nesta conversa: assuma o navegador pelo card ao lado, ` +
+        "entre você mesmo DIRETO no navegador e devolva o controle que eu continuo a tarefa. " +
+        "Nada é guardado; NUNCA cole senha ou token no chat.";
+      try {
+        await requestHumanIntervention(opts.conversationId, {
+          kind: "login",
+          gateKind: "manual_login",
+          pageUrl: loginTarget.targetUrl,
+          userId: opts.userId,
+          botId,
+          reason,
+          instruction,
+          checkpoint: mergeCheckpoint(
+            await getLatestCheckpoint(opts.conversationId).catch(() => null),
+            {
+              ...parsed,
+              currentStep: "aguardando login manual do usuário (sessão do navegador caiu)",
+              nextAction: "continuar a tarefa após o login manual e a devolução do controle",
+            },
+            loginTarget.targetUrl,
+            null,
+            null
+          ),
+        });
+      } catch (err) {
+        if (err instanceof RunFencedError) {
+          return toolFailure(
+            tool,
+            err.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED",
+            err.message
+          );
+        }
+        return toolFailure(
+          tool,
+          "SESSION_UNAVAILABLE",
+          "A sessão do navegador caiu e não consegui registrar a espera de login agora — peça para continuar que eu tento de novo a partir daqui."
+        );
+      }
+      return {
+        ok: true,
+        tool,
+        input: "",
+        output: JSON.stringify({
+          status: "WAITING_HUMAN_LOGIN",
+          pageUrl: loginTarget.targetUrl,
+          manualLogin: true,
+          sessionLost: true,
+          detail: `${reason} ${instruction}`,
+        }),
+        durationMs: 0,
+      } satisfies ToolResult;
+    }
     return toolFailure(
       tool,
       "SESSION_UNAVAILABLE",
@@ -1041,8 +1156,10 @@ export async function runComputerAgentStep(opts: {
         } satisfies ToolResult;
       }
       const manualOnly = isAutomatedLoginForbiddenHost(result.pageUrl);
-      let loginHost = result.pageUrl;
-      try { loginHost = new URL(result.pageUrl).hostname.replace(/^www\./, ""); } catch { /* mantém */ }
+      // Reason nomeia a plataforma (gatePlatformLabel: "da Kiwify"),
+      // nunca o hostname pelado (dashboard.*.kiwify.*).
+      const platform = gatePlatformLabel(result.pageUrl);
+      const where = loginPlatformPhrase(platform);
       const finishFailure = await finishStep({
         ok: true,
         status: "WAITING_HUMAN_LOGIN",
@@ -1063,8 +1180,8 @@ export async function runComputerAgentStep(opts: {
         stepId,
         run: { id: run.id, epoch: run.epoch },
         reason: manualOnly
-          ? `Parei numa tela de login em ${loginHost}. Login manual direto no navegador, sem guardar nada no cofre.`
-          : `Parei numa tela de login em ${loginHost}. ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`,
+          ? `Parei numa tela de login${where}. Login manual direto no navegador, sem guardar nada.`
+          : `Parei numa tela de login${where}. ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`,
         instruction: manualOnly
           ? "Card de login manual nesta conversa: assuma o controle, entre você mesmo DIRETO no navegador e devolva o controle. Nada é guardado; NUNCA cole senha ou token no chat."
           : "Use o card seguro nesta conversa (email/senha ou email/código) ou assuma o controle e faça o login DIRETO no navegador isolado. NUNCA cole senha ou token no chat.",
@@ -1085,9 +1202,10 @@ export async function runComputerAgentStep(opts: {
         output: JSON.stringify({
           status: "WAITING_HUMAN_LOGIN",
           pageUrl: result.pageUrl,
+          ...(manualOnly ? { manualLogin: true } : {}),
           detail: manualOnly
-            ? "Tela de login manual detectada. Card de login manual na conversa atual; nada é guardado e a tarefa continua do checkpoint após a devolução."
-            : "Tela de login detectada e cofre consultado. Card seguro na conversa atual pergunta o método; após salvar, o login é feito e a tarefa continua do checkpoint.",
+            ? "Tela de login manual detectada. Card de login manual na conversa atual; nada é guardado e eu retomo a tarefa após a devolução."
+            : "Tela de login detectada e conta guardada consultada. Card seguro na conversa atual pergunta o método; após salvar, o login é feito e eu retomo a tarefa daqui.",
           ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
         }),
         durationMs: 0,

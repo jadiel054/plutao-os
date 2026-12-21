@@ -121,6 +121,31 @@ class FakeMessages implements ServerQueueMessagePort {
     row.metadata = { ...row.metadata, queueMode: "steer" };
     return { ...row, metadata: { ...row.metadata } };
   }
+  async insertStopMessageIfAbsent(
+    input: Parameters<ServerQueueMessagePort["insertStopMessageIfAbsent"]>[0]
+  ) {
+    const existing = this.rows.find((r) => {
+      if (r.conversationId !== input.conversationId) return false;
+      const ids = [
+        r.metadata?.stopRunId,
+        ...(Array.isArray(r.metadata?.stopRunIds)
+          ? (r.metadata.stopRunIds as unknown[])
+          : []),
+      ];
+      return ids.some((id) => typeof id === "string" && input.runIds.includes(id));
+    });
+    if (existing) return { ...existing, metadata: { ...existing.metadata } };
+    this.clock += 1;
+    const row: QueuedMessageRow = {
+      id: input.id,
+      conversationId: input.conversationId,
+      content: input.content,
+      metadata: { ...input.metadata },
+      createdAt: new Date(1_800_000_000_000 + this.clock * 1000),
+    };
+    this.rows.push(row);
+    return { ...row };
+  }
 }
 
 const USER = "user-1";
@@ -533,5 +558,67 @@ describe("restos pós-E — duplicação, histórico e stop tardio", () => {
     }
     expect((await store.getRun(salaRun.id))!.status).toBe("stopped");
     expect((await store.getRun(botRun.id))!.status).toBe("stopped");
+  });
+});
+
+describe("stop nomeia a tarefa e grava o aviso (restos 347)", () => {
+  it("objective + linha assistant idempotente por runId; retry devolve a mesma", async () => {
+    const { run } = await seedRunWithGate();
+    const result = await stopActiveRun({ userId: USER, conversationId: CONV, ...deps() });
+    expect(result.stopped).toBe(true);
+    if (!result.stopped) throw new Error("stop deveria parar");
+    expect(result.objective).toContain("Kiwify");
+    expect(result.message).toContain("Parei a tarefa «");
+    expect(result.message).toContain("Kiwify");
+    expect(result.message).toContain("cancelei a espera de login");
+    expect(result.messagePersisted).toBe(true);
+    expect(result.messageId).toBeTruthy();
+    // Linha no histórico (sobrevive a reload: não é queued).
+    const history = filterQueuedFromHistory(messages.rows);
+    expect(history).toHaveLength(1);
+    expect(history[0].id).toBe(result.messageId);
+    expect(history[0].content).toBe(result.message);
+    expect(history[0].metadata).toMatchObject({
+      origin: "stop",
+      stopRunId: run.id,
+    });
+
+    // Retry (duplo clique/resposta perdida): mesma linha, sem duplicar.
+    const retry = await stopActiveRun({
+      userId: USER, conversationId: CONV, executionInFlight: true, ...deps(),
+    });
+    expect(retry).toMatchObject({
+      stopped: false,
+      reason: "ja_parado",
+      runId: run.id,
+      messageId: result.messageId,
+      stopMessage: result.message,
+    });
+    expect(filterQueuedFromHistory(messages.rows)).toHaveLength(1);
+  });
+
+  it("lápide grava aviso genérico sem nomear objetivo interno", async () => {
+    const result = await stopActiveRun({
+      userId: USER, conversationId: CONV, executionInFlight: true, ...deps(),
+    });
+    expect(result.stopped).toBe(true);
+    if (!result.stopped) throw new Error("lápide deveria parar");
+    expect(result.objective).toBeNull();
+    expect(result.message).toContain("Parei a execução no servidor");
+    expect(result.message).not.toContain("antes do primeiro passo");
+    expect(filterQueuedFromHistory(messages.rows)).toHaveLength(1);
+  });
+
+  it("falha ao gravar o aviso não desfaz a parada e é nomeada", async () => {
+    await seedRunWithGate();
+    messages.insertStopMessageIfAbsent = async () => {
+      throw new Error("db off");
+    };
+    const result = await stopActiveRun({ userId: USER, conversationId: CONV, ...deps() });
+    expect(result.stopped).toBe(true);
+    if (!result.stopped) throw new Error("stop deveria parar");
+    expect(result.messagePersisted).toBe(false);
+    expect(result.messageId).toBeNull();
+    expect(result.message).toContain("Parei a tarefa «");
   });
 });

@@ -198,6 +198,34 @@ export type PresenceInput = {
 /** Janela em que cancelamento sem passo conhecido ainda é fantasma. */
 export const CANCELLED_WAIT_WINDOW_MS = 15 * 60 * 1000;
 
+/**
+ * Nome cruzando superfície: run achado pelo fallback do bot
+ * (source="bot") cuja conversa é OUTRA que a da sala/monitor é
+ * tarefa pedida no chat principal — a sala nomeia a origem em vez
+ * de fingir que a tarefa nasceu nela. Card de login não muda.
+ */
+export function runOriginLabel(input: {
+  source?: string | null;
+  runConversationId?: string | null;
+  currentConversationId?: string | null;
+}): "tarefa do chat principal" | null {
+  if (input.source !== "bot") return null;
+  if (!input.runConversationId || !input.currentConversationId) return null;
+  return input.runConversationId !== input.currentConversationId
+    ? "tarefa do chat principal"
+    : null;
+}
+
+/** Objetivo da presença com origem nomeada quando cruza superfície. */
+export function presenceObjectiveLabel(
+  objective: string | null | undefined,
+  originLabel: string | null | undefined
+): string | null {
+  const clean = objective?.trim() ? objective.trim() : null;
+  if (clean && originLabel) return `${originLabel}: ${clean}`;
+  return clean ?? originLabel ?? null;
+}
+
 const PLATFORM_LABELS: Record<string, string> = {
   kiwify: "Kiwify",
   hotmart: "Hotmart",

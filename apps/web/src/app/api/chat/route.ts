@@ -12,7 +12,7 @@ import { detectSuggestedConnectors } from "@/lib/chat/suggestConnectors";
 import { buildFollowUps } from "@/lib/chat/buildFollowUps";
 import { getModelConfig } from "@/lib/runtime/model/config";
 import {
-  pickFallbackConfig,
+  pickFallbackConfigs,
   resolveCloudModelConfig,
   shouldAttemptModelFallback,
 } from "@/lib/runtime/model/resolveConfig";
@@ -1537,7 +1537,12 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             let reasoningBuffer = "";
             let rawFullOutput = "";
             let streamModelConfig = effectiveModelConfig!;
+            // modelFallback só nasce com o SUCESSO da contingência (o
+            // toast do cliente promete "respondendo com contingência"):
+            // tentativa que falhou não liga a flag. A guarda de "cadeia
+            // já gasta neste turno" é separada.
             let modelFallback = false;
+            let modelFallbackChainSpent = false;
             let streamModelFailure = false;
 
             // Consome UM stream de modelo reinicializando todo o estado
@@ -1598,31 +1603,42 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               }
             };
 
-            // Primária -> UMA contingência real (outra rota/modelo) ->
-            // falha nomeada única. Antes: erro não-transitório ou falha
-            // da própria contingência propagava e virava toast genérico
-            // "Erro no streaming de resposta" a cada envio/retry/fila.
-            const streamFallbackConfig = autoFallbackEnabled
-              ? pickFallbackConfig(streamModelConfig)
-              : null;
+            // Primária -> cadeia de contingência (até 3 candidatos,
+            // candidato morto avança para o próximo) -> falha nomeada
+            // única. Antes: tiro único gasto no candidato morto e o
+            // erro propagava como toast genérico a cada envio/retry.
+            const streamFallbackConfigs = autoFallbackEnabled
+              ? pickFallbackConfigs(streamModelConfig)
+              : [];
             const streamAttempt = await attemptWithModelFallback({
               primary: () => consumeModelStream(streamModelConfig),
-              fallback: streamFallbackConfig
-                ? () => consumeModelStream(streamFallbackConfig)
-                : null,
+              primaryConfig: streamModelConfig,
+              fallbacks: streamFallbackConfigs.map((config) => ({
+                config,
+                run: () => consumeModelStream(config),
+              })),
               shouldFallback: shouldAttemptModelFallback,
               isAbort: () => requestAborted(),
-              onFallback: (err) => {
+              onFallback: (err, index) => {
                 console.warn(
                   "[chat stream] fallback para",
-                  streamFallbackConfig?.model,
+                  streamFallbackConfigs[index]?.model,
                   "-",
                   sanitizeError(err)
                 );
-                if (streamFallbackConfig) streamModelConfig = streamFallbackConfig;
-                modelFallback = true;
               },
             });
+            if (!streamAttempt.ok || streamAttempt.usedFallback) {
+              modelFallbackChainSpent = true;
+            }
+            if (
+              streamAttempt.ok &&
+              streamAttempt.usedFallback &&
+              streamAttempt.fallbackIndex !== null
+            ) {
+              streamModelConfig = streamFallbackConfigs[streamAttempt.fallbackIndex];
+              modelFallback = true;
+            }
             if (!streamAttempt.ok) {
               streamModelFailure = true;
               rawFullOutput = "";
@@ -1793,28 +1809,39 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                 }
                 return out;
               };
-              const fase3FallbackConfig =
-                autoFallbackEnabled && !modelFallback
-                  ? pickFallbackConfig(streamModelConfig)
-                  : null;
+              const fase3FallbackConfigs =
+                autoFallbackEnabled && !modelFallbackChainSpent
+                  ? pickFallbackConfigs(streamModelConfig)
+                  : [];
               const fase3Attempt = await attemptWithModelFallback({
                 primary: () => consumeAnswerStream(streamModelConfig),
-                fallback: fase3FallbackConfig
-                  ? () => consumeAnswerStream(fase3FallbackConfig)
-                  : null,
+                primaryConfig: streamModelConfig,
+                fallbacks: fase3FallbackConfigs.map((config) => ({
+                  config,
+                  run: () => consumeAnswerStream(config),
+                })),
                 shouldFallback: shouldAttemptModelFallback,
                 isAbort: () => requestAborted(),
-                onFallback: (err) => {
+                onFallback: (err, index) => {
                   console.warn(
                     "[chat streaming FASE 3] fallback para",
-                    fase3FallbackConfig?.model,
+                    fase3FallbackConfigs[index]?.model,
                     "-",
                     sanitizeError(err)
                   );
-                  if (fase3FallbackConfig) streamModelConfig = fase3FallbackConfig;
-                  modelFallback = true;
                 },
               });
+              if (!fase3Attempt.ok || fase3Attempt.usedFallback) {
+                modelFallbackChainSpent = true;
+              }
+              if (
+                fase3Attempt.ok &&
+                fase3Attempt.usedFallback &&
+                fase3Attempt.fallbackIndex !== null
+              ) {
+                streamModelConfig = fase3FallbackConfigs[fase3Attempt.fallbackIndex];
+                modelFallback = true;
+              }
               if (fase3Attempt.ok) {
                 rawStreamOutput = fase3Attempt.value;
               } else {
@@ -1842,14 +1869,14 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               );
               if (!fase3Failed && !stripReasoningTags(assistantContent)) {
                 // FASE 3 vazia (Fatia E): mesmo tratamento do vazio
-                // genérico — retry no mesmo modelo, um fallback de
-                // modelo, só então a falha nomeada. Sem isto a FASE 3
+                // genérico — retry no mesmo modelo, cadeia de
+                // contingência, só então a falha nomeada. Sem isto a FASE 3
                 // vazia caía no retry da FASE 1 e perdia o contexto
                 // das ferramentas já executadas.
-                const emptyFallbackConfig =
-                  autoFallbackEnabled && !modelFallback
-                    ? pickFallbackConfig(streamModelConfig)
-                    : null;
+                const emptyFallbackConfigs =
+                  autoFallbackEnabled && !modelFallbackChainSpent
+                    ? pickFallbackConfigs(streamModelConfig)
+                    : [];
                 const resolved = await resolveEmptyAnswer({
                   initial: "",
                   retrySameModel: async () => {
@@ -1863,26 +1890,30 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                     );
                     return stripInventedToolCalls(stripReasoningTags(retry.content || ""));
                   },
-                  fallbackModel: emptyFallbackConfig
-                    ? async () => {
-                        const fallback = await chatCompletion(
-                          emptyFallbackConfig,
-                          [
-                            ...responsePayloadMessages,
-                            { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
-                          ],
-                          completionOptions
-                        );
-                        return stripInventedToolCalls(
-                          stripReasoningTags(fallback.content || "")
-                        );
-                      }
-                    : null,
+                  primaryConfig: streamModelConfig,
+                  isAbort: () => requestAborted(),
+                  fallbackModels: emptyFallbackConfigs.map((config) => ({
+                    config,
+                    run: async () => {
+                      const fallback = await chatCompletion(
+                        config,
+                        [
+                          ...responsePayloadMessages,
+                          { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+                        ],
+                        completionOptions
+                      );
+                      return stripInventedToolCalls(
+                        stripReasoningTags(fallback.content || "")
+                      );
+                    },
+                  })),
                   onStageError: (stage, err) =>
                     console.error(`[chat streaming FASE 3 empty-answer ${stage}]`, err),
                 });
-                if (resolved.usedFallback && emptyFallbackConfig) {
-                  streamModelConfig = emptyFallbackConfig;
+                if (resolved.fallbackAttempted) modelFallbackChainSpent = true;
+                if (resolved.usedFallback && resolved.fallbackIndex !== null) {
+                  streamModelConfig = emptyFallbackConfigs[resolved.fallbackIndex];
                   modelFallback = true;
                 }
                 assistantContent = sanitizeText(
@@ -1898,10 +1929,10 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                 // frase genérica): retry no mesmo modelo, um fallback
                 // de modelo (Fatia E), só então a falha nomeada com
                 // recuperação — nunca fingir o turno.
-                const emptyFallbackConfig =
-                  autoFallbackEnabled && !modelFallback
-                    ? pickFallbackConfig(streamModelConfig)
-                    : null;
+                const emptyFallbackConfigs =
+                  autoFallbackEnabled && !modelFallbackChainSpent
+                    ? pickFallbackConfigs(streamModelConfig)
+                    : [];
                 const resolved = await resolveEmptyAnswer({
                   initial: cleanedAnswer,
                   retrySameModel: async () => {
@@ -1915,26 +1946,30 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                     );
                     return stripInventedToolCalls(stripReasoningTags(retry.content || ""));
                   },
-                  fallbackModel: emptyFallbackConfig
-                    ? async () => {
-                        const fallback = await chatCompletion(
-                          emptyFallbackConfig,
-                          [
-                            ...payloadMessages,
-                            { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
-                          ],
-                          completionOptions
-                        );
-                        return stripInventedToolCalls(
-                          stripReasoningTags(fallback.content || "")
-                        );
-                      }
-                    : null,
+                  primaryConfig: streamModelConfig,
+                  isAbort: () => requestAborted(),
+                  fallbackModels: emptyFallbackConfigs.map((config) => ({
+                    config,
+                    run: async () => {
+                      const fallback = await chatCompletion(
+                        config,
+                        [
+                          ...payloadMessages,
+                          { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+                        ],
+                        completionOptions
+                      );
+                      return stripInventedToolCalls(
+                        stripReasoningTags(fallback.content || "")
+                      );
+                    },
+                  })),
                   onStageError: (stage, err) =>
                     console.error(`[chat streaming empty-answer ${stage}]`, err),
                 });
-                if (resolved.usedFallback && emptyFallbackConfig) {
-                  streamModelConfig = emptyFallbackConfig;
+                if (resolved.fallbackAttempted) modelFallbackChainSpent = true;
+                if (resolved.usedFallback && resolved.fallbackIndex !== null) {
+                  streamModelConfig = emptyFallbackConfigs[resolved.fallbackIndex];
                   modelFallback = true;
                 }
                 cleanedAnswer = resolved.answer || EMPTY_ANSWER_NAMED_FAILURE;
@@ -2212,58 +2247,73 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
     }
 
     let result;
+    // Como no stream: flag só com sucesso da contingência; guarda da
+    // cadeia gasta no turno é separada.
     let modelFallback = false;
+    let modelFallbackChainSpent = false;
     // Config que de fato produziu `result` (retry de vazio é no MESMO
     // modelo que devolveu vazio, inclusive se ele já era o fallback).
     let resultModelConfig = effectiveModelConfig;
 
-    // Mesma política do stream: contingência real uma vez (transitório
-    // OU rota primária mal configurada); esgotou, falha nomeada única
-    // como resposta do turno — nunca 500 genérico repetido.
-    const nonStreamFallbackConfig = autoFallbackEnabled
-      ? pickFallbackConfig(effectiveModelConfig)
-      : null;
+    // Mesma política do stream: cadeia de contingência (até 3
+    // candidatos; transitório OU rota primária mal configurada);
+    // esgotou, falha nomeada única como resposta do turno — nunca
+    // 500 genérico repetido.
+    const nonStreamFallbackConfigs = autoFallbackEnabled
+      ? pickFallbackConfigs(effectiveModelConfig)
+      : [];
     const nonStreamAttempt = await attemptWithModelFallback({
       primary: () => chatCompletion(effectiveModelConfig, payloadMessages, completionOptions),
-      fallback: nonStreamFallbackConfig
-        ? async () => {
-            if (
-              VISION_CAPABLE_PROVIDERS.includes(nonStreamFallbackConfig.provider) &&
-              validatedArtifacts.length > 0
-            ) {
-              const imageParts = await buildImageParts(validatedArtifacts);
-              if (imageParts.length > 0 && payloadMessages.length > 0) {
-                const lastIdx = payloadMessages.length - 1;
-                const existingContent =
-                  typeof payloadMessages[lastIdx].content === "string"
-                    ? (payloadMessages[lastIdx].content as string)
-                    : Array.isArray(payloadMessages[lastIdx].content)
-                      ? (payloadMessages[lastIdx].content as MultimodalContentPart[]).find(
-                          (part) => part.type === "text"
-                        )?.text || ""
-                      : "";
-                payloadMessages[lastIdx] = {
-                  role: payloadMessages[lastIdx].role,
-                  content: [{ type: "text", text: existingContent }, ...imageParts],
-                };
-              }
+      primaryConfig: effectiveModelConfig,
+      fallbacks: nonStreamFallbackConfigs.map((config) => ({
+        config,
+        run: async () => {
+          if (
+            VISION_CAPABLE_PROVIDERS.includes(config.provider) &&
+            validatedArtifacts.length > 0
+          ) {
+            const imageParts = await buildImageParts(validatedArtifacts);
+            if (imageParts.length > 0 && payloadMessages.length > 0) {
+              const lastIdx = payloadMessages.length - 1;
+              const existingContent =
+                typeof payloadMessages[lastIdx].content === "string"
+                  ? (payloadMessages[lastIdx].content as string)
+                  : Array.isArray(payloadMessages[lastIdx].content)
+                    ? (payloadMessages[lastIdx].content as MultimodalContentPart[]).find(
+                        (part) => part.type === "text"
+                      )?.text || ""
+                    : "";
+              payloadMessages[lastIdx] = {
+                role: payloadMessages[lastIdx].role,
+                content: [{ type: "text", text: existingContent }, ...imageParts],
+              };
             }
-            return chatCompletion(nonStreamFallbackConfig, payloadMessages, completionOptions);
           }
-        : null,
+          return chatCompletion(config, payloadMessages, completionOptions);
+        },
+      })),
       shouldFallback: shouldAttemptModelFallback,
       isAbort: () => req.signal?.aborted === true,
-      onFallback: (err) => {
+      onFallback: (err, index) => {
         console.warn(
           "[chat] Provedor primário indisponível, fallback para",
-          nonStreamFallbackConfig?.model,
+          nonStreamFallbackConfigs[index]?.model,
           "-",
           sanitizeError(err)
         );
-        if (nonStreamFallbackConfig) resultModelConfig = nonStreamFallbackConfig;
-        modelFallback = true;
       },
     });
+    if (!nonStreamAttempt.ok || nonStreamAttempt.usedFallback) {
+      modelFallbackChainSpent = true;
+    }
+    if (
+      nonStreamAttempt.ok &&
+      nonStreamAttempt.usedFallback &&
+      nonStreamAttempt.fallbackIndex !== null
+    ) {
+      resultModelConfig = nonStreamFallbackConfigs[nonStreamAttempt.fallbackIndex];
+      modelFallback = true;
+    }
     if (nonStreamAttempt.ok) {
       result = nonStreamAttempt.value;
     } else {
@@ -2306,12 +2356,12 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
 
     let cleanedNonStreamAnswer = stripReasoningTags(rawOutput);
     if (!cleanedNonStreamAnswer && !queuedBuildStateMessage && validatedArtifacts.length === 0) {
-      // Vazio não-stream (Fatia E): retry no mesmo modelo, um
-      // fallback de modelo, só então a falha nomeada abaixo.
-      const emptyFallbackConfig =
-        autoFallbackEnabled && !modelFallback
-          ? pickFallbackConfig(resultModelConfig)
-          : null;
+      // Vazio não-stream (Fatia E): retry no mesmo modelo, cadeia de
+      // contingência, só então a falha nomeada abaixo.
+      const emptyFallbackConfigs =
+        autoFallbackEnabled && !modelFallbackChainSpent
+          ? pickFallbackConfigs(resultModelConfig)
+          : [];
       const resolved = await resolveEmptyAnswer({
         initial: cleanedNonStreamAnswer,
         retrySameModel: async () => {
@@ -2325,25 +2375,29 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
           );
           return stripReasoningTags(retry.content || "");
         },
-        fallbackModel: emptyFallbackConfig
-          ? async () => {
-              const fallback = await chatCompletion(
-                emptyFallbackConfig,
-                [
-                  ...payloadMessages,
-                  { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
-                ],
-                completionOptions
-              );
-              return stripReasoningTags(fallback.content || "");
-            }
-          : null,
+        primaryConfig: resultModelConfig,
+        isAbort: () => req.signal?.aborted === true,
+        fallbackModels: emptyFallbackConfigs.map((config) => ({
+          config,
+          run: async () => {
+            const fallback = await chatCompletion(
+              config,
+              [
+                ...payloadMessages,
+                { role: "user" as const, content: EMPTY_ANSWER_RETRY_INSTRUCTION },
+              ],
+              completionOptions
+            );
+            return stripReasoningTags(fallback.content || "");
+          },
+        })),
         onStageError: (stage, err) =>
           console.error(`[chat empty-answer ${stage}]`, err),
       });
-      if (resolved.usedFallback && emptyFallbackConfig) {
+      if (resolved.fallbackAttempted) modelFallbackChainSpent = true;
+      if (resolved.usedFallback && resolved.fallbackIndex !== null) {
         modelFallback = true;
-        resultModelConfig = emptyFallbackConfig;
+        resultModelConfig = emptyFallbackConfigs[resolved.fallbackIndex];
       }
       cleanedNonStreamAnswer = resolved.answer;
     }

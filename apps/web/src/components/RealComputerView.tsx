@@ -483,6 +483,11 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
           height={280}
           alt="Tela real do navegador da sessão"
           currentUrl={currentUrl}
+          onTakeover={
+            !humanControlled && !hideTakeoverControl
+              ? () => void changeControl("takeover")
+              : undefined
+          }
           onInput={(payload) => sendComputerInputDetailed(conversationId, payload)}
         />
       ) : displayStatus === "reconnecting" ? (

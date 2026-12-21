@@ -13,8 +13,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { ToastContainer } from "@/components/Toast";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { ToastContainer, coalesceToasts } from "@/components/Toast";
 
 (globalThis as unknown as { React: typeof React }).React = React;
 
@@ -64,5 +64,62 @@ describe("ToastContainer", () => {
     const block = css.match(/animation: plutao-page-in[^;]*;/)?.[0] ?? "";
     expect(block).toContain("backwards");
     expect(block).not.toContain("both");
+  });
+});
+
+describe("ToastContainer — dedupe de mensagem+tipo idênticos", () => {
+  it("coalesce duplicados visíveis num toast só; tipo/mensagem diferentes ficam", () => {
+    render(
+      <ToastContainer
+        toasts={[
+          { id: "1", type: "warning", message: "Provedor principal indisponível" },
+          { id: "2", type: "warning", message: "Provedor principal indisponível" },
+          { id: "3", type: "warning", message: "Provedor principal indisponível", title: "Aviso" },
+          { id: "4", type: "error", message: "Provedor principal indisponível" },
+          { id: "5", type: "warning", message: "Outra mensagem" },
+        ]}
+        onDismiss={() => {}}
+      />,
+    );
+    // 3 warnings idênticos -> 1; error de mesma mensagem e warning
+    // de outra mensagem continuam visíveis.
+    expect(screen.getAllByText("Provedor principal indisponível")).toHaveLength(2);
+    expect(screen.getByText("Outra mensagem")).toBeTruthy();
+    expect(screen.getAllByLabelText("Fechar notificação")).toHaveLength(3);
+  });
+
+  it("fechar o coalescido dispensa o grupo inteiro (duplicado não ressuscita)", () => {
+    vi.useFakeTimers();
+    try {
+      const onDismiss = vi.fn();
+      render(
+        <ToastContainer
+          toasts={[
+            { id: "1", type: "error", message: "Erro no streaming de resposta" },
+            { id: "2", type: "error", message: "Erro no streaming de resposta" },
+          ]}
+          onDismiss={onDismiss}
+        />,
+      );
+      expect(screen.getAllByText("Erro no streaming de resposta")).toHaveLength(1);
+      fireEvent.click(screen.getByLabelText("Fechar notificação"));
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(onDismiss.mock.calls.map((c) => c[0]).sort()).toEqual(["1", "2"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("coalesceToasts mantém posição da 1ª ocorrência e dados da mais recente", () => {
+    const groups = coalesceToasts([
+      { id: "1", type: "info", message: "a" },
+      { id: "2", type: "info", message: "b" },
+      { id: "3", type: "info", message: "a", title: "novo" },
+    ]);
+    expect(groups.map((g) => g.toast.id)).toEqual(["3", "2"]);
+    expect(groups[0].ids).toEqual(["1", "3"]);
+    expect(groups[0].toast.title).toBe("novo");
   });
 });

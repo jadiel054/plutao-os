@@ -7,10 +7,15 @@
  */
 
 import { and, desc, eq, count } from "drizzle-orm";
-import { botMessages, missions } from "@plutao/db";
+import { botMessages, conversations, missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getRunStore } from "@/lib/runs/runStore";
-import { deriveComputerPresence, type PresenceTone } from "@/lib/computer/sessionPhase";
+import { hasStepAfterGateClose } from "@/lib/runs/gateView";
+import {
+  deriveComputerPresence,
+  runOriginLabel,
+  type PresenceTone,
+} from "@/lib/computer/sessionPhase";
 
 export type BotOperationalStatus = {
   botId: string;
@@ -43,6 +48,12 @@ export type BotOperationalStatus = {
     runStatus: string | null;
     objective: string | null;
     lastGateClosed: { outcome: string; at: string } | null;
+    /** Passo depois do fechamento do gate (false = fantasma, sem janela). */
+    hasStepAfterGateClose?: boolean | null;
+    /** Conversa onde o run nasceu. */
+    runConversationId?: string | null;
+    /** "tarefa do chat principal" quando o run cruza superfície. */
+    objectiveOrigin?: string | null;
   };
   lastReport: {
     id: string;
@@ -123,25 +134,47 @@ export async function getBotOperationalStatus(
         // Sem gate pendente, o último fechamento separa retomada real
         // do fantasma pós-cancelamento (run volta "running" parado).
         let lastGateClosed: { outcome: string; at: string } | null = null;
-        let hasStepAfterGateClose: boolean | undefined;
+        let stepAfterGateClose: boolean | null = null;
         if (!gate) {
-          const events = await store.listEvents(run.id).catch(() => []);
-          for (let i = events.length - 1; i >= 0; i--) {
-            const event = events[i]!;
-            if (event.type === "gate_resolved" || event.type === "gate_cancelled") {
-              const outcome =
-                typeof event.payload.gateOutcome === "string"
-                  ? event.payload.gateOutcome
-                  : event.type === "gate_resolved"
-                    ? "resolved"
-                    : "cancelled";
-              lastGateClosed = { outcome, at: event.createdAt.toISOString() };
-              hasStepAfterGateClose = events.some(
-                (e) => e.seq > event.seq && !e.type.startsWith("gate_")
-              );
-              break;
+          const events = await store.listEvents(run.id).catch(() => null);
+          if (events) {
+            for (let i = events.length - 1; i >= 0; i--) {
+              const event = events[i]!;
+              if (event.type === "gate_resolved" || event.type === "gate_cancelled") {
+                const outcome =
+                  typeof event.payload.gateOutcome === "string"
+                    ? event.payload.gateOutcome
+                    : event.type === "gate_resolved"
+                      ? "resolved"
+                      : "cancelled";
+                lastGateClosed = { outcome, at: event.createdAt.toISOString() };
+                stepAfterGateClose = hasStepAfterGateClose(events, event.seq);
+                break;
+              }
             }
           }
+        }
+        // Origem cruzando superfície: run fora da conversa de
+        // trabalho do bot (mais recente dele) é tarefa do chat
+        // principal — Escritório nomeia, não finge tarefa da sala.
+        // Falha de leitura não inventa origem.
+        let objectiveOrigin: string | null = null;
+        try {
+          const botChatRows = await getDb()
+            .select({ id: conversations.id })
+            .from(conversations)
+            .where(
+              and(eq(conversations.botId, botId), eq(conversations.userId, userId))
+            )
+            .orderBy(desc(conversations.updatedAt))
+            .limit(1);
+          objectiveOrigin = runOriginLabel({
+            source: "bot",
+            runConversationId: run.conversationId,
+            currentConversationId: botChatRows[0]?.id ?? null,
+          });
+        } catch {
+          objectiveOrigin = null;
         }
         const derived = deriveComputerPresence({
           runStatus: run.status,
@@ -150,7 +183,7 @@ export async function getBotOperationalStatus(
           gateKind: gate?.kind ?? null,
           gatePlatform: gate?.platform ?? null,
           lastGateClosed,
-          hasStepAfterGateClose,
+          hasStepAfterGateClose: stepAfterGateClose ?? undefined,
         });
         runCountsAsExecution =
           derived.executing || derived.waitingLogin || derived.humanInControl;
@@ -166,6 +199,9 @@ export async function getBotOperationalStatus(
                 runStatus: run.status,
                 objective: run.objective,
                 lastGateClosed,
+                hasStepAfterGateClose: stepAfterGateClose,
+                runConversationId: run.conversationId,
+                objectiveOrigin,
               }
             : {
                 label: derived.label,
@@ -176,6 +212,9 @@ export async function getBotOperationalStatus(
                 runStatus: run.status,
                 objective: run.objective,
                 lastGateClosed,
+                hasStepAfterGateClose: stepAfterGateClose,
+                runConversationId: run.conversationId,
+                objectiveOrigin,
               };
       } else if (running > 0) {
         presence = { label: "trabalhando", tone: "working", waitingLogin: false, executing: true, cancelledWait: false, runStatus: null, objective: null, lastGateClosed: null };

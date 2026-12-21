@@ -57,6 +57,10 @@ export type PendingGateDto = {
   superseded?: { objective: string; finishedAt: string | null } | null;
   /** Fatia D: último fechamento de gate (resolved/cancelled/expired). */
   lastGateClosed?: { outcome: string; at: string } | null;
+  /** Origem da resolução: conversa da tela ou fallback por bot. */
+  source?: "conversation" | "bot" | null;
+  /** Houve passo real após o fechamento do gate (null = desconhecido). */
+  hasStepAfterGateClose?: boolean | null;
 };
 
 export type CredentialCardState = {

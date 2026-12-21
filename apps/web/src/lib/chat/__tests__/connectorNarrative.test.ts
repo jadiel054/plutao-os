@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { buildConnectedConnectorSummary } from "../connectorSummary";
-import { buildBrowserAgentSystemPrompt } from "../buildPrompt";
+import {
+  buildBrowserAgentSystemPrompt,
+  buildChatBuildSystemPrompt,
+} from "../buildPrompt";
+import { buildConnectorSystemBlock } from "../connectorRuntime";
+import type { ConnectorPublicView } from "@plutao/domain";
 import { shortUrlForDisplay, shortenUrlsInText } from "../shortUrl";
 
 const KIWIFY = {
@@ -70,5 +75,70 @@ describe("shortUrlForDisplay", () => {
     expect(
       shortenUrlsInText("abriu https://kiwify.com.br/login?x=1. Depois leu a tela.")
     ).toBe("abriu kiwify.com.br/login. Depois leu a tela.");
+  });
+});
+
+describe("prompt de conectores — sem catálogo desconectado nem recitar inventário (restos 347)", () => {
+  const view = (partial: Partial<ConnectorPublicView>): ConnectorPublicView =>
+    ({
+      id: "x",
+      provider: "github",
+      displayName: "GitHub",
+      status: "disconnected",
+      serverUrl: null,
+      accountLogin: null,
+      accountLabel: null,
+      capabilities: [],
+      scopes: [],
+      lastError: null,
+      connectedAt: null,
+      tokenExpiresAt: null,
+      updatedAt: "2026-12-20T00:00:00.000Z",
+      ...partial,
+    }) as ConnectorPublicView;
+
+  it("conectado detalhado; desconectado só contagem, sem nome/capability", () => {
+    const block = buildConnectorSystemBlock([
+      view({
+        status: "connected",
+        accountLogin: "jadiel054",
+        capabilities: [
+          { name: "repo_get", description: "ler repo", kind: "rest_api", mode: "read" },
+        ],
+      }),
+      view({
+        id: "y",
+        provider: "vercel" as ConnectorPublicView["provider"],
+        displayName: "VercelDesconectada",
+        capabilities: [
+          { name: "deploy_secreto", kind: "rest_api", mode: "write" },
+        ],
+        scopes: ["escopo-secreto"],
+      }),
+    ]).join("\n");
+    expect(block).toContain("GitHub");
+    expect(block).toContain("repo_get[read]");
+    expect(block).not.toContain("VercelDesconectada");
+    expect(block).not.toContain("deploy_secreto");
+    expect(block).not.toContain("escopo-secreto");
+    expect(block).not.toContain("status=disconnected");
+    expect(block).toMatch(/conector\(es\) do catálogo estão desconectados/);
+    expect(block).toContain("Não recite este inventário");
+    expect(block).toContain("sem o usuário perguntar");
+  });
+
+  it("prompts de criação/navegador: sem checkpoint e sem recitar inventário", () => {
+    const creation = buildChatBuildSystemPrompt({
+      connectorBlock: "GitHub conectado",
+    });
+    const browser = buildBrowserAgentSystemPrompt(
+      undefined,
+      "Kiwify (MCP, 135 ferramentas)"
+    );
+    for (const prompt of [creation, browser]) {
+      expect(prompt.toLowerCase()).not.toContain("checkpoint");
+      expect(prompt).toMatch(/Não recite (este )?inventário/);
+      expect(prompt).toContain("sem o usuário perguntar");
+    }
   });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 /**
@@ -27,6 +27,35 @@ export interface ToastContainerProps {
 
 export const TOAST_DEFAULT_MS = 4000;
 
+export interface CoalescedToast {
+  /** Toast representativo: o duplicado mais recente (renova o tempo). */
+  toast: ToastMessage;
+  /** Todos os ids coalescidos; dispensar um dispensa o grupo inteiro. */
+  ids: string[];
+}
+
+/**
+ * Coalesce toasts visíveis com mensagem+tipo idênticos num só. Sem
+ * isto, cada retry/fila/recriar empilhava o mesmo aviso na tela.
+ * Mantém a posição da primeira ocorrência e os dados da mais recente;
+ * o grupo inteiro sai junto no dismiss/expiração, senão o duplicado
+ * escondido ressuscitaria quando o representativo sumisse.
+ */
+export function coalesceToasts(toasts: ToastMessage[]): CoalescedToast[] {
+  const groups = new Map<string, CoalescedToast>();
+  for (const toast of toasts) {
+    const key = `${toast.type}\0${toast.message}`;
+    const group = groups.get(key);
+    if (group) {
+      group.toast = toast;
+      group.ids.push(toast.id);
+    } else {
+      groups.set(key, { toast, ids: [toast.id] });
+    }
+  }
+  return [...groups.values()];
+}
+
 export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
   // Portal para o body: a transição de página (.plutao-page-in) anima
   // transform no ancestral e vira bloco contentor dos position:fixed —
@@ -37,8 +66,12 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
   if (!mounted) return null;
   return createPortal(
     <div className="pointer-events-none fixed inset-x-4 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-[9999] flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-full md:max-w-sm">
-      {toasts.map((toast) => (
-        <ToastItem key={toast.id} toast={toast} onDismiss={onDismiss} />
+      {coalesceToasts(toasts).map(({ toast, ids }) => (
+        <ToastItem
+          key={toast.id}
+          toast={toast}
+          onDismiss={() => ids.forEach((id) => onDismiss(id))}
+        />
       ))}
     </div>,
     document.body,
@@ -57,17 +90,20 @@ function ToastItem({ toast, onDismiss }: { toast: ToastMessage; onDismiss: (id: 
   const duration = toast.durationMs ?? TOAST_DEFAULT_MS;
   const token = TYPE_TOKEN[toast.type];
 
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
   useEffect(() => {
     const timer = setTimeout(() => {
       setExiting(true);
-      setTimeout(() => onDismiss(toast.id), 200);
+      setTimeout(() => onDismissRef.current(toast.id), 200);
     }, duration);
     return () => clearTimeout(timer);
-  }, [toast.id, onDismiss, duration]);
+  }, [toast.id, duration]);
 
   const dismiss = () => {
     setExiting(true);
-    setTimeout(() => onDismiss(toast.id), 200);
+    setTimeout(() => onDismissRef.current(toast.id), 200);
   };
 
   return (

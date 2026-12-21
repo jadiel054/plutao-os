@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { AgentComputerPanel, type AgentEvent } from "@/components/AgentComputerPanel";
 
 (globalThis as unknown as { React: typeof React }).React = React;
@@ -133,5 +133,16 @@ describe("AgentComputerPanel feed helpers", () => {
     const visible = events.slice(0, viewIndex + 1);
     expect(visible).toHaveLength(2);
     expect(focusEvent(visible)?.preview).toBe("b");
+  });
+});
+
+describe("AgentComputerPanel — restos 347 (executando do chat principal)", () => {
+  it("executing nomeia o trabalho antes de browserLive/desligado", async () => {
+    render(<AgentComputerPanel conversationId="c1" missionId="m1" executing />);
+    await waitFor(() =>
+      expect(screen.getAllByText(/trabalhando no navegador/).length).toBeGreaterThan(0)
+    );
+    expect(screen.queryByText(/Computador · desligado/)).toBeNull();
+    expect(screen.queryByText("Verificando o navegador…")).toBeNull();
   });
 });

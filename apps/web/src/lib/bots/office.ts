@@ -10,6 +10,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { agents, botMessages, missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
+import { presenceObjectiveLabel } from "@/lib/computer/sessionPhase";
 import { getBotStatuses } from "./status";
 
 export type OfficeBotStatus =
@@ -37,8 +38,14 @@ export type OfficeBot = {
   /** Rótulo único de presença (run/gate) — mesma projeção da sala. */
   presenceLabel: string;
   presenceTone: string;
-  /** Objetivo da tarefa do run (quando não há missão corrente). */
+  /**
+   * Objetivo da tarefa do run (quando não há missão corrente), com
+   * origem nomeada quando cruza superfície ("tarefa do chat
+   * principal: …").
+   */
   presenceObjective: string | null;
+  /** Execução efetiva da presença (fantasma pós-cancelamento fora). */
+  presenceExecuting: boolean;
   waitingLogin: boolean;
   cancelledWait: boolean;
   availability: "busy" | "available";
@@ -220,7 +227,11 @@ export async function getOfficeOverview(userId: string): Promise<OfficeOverview>
       }),
       presenceLabel: presence?.label ?? "pronto para trabalhar",
       presenceTone: presence?.tone ?? "idle",
-      presenceObjective: presence?.objective ?? null,
+      presenceObjective: presenceObjectiveLabel(
+        presence?.objective,
+        presence?.objectiveOrigin
+      ),
+      presenceExecuting: presence?.executing ?? false,
       waitingLogin: presence?.waitingLogin ?? false,
       cancelledWait: presence?.cancelledWait ?? false,
       availability: activeExecutions > 0 ? "busy" : (status?.availability ?? "available"),

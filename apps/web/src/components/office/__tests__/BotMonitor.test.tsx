@@ -176,6 +176,40 @@ describe("BotMonitor — estado único do computador", () => {
     expect(screen.getAllByTestId("monitor-session-stop")).toHaveLength(1);
   });
 
+  it("executando sem sessão viva: selo/corpo nomeiam a tarefa do chat principal", async () => {
+    gateDto = {
+      gate: null,
+      run: { id: "r1", status: "running", objective: "ver produtos na Kiwify", botId: "bot1", conversationId: "conv-principal" },
+      superseded: null,
+      lastGateClosed: null,
+      source: "bot",
+      hasStepAfterGateClose: null,
+    };
+    render(<BotMonitor bot={bot} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("monitor-session-status").textContent).toBe("trabalhando no navegador")
+    );
+    expect(screen.getAllByText(/tarefa do chat principal: ver produtos na Kiwify/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Nada está sendo executado/)).toBeNull();
+    expect(screen.queryByText(/Computador desligado/)).toBeNull();
+  });
+
+  it("fantasma pós-cancelamento antigo não é trabalhando", async () => {
+    gateDto = {
+      gate: null,
+      run: { id: "r1", status: "running", objective: "ver produtos", botId: "bot1", conversationId: "conv1" },
+      superseded: null,
+      lastGateClosed: { outcome: "cancelled", at: new Date(Date.now() - 60 * 60 * 1000).toISOString() },
+      source: "conversation",
+      hasStepAfterGateClose: false,
+    };
+    render(<BotMonitor bot={bot} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("monitor-session-status").textContent).toBe("espera cancelada")
+    );
+    expect(screen.getAllByText(/Espera encerrada sem concluir/).length).toBeGreaterThan(0);
+  });
+
   it("erro de sessão mostra causa simples e Tentar de novo", async () => {
     monitorStatus = "error";
     render(<BotMonitor bot={bot} />);

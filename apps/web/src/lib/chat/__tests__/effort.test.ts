@@ -67,9 +67,17 @@ describe("esforço muda o trabalho real (Baixo/Médio/Alto/Máx)", () => {
     expect(
       effortActivityStep(EFFORT_CONFIG.alto, { historyUsed: 16, preAnalysis: "failed" })
     ).toContain("falhou");
-    expect(
-      effortActivityStep(EFFORT_CONFIG.baixo, { historyUsed: 4, preAnalysis: "skipped" })
-    ).toContain("esforço baixo");
+    // Sem narrar configuração: nível/contexto fora do passo exibido.
+    for (const level of ["baixo", "medio", "alto", "max"] as const) {
+      const step = effortActivityStep(EFFORT_CONFIG[level], {
+        historyUsed: 10,
+        preAnalysis: "skipped",
+      });
+      expect(step, level).not.toMatch(/esforço|pensamento equilibrado|mensagens de contexto/i);
+    }
+    expect(buildEffortSystemBlock(EFFORT_CONFIG.medio)).toContain(
+      "Não narre esta configuração"
+    );
     expect(buildEffortSystemBlock(EFFORT_CONFIG.baixo)).toContain("direto e curto");
     expect(buildPreAnalysisPrompt(EFFORT_CONFIG.max, "oi")).toContain("autocrítica");
   });

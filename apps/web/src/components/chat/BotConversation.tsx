@@ -13,12 +13,14 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SecureCredentialCard } from "@/components/SecureCredentialCard";
+import { ComputerInterventionCard } from "@/components/ComputerInterventionCard";
 import { BotAvatar } from "@/components/bots/BotAvatar";
 import { isStopAbort, STOP_RESUME_MESSAGE } from "@/lib/chat/stopAbort";
 import { redactSecrets } from "@/lib/security/credentials";
 import { EMPTY_DONE_NAMED_MESSAGE } from "@/lib/chat/emptyAnswer";
 import { COMPOSER_QUEUE_MAX, queuedMessageLabel } from "@/lib/chat/composerQueue";
 import {
+  canDispatchQueuedNow,
   claimServerQueueItem,
   deleteServerQueueItem,
   fetchServerQueue,
@@ -26,16 +28,28 @@ import {
   postChatStop,
   prePersistUserMessage,
   postServerQueueItem,
+  queueHeldNote,
   QUEUE_CLAIM_FAILED_MESSAGE,
   QUEUE_CLAIM_TAKEN_MESSAGE,
   QUEUE_TAB_FALLBACK_LABEL,
   QUEUE_TAB_FALLBACK_TOAST,
+  stopMessageToAppend,
   stopOutcomeMessage,
   type QueuePersistence,
 } from "@/lib/chat/serverQueue";
 import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
-import { deriveComputerPresence } from "@/lib/computer/sessionPhase";
-import { usePendingGate } from "./usePendingGate";
+import {
+  deriveComputerPresence,
+  presenceObjectiveLabel,
+  runOriginLabel,
+} from "@/lib/computer/sessionPhase";
+import { announceGateChanged, usePendingGate } from "./usePendingGate";
+
+/** Campos aditivos do DTO do gate (presença/origem; card ignora). */
+type GateDtoExtra = {
+  source?: "conversation" | "bot" | null;
+  hasStepAfterGateClose?: boolean | null;
+};
 
 export type BotConversationProps = {
   botId: string;
@@ -105,17 +119,47 @@ export function BotConversation({
   const sendNowInFlightRef = useRef(new Set<string>());
   const [sendNowInFlight, setSendNowInFlight] = useState<ReadonlySet<string>>(new Set());
   const stoppedTurnRef = useRef<number | null>(null);
+  // Latch pós-stop: run parado aqui não volta a "trabalhando" por
+  // poll velho entre o clique e a releitura do gate (fantasma).
+  const [stoppedRunId, setStoppedRunId] = useState<string | null>(null);
   // Presença única (Fatia D): gate/run por identidade, não só o turno
   // local — sem turno, bot parado em login não é "pronto".
-  const { dto: gateDto } = usePendingGate(conversationId, botId);
+  const {
+    dto: gateDto,
+    loaded: gateLoaded,
+    refresh: refreshGate,
+  } = usePendingGate(conversationId, botId);
+  const gateExtra = gateDto as (typeof gateDto & GateDtoExtra) | null;
+  const runLatchedStopped = Boolean(
+    gateDto?.run?.id && gateDto.run.id === stoppedRunId
+  );
   const presence = deriveComputerPresence({
-    runStatus: gateDto?.run?.status ?? null,
-    waitingLogin: Boolean(gateDto?.gate),
-    gateKind: gateDto?.gate?.kind ?? null,
+    runStatus: runLatchedStopped ? null : (gateDto?.run?.status ?? null),
+    gatePending: !runLatchedStopped && Boolean(gateDto?.gate),
+    waitingLogin: !runLatchedStopped && Boolean(gateDto?.gate),
+    gateKind: runLatchedStopped ? null : (gateDto?.gate?.kind ?? null),
     gatePlatform: gateDto?.gate?.platform ?? null,
     lastGateClosed: gateDto?.lastGateClosed ?? null,
+    hasStepAfterGateClose: gateExtra?.hasStepAfterGateClose ?? undefined,
+    loaded: gateLoaded,
     executing: sending,
   });
+  // Guards leem a presença derivada (não o status cru): fantasma
+  // pós-cancelamento/stop não enfileira nem segura despacho.
+  const presenceExecutingRef = useRef(false);
+  presenceExecutingRef.current = presence.executing;
+  const gateLoadedRef = useRef(false);
+  gateLoadedRef.current = gateLoaded;
+  // Tarefa pedida no chat principal aparecendo na sala: origem nomeada.
+  const originLabel = runOriginLabel({
+    source: gateExtra?.source,
+    runConversationId: gateDto?.run?.conversationId,
+    currentConversationId: conversationId,
+  });
+  const objectiveLabel = presenceObjectiveLabel(
+    gateDto?.run?.objective,
+    originLabel
+  );
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const loadMessages = useCallback(async (id: string) => {
@@ -266,13 +310,16 @@ export function BotConversation({
    * claim sem resposta = continua na fila, sem despacho duplicado.
    */
   async function dispatchNextQueued() {
-    // Run do servidor rodando (reload/outra aba): fila espera, não
-    // despacha turno paralelo por cima da execução.
+    // Execução efetiva (presença) ou leitura do run ainda desconhecida:
+    // fila espera, não despacha turno paralelo por cima da execução.
     if (
       dispatchingRef.current ||
-      sendingRef.current ||
-      queueHoldRef.current ||
-      gateDto?.run?.status === "running"
+      !canDispatchQueuedNow({
+        runReadingKnown: gateLoadedRef.current,
+        hasConversation: Boolean(conversationId),
+        executing: sendingRef.current || presenceExecutingRef.current,
+        held: queueHoldRef.current,
+      })
     )
       return;
     const next = queueRef.current[0];
@@ -416,7 +463,7 @@ export function BotConversation({
     if (!raw) return;
     if (
       rawText === undefined &&
-      (sendingRef.current || gateDto?.run?.status === "running")
+      (sendingRef.current || presenceExecutingRef.current)
     ) {
       enqueueDraft();
       return;
@@ -654,14 +701,21 @@ export function BotConversation({
   // (claim no servidor antes; ver dispatchNextQueued).
   useEffect(() => {
     if (sending || queue.length === 0 || loading) return;
-    if (gateDto?.run?.status === "running") return;
+    if (presence.executing) return;
+    // gateLoaded na dependência: despacho segurado pela leitura
+    // desconhecida retoma quando a primeira leitura volta.
+    if (conversationId && !gateLoaded) return;
     void dispatchNextQueued();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sending, queue, loading, gateDto?.run?.status]);
+  }, [sending, queue, loading, presence.executing, gateLoaded, conversationId]);
 
   async function stop() {
     stoppedTurnRef.current = turnRef.current;
     queueHoldRef.current = true;
+    // Latch otimista no run que a tela lia: presença/compositor param
+    // na hora, sem esperar o poll confirmar (fantasma pós-stop).
+    const optimisticRunId = gateDto?.run?.id ?? null;
+    if (optimisticRunId) setStoppedRunId(optimisticRunId);
     abortRef.current?.abort();
     setSending(false);
     sendingRef.current = false;
@@ -679,9 +733,46 @@ export function BotConversation({
       botId,
       executionInFlight: true,
     });
-    setNotice(
-      stopOutcomeMessage(outcome, { queuedHeld: queueRef.current.length })
-    );
+    if (outcome.kind === "failed") {
+      // Parada não confirmada: latch cai, presença volta à verdade.
+      setStoppedRunId((prev) => (prev === optimisticRunId ? null : prev));
+    } else if (outcome.runId) {
+      setStoppedRunId(outcome.runId);
+    }
+    // Aviso gravado no servidor entra na conversa uma vez só (id da
+    // linha; reload traz o mesmo) — notice fica só com o transitório.
+    const append = stopMessageToAppend(outcome);
+    if (append) {
+      if (!messagesRef.current.some((m) => m.id === append.id)) {
+        const stopMsg: ChatMessage = {
+          id: append.id,
+          role: "assistant",
+          content: append.content,
+        };
+        messagesRef.current = [...messagesRef.current, stopMsg];
+        setMessages((prev) =>
+          prev.some((m) => m.id === append.id) ? prev : [...prev, stopMsg]
+        );
+      }
+      const notes = [
+        queueHeldNote(queueRef.current.length),
+        outcome.kind !== "failed" && outcome.messagePersisted === false
+          ? "Não consegui gravar esse aviso na conversa — ele pode sumir ao recarregar."
+          : "",
+      ].filter(Boolean);
+      setNotice(notes.length > 0 ? notes.join(" ") : null);
+    } else {
+      setNotice(
+        stopOutcomeMessage(outcome, {
+          queuedHeld: queueRef.current.length,
+          objective: gateDto?.run?.objective ?? null,
+        })
+      );
+    }
+    // Todas as superfícies relêem gate/run na hora (card, quadro,
+    // Escritório) — nada de "esperando/trabalhando" até o próximo poll.
+    announceGateChanged(conversationId);
+    void refreshGate();
   }
 
   return (
@@ -701,7 +792,7 @@ export function BotConversation({
           state={
             presence.waitingLogin
               ? "waiting"
-              : sending || presence.tone === "working"
+              : presence.executing
                 ? "working"
                 : "idle"
           }
@@ -712,12 +803,16 @@ export function BotConversation({
           </p>
           <p className="truncate text-xs text-[var(--text-muted)]" aria-live="polite">
             {presence.waitingLogin
-              ? presence.label
+              ? originLabel && objectiveLabel
+                ? `${presence.label} · ${objectiveLabel}`
+                : presence.label
               : sending
                 ? (liveSteps[liveSteps.length - 1] ?? "executando…")
                 : queue.length > 0
                   ? `${queue.length} mensagem(ns) na fila`
-                  : presence.label}
+                  : presence.executing && objectiveLabel
+                    ? `${objectiveLabel} — ${presence.label}`
+                    : presence.label}
           </p>
         </div>
       </div>
@@ -770,6 +865,7 @@ export function BotConversation({
         {conversationId ? (
           <div className="mt-4">
             <SecureCredentialCard conversationId={conversationId} preferredBotId={botId} />
+            <ComputerInterventionCard conversationId={conversationId} preferredBotId={botId} />
           </div>
         ) : null}
         {error ? (
@@ -846,14 +942,14 @@ export function BotConversation({
             placeholder={
               queue.length >= COMPOSER_QUEUE_MAX
                 ? "Fila cheia — aguarde o turno terminar…"
-                : sending || gateDto?.run?.status === "running"
+                : presence.executing
                   ? "Executando… digite e toque em Enfileirar"
                   : `Mensagem para ${botName ?? "o bot"}…`
             }
             aria-label={`Mensagem para ${botName ?? "o bot"}`}
             className="max-h-32 min-h-11 min-w-0 flex-1 resize-none rounded-full border border-[var(--border)] bg-[var(--base)] px-4 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--selo)] focus:outline-none"
           />
-          {sending || gateDto?.run?.status === "running" ? (
+          {presence.executing || presence.waitingLogin ? (
             <button
               type="button"
               onClick={() => void stop()}
@@ -867,12 +963,12 @@ export function BotConversation({
             type="submit"
             disabled={
               !draft.trim() ||
-              ((sending || gateDto?.run?.status === "running") &&
+              (presence.executing &&
                 queue.length >= COMPOSER_QUEUE_MAX)
             }
             className="min-h-11 shrink-0 rounded-full bg-[var(--selo)] px-3 py-2 text-sm font-semibold text-[var(--base)] disabled:opacity-40 sm:px-4"
           >
-            {sending || gateDto?.run?.status === "running" ? "Enfileirar" : "Enviar"}
+            {presence.executing ? "Enfileirar" : "Enviar"}
           </button>
         </div>
       </form>

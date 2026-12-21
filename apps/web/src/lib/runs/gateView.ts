@@ -58,6 +58,13 @@ export interface PendingGateResolution {
    * pós-cancelamento/reload (cancelled/expired nunca é retomada).
    */
   lastGateClosed: { outcome: string; at: string } | null;
+  /**
+   * Houve passo de execução depois do último fechamento de gate?
+   * false explícito prova o fantasma pós-cancelamento em qualquer
+   * idade (cancelledWait sem depender da janela de 15min); null =
+   * sem fechamento ou leitura de eventos indisponível (desconhecido).
+   */
+  hasStepAfterGateClose: boolean | null;
 }
 
 const EMPTY: PendingGateResolution = {
@@ -68,7 +75,31 @@ const EMPTY: PendingGateResolution = {
   source: null,
   superseded: null,
   lastGateClosed: null,
+  hasStepAfterGateClose: null,
 };
+
+/** Tipos que são passo de execução de verdade (não fila/stop/gate). */
+const STEP_EVENT_TYPES = new Set([
+  "plan_updated",
+  "thought",
+  "tool_started",
+  "tool_finished",
+  "observation",
+]);
+
+/**
+ * Passo novo depois do fechamento do gate, pelos eventos do run.
+ * message_queued/delivered (usuário) e run_stopped não são passo:
+ * enfileirar depois de cancelar não ressuscita o fantasma.
+ */
+export function hasStepAfterGateClose(
+  events: readonly { seq: number; type: string }[],
+  closedSeq: number
+): boolean {
+  return events.some(
+    (event) => event.seq > closedSeq && STEP_EVENT_TYPES.has(event.type)
+  );
+}
 
 export interface ResolvePendingGateInput {
   conversationId: string;
@@ -131,7 +162,12 @@ async function gateReason(
  */
 async function resolvePendingGateCore(
   input: ResolvePendingGateInput
-): Promise<Omit<PendingGateResolution, "superseded" | "lastGateClosed">> {
+): Promise<
+  Omit<
+    PendingGateResolution,
+    "superseded" | "lastGateClosed" | "hasStepAfterGateClose"
+  >
+> {
   const store = input.store ?? getRunStore();
   const resolved = await resolveActiveRun(store, input);
   if (!resolved) return { ...EMPTY };
@@ -199,7 +235,14 @@ export async function resolvePendingGate(
 ): Promise<PendingGateResolution> {
   const store = input.store ?? getRunStore();
   const core = await resolvePendingGateCore({ ...input, store });
-  if (!core.run) return { ...core, superseded: null, lastGateClosed: null };
+  if (!core.run) {
+    return {
+      ...core,
+      superseded: null,
+      lastGateClosed: null,
+      hasStepAfterGateClose: null,
+    };
+  }
 
   let superseded: PendingGateResolution["superseded"] = null;
   if (core.run.supersedesRunId) {
@@ -213,24 +256,35 @@ export async function resolvePendingGate(
   }
 
   let lastGateClosed: PendingGateResolution["lastGateClosed"] = null;
+  let stepAfterGateClose: boolean | null = null;
   if (!core.gate) {
-    const events = await store.listEvents(core.run.id).catch(() => []);
-    for (let i = events.length - 1; i >= 0; i--) {
-      const event = events[i]!;
-      if (event.type === "gate_resolved" || event.type === "gate_cancelled") {
-        const outcome =
-          typeof event.payload.gateOutcome === "string"
-            ? event.payload.gateOutcome
-            : event.type === "gate_resolved"
-              ? "resolved"
-              : "cancelled";
-        lastGateClosed = { outcome, at: event.createdAt.toISOString() };
-        break;
+    // Falha de leitura = desconhecido (null), nunca "sem passo"
+    // inventado: a janela recente continua valendo nesse caso.
+    const events = await store.listEvents(core.run.id).catch(() => null);
+    if (events) {
+      for (let i = events.length - 1; i >= 0; i--) {
+        const event = events[i]!;
+        if (event.type === "gate_resolved" || event.type === "gate_cancelled") {
+          const outcome =
+            typeof event.payload.gateOutcome === "string"
+              ? event.payload.gateOutcome
+              : event.type === "gate_resolved"
+                ? "resolved"
+                : "cancelled";
+          lastGateClosed = { outcome, at: event.createdAt.toISOString() };
+          stepAfterGateClose = hasStepAfterGateClose(events, event.seq);
+          break;
+        }
       }
     }
   }
 
-  return { ...core, superseded, lastGateClosed };
+  return {
+    ...core,
+    superseded,
+    lastGateClosed,
+    hasStepAfterGateClose: stepAfterGateClose,
+  };
 }
 
 export type CancelPendingGateResult =
@@ -347,12 +401,18 @@ export function runToGateDto(run: RunRecord): GateRunDto {
   };
 }
 
-/** Corpo do GET: { gate, run, superseded, lastGateClosed } (Fatia D). */
+/**
+ * Corpo do GET: { gate, run, superseded, lastGateClosed } (Fatia D)
+ * + source/hasStepAfterGateClose aditivos (presença sem fantasma e
+ * origem cruzando superfície; card de credencial ignora o resto).
+ */
 export function pendingGateToDto(resolution: PendingGateResolution): {
   gate: GateDto | null;
   run: GateRunDto | null;
   superseded: PendingGateResolution["superseded"];
   lastGateClosed: PendingGateResolution["lastGateClosed"];
+  source: PendingGateResolution["source"];
+  hasStepAfterGateClose: boolean | null;
 } {
   return {
     gate: resolution.gate
@@ -361,5 +421,7 @@ export function pendingGateToDto(resolution: PendingGateResolution): {
     run: resolution.run ? runToGateDto(resolution.run) : null,
     superseded: resolution.superseded,
     lastGateClosed: resolution.lastGateClosed,
+    source: resolution.source,
+    hasStepAfterGateClose: resolution.hasStepAfterGateClose,
   };
 }

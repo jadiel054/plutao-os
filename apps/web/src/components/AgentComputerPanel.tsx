@@ -29,6 +29,18 @@ export type AgentEvent = {
 type Props = {
   conversationId: string | null;
   missionId?: string | null;
+  /**
+   * Turno local do chat principal executando (modelo pensando, run
+   * ainda não nasceu): presença nomeia o trabalho em vez de
+   * "desligado"/"ao vivo" só pela sessão do navegador.
+   */
+  executing?: boolean;
+};
+
+/** Campos aditivos do DTO do gate (presença; card ignora). */
+type GateDtoExtra = {
+  source?: "conversation" | "bot" | null;
+  hasStepAfterGateClose?: boolean | null;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -101,7 +113,7 @@ export const COMPUTADOR_STATE_LABELS: Record<string, string> = {
   idle: humanizeStateLabel("idle"),
 };
 
-export function AgentComputerPanel({ conversationId, missionId }: Props) {
+export function AgentComputerPanel({ conversationId, missionId, executing }: Props) {
   const [open, setOpen] = useState(false);
   // Sessão viva: card recolhido mostra prévia real + "Abrir navegador"
   // (referência do Jadiel) sem precisar expandir o painel.
@@ -331,6 +343,7 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
   // Presença única (Fatia D): sessão+controller durável+quadro.
   // O último state_update velho NÃO manda mais ("estado: erro" com
   // quadro vivo e agente no controle — bateria C).
+  const gateExtra = gateDto as (typeof gateDto & GateDtoExtra) | null;
   const presence = deriveComputerPresence({
     status: browserPresence.status,
     controller: browserPresence.controller ?? controller,
@@ -342,6 +355,8 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
     gatePlatform: gateDto?.gate?.platform ?? null,
     runStatus: gateDto?.run?.status ?? null,
     lastGateClosed: gateDto?.lastGateClosed ?? null,
+    hasStepAfterGateClose: gateExtra?.hasStepAfterGateClose ?? undefined,
+    executing: Boolean(executing),
   });
   // Controller durável manda: assumir pelo card de intervenção libera
   // terminal/arquivos aqui sem esperar o poll do painel aberto.
@@ -493,30 +508,35 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
               ? `replay #${viewIndex + 1}/${events.length}`
               : presence.waitingLogin
                 ? presence.label
-                : browserLive
-                  ? "ao vivo"
-                  : !browserPresence.loaded
-                    ? "verificando…"
-                    : presence.cancelledWait
-                      ? presence.label
-                      : "desligado"}
+                : presence.executing
+                  ? presence.label
+                  : browserLive
+                    ? "ao vivo"
+                    : !browserPresence.loaded
+                      ? "verificando…"
+                      : presence.cancelledWait
+                        ? presence.label
+                        : "desligado"}
           </p>
           <p className="text-xs text-[var(--text-secondary)] truncate">
             {/* Estado atual manda sobre o último evento velho (ex.:
-                "controle com você" depois do handoff ao agente). */}
+                "controle com você" depois do handoff ao agente).
+                Executando vence "navegador aberto" genérico. */}
             {presence.waitingLogin
               ? `${presence.label.charAt(0).toUpperCase() + presence.label.slice(1)} — conclua ou cancele no card da conversa`
-              : presence.label === "verificando o estado…"
-                ? "Verificando o navegador…"
-                : browserLive
-                ? `Navegador aberto · ${presence.controllerLabel}`
-                : !browserPresence.loaded
+              : presence.executing
+                ? `${gateDto?.run?.objective ? `${humanizeActivityText(gateDto.run.objective).slice(0, 100)} — ` : ""}${presence.label} · ${presence.controllerLabel}`
+                : presence.label === "verificando o estado…"
                   ? "Verificando o navegador…"
-                  : presence.cancelledWait
-                    ? "Espera encerrada sem concluir — pronto para trabalhar"
-                    : focus
-                      ? activityLine(focus)
-                      : "Aguardando trabalho do agente"}
+                  : browserLive
+                  ? `Navegador aberto · ${presence.controllerLabel}`
+                  : !browserPresence.loaded
+                    ? "Verificando o navegador…"
+                    : presence.cancelledWait
+                      ? "Espera encerrada sem concluir — pronto para trabalhar"
+                      : focus
+                        ? activityLine(focus)
+                        : "Aguardando trabalho do agente"}
           </p>
         </div>
         <span className="text-xs text-[var(--text-muted)] shrink-0">
@@ -574,13 +594,15 @@ export function AgentComputerPanel({ conversationId, missionId }: Props) {
               >
                 {presence.waitingLogin
                   ? presence.label
-                  : presence.label === "verificando o estado…"
-                    ? "verificando…"
-                    : !browserLive
-                      ? "sem sessão ativa"
-                      : presence.humanInControl
-                        ? "você no controle"
-                        : "agente no controle"}
+                  : presence.executing
+                    ? presence.label
+                    : presence.label === "verificando o estado…"
+                      ? "verificando…"
+                      : !browserLive
+                        ? "sem sessão ativa"
+                        : presence.humanInControl
+                          ? "você no controle"
+                          : "agente no controle"}
               </span>
               {/* Um controle por superfície: assumir/devolver moram no
                   card de intervenção da conversa; aqui é quadro/atividade. */}

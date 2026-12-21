@@ -20,7 +20,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { fetchJson, type BotDetail } from "@/lib/bots/client";
-import { computerSessionPhase, deriveComputerPresence, plainComputerError } from "@/lib/computer/sessionPhase";
+import {
+  computerSessionPhase,
+  deriveComputerPresence,
+  plainComputerError,
+  presenceObjectiveLabel,
+  runOriginLabel,
+} from "@/lib/computer/sessionPhase";
 import { humanizeActivityText, humanizeStateLabel } from "@/lib/chat/humanizeActivity";
 import { usePendingGate } from "@/components/chat/usePendingGate";
 import { RealComputerView } from "@/components/RealComputerView";
@@ -79,7 +85,20 @@ function stateLabel(state: string): string {
   return MISSION_STATE_LABEL[state.toUpperCase()] ?? humanizeStateLabel(state);
 }
 
-export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
+/** Campos aditivos do DTO do gate (presença/origem; card ignora). */
+type GateDtoExtra = {
+  source?: "conversation" | "bot" | null;
+  hasStepAfterGateClose?: boolean | null;
+};
+
+export function BotMonitor({
+  bot,
+  executing,
+}: {
+  bot: Pick<BotDetail, "id" | "name">;
+  /** Execução conhecida fora do run (turno local da sala). */
+  executing?: boolean;
+}) {
   const [data, setData] = useState<MonitorData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -224,6 +243,7 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
     bot.id,
     Boolean(data)
   );
+  const gateExtra = gateDto as (typeof gateDto & GateDtoExtra) | null;
   const presence = deriveComputerPresence({
     status: data?.computer?.status,
     controller: data?.computer?.controller,
@@ -234,7 +254,22 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
     gateKind: gateDto?.gate?.kind ?? null,
     gatePlatform: gateDto?.gate?.platform ?? null,
     lastGateClosed: gateDto?.lastGateClosed ?? null,
+    hasStepAfterGateClose: gateExtra?.hasStepAfterGateClose ?? undefined,
+    executing: Boolean(executing),
   });
+  // Tarefa pedida no chat principal aparecendo no Escritório:
+  // origem nomeada junto do objetivo, sem quebrar o card.
+  const originLabel = runOriginLabel({
+    source: gateExtra?.source,
+    runConversationId: gateDto?.run?.conversationId,
+    currentConversationId: data?.computer?.conversationId ?? data?.chat?.id ?? null,
+  });
+  const objectiveLabel = presenceObjectiveLabel(
+    gateDto?.run?.objective
+      ? humanizeActivityText(gateDto.run.objective).slice(0, 140)
+      : null,
+    originLabel
+  );
 
   return (
     <section
@@ -250,17 +285,17 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
           {data ? (
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                phase.phase === "ao-vivo"
+                presence.executing || phase.phase === "ao-vivo"
                   ? "bg-emerald-500/15 text-emerald-400"
                   : phase.phase === "inicializando" || phase.phase === "reconectando"
                     ? "bg-amber-500/15 text-amber-400"
-                    : phase.phase === "erro"
+                    : phase.phase === "erro" && !presence.waitingLogin
                       ? "bg-red-500/15 text-red-400"
                       : "bg-[var(--selo)]/10 text-[var(--text-secondary)]"
               }`}
               data-testid="monitor-session-status"
             >
-              {presence.waitingLogin || presence.cancelledWait || presence.tone === "working" || presence.tone === "human" || presence.label === "verificando o estado…"
+              {presence.waitingLogin || presence.executing || presence.cancelledWait || presence.tone === "human" || presence.label === "verificando o estado…"
                 ? presence.label
                 : phase.label}
             </span>
@@ -362,7 +397,9 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
                   ? "Verificando o estado do computador e da tarefa…"
                   : presence.waitingLogin
                   ? `${presence.label.charAt(0).toUpperCase() + presence.label.slice(1)} — a tarefa parou no login e o card seguro está na conversa. Ligue o computador para ver a tela.`
-                  : presence.cancelledWait
+                  : presence.executing
+                    ? `${objectiveLabel ? `${objectiveLabel.charAt(0).toUpperCase() + objectiveLabel.slice(1)} — ` : ""}${presence.label}; o navegador ainda não mostrou a tela aqui.`
+                    : presence.cancelledWait
                     ? "Espera encerrada sem concluir — nenhum passo novo rodou. Pronto para trabalhar num novo pedido."
                     : phase.phase === "inicializando"
                   ? "Ligando o computador — o primeiro quadro de tela aparece aqui."
@@ -434,8 +471,8 @@ export function BotMonitor({ bot }: { bot: Pick<BotDetail, "id" | "name"> }) {
             {presence.label === "verificando o estado…"
               ? "Verificando a tarefa atual…"
               : presence.waitingLogin || presence.executing
-              ? gateDto?.run?.objective
-                ? `Tarefa: ${humanizeActivityText(gateDto.run.objective).slice(0, 140)} — ${presence.label}.`
+              ? objectiveLabel
+                ? `Tarefa: ${objectiveLabel} — ${presence.label}.`
                 : `Tarefa desta conversa — ${presence.label}.`
               : presence.cancelledWait
                 ? "Espera encerrada sem concluir — pronto para trabalhar num novo pedido."

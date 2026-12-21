@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PendingApprovalBar } from "@/components/PendingApprovalBar";
 import { SecureCredentialCard } from "@/components/SecureCredentialCard";
+import { ComputerInterventionCard } from "@/components/ComputerInterventionCard";
 import { OPEN_APPROVAL_REVIEW_EVENT } from "@/components/ApprovalReview";
 import { EmptyState, SkeletonList } from "@/components/ui/foundation";
 
@@ -448,7 +449,12 @@ export function ChatTab({
           caixa de aprovações do espaço (card nunca fica solto aqui). */}
       {/* Card seguro: bot parou numa tela de login, pede o método aqui. */}
       {conversationId && (
-        <SecureCredentialCard conversationId={conversationId} preferredBotId={botId} />
+        <>
+          <SecureCredentialCard conversationId={conversationId} preferredBotId={botId} />
+          {/* Assumir presente ao lado do card seguro: login manual
+              (ex.: Mercado Livre) se faz assumindo o navegador aqui. */}
+          <ComputerInterventionCard conversationId={conversationId} preferredBotId={botId} />
+        </>
       )}
 
       <PendingApprovalBar

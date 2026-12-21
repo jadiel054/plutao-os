@@ -50,6 +50,8 @@ import {
   type RunRecord,
   type RunStorePort,
 } from "@/lib/runs/runStore";
+import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { stopOutcomeMessage } from "./serverQueue";
 
 export const SERVER_QUEUE_MAX = 3;
 export const SERVER_QUEUE_TEXT_MAX = 24_000;
@@ -151,6 +153,19 @@ export interface ServerQueueMessagePort {
     conversationId: string,
     itemId: string
   ): Promise<QueuedMessageRow | null>;
+  /**
+   * Linha assistant do stop, idempotente por runId: se já existe
+   * linha com metadata.stopRunId/stopRunIds cruzando `runIds` nesta
+   * conversa, devolve ELA (retry não duplica o aviso no histórico);
+   * senão grava e devolve a nova.
+   */
+  insertStopMessageIfAbsent(input: {
+    id: string;
+    conversationId: string;
+    content: string;
+    metadata: Record<string, unknown>;
+    runIds: string[];
+  }): Promise<QueuedMessageRow>;
 }
 
 const queuedPredicate = sql`${messages.metadata}->>'queueState' = 'queued'`;
@@ -315,6 +330,68 @@ export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
       )
       .returning(rowSelection);
     return rows[0] ? toRow(rows[0]) : null;
+  }
+
+  async insertStopMessageIfAbsent(
+    input: Parameters<ServerQueueMessagePort["insertStopMessageIfAbsent"]>[0]
+  ): Promise<QueuedMessageRow> {
+    // Predicado de idempotência por runId (primário ou qualquer um
+    // dos runs parados na mesma operação).
+    const matchFor = (metadata: ReturnType<typeof sql>) =>
+      sql.join(
+        input.runIds.map(
+          (runId) =>
+            sql`(${metadata}->>'stopRunId' = ${runId} or coalesce(${metadata}->'stopRunIds', '[]'::jsonb) @> jsonb_build_array(${runId}::text))`
+        ),
+        sql` or `
+      );
+    const findExisting = async (): Promise<QueuedMessageRow | null> => {
+      const rows = await this.db
+        .select(rowSelection)
+        .from(messages)
+        .where(
+          and(
+            eq(messages.conversationId, input.conversationId),
+            sql`(${matchFor(sql`${messages.metadata}`)})`
+          )
+        )
+        .orderBy(asc(messages.createdAt))
+        .limit(1);
+      return rows[0] ? toRow(rows[0]) : null;
+    };
+    const existing = await findExisting();
+    if (existing) return existing;
+    const db = this.db;
+    const rows = await db
+      .insert(messages)
+      .select(
+        db
+          .select({
+            id: sql`${input.id}::uuid`.as("id"),
+            conversationId: sql`${input.conversationId}::uuid`.as("conversationId"),
+            role: sql`'assistant'::text`.as("role"),
+            content: sql`${input.content}::text`.as("content"),
+            metadata: sql`${JSON.stringify(input.metadata)}::jsonb`.as("metadata"),
+            createdAt: sql`now()`.as("createdAt"),
+          })
+          .from(conversations)
+          .where(
+            and(
+              eq(conversations.id, input.conversationId),
+              sql`not exists (select 1 from messages m where m.conversation_id = ${input.conversationId}::uuid and (${matchFor(sql`m.metadata`)}))`
+            )
+          )
+      )
+      .returning(rowSelection);
+    if (rows[0]) return toRow(rows[0]);
+    // Corrida: outra requisição gravou primeiro — devolve a dela.
+    const raced = await findExisting();
+    if (raced) return raced;
+    throw new ServerQueueError(
+      "stop_sem_registro",
+      "Parei a execução, mas não consegui gravar o aviso na conversa.",
+      500
+    );
   }
 }
 
@@ -629,8 +706,82 @@ export type StopResult =
       gateCancelledKind: string | null;
       /** True quando não havia run ainda e o stop virou lápide. */
       tombstone?: boolean;
+      /** Tarefa parada nomeada (humanizada); null na lápide. */
+      objective: string | null;
+      /** Texto gravado no histórico (linha assistant do stop). */
+      message: string;
+      messageId: string | null;
+      /** False só se gravar o aviso falhou após parar (nomeado). */
+      messagePersisted: boolean;
     }
-  | { stopped: false; reason: string; message: string; status: "not_stopped" };
+  | {
+      stopped: false;
+      reason: string;
+      message: string;
+      status: "not_stopped";
+      /** Retry de stop já feito: aviso gravado, para exibir sem duplicar. */
+      objective?: string | null;
+      runId?: string | null;
+      stopMessage?: string | null;
+      messageId?: string | null;
+      messagePersisted?: boolean;
+    };
+
+const TOMBSTONE_OBJECTIVE =
+  "execução interrompida pelo usuário antes do primeiro passo";
+
+/**
+ * Grava o aviso do stop como linha assistant idempotente por runId
+ * na conversa onde o usuário parou — sobrevive a reload e o cliente
+ * exibe o mesmo texto/id sem duplicar. Falha ao gravar NÃO desfaz a
+ * parada: devolve o texto com messagePersisted:false nomeado.
+ */
+async function persistStopMessage(
+  port: ServerQueueMessagePort,
+  conversationId: string,
+  runs: RunRecord[],
+  gateCancelledKind: string | null
+): Promise<{
+  objective: string | null;
+  message: string;
+  messageId: string | null;
+  messagePersisted: boolean;
+}> {
+  const primary = runs[0]!;
+  const rawObjective = primary.objective?.trim();
+  const objective =
+    rawObjective && rawObjective !== TOMBSTONE_OBJECTIVE
+      ? humanizeActivityText(rawObjective, { maxLength: 140 }) || null
+      : null;
+  const content = stopOutcomeMessage({
+    kind: "stopped",
+    status: "stopped",
+    gateCancelledKind,
+    objective,
+  });
+  try {
+    const row = await port.insertStopMessageIfAbsent({
+      id: randomUUID(),
+      conversationId,
+      content,
+      metadata: {
+        origin: "stop",
+        stopRunId: primary.id,
+        stopRunIds: runs.map((run) => run.id),
+        ...(objective ? { objective } : {}),
+      },
+      runIds: runs.map((run) => run.id),
+    });
+    return {
+      objective,
+      message: row.content,
+      messageId: row.id,
+      messagePersisted: true,
+    };
+  } catch {
+    return { objective, message: content, messageId: null, messagePersisted: false };
+  }
+}
 
 export async function stopActiveRun(input: {
   userId: string;
@@ -680,11 +831,24 @@ export async function stopActiveRun(input: {
         input.conversationId
       );
       if (latest?.status === "stopped") {
+        // Retry do stop (resposta perdida/duplo clique): devolve o
+        // aviso já gravado — idempotente por runId, sem duplicar.
+        const persisted = await persistStopMessage(
+          port,
+          input.conversationId,
+          [latest],
+          null
+        );
         return {
           stopped: false,
           reason: "ja_parado",
           message: "A execução já estava parada.",
           status: "not_stopped",
+          objective: persisted.objective,
+          runId: latest.id,
+          stopMessage: persisted.message,
+          messageId: persisted.messageId,
+          messagePersisted: persisted.messagePersisted,
         };
       }
       try {
@@ -692,7 +856,7 @@ export async function stopActiveRun(input: {
           userId: input.userId,
           botId: botId ?? null,
           conversationId: input.conversationId,
-          objective: "execução interrompida pelo usuário antes do primeiro passo",
+          objective: TOMBSTONE_OBJECTIVE,
           createdBy: "user",
         });
         const { run: stopped } = await appendRunEvent(store, {
@@ -703,6 +867,12 @@ export async function stopActiveRun(input: {
           advanceEpoch: true,
           payload: { reason: "usuário pediu para parar antes do primeiro passo" },
         });
+        const persisted = await persistStopMessage(
+          port,
+          input.conversationId,
+          [stopped],
+          null
+        );
         return {
           stopped: true,
           runId: stopped.id,
@@ -710,6 +880,7 @@ export async function stopActiveRun(input: {
           status: "stopped",
           gateCancelledKind: null,
           tombstone: true,
+          ...persisted,
         };
       } catch (err) {
         // Corrida: um passo criou o run ativo entre a leitura e a
@@ -761,18 +932,38 @@ export async function stopActiveRun(input: {
     }
   }
   if (stoppedIds.length === 0) {
+    const persisted = await persistStopMessage(
+      port,
+      input.conversationId,
+      [...candidates.values()],
+      gateCancelledKind
+    );
     return {
       stopped: false,
       reason: "ja_parado",
       message: "A execução já estava parada.",
       status: "not_stopped",
+      objective: persisted.objective,
+      runId: [...candidates.keys()][0] ?? null,
+      stopMessage: persisted.message,
+      messageId: persisted.messageId,
+      messagePersisted: persisted.messagePersisted,
     };
   }
+  const persisted = await persistStopMessage(
+    port,
+    input.conversationId,
+    stoppedIds
+      .map((id) => candidates.get(id))
+      .filter((run): run is RunRecord => Boolean(run)),
+    gateCancelledKind
+  );
   return {
     stopped: true,
     runId: stoppedIds[0],
     runIds: stoppedIds,
     status: "stopped",
     gateCancelledKind,
+    ...persisted,
   };
 }

@@ -203,11 +203,16 @@ export function deriveTimelineReasoning(
           ? step.toolCall.fullOutput.trim()
           : "");
       if (observation) {
-        item = {
-          id: `observation-${step.toolCall.id}`,
-          index: timeline.length,
-          text: humanizeActivityText(observation),
-        };
+        const text = humanizeActivityText(observation);
+        // Dump interno (model/org/tool) humanizado vira frase genérica
+        // de registro: não é observação real, não entra na timeline.
+        if (!text.startsWith("Registrei o resultado da ação")) {
+          item = {
+            id: `observation-${step.toolCall.id}`,
+            index: timeline.length,
+            text,
+          };
+        }
       }
     }
     if (!item) continue;

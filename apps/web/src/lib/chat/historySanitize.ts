@@ -205,12 +205,24 @@ const PRESERVE_KEYS = new Set([
   "type",
   "role",
   "origin",
-  "model",
   "platform",
   "createdAt",
   "expiresAt",
   "durationMs",
   "index",
+]);
+
+/**
+ * Dump de provedor/modelo: chave interna em qualquer profundidade da
+ * metadata — sai do que vai para o cliente, nunca vira texto na tela.
+ */
+const INTERNAL_DUMP_KEYS = new Set([
+  "model",
+  "org",
+  "organization",
+  "modelId",
+  "orgId",
+  "providerId",
 ]);
 
 function sanitizeMetadataValue(value: unknown, key: string | null, depth: number): unknown {
@@ -240,7 +252,9 @@ function sanitizeMetadataValue(value: unknown, key: string | null, depth: number
       return evidenceToProse(rec) ?? value;
     }
     return Object.fromEntries(
-      Object.entries(rec).map(([k, v]) => [k, sanitizeMetadataValue(v, k, depth + 1)])
+      Object.entries(rec)
+        .filter(([k]) => !INTERNAL_DUMP_KEYS.has(k))
+        .map(([k, v]) => [k, sanitizeMetadataValue(v, k, depth + 1)])
     );
   }
   return value;

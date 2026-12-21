@@ -19,7 +19,8 @@ describe("executionTimeline (PR3)", () => {
     expect(out).not.toContain("segredo123");
     expect(out).not.toContain("https://");
     const plain = humanizeExecutionText(`navegou para ${long} e leu a tela`);
-    expect(plain).toContain("dashboard.kiwify.com.br/produtos");
+    expect(plain).toContain("kiwify/produtos");
+    expect(plain).not.toContain("dashboard.");
     expect(plain).not.toContain("segredo123");
   });
   it("timeline junta missão, evidência e computador", () => {

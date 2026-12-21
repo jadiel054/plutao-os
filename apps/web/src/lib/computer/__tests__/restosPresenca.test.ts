@@ -9,6 +9,8 @@ import {
   deriveComputerPresence,
   gatePlatformLabel,
   plainComputerError,
+  presenceObjectiveLabel,
+  runOriginLabel,
 } from "@/lib/computer/sessionPhase";
 import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
 import {
@@ -176,7 +178,7 @@ describe("termos internos — humanização central", () => {
     ["fontes da ferramenta: 3", "fontes consultadas"],
     ["operações de escrita aguardando", "ações que alteram dados"],
     ["ferramentas disponíveis: browser_navigate", "recursos que posso usar"],
-    ["esforço médio aplicado", "pensamento equilibrado"],
+    ["esforço médio aplicado", "aplicado"],
     ["o modelo não respondeu neste passo", "não consegui concluir este passo"],
     ["servidor não confirmou a fila", "não foi confirmado"],
     ["comando fora da allowlist de terminal", "comandos permitidos no terminal"],
@@ -222,5 +224,56 @@ describe("identidade estável do cabeçalho", () => {
     const bot = { name: "Bot Loja", isBot: true };
     expect(resolvePresenceIdentity(bot, { name: "Nix", isBot: false }).name).toBe("Nix");
     expect(resolvePresenceIdentity(bot, { name: "Plutão", isBot: false }, true).name).toBe("Plutão");
+  });
+});
+
+describe("restos 347 — origem cruzando superfície e fantasma antigo", () => {
+  it("source=bot + conversa diferente nomeia tarefa do chat principal", () => {
+    expect(
+      runOriginLabel({
+        source: "bot",
+        runConversationId: "conv-principal",
+        currentConversationId: "conv-sala",
+      })
+    ).toBe("tarefa do chat principal");
+    expect(
+      presenceObjectiveLabel("ver produtos na Kiwify", "tarefa do chat principal")
+    ).toBe("tarefa do chat principal: ver produtos na Kiwify");
+  });
+
+  it("mesma conversa ou source=conversation não inventa origem", () => {
+    expect(
+      runOriginLabel({
+        source: "bot",
+        runConversationId: "conv-sala",
+        currentConversationId: "conv-sala",
+      })
+    ).toBeNull();
+    expect(
+      runOriginLabel({
+        source: "conversation",
+        runConversationId: "conv-outra",
+        currentConversationId: "conv-sala",
+      })
+    ).toBeNull();
+    expect(presenceObjectiveLabel("ver produtos", null)).toBe("ver produtos");
+    expect(presenceObjectiveLabel(null, null)).toBeNull();
+  });
+
+  it("cancelado há mais de 15min sem passo continua fantasma (hasStep=false)", () => {
+    const p = deriveComputerPresence({
+      status: "offline",
+      loaded: true,
+      gatePending: false,
+      runStatus: "running",
+      lastGateClosed: {
+        outcome: "cancelled",
+        at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      },
+      hasStepAfterGateClose: false,
+    });
+    expect(p.cancelledWait).toBe(true);
+    expect(p.executing).toBe(false);
+    expect(p.label).toBe("espera cancelada");
   });
 });
