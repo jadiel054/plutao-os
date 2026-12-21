@@ -1255,7 +1255,7 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "mcp_oauth_registration_limits_ip_hash_window_start_pk": {
+        "mcp_oauth_registration_limits_pkey": {
           "name": "mcp_oauth_registration_limits_pkey",
           "columns": [
             "ip_hash",
