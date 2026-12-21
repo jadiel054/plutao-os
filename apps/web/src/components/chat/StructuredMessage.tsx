@@ -135,7 +135,7 @@ export function StructuredMessage({
 
       {toolGroups.length > 0 ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-[11px] text-[var(--text-muted)]">
-          <span className="opacity-60">Fontes de ferramenta</span>
+          <span className="opacity-60">Fontes consultadas</span>
           {toolGroups.map((group, gi) => (
             <span
               key={`src-${group.provider}-${gi}-${group.calls[0]?.id ?? ""}`}

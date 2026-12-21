@@ -875,3 +875,230 @@ describe("BotConversation — restos 347 (stop nomeado/latch/origem/fantasma)", 
     expect(screen.getByRole("button", { name: "Enviar" })).toBeTruthy();
   });
 });
+
+describe("BotConversation — fila drena (restos 349)", () => {
+  it("fim do turno relê o gate e a fila sai sem esperar o poll", async () => {
+    const encoder = new TextEncoder();
+    const releaseRef: { current: (() => void) | null } = { current: null };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        releaseRef.current = () => {
+          controller.enqueue(
+            encoder.encode(
+              'event: done\ndata: {"full":"turno 1 pronto","conversationId":"conv-1"}\n\n'
+            )
+          );
+          controller.close();
+        };
+      },
+    });
+    // Primeira leitura do gate só volta DURANTE o turno, dizendo
+    // running; as seguintes (refresh de fim de turno) dizem completed.
+    let gateCalls = 0;
+    const resolveFirstGateRef: { current: ((value: unknown) => void) | null } =
+      { current: null };
+    const gateDto = (status: string) => ({
+      gate: null,
+      run: {
+        id: "run-1",
+        status,
+        objective: "ver produtos na Kiwify",
+        botId: "bot-1",
+        conversationId: "conv-1",
+      },
+      superseded: null,
+      lastGateClosed: null,
+      source: "conversation",
+      hasStepAfterGateClose: null,
+    });
+    let chatCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        if (/\/gate(\?|$)/.test(u)) {
+          gateCalls += 1;
+          if (gateCalls === 1) {
+            return new Promise((resolve) => {
+              resolveFirstGateRef.current = (dto) =>
+                resolve({ ok: true, json: async () => dto });
+            });
+          }
+          return { ok: true, json: async () => gateDto("completed") };
+        }
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        chatCalls += 1;
+        if (chatCalls === 1) {
+          return {
+            ok: true,
+            headers: { get: (): string => "text/event-stream" },
+            body: stream,
+            json: async () => ({}),
+          };
+        }
+        return {
+          ok: true,
+          headers: { get: (): string => "application/json" },
+          json: async () => ({
+            message: { content: "turno da fila pronto" },
+            conversationId: "conv-1",
+          }),
+        };
+      })
+    );
+
+    render(
+      <BotConversation botId="bot-1" botName="Bot Loja" conversationId="conv-1" embedded />
+    );
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    fireEvent.change(input, { target: { value: "primeira tarefa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByRole("button", { name: "Parar" })).toBeTruthy();
+
+    // Poll velho chega no meio do turno: run running na presença.
+    resolveFirstGateRef.current?.(gateDto("running"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    fireEvent.change(input, { target: { value: "segunda tarefa" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enfileirar" }));
+    expect(await screen.findByText(/na fila: segunda tarefa/)).toBeTruthy();
+
+    releaseRef.current?.();
+    // Sem refresh de fim de turno, a presença seguiria running pelo
+    // poll velho e a fila só sairia no próximo poll (4s).
+    expect(await screen.findByText("turno da fila pronto")).toBeTruthy();
+    expect(chatCalls).toBe(2);
+    expect(gateCalls).toBeGreaterThan(1);
+  });
+
+  it(
+    "enfileirar de novo libera o hold do stop e a fila drena ao fim da execução",
+    async () => {
+      let phase: "run1" | "run2" | "completed" = "run1";
+      const gateDto = () => ({
+        gate: null,
+        run:
+          phase === "completed"
+            ? {
+                id: "run-2",
+                status: "completed",
+                objective: "tarefa nova do bot",
+                botId: "bot-1",
+                conversationId: "conv-1",
+              }
+            : {
+                id: phase === "run1" ? "run-1" : "run-2",
+                status: "running",
+                objective:
+                  phase === "run1" ? "tarefa antiga" : "tarefa nova do bot",
+                botId: "bot-1",
+                conversationId: "conv-1",
+              },
+        superseded: null,
+        lastGateClosed: null,
+        source: "conversation",
+        hasStepAfterGateClose: null,
+      });
+      let chatCalls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+          const u = String(url);
+          if (/\/gate(\?|$)/.test(u)) {
+            return { ok: true, json: async () => gateDto() };
+          }
+          if (u.includes("/api/chat/stop")) {
+            return {
+              ok: true,
+              json: async () => ({
+                stopped: true,
+                runId: "run-1",
+                runIds: ["run-1"],
+                status: "stopped",
+                objective: "tarefa antiga",
+                message: "Parei a tarefa «tarefa antiga».",
+                messageId: "msg-stop-1",
+                messagePersisted: true,
+              }),
+            };
+          }
+          if (u.includes("/api/chat/queue/claim")) {
+            return { ok: true, json: async () => ({ claimed: true, item: null }) };
+          }
+          if (u.includes("/api/chat/queue")) {
+            if (init?.method === "POST") {
+              const body = JSON.parse(init.body ?? "{}") as { text?: string };
+              return {
+                ok: true,
+                json: async () => ({
+                  item: { id: "srv-2", text: body.text ?? "", mode: "queue" },
+                  runId: "run-2",
+                }),
+              };
+            }
+            return {
+              ok: true,
+              json: async () => ({
+                items: [
+                  {
+                    id: "srv-held",
+                    text: "mensagem segurada",
+                    mode: "queue",
+                    clientId: "c-held",
+                  },
+                ],
+              }),
+            };
+          }
+          if (u.includes("/api/gates")) {
+            return { ok: true, json: async () => ({ gates: [] }) };
+          }
+          if (u.includes("/messages")) {
+            return { ok: true, json: async () => ({ messages: [] }) };
+          }
+          chatCalls += 1;
+          return {
+            ok: true,
+            headers: { get: (): string => "application/json" },
+            json: async () => ({
+              message: { content: `executei da fila ${chatCalls}` },
+              conversationId: "conv-1",
+            }),
+          };
+        })
+      );
+
+      render(
+        <BotConversation botId="bot-1" botName="Bot Loja" conversationId="conv-1" embedded />
+      );
+      const input = await screen.findByLabelText("Mensagem para Bot Loja");
+      expect(await screen.findByText(/na fila: mensagem segurada/)).toBeTruthy();
+
+      // Stop segura a fila; a execução seguinte (run-2, outra aba)
+      // aparece no refresh pós-stop.
+      phase = "run2";
+      fireEvent.click(await screen.findByRole("button", { name: "Parar" }));
+      expect(
+        await screen.findByText("Parei a tarefa «tarefa antiga».")
+      ).toBeTruthy();
+      // Execução nova (run-2) na presença: compositor em Enfileirar.
+      await waitFor(() =>
+        expect(input.getAttribute("placeholder")).toContain("Enfileirar")
+      );
+
+      // Enfileirar durante a execução nova libera o hold do stop.
+      fireEvent.change(input, { target: { value: "nova mensagem" } });
+      fireEvent.click(screen.getByRole("button", { name: "Enfileirar" }));
+      expect(await screen.findByText(/na fila: nova mensagem/)).toBeTruthy();
+
+      phase = "completed";
+      await waitFor(() => expect(chatCalls).toBe(2), { timeout: 7000 });
+      expect(await screen.findByText("executei da fila 2")).toBeTruthy();
+    },
+    10000
+  );
+});

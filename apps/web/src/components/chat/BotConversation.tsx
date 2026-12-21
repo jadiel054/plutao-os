@@ -131,9 +131,13 @@ export function BotConversation({
   const sendNowInFlightRef = useRef(new Set<string>());
   const [sendNowInFlight, setSendNowInFlight] = useState<ReadonlySet<string>>(new Set());
   const stoppedTurnRef = useRef<number | null>(null);
-  // Latch pós-stop: run parado aqui não volta a "trabalhando" por
-  // poll velho entre o clique e a releitura do gate (fantasma).
-  const [stoppedRunId, setStoppedRunId] = useState<string | null>(null);
+  // Latch pós-stop: TODOS os runs parados aqui (conversa + bot) não
+  // voltam a "trabalhando" por poll velho entre o clique e a
+  // releitura do gate (fantasma) — um run só não cobria o run do bot
+  // em outra conversa que o poll seguinte trazia.
+  const [stoppedRunIds, setStoppedRunIds] = useState<ReadonlySet<string>>(
+    new Set()
+  );
   // Presença única (Fatia D): gate/run por identidade, não só o turno
   // local — sem turno, bot parado em login não é "pronto".
   const {
@@ -143,7 +147,7 @@ export function BotConversation({
   } = usePendingGate(conversationId, botId);
   const gateExtra = gateDto as (typeof gateDto & GateDtoExtra) | null;
   const runLatchedStopped = Boolean(
-    gateDto?.run?.id && gateDto.run.id === stoppedRunId
+    gateDto?.run?.id && stoppedRunIds.has(gateDto.run.id)
   );
   const presence = deriveComputerPresence({
     runStatus: runLatchedStopped ? null : (gateDto?.run?.status ?? null),
@@ -301,6 +305,10 @@ export function BotConversation({
         "Credencial detectada e mascarada antes de enfileirar. Use Conectores para ligar APIs e revogue a chave se vazou em texto claro."
       );
     }
+    // Enfileirar de novo é pedido novo do usuário: libera a fila
+    // segurada pelo stop anterior, senão ela nunca drenava ao fim da
+    // execução seguinte (hold só caía no envio direto/steer).
+    queueHoldRef.current = false;
     const item: QueuedBotMessage = {
       id: crypto.randomUUID(),
       text: redacted.text || "Leia o arquivo anexado e siga a instrução dele.",
@@ -741,6 +749,10 @@ export function BotConversation({
         abortRef.current = null;
         setSending(false);
         sendingRef.current = false;
+        // Fim do turno relê gate/run na hora: sem isso a presença
+        // seguia "executando" pelo poll velho (até 4s) e a fila da
+        // sala não drenava — o efeito de despacho via executing=true.
+        void refreshGate();
       }
     }
   }
@@ -754,8 +766,20 @@ export function BotConversation({
     // desconhecida retoma quando a primeira leitura volta.
     if (conversationId && !gateLoaded) return;
     void dispatchNextQueued();
+    // gateDto run id/status nas deps: a transição do run do servidor
+    // (running→terminal/ausente, ou troca de run) reavalia o despacho
+    // mesmo quando presence.executing não muda de valor entre polls.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sending, queue, loading, presence.executing, gateLoaded, conversationId]);
+  }, [
+    sending,
+    queue,
+    loading,
+    presence.executing,
+    gateLoaded,
+    conversationId,
+    gateDto?.run?.id,
+    gateDto?.run?.status,
+  ]);
 
   async function stop() {
     stoppedTurnRef.current = turnRef.current;
@@ -763,7 +787,9 @@ export function BotConversation({
     // Latch otimista no run que a tela lia: presença/compositor param
     // na hora, sem esperar o poll confirmar (fantasma pós-stop).
     const optimisticRunId = gateDto?.run?.id ?? null;
-    if (optimisticRunId) setStoppedRunId(optimisticRunId);
+    if (optimisticRunId) {
+      setStoppedRunIds((prev) => new Set(prev).add(optimisticRunId));
+    }
     abortRef.current?.abort();
     setSending(false);
     sendingRef.current = false;
@@ -780,12 +806,27 @@ export function BotConversation({
       conversationId,
       botId,
       executionInFlight: true,
+      objectiveHint: gateDto?.run?.objective ?? null,
     });
     if (outcome.kind === "failed") {
-      // Parada não confirmada: latch cai, presença volta à verdade.
-      setStoppedRunId((prev) => (prev === optimisticRunId ? null : prev));
-    } else if (outcome.runId) {
-      setStoppedRunId(outcome.runId);
+      // Parada não confirmada: latch otimista cai, presença volta à verdade.
+      if (optimisticRunId) {
+        setStoppedRunIds((prev) => {
+          const next = new Set(prev);
+          next.delete(optimisticRunId);
+          return next;
+        });
+      }
+    } else {
+      // Latch cobre TODOS os runs que o servidor parou (runIds).
+      const stoppedIds = outcome.runIds?.length
+        ? outcome.runIds
+        : outcome.runId
+          ? [outcome.runId]
+          : [];
+      if (stoppedIds.length > 0) {
+        setStoppedRunIds((prev) => new Set([...prev, ...stoppedIds]));
+      }
     }
     // Aviso gravado no servidor entra na conversa uma vez só (id da
     // linha; reload traz o mesmo) — notice fica só com o transitório.

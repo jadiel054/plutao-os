@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, asc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, notInArray, or } from "drizzle-orm";
 import { createDb, runGates, runs } from "@plutao/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { listPendingGates } from "@/lib/connectors/gates";
@@ -7,6 +7,10 @@ import { describeWriteGate } from "@/lib/connectors/gateDetailView";
 import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
 
 export const runtime = "nodejs";
+
+/** Run encerrado não espera ninguém: gate pendente órfão de run
+ * terminal (completed/failed/stopped/superseded) não vira toast. */
+const TERMINAL_RUN_STATUSES = ["completed", "failed", "stopped", "superseded"];
 
 /**
  * GET /api/confirmations/pending — confirmações pendentes do usuário
@@ -48,11 +52,12 @@ export async function GET() {
       .where(
         and(
           eq(runs.userId, user.id),
+          notInArray(runs.status, TERMINAL_RUN_STATUSES),
           eq(runGates.status, "pending"),
           or(isNull(runGates.expiresAt), gt(runGates.expiresAt, new Date()))
         )
       )
-      .orderBy(asc(runGates.createdAt))
+      .orderBy(desc(runGates.createdAt))
       .limit(20);
   } catch {
     runGateRows = [];
@@ -66,6 +71,7 @@ export async function GET() {
       target: g.target,
       summary: g.summary,
       contentPreview: g.contentPreview,
+      createdAt: g.createdAt ? new Date(g.createdAt).toISOString() : null,
       expiresAt: g.expiresAt ? new Date(g.expiresAt).toISOString() : null,
       detail: describeWriteGate({
         provider: g.provider,

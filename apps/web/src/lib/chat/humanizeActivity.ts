@@ -13,7 +13,15 @@
 import { shortenUrlsInText, shortUrlForDisplay } from "./shortUrl";
 
 const STATUS_TOKEN =
-  /ACTION_OK|WAITING_HUMAN_(LOGIN|CHALLENGE|CONFIRMATION)|SESSION_(UNAVAILABLE|NOT_FOUND|CLOSED|EXPIRED)/;
+  /ACTION_OK|WAITING_HUMAN_(LOGIN|CHALLENGE|CONFIRMATION)|WAITING_LOGIN|MANUAL_LOGIN|GATE_PENDING|SESSION_(UNAVAILABLE|NOT_FOUND|CLOSED|EXPIRED)/;
+
+/**
+ * Chaves de dump interno de tela/tool (snapshot cru): title/text/
+ * elements/href/screenshot/name/value nunca são conteúdo da tela —
+ * são a leitura interna que o modelo ecoou (bateria #349, ML).
+ */
+const INTERNAL_JSON_KEY_PATTERN =
+  /"(?:status|pageUrl|pageTitle|snapshot|snapshotText|elements|href|screenshot|title|text|name|value|label|role|index|inputType|placeholder|tool|capability|provider|gateId|runId|conversationId|botId|epoch|model|modelId|providerId|orgId)"\s*:/;
 
 /** Nome humano de ferramenta/capacidade — nunca o identificador cru. */
 const TOOL_LABELS: Record<string, string> = {
@@ -96,6 +104,10 @@ const STATE_LABELS: Record<string, string> = {
   gate_pending: "aguardando sua aprovação",
   waiting_login: "esperando seu login",
   manual_login: "login manual",
+  snapshot: "leitura da tela",
+  screenshot: "captura da tela",
+  fallback: "contingência",
+  streaming: "transmissão",
   computer: "navegador",
   blocked: "bloqueado",
   verifying: "verificando resultado",
@@ -150,21 +162,63 @@ function humanizeParsed(parsed: Record<string, unknown>): string | null {
     "intervention", "observation", "detail", "error", "ok",
     // Dump de provedor/modelo nunca é conteúdo da tela.
     "model", "org", "organization", "modelId", "orgId", "providerId",
+    // Dump de leitura de tela (snapshot cru ecoado pelo modelo):
+    // elements/href/screenshot são internos por si; title/text/name/
+    // value só em combinação de elemento/página (abaixo), para não
+    // apagar exemplo de código legítimo com uma chave comum.
+    "elements", "href", "screenshot", "snapshot", "snapshotText",
+    "page", "inputType", "placeholder",
   ]);
   const keys = Object.keys(parsed);
+  const has = (key: string) => keys.includes(key);
+  const screenDump =
+    has("elements") ||
+    has("screenshot") ||
+    has("snapshot") ||
+    has("snapshotText") ||
+    (has("title") && (has("text") || has("url"))) ||
+    (has("name") && has("value")) ||
+    (has("label") && (has("href") || has("role") || has("index"))) ||
+    (has("index") && has("role")) ||
+    (has("text") && has("elements"));
+  if (screenDump) {
+    const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+    return title
+      ? `Li a tela “${title.slice(0, 80)}” no navegador. Veja na aba Computador.`
+      : "Li a tela no navegador. Veja na aba Computador.";
+  }
   if (keys.some((k) => internalKeys.has(k))) {
     return "Registrei o resultado da ação. Veja os detalhes na aba Execução.";
   }
   return null;
 }
 
-/** Remove/humaniza objetos JSON embutidos (inclusive aninhados) com cara de tool. */
+/** Array de elementos/dump interno (não é exemplo de código). */
+function humanizeParsedArray(parsed: unknown[]): string | null {
+  const objects = parsed.filter(
+    (item): item is Record<string, unknown> =>
+      Boolean(item) && typeof item === "object" && !Array.isArray(item)
+  );
+  if (objects.length === 0) return null;
+  for (const item of objects) {
+    const humanized = humanizeParsed(item);
+    if (humanized) return humanized;
+  }
+  return null;
+}
+
+/** Remove/humaniza JSON embutido (objeto/array, inclusive truncado) com cara de tool/tela. */
 export function scrubEmbeddedJson(text: string): string {
   let out = text;
   for (let guard = 0; guard < 8; guard++) {
-    const start = out.indexOf("{");
-    if (start < 0) break;
-    let depth = 0;
+    const brace = out.indexOf("{");
+    const bracket = out.indexOf("[");
+    const starts = [brace, bracket].filter((i) => i >= 0);
+    if (starts.length === 0) break;
+    const start = Math.min(...starts);
+    // Pilha de fechamentos esperados, ciente de string/escape: array de
+    // elementos vira uma unidade só (sem sobrar "[ ]" na tela).
+    const stack: string[] = [];
     let end = -1;
     let inString = false;
     let escaped = false;
@@ -176,16 +230,32 @@ export function scrubEmbeddedJson(text: string): string {
       }
       if (ch === "\\") escaped = true;
       else if (ch === '"') inString = !inString;
-      else if (!inString && ch === "{") depth++;
-      else if (!inString && ch === "}") {
-        depth--;
-        if (depth === 0) {
+      else if (!inString && (ch === "{" || ch === "[")) {
+        stack.push(ch === "{" ? "}" : "]");
+      } else if (!inString && (ch === "}" || ch === "]")) {
+        if (stack[stack.length - 1] !== ch) break;
+        stack.pop();
+        if (stack.length === 0) {
           end = i;
           break;
         }
       }
     }
-    if (end < 0) break;
+    if (end < 0) {
+      // Snapshot truncado (corte no meio do JSON, sem fechamento):
+      // com chave interna, o resto inteiro é dump — nunca vai cru.
+      const rest = out.slice(start);
+      if (STATUS_TOKEN.test(rest) || INTERNAL_JSON_KEY_PATTERN.test(rest)) {
+        const title = rest.match(/"title"\s*:\s*"([^"]{1,80})"/)?.[1]?.trim();
+        const replacement = /"(?:elements|snapshot|snapshotText|screenshot|href)"/.test(rest)
+          ? title
+            ? `Li a tela “${title}” no navegador. Veja na aba Computador.`
+            : "Li a tela no navegador. Veja na aba Computador."
+          : "Registrei o resultado da ação. Veja os detalhes na aba Execução.";
+        return `${out.slice(0, start)}${replacement}`;
+      }
+      break;
+    }
     const chunk = out.slice(start, end + 1);
     let replacement: string | null = null;
     try {
@@ -193,12 +263,13 @@ export function scrubEmbeddedJson(text: string): string {
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         replacement = humanizeParsed(parsed as Record<string, unknown>);
       } else if (Array.isArray(parsed)) {
-        replacement = "Registrei o resultado da ação. Veja os detalhes na aba Execução.";
+        replacement = humanizeParsedArray(parsed);
       }
     } catch {
-      replacement = STATUS_TOKEN.test(chunk)
-        ? "Registrei o resultado da ação. Veja os detalhes na aba Execução."
-        : null;
+      replacement =
+        STATUS_TOKEN.test(chunk) || INTERNAL_JSON_KEY_PATTERN.test(chunk)
+          ? "Registrei o resultado da ação. Veja os detalhes na aba Execução."
+          : null;
     }
     if (replacement === null) {
       const rest = scrubEmbeddedJson(out.slice(end + 1));
@@ -298,6 +369,38 @@ const TERM_REPLACEMENTS: Array<[RegExp, string | ((match: string, ...groups: str
   // Host interno do bot nunca aparece: é o computador dele, não um site.
   [/\b[a-z0-9-]+\.plutao\.internal\b/gi, "navegador"],
   [/\b[a-z0-9-]+\.internal\b/gi, "navegador"],
+  // Restos #349 (ML/JSON/provedor): estados/ids internos soltos.
+  [/\bWAITING_LOGIN\b/g, "esperando seu login"],
+  [/\bMANUAL_LOGIN\b/g, "login manual"],
+  [/\bGATE_PENDING\b/g, "aguardando sua aprovação"],
+  [/\bwaiting_login\b/gi, "esperando seu login"],
+  [/\bmanual_login\b/gi, "login manual"],
+  [/\bgate_pending\b/gi, "aguardando sua aprovação"],
+  [/\bwaiting_human_login\b/gi, "esperando seu login"],
+  // Ids internos com valor: somem inteiros (nunca o valor cru na tela).
+  [/\b(?:runId|gateId|conversationId|botId|messageId|modelId|providerId|orgId|run_id|gate_id)\s*[:=]\s*[^\s,;]+/g, ""],
+  [/\b(?:runId|gateId|conversationId|botId|messageId|modelId|providerId|orgId)\s+[A-Za-z0-9][\w-]{3,}/g, ""],
+  [/\b(?:runId|gateId)\b/g, "tarefa"],
+  [/\bepoch\s*[:=]?\s*\d+\b/gi, ""],
+  [/\bepoch\b/gi, ""],
+  [/\bsnapshotText\b/g, "leitura da tela"],
+  [/\bsnapshot da tela\b/gi, "leitura da tela"],
+  [/\bsnapshot\b/gi, "leitura da tela"],
+  [/\bscreenshot\b/gi, "captura da tela"],
+  [/\bhref\s*=\s*[^\s)]+/gi, ""],
+  [/\bhref\b/gi, "link"],
+  [/\bdata:image\/[a-z+]+;base64,[A-Za-z0-9+/=]+/gi, "captura da tela"],
+  [/\b(?:usedFallback|modelFallback|fallbackAttempted)\b/g, "contingência"],
+  [/\bfallback de modelo\b/gi, "contingência de modelo"],
+  [/\brota de fallback\b/gi, "rota de contingência"],
+  [/\bfallback\b/gi, "contingência"],
+  [/\b(?:durante o|no|em) streaming\b/gi, "respondendo"],
+  [/\bstreaming\b/gi, "transmissão"],
+  // Id de modelo/provedor solto nunca narra a tela: vira "modelo
+  // escolhido" (sem duplicar quando já vem precedido de "modelo").
+  [/\bmodelo\s+(?:[a-z]+\/)?(?:gpt-oss-\d+b|gpt-[a-z0-9]+(?:[.-][a-z0-9]+)*|grok-[a-z0-9]+(?:[.-][a-z0-9]+)*|gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*|claude-[a-z0-9]+(?:[.-][a-z0-9]+)*|llama-[a-z0-9]+(?:[.-][a-z0-9]+)*|deepseek-[a-z0-9]+(?:[.-][a-z0-9]+)*)\b/gi, "modelo escolhido"],
+  [/\b(?:openai|groq|anthropic|xai|google)\/(?:gpt-oss-\d+b|gpt-[a-z0-9]+(?:[.-][a-z0-9]+)*|grok-[a-z0-9]+(?:[.-][a-z0-9]+)*|gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*|claude-[a-z0-9]+(?:[.-][a-z0-9]+)*)\b/gi, "modelo escolhido"],
+  [/\b(?:gpt-oss-\d+b|gpt-[a-z0-9]+(?:[.-][a-z0-9]+)*|grok-[a-z0-9]+(?:[.-][a-z0-9]+)*|gemini-[a-z0-9]+(?:[.-][a-z0-9]+)*|claude-[a-z0-9]+(?:[.-][a-z0-9]+)*|llama-[a-z0-9]+(?:[.-][a-z0-9]+)*|deepseek-[a-z0-9]+(?:[.-][a-z0-9]+)*)\b/gi, "modelo escolhido"],
   [/\bgate mantido\b/gi, "login ainda aguardando você"],
   [/\bgate\b/gi, "espera de login"],
   [/\bsuperseded\b/gi, "substituída por um pedido novo"],

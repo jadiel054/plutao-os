@@ -36,6 +36,11 @@ export async function POST(req: NextRequest) {
       conversationId: body.conversationId,
       botId: isUuid(body.botId) ? body.botId : null,
       executionInFlight: body.executionInFlight === true,
+      // Objetivo que a tela lia: só nomeia sem objetivo real no servidor.
+      objectiveHint:
+        typeof body.objectiveHint === "string" && body.objectiveHint.trim()
+          ? body.objectiveHint.trim().slice(0, 200)
+          : null,
     });
     return NextResponse.json(result);
   } catch (err) {

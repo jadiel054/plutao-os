@@ -156,6 +156,12 @@ export interface RunStorePort {
    * por quem chama).
    */
   findActiveRunForBot(botId: string): Promise<RunRecord | null>;
+  /**
+   * Run vigente do bot COM gate pendente (o mais recente), em qualquer
+   * conversa. O run mais recente do bot pode ser outro, sem gate (ex.:
+   * run da sala) — ele não pode sombrear a espera aberta (restos 349).
+   */
+  findActiveRunWithPendingGateForBot(botId: string): Promise<RunRecord | null>;
   listEvents(runId: string): Promise<RunEventRecord[]>;
   getPendingGate(runId: string): Promise<GateRecord | null>;
   /** Gate por identidade, qualquer status (null se não existir). */
@@ -732,6 +738,25 @@ export class DrizzleRunStore implements RunStorePort {
       .orderBy(desc(runs.createdAt))
       .limit(1);
     return rows[0] ? toRunRecord(rows[0]) : null;
+  }
+
+  async findActiveRunWithPendingGateForBot(
+    botId: string
+  ): Promise<RunRecord | null> {
+    const rows = await this.db
+      .select({ run: runs })
+      .from(runs)
+      .innerJoin(runGates, eq(runGates.runId, runs.id))
+      .where(
+        and(
+          eq(runs.botId, botId),
+          notInArray(runs.status, ["completed", "failed", "stopped", "superseded"]),
+          eq(runGates.status, "pending")
+        )
+      )
+      .orderBy(desc(runGates.createdAt))
+      .limit(1);
+    return rows[0] ? toRunRecord(rows[0].run) : null;
   }
 
   async listEvents(runId: string): Promise<RunEventRecord[]> {

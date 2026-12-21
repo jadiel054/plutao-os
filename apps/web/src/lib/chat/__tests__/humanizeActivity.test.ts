@@ -118,3 +118,56 @@ describe("humanizeActivity — restos 347 (termos/dump)", () => {
     expect(sanitizeAssistantHistoryContent(dump)).not.toMatch(/gpt-oss|org_123|\{/);
   });
 });
+
+describe("humanizeActivity — restos 349 (JSON de tela/termos/provedor)", () => {
+  it("JSON title/text/elements/href/screenshot/name/value nunca vai cru nem vaza valor", () => {
+    const samples = [
+      '{"title":"Mercado Livre","text":"Entre Crie a sua conta","elements":[{"index":1,"role":"link","label":"Entre","href":"https://www.mercadolivre.com.br/login?x=segredo"}],"screenshot":"data:image/png;base64,iVBORw0KGgo="}',
+      '{"elements":[{"name":"email","value":"jadiel@exemplo.com"}]}',
+      '{"name":"senha","value":"nao-vaza"}',
+      '{"href":"https://exemplo.com/login?token=abc"}',
+      '{"screenshot":"iVBORw0KGgoAAAANSUhEUg"}',
+      '[{"index":2,"role":"link","label":"Entre","href":"https://exemplo.com/login"}]',
+    ];
+    for (const sample of samples) {
+      const out = humanizeActivityText(sample);
+      expect(out, sample).not.toMatch(/\{|\[|href|screenshot|segredo|nao-vaza|jadiel@|iVBOR|elements/);
+    }
+    expect(humanizeActivityText(samples[0])).toContain("Mercado Livre");
+  });
+
+  it("snapshot truncado (JSON sem fechamento) não vaza o resto", () => {
+    const truncated =
+      'Li a tela: {"title":"Mercado Livre","text":"Entre","elements":[{"label":"Entre","href":"https://www.mercadolivre.com.br/login?sig=segredo"},{"label":"Compr';
+    const out = humanizeActivityText(truncated);
+    expect(out).not.toMatch(/\{|href|segredo|elements|sig=/);
+    expect(out).toContain("Mercado Livre");
+    const noTitle = humanizeActivityText('{"elements":[{"label":"Entre","href":"https://x/login');
+    expect(noTitle).not.toMatch(/\{|href|elements/);
+  });
+
+  it("exemplo de código legítimo continua preservado", () => {
+    expect(humanizeActivityText('exemplo: {"nome":"Plutão","idade":3}')).toContain('"nome"');
+    expect(humanizeActivityText("itens [1, 2, 3] da lista")).toContain("[1, 2, 3]");
+  });
+
+  it("termos waiting_login/manual_login/gate_pending/ids/epoch/snapshot/fallback/streaming/modelo somem", () => {
+    const out = humanizeActivityText(
+      "waiting_login manual_login gate_pending runId: abc-123 gateId=xyz-789 epoch 4 snapshot fallback streaming modelo openai/gpt-oss-20b grok-4.6 gemini-3.1-flash-lite"
+    );
+    expect(out).not.toMatch(
+      /waiting_login|manual_login|gate_pending|runId|gateId|abc-123|xyz-789|epoch|snapshot|fallback|streaming|gpt-oss|grok-4|gemini-3/i
+    );
+    expect(out).toContain("esperando seu login");
+    expect(out).toContain("login manual");
+    expect(out).toContain("aguardando sua aprovação");
+    expect(out).toContain("leitura da tela");
+    expect(out).toContain("contingência");
+    expect(humanizeStateLabel("waiting_login")).toBe("esperando seu login");
+    expect(humanizeStateLabel("manual_login")).toBe("login manual");
+    expect(humanizeStateLabel("gate_pending")).toBe("aguardando sua aprovação");
+    expect(humanizeStateLabel("snapshot")).toBe("leitura da tela");
+    expect(humanizeStateLabel("fallback")).toBe("contingência");
+    expect(humanizeStateLabel("streaming")).toBe("transmissão");
+  });
+});

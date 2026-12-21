@@ -30,7 +30,87 @@ type RunGate = {
   conversationId: string | null;
   botId: string | null;
   objective: string;
+  createdAt?: string | null;
 };
+
+type WriteGate = ApprovalReviewGate & { createdAt?: string | null };
+
+export type PendingConfirmation = {
+  type: "write" | "run";
+  id: string;
+  createdAt: string | null;
+};
+
+function createdAtMs(value: string | null | undefined): number {
+  const ms = value ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Fila única de confirmações visíveis (não-snoozed), mais recente
+ * primeiro — write e run disputam só por createdAt, sem prioridade
+ * de tipo: login novo abre antes de write antigo.
+ */
+export function visibleConfirmationQueue(
+  writeGates: Array<{ id: string; createdAt?: string | null }>,
+  runGates: Array<{ id: string; createdAt?: string | null }>,
+  snoozedIds: ReadonlySet<string>
+): PendingConfirmation[] {
+  return [
+    ...writeGates.map(
+      (g): PendingConfirmation => ({ type: "write", id: g.id, createdAt: g.createdAt ?? null })
+    ),
+    ...runGates.map(
+      (g): PendingConfirmation => ({ type: "run", id: g.id, createdAt: g.createdAt ?? null })
+    ),
+  ]
+    .filter((item) => !snoozedIds.has(item.id))
+    .sort((a, b) => createdAtMs(b.createdAt) - createdAtMs(a.createdAt));
+}
+
+/** Próxima confirmação a abrir: a mais recente da fila visível. */
+export function selectNextConfirmation(
+  writeGates: Array<{ id: string; createdAt?: string | null }>,
+  runGates: Array<{ id: string; createdAt?: string | null }>,
+  snoozedIds: ReadonlySet<string>
+): PendingConfirmation | null {
+  return visibleConfirmationQueue(writeGates, runGates, snoozedIds)[0] ?? null;
+}
+
+/**
+ * Confirmar uma espera de login é o card seguro/manual — na folha ele
+ * aparece abaixo; se não aparecer (card invisível), o caminho nomeado
+ * é abrir a conversa/sala onde a espera vive. Nunca só "Rejeitar".
+ */
+export function runGateConfirmTarget(gate: {
+  kind: string;
+  conversationId: string | null;
+  botId: string | null;
+}): { heading: string; href: string | null; linkLabel: string | null } {
+  const heading =
+    gate.kind === "manual_login"
+      ? "Confirmar — login manual no navegador"
+      : gate.kind === "login_code"
+        ? "Confirmar — entrar com código no card seguro"
+        : gate.kind === "login_password"
+          ? "Confirmar — entrar no card seguro"
+          : "Confirmar — concluir esta espera na conversa";
+  if (gate.botId) {
+    return {
+      heading,
+      href: `/escritorio/${encodeURIComponent(gate.botId)}`,
+      linkLabel: "Abrir a sala do bot para confirmar o login",
+    };
+  }
+  if (gate.conversationId) {
+    return {
+      heading,
+      href: `/chat?conversation=${encodeURIComponent(gate.conversationId)}`,
+      linkLabel: "Abrir a conversa para confirmar o login",
+    };
+  }
+  return { heading, href: null, linkLabel: null };
+}
 
 /** Rotas onde o card já vive na conversa (toast duplicaria). */
 export function confirmationToastSuppressed(pathname: string | null): boolean {
@@ -45,7 +125,7 @@ export function confirmationToastSuppressed(pathname: string | null): boolean {
 
 export function GlobalPendingConfirmations() {
   const pathname = usePathname();
-  const [writeGates, setWriteGates] = useState<ApprovalReviewGate[]>([]);
+  const [writeGates, setWriteGates] = useState<WriteGate[]>([]);
   const [runGates, setRunGates] = useState<RunGate[]>([]);
   const [snoozedIds, setSnoozedIds] = useState<ReadonlySet<string>>(new Set());
   const [runReviewId, setRunReviewId] = useState<string | null>(null);
@@ -66,7 +146,7 @@ export function GlobalPendingConfirmations() {
       }
       if (!res.ok) return; // mantém a última lista
       const data = (await res.json()) as {
-        writeGates?: ApprovalReviewGate[];
+        writeGates?: WriteGate[];
         runGates?: RunGate[];
       };
       if (!mountedRef.current) return;
@@ -100,13 +180,16 @@ export function GlobalPendingConfirmations() {
     ...writeGates.map((g) => g.id),
     ...runGates.map((g) => g.id),
   ];
-  const visibleIds = pendingIds.filter((id) => !snoozedIds.has(id));
+  const visibleQueue = visibleConfirmationQueue(writeGates, runGates, snoozedIds);
+  const visibleIds = visibleQueue.map((item) => item.id);
   const sheetOpen = Boolean(review.reviewGate || runReviewId);
   const runReview = runGates.find((g) => g.id === runReviewId) ?? null;
 
   const openFirst = () => {
-    if (writeGates.length > 0) review.open(writeGates[0].id);
-    else if (runGates.length > 0) setRunReviewId(runGates[0].id);
+    const next = selectNextConfirmation(writeGates, runGates, snoozedIds);
+    if (!next) return;
+    if (next.type === "write") review.open(next.id);
+    else setRunReviewId(next.id);
   };
 
   const toasts: ToastMessage[] =
@@ -139,6 +222,12 @@ export function GlobalPendingConfirmations() {
           body: JSON.stringify({ action: "cancel", gateId: gate.id }),
         }
       );
+      if (res.status === 409) {
+        // Espera já mudou de estado (resolvida/cancelada em outra
+        // tela): relê a fila — a folha fecha se ela sumiu, sem erro.
+        void refresh();
+        return;
+      }
       if (!res.ok) throw new Error("cancel failed");
       setRunReviewId(null);
       void refresh();
@@ -167,7 +256,7 @@ export function GlobalPendingConfirmations() {
           void refresh();
         }}
       />
-      {runReview?.conversationId
+      {runReview
         ? createPortal(
             <div
               role="dialog"
@@ -207,15 +296,52 @@ export function GlobalPendingConfirmations() {
                   </p>
                 ) : null}
                 {/* Confirmar = o próprio card (guardar/usar login, assumir
-                    e devolver); rejeitar = cancelar a espera por identidade. */}
-                <SecureCredentialCard
-                  conversationId={runReview.conversationId}
-                  preferredBotId={runReview.botId}
-                />
-                <ComputerInterventionCard
-                  conversationId={runReview.conversationId}
-                  preferredBotId={runReview.botId}
-                />
+                    e devolver), nomeado mesmo se o card não aparecer aqui;
+                    rejeitar = cancelar a espera por identidade. */}
+                {(() => {
+                  const confirm = runGateConfirmTarget(runReview);
+                  return (
+                    <div
+                      data-testid="run-gate-confirm"
+                      className="mb-3 rounded-2xl border border-[var(--selo)]/40 bg-[color-mix(in_srgb,var(--selo)_8%,transparent)] px-3.5 py-3"
+                    >
+                      <p className="text-[13px] font-bold text-[var(--text-primary)]">
+                        {confirm.heading}
+                      </p>
+                      <p className="mt-1 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                        Confirme pelo card seguro/manual abaixo. Se ele não
+                        aparecer aqui, a espera continua aberta na conversa —
+                        abra por este caminho para confirmar:
+                      </p>
+                      {confirm.href && confirm.linkLabel ? (
+                        <a
+                          href={confirm.href}
+                          data-testid="run-gate-confirm-link"
+                          className="plutao-press mt-2 inline-flex min-h-11 items-center justify-center rounded-full bg-[var(--selo)] px-5 text-[13px] font-bold text-[var(--base)] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--selo)]"
+                        >
+                          {confirm.linkLabel}
+                        </a>
+                      ) : (
+                        <p className="mt-2 text-[13px] font-semibold text-[var(--text-primary)]">
+                          Estado: aguardando você confirmar na conversa desta
+                          tarefa.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+                {runReview.conversationId ? (
+                  <>
+                    <SecureCredentialCard
+                      conversationId={runReview.conversationId}
+                      preferredBotId={runReview.botId}
+                    />
+                    <ComputerInterventionCard
+                      conversationId={runReview.conversationId}
+                      preferredBotId={runReview.botId}
+                    />
+                  </>
+                ) : null}
                 {cancelError ? (
                   <p role="alert" className="mt-3 rounded-2xl border border-red-400/35 bg-red-500/10 px-3.5 py-3 text-[13px] leading-relaxed text-red-200">
                     {cancelError}
@@ -223,7 +349,7 @@ export function GlobalPendingConfirmations() {
                 ) : null}
                 <button
                   type="button"
-                  disabled={cancelling}
+                  disabled={cancelling || !runReview.conversationId}
                   onClick={() => void cancelRunGate(runReview)}
                   className="plutao-press mt-3 inline-flex min-h-11 w-full items-center justify-center rounded-full border border-red-400/45 bg-red-500/10 px-5 text-[13px] font-bold text-red-200 transition hover:bg-red-500/16 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-300 disabled:cursor-wait disabled:opacity-60 cursor-pointer"
                 >

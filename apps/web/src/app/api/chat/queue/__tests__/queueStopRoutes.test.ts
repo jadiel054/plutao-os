@@ -130,8 +130,17 @@ describe("rotas da fila (Fatia E)", () => {
 describe("rota do stop (Fatia E)", () => {
   it("stop confirmado devolve stopped/status; sem execução nomeia sem erro HTTP", async () => {
     h.stopActiveRun.mockResolvedValueOnce({ stopped: true, runId: "run-1", status: "stopped" });
-    const stopped = await STOP(req("/api/chat/stop", { conversationId: CONV }));
+    const stopped = await STOP(
+      req("/api/chat/stop", {
+        conversationId: CONV,
+        objectiveHint: "  listar produtos na Kiwify  ",
+      })
+    );
     expect(stopped.status).toBe(200);
+    // objectiveHint da tela atravessa a rota até o serviço.
+    expect(h.stopActiveRun).toHaveBeenCalledWith(
+      expect.objectContaining({ objectiveHint: "listar produtos na Kiwify" })
+    );
     await expect(stopped.json()).resolves.toMatchObject({ stopped: true, status: "stopped" });
 
     h.stopActiveRun.mockResolvedValueOnce({

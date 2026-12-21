@@ -190,6 +190,60 @@ describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
   });
 });
 
+describe("passo determinístico sem URL é pedido novo (restos 349)", () => {
+  beforeEach(() => {
+    setRunStoreForTests(new FakeRunStore());
+    chatCompletionMock.mockReset();
+    computerStepMock.mockReset();
+  });
+
+  it("read sem URL carrega explicitNewRequest; retomada pós-login não", async () => {
+    computerStepMock.mockResolvedValue(
+      computerOk({
+        status: "ACTION_OK",
+        pageUrl: "https://example.com/",
+        pageTitle: "Example Domain",
+        page: '[0] link "More information"',
+      })
+    );
+    chatCompletionMock.mockResolvedValue({
+      content: "A página é “Example Domain”.",
+      toolProposal: null,
+    });
+
+    const fresh = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c-sem-url",
+      userText: "me diga o título exato desta página",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+    });
+    if (!fresh.executed) throw new Error("esperava fluxo executado");
+    const freshInput = JSON.parse(
+      (computerStepMock.mock.calls[0][0] as { input: string }).input
+    ) as { kind: string; explicitNewRequest?: boolean };
+    expect(freshInput.kind).toBe("read");
+    expect(freshInput.explicitNewRequest).toBe(true);
+
+    const resumed = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c-retomada",
+      userText: "continue depois do login",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      resumeLivePage: true,
+    });
+    if (!resumed.executed) throw new Error("esperava fluxo executado");
+    const resumedInput = JSON.parse(
+      (computerStepMock.mock.calls[1][0] as { input: string }).input
+    ) as { kind: string; explicitNewRequest?: boolean };
+    expect(resumedInput.kind).toBe("read");
+    expect(resumedInput.explicitNewRequest).toBeUndefined();
+  });
+});
+
 describe("fluxo completo pós-bateria 2026-12-19", () => {
   beforeEach(() => {
     setRunStoreForTests(new FakeRunStore());

@@ -38,7 +38,7 @@
  * evento nunca carrega o texto inteiro (só preview curto) nem segredo.
  */
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { agents, conversations, messages, type Db } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import {
@@ -159,6 +159,8 @@ export interface ServerQueueMessagePort {
    * conversa, devolve ELA (retry não duplica o aviso no histórico);
    * senão grava e devolve a nova.
    */
+  /** Última mensagem do usuário já entregue (nomeia stop sem run). */
+  lastUserText?(conversationId: string): Promise<string | null>;
   insertStopMessageIfAbsent(input: {
     id: string;
     conversationId: string;
@@ -330,6 +332,22 @@ export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
       )
       .returning(rowSelection);
     return rows[0] ? toRow(rows[0]) : null;
+  }
+
+  async lastUserText(conversationId: string): Promise<string | null> {
+    const rows = await this.db
+      .select({ content: messages.content })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          eq(messages.role, "user"),
+          sql`coalesce(${messages.metadata}->>'queueState','') <> 'queued'`
+        )
+      )
+      .orderBy(desc(messages.createdAt))
+      .limit(1);
+    return rows[0]?.content ?? null;
   }
 
   async insertStopMessageIfAbsent(
@@ -722,6 +740,7 @@ export type StopResult =
       /** Retry de stop já feito: aviso gravado, para exibir sem duplicar. */
       objective?: string | null;
       runId?: string | null;
+      runIds?: string[];
       stopMessage?: string | null;
       messageId?: string | null;
       messagePersisted?: boolean;
@@ -729,6 +748,15 @@ export type StopResult =
 
 const TOMBSTONE_OBJECTIVE =
   "execução interrompida pelo usuário antes do primeiro passo";
+
+/** Objetivos que não nomeiam tarefa nenhuma (sentinela/default da tool). */
+const NON_NAMING_OBJECTIVES = new Set([
+  TOMBSTONE_OBJECTIVE,
+  "tarefa no navegador remoto",
+]);
+
+/** Teto do loop que para TODOS os runs ativos do bot (anti-loop infinito). */
+const STOP_BOT_RUNS_MAX = 20;
 
 /**
  * Grava o aviso do stop como linha assistant idempotente por runId
@@ -740,7 +768,8 @@ async function persistStopMessage(
   port: ServerQueueMessagePort,
   conversationId: string,
   runs: RunRecord[],
-  gateCancelledKind: string | null
+  gateCancelledKind: string | null,
+  objectiveHint?: string | null
 ): Promise<{
   objective: string | null;
   message: string;
@@ -748,15 +777,27 @@ async function persistStopMessage(
   messagePersisted: boolean;
 }> {
   const primary = runs[0]!;
-  // Nomeia a tarefa de verdade: primeiro objetivo não-sentinela entre
-  // TODOS os runs parados (conversa + bot), não só o primeiro.
-  const rawObjective = runs
+  // Nomeia a tarefa de verdade: primeiro objetivo real entre TODOS os
+  // runs parados, na ordem recebida (run da tela/conversa primeiro,
+  // depois os do bot). Sem objetivo real (lápide/genérico), vale o
+  // hint do objetivo que a tela lia ao parar — nunca por cima de um
+  // objetivo real do servidor.
+  const realObjective = runs
     .map((run) => run.objective?.trim())
-    .find((o) => o && o !== TOMBSTONE_OBJECTIVE);
-  const objective =
-    rawObjective && rawObjective !== TOMBSTONE_OBJECTIVE
-      ? humanizeActivityText(rawObjective, { maxLength: 140 }) || null
-      : null;
+    .find((o) => o && !NON_NAMING_OBJECTIVES.has(o));
+  // Sem objetivo real (turno comum, modelo pensando): nomeia pela
+  // última mensagem do usuário gravada na conversa — o servidor já
+  // tem esse texto, o cliente não precisa mandar hint.
+  const hint = realObjective
+    ? undefined
+    : objectiveHint?.trim() ||
+      (await port.lastUserText?.(conversationId).catch(() => null))?.trim();
+  const rawObjective =
+    realObjective ??
+    (hint && !NON_NAMING_OBJECTIVES.has(hint) ? hint : undefined);
+  const objective = rawObjective
+    ? humanizeActivityText(rawObjective, { maxLength: 140 }) || null
+    : null;
   const content = stopOutcomeMessage({
     kind: "stopped",
     status: "stopped",
@@ -798,6 +839,11 @@ export async function stopActiveRun(input: {
    * no fencing em vez de executar ~20s depois e formar gate pós-stop.
    */
   executionInFlight?: boolean;
+  /**
+   * Objetivo que a tela lia ao parar: nomeia o aviso gravado só
+   * quando nenhum run parado tem objetivo real (lápide/genérico).
+   */
+  objectiveHint?: string | null;
   messagesPort?: ServerQueueMessagePort;
   runStore?: RunStorePort;
 }): Promise<StopResult> {
@@ -819,9 +865,11 @@ export async function stopActiveRun(input: {
   );
   if (conversationRun) candidates.set(conversationRun.id, conversationRun);
   const botId = input.botId ?? conversation.botId;
+  let botVerified = false;
   if (botId) {
     const botOwner = await port.getBotOwner(botId);
     if (botOwner === input.userId) {
+      botVerified = true;
       const botRun = await store.findActiveRunForBot(botId);
       if (botRun && botRun.userId === input.userId) {
         candidates.set(botRun.id, botRun);
@@ -841,7 +889,8 @@ export async function stopActiveRun(input: {
           port,
           input.conversationId,
           [latest],
-          null
+          null,
+          input.objectiveHint
         );
         return {
           stopped: false,
@@ -850,6 +899,7 @@ export async function stopActiveRun(input: {
           status: "not_stopped",
           objective: persisted.objective,
           runId: latest.id,
+          runIds: [latest.id],
           stopMessage: persisted.message,
           messageId: persisted.messageId,
           messagePersisted: persisted.messagePersisted,
@@ -875,7 +925,8 @@ export async function stopActiveRun(input: {
           port,
           input.conversationId,
           [stopped],
-          null
+          null,
+          input.objectiveHint
         );
         return {
           stopped: true,
@@ -908,10 +959,10 @@ export async function stopActiveRun(input: {
 
   const stoppedIds: string[] = [];
   let gateCancelledKind: string | null = null;
-  for (const candidate of candidates.values()) {
+  const stopOne = async (candidate: RunRecord): Promise<boolean> => {
     for (let attempt = 0; attempt < 4; attempt++) {
       const run = attempt === 0 ? candidate : await store.getRun(candidate.id);
-      if (!run || run.status === "stopped") break;
+      if (!run || run.status === "stopped") return false;
       const pendingGate = await store.getPendingGate(run.id);
       try {
         const { run: updated } = await appendRunEvent(store, {
@@ -926,7 +977,7 @@ export async function stopActiveRun(input: {
         if (pendingGate && !gateCancelledKind) {
           gateCancelledKind = pendingGate.kind;
         }
-        break;
+        return true;
       } catch (err) {
         if (err instanceof StaleRunEpochError || err instanceof RunTransitionError) {
           continue; // época mudou ou terminou no meio: relê e decide
@@ -934,13 +985,31 @@ export async function stopActiveRun(input: {
         throw err;
       }
     }
+    return false;
+  };
+  // Run da tela/conversa primeiro (nomeia o aviso), depois o do bot.
+  for (const candidate of candidates.values()) {
+    await stopOne(candidate);
+  }
+  // TODOS os runs ativos do bot, não só o mais recente: a leitura por
+  // bot devolve um por vez, então para e relê até esgotar (com teto).
+  // Antes, run antigo do bot em outra conversa seguia vivo pós-stop e
+  // ressuscitava a presença/execução na sala.
+  if (botVerified && botId) {
+    for (let extra = 0; extra < STOP_BOT_RUNS_MAX; extra++) {
+      const next = await store.findActiveRunForBot(botId);
+      if (!next || next.userId !== input.userId || candidates.has(next.id)) break;
+      candidates.set(next.id, next);
+      if (!(await stopOne(next))) break;
+    }
   }
   if (stoppedIds.length === 0) {
     const persisted = await persistStopMessage(
       port,
       input.conversationId,
       [...candidates.values()],
-      gateCancelledKind
+      gateCancelledKind,
+      input.objectiveHint
     );
     return {
       stopped: false,
@@ -949,6 +1018,7 @@ export async function stopActiveRun(input: {
       status: "not_stopped",
       objective: persisted.objective,
       runId: [...candidates.keys()][0] ?? null,
+      runIds: [...candidates.keys()],
       stopMessage: persisted.message,
       messageId: persisted.messageId,
       messagePersisted: persisted.messagePersisted,
@@ -960,7 +1030,8 @@ export async function stopActiveRun(input: {
     stoppedIds
       .map((id) => candidates.get(id))
       .filter((run): run is RunRecord => Boolean(run)),
-    gateCancelledKind
+    gateCancelledKind,
+    input.objectiveHint
   );
   return {
     stopped: true,

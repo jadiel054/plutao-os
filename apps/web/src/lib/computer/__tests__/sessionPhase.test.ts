@@ -257,3 +257,21 @@ describe("presença — restos da bateria D", () => {
       .toBe("na fila para trabalhar");
   });
 });
+
+describe("presença — preposição da plataforma (restos 349)", () => {
+  it("Mercado Livre é 'no', Kiwify é 'na', inclusive login manual", () => {
+    const ml = deriveComputerPresence({
+      status: "offline", controller: "agent", runStatus: "waiting_user",
+      waitingLogin: true, gateKind: "manual_login",
+      gatePlatform: "mercadolivre.com.br",
+    });
+    expect(ml.label).toBe("esperando seu login manual no Mercado Livre");
+    expect(ml.computerLabel).toBe("esperando seu login no Mercado Livre");
+    const kiwify = deriveComputerPresence({
+      status: "offline", controller: "agent", runStatus: "waiting_user",
+      waitingLogin: true, gateKind: "login_password", gatePlatform: "kiwify",
+    });
+    expect(kiwify.label).toBe("esperando seu login na Kiwify");
+    expect(kiwify.computerLabel).toBe("esperando seu login na Kiwify");
+  });
+});
