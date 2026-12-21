@@ -1,0 +1,109 @@
+name: DB Migrator Smoke (disposable Neon branch)
+
+# Manual-only final validation of the real Drizzle migrator against a
+# DISPOSABLE Neon branch (br-cold-mode-acs1crpl). Never runs on push/PR and
+# never touches production or the backup branch: the connection string is
+# fetched at runtime from the Neon API (integration secret NEON_API_KEY +
+# var NEON_PROJECT_ID), validated against the exact project/branch below,
+# masked, and exposed only as env of the single smoke step.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_branch:
+        description: "Type the disposable Neon branch id to confirm"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-migrator-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/fix/db-schema-and-0058-executions-user-fk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Confirm disposable branch
+        run: test "${{ inputs.confirm_branch }}" = "br-cold-mode-acs1crpl"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      # Fetch + validate + smoke in ONE step so the connection string lives
+      # only in this step's env/process, never in GITHUB_ENV or outputs.
+      - name: Fetch disposable branch URI from Neon API and run migrator smoke
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+
+          PROJECT_ID="fragrant-boat-15398274"
+          BRANCH_ID="br-cold-mode-acs1crpl"
+          BRANCH_NAME="drizzle-migrator-validation-2026-12-21"
+          DATABASE_NAME="plutao"
+          API="https://console.neon.tech/api/v2"
+
+          if [ -z "${NEON_API_KEY:-}" ]; then
+            echo "Secret NEON_API_KEY is not set." >&2; exit 1
+          fi
+          if [ "${NEON_PROJECT_ID:-}" != "$PROJECT_ID" ]; then
+            echo "vars.NEON_PROJECT_ID does not match the expected project." >&2; exit 1
+          fi
+
+          neon_get() {
+            curl -fsS -H "Authorization: Bearer $NEON_API_KEY" -H "Accept: application/json" "$1"
+          }
+
+          # Validate branch identity: exact id + name, and NOT the default
+          # (production) branch. Only non-secret fields are printed.
+          BRANCH_JSON=$(neon_get "$API/projects/$PROJECT_ID/branches/$BRANCH_ID")
+          echo "$BRANCH_JSON" | jq -e \
+            --arg id "$BRANCH_ID" --arg name "$BRANCH_NAME" \
+            '.branch | select(.id == $id and .name == $name and .default == false)
+             | {id, name, default}' > /dev/null || {
+            echo "Branch validation failed (id/name/default mismatch)." >&2; exit 1; }
+          echo "Branch validated: $BRANCH_NAME ($BRANCH_ID), not default."
+
+          # Resolve the database owner role for db plutao on this branch.
+          OWNER=$(neon_get "$API/projects/$PROJECT_ID/branches/$BRANCH_ID/databases" \
+            | jq -er --arg db "$DATABASE_NAME" \
+              '.databases[] | select(.name == $db) | .owner_name')
+          if [ -z "$OWNER" ] || [ "$OWNER" = "null" ]; then
+            echo "Database $DATABASE_NAME / owner not found on disposable branch." >&2; exit 1
+          fi
+
+          # Direct (unpooled) connection URI. Captured, masked, never printed.
+          DATABASE_URL_UNPOOLED=$(neon_get \
+            "$API/projects/$PROJECT_ID/connection_uri?branch_id=$BRANCH_ID&database_name=$DATABASE_NAME&role_name=$OWNER&pooled=false" \
+            | jq -er '.uri')
+          if [ -z "$DATABASE_URL_UNPOOLED" ] || [ "$DATABASE_URL_UNPOOLED" = "null" ]; then
+            echo "Neon API returned no connection URI." >&2; exit 1
+          fi
+          case "$DATABASE_URL_UNPOOLED" in
+            *-pooler*) echo "Refusing pooled Neon URI; expected direct." >&2; exit 1 ;;
+          esac
+          echo "::add-mask::$DATABASE_URL_UNPOOLED"
+          URI_PASSWORD=$(printf '%s' "$DATABASE_URL_UNPOOLED" \
+            | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://[^:/@]+:([^@]+)@.*#\1#')
+          if [ -n "$URI_PASSWORD" ] && [ "$URI_PASSWORD" != "$DATABASE_URL_UNPOOLED" ]; then
+            echo "::add-mask::$URI_PASSWORD"
+          fi
+          export DATABASE_URL_UNPOOLED
+          unset NEON_API_KEY URI_PASSWORD BRANCH_JSON
+
+          bash packages/db/scripts/migrator-smoke.sh
