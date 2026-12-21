@@ -37,7 +37,7 @@ export const mcpOauthRegistrationLimits = pgTable(
     attempts: integer("attempts").notNull().default(1),
   },
   (t) => [
-    primaryKey({ columns: [t.ipHash, t.windowStart] }),
+    primaryKey({ name: "mcp_oauth_registration_limits_pkey", columns: [t.ipHash, t.windowStart] }),
     index("mcp_oauth_registration_limits_window_start_idx").on(t.windowStart),
     check("mcp_oauth_registration_limits_attempts_check", sql`${t.attempts} > 0`),
   ]
