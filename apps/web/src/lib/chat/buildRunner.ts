@@ -17,9 +17,18 @@
 
 import { chatCompletion } from "@/lib/runtime/model/client";
 import { classifyModelError } from "@/lib/runtime/model/modelCall";
+import {
+  pickFallbackConfigs,
+  shouldAttemptModelFallback,
+} from "@/lib/runtime/model/resolveConfig";
+import { attemptWithModelFallback, type ModelAttemptResult } from "./emptyAnswer";
 import { gatePlatformLabel, plainComputerError } from "@/lib/computer/sessionPhase";
 import { loginPlatformPhrase } from "./humanizeActivity";
-import type { ModelConfig, ModelMessage } from "@/lib/runtime/model/types";
+import type {
+  ModelConfig,
+  ModelMessage,
+  ModelStepResult,
+} from "@/lib/runtime/model/types";
 import { runNote } from "@/lib/runtime/tools/note";
 import { runFilesystem } from "@/lib/runtime/tools/filesystem";
 import { runProcess } from "@/lib/runtime/tools/process";
@@ -177,21 +186,58 @@ export function parseComputerToolStatus(output: string): string | null {
 }
 
 /**
- * Entrada de login visível no snapshot ("Entrar", "Login", "Já tenho
- * conta") quando o objetivo exige conta. Clique determinístico até a
- * tela de login: depender só do modelo escolher o clique fez o loop
- * morrer na home por orçamento antes do gate disparar (bateria
- * 2026-12-19). O clique passa pela mesma tool/gate de sempre.
+ * Entrada de login visível no snapshot quando o objetivo exige conta.
+ * Clique determinístico até a tela de login: depender só do modelo
+ * escolher o clique fez o loop morrer na home por orçamento antes do
+ * gate disparar (bateria 2026-12-19). O clique passa pela mesma
+ * tool/gate de sempre — no Mercado Livre ele só chega à tela e para
+ * no login manual (#338: nunca guardar/automatizar a sessão).
+ *
+ * Variantes reais de cabeçalho (bateria #349, ML): "Entre", "Acesse",
+ * "Entre na sua conta", "Acesse sua conta", "Faça login" — e link
+ * com rótulo genérico cujo href aponta para a tela de login
+ * (/login, /signin, /auth, /entrar...). Cadastro ("Crie a sua
+ * conta"), contato e sair nunca são entrada de login.
  */
 export function findLoginEntryLabel(
   snapshotText: string | null | undefined,
   objective: string
 ): string | null {
   if (!snapshotText) return null;
-  if (!/\b(login|entrar|acessar|conta|produtos?|checkout|pedidos?|vendas?|afiliado)\b/i.test(objective)) return null;
-  const labels = [...snapshotText.matchAll(/\[\d+\]\s+\w+\s+"([^"]{1,60})"/g)].map((m) => m[1].trim());
-  const entry = /^(entrar|login|log in|sign in|acessar( a conta)?|já tenho conta|ja tenho conta|minha conta|entrar na conta)$/i;
-  return labels.find((label) => entry.test(label)) ?? null;
+  if (
+    !/\b(login|entrar|entre|acessar|acesse|conta|produtos?|checkout|pedidos?|vendas?|afiliados?|compras?|an[úu]ncios?|publicar|vender)\b/i.test(
+      objective
+    )
+  ) {
+    return null;
+  }
+  const elements = [
+    ...snapshotText.matchAll(
+      /\[\d+\]\s+\w+\s+"([^"]{1,80})"(?:\s*\(([^)]*)\))?/g
+    ),
+  ].map((m) => ({
+    label: m[1].trim(),
+    href: m[2]?.match(/href=([^\s)]+)/)?.[1] ?? null,
+  }));
+  const excluded =
+    /^(?:criar|crie|cadastre|cadastrar|registre|registrar|entre em contato|fale conosco|sair|logout|log out)\b/i;
+  const entry =
+    /^(?:entrar|entre|acessar|acesse|login|log in|sign in|fa[çc]a login|fazer login|j[áa] tenho conta|j[áa] sou cadastrado|minha conta|(?:entrar|entre|acessar|acesse)(?: na| em| a)? (?:sua |minha )?conta|entrar na conta|acessar a conta|ol[áa],? (?:fa[çc]a (?:seu )?login|entre|acesse))$/i;
+  const byLabel = elements.find(
+    (el) => !excluded.test(el.label) && entry.test(el.label)
+  );
+  if (byLabel) return byLabel.label;
+  // Rótulo genérico, destino de login: o href decide.
+  const loginHref =
+    /(?:^|[/._-])(?:login|signin|sign-in|auth|entrar|acesso|acessar)(?:[/._?#=-]|$)/i;
+  const byHref = elements.find(
+    (el) =>
+      el.href &&
+      !excluded.test(el.label) &&
+      !/ajuda|help|suporte|contato/i.test(el.label) &&
+      loginHref.test(el.href)
+  );
+  return byHref?.label ?? null;
 }
 
 /** Evidência observada de um output da tool computer (nunca invenção). */
@@ -490,13 +536,86 @@ export function humanizeComputerToolOutput(output: string): string {
  * resposta é a frase humanizada do resultado real.
  */
 export function scrubRawComputerJson(text: string, fallback: string): string {
-  if (!/ACTION_OK|WAITING_HUMAN_(LOGIN|CHALLENGE|CONFIRMATION)/.test(text)) return text;
+  const internalDump =
+    /ACTION_OK|WAITING_HUMAN_(LOGIN|CHALLENGE|CONFIRMATION)|WAITING_LOGIN|MANUAL_LOGIN|GATE_PENDING/.test(
+      text
+    ) ||
+    // Dump de leitura de tela ecoado (inclusive truncado, sem fechar):
+    // {"title":...,"text":...,"elements":[{...,"href":...}],...}
+    /[{[][^]*"(?:elements|href|screenshot|snapshot|snapshotText|pageUrl|pageTitle)"\s*:/.test(text) ||
+    /^\s*\{[^]*"(?:title|text|name|value)"\s*:/.test(text);
+  if (!internalDump) return text;
   const cleaned = text
     .replace(/\{[^{}]*"(?:ACTION_OK|WAITING_HUMAN_(?:LOGIN|CHALLENGE|CONFIRMATION))"[^{}]*\}/g, " ")
-    .replace(/\b(?:ACTION_OK|WAITING_HUMAN_(?:LOGIN|CHALLENGE|CONFIRMATION))\b/g, " ")
+    .replace(/\b(?:ACTION_OK|WAITING_HUMAN_(?:LOGIN|CHALLENGE|CONFIRMATION)|WAITING_LOGIN|MANUAL_LOGIN|GATE_PENDING)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  // Sobrou JSON/chave interna: a frase humanizada do resultado real
+  // vence o eco — dump truncado nunca vai cru para a tela.
+  if (/[{[]|"(?:elements|href|screenshot|snapshot|title|text|name|value)"\s*:/.test(cleaned)) {
+    return fallback;
+  }
   return cleaned.length >= 24 ? cleaned : fallback;
+}
+
+/**
+ * Um passo do loop de modelo com contingência DE VERDADE por passo
+ * (bateria #349: a rota primária morreu e o loop só repetia a mesma
+ * rota — retry no mesmo provedor, nunca chegava à Groq). Primária →
+ * cadeia ordenada de pickFallbackConfigs via attemptWithModelFallback
+ * (candidato morto avança; 401/402/403 condena base+chave e pula
+ * irmão). `usedConfig` é a config que respondeu: o loop a adota nos
+ * passos seguintes em vez de bater na rota morta a cada passo.
+ * Dependências injetáveis para teste sem rede.
+ */
+export type BuildStepModelAttempt = ModelAttemptResult<ModelStepResult> & {
+  usedConfig: ModelConfig | null;
+};
+
+export async function attemptBuildStepModel(opts: {
+  config: ModelConfig;
+  messages: ModelMessage[];
+  /** Preferência de contingência automática; ausência = ligada (default do produto). */
+  autoFallback?: boolean;
+  complete?: (
+    config: ModelConfig,
+    messages: ModelMessage[]
+  ) => Promise<ModelStepResult>;
+  fallbackConfigs?: (primary: ModelConfig) => ModelConfig[];
+}): Promise<BuildStepModelAttempt> {
+  const complete = opts.complete ?? chatCompletion;
+  const fallbacks =
+    opts.autoFallback === false
+      ? []
+      : (opts.fallbackConfigs ?? pickFallbackConfigs)(opts.config);
+  const attempt = await attemptWithModelFallback<ModelStepResult>({
+    primary: () => complete(opts.config, opts.messages),
+    primaryConfig: opts.config,
+    fallbacks: fallbacks.map((config) => ({
+      config,
+      run: () => complete(config, opts.messages),
+    })),
+    shouldFallback: (err) =>
+      shouldAttemptModelFallback(err) ||
+      /tool choice is none|called a tool/i.test(
+        err instanceof Error ? err.message : String(err ?? "")
+      ),
+    isAbort: (err) => err instanceof Error && err.name === "AbortError",
+    onFallback: (_err, index) => {
+      console.warn(
+        "[buildRunner] rota do passo falhou; contingência para",
+        fallbacks[index]?.model
+      );
+    },
+  });
+  return {
+    ...attempt,
+    usedConfig: attempt.ok
+      ? attempt.usedFallback && attempt.fallbackIndex !== null
+        ? (fallbacks[attempt.fallbackIndex] ?? opts.config)
+        : opts.config
+      : null,
+  };
 }
 
 function stepDetail(result: ToolResult): string {
@@ -544,6 +663,12 @@ export async function runChatBuildFlow(opts: {
   botId?: string | null;
   /** Retomada pós-login/takeover: ler a tela viva em vez de re-navegar. */
   resumeLivePage?: boolean;
+  /**
+   * Contingência automática de modelo por passo do loop (preferência
+   * do usuário quando o chamador a conhece; ausência = ligada, o
+   * default do produto — igual à rota do chat).
+   */
+  autoModelFallback?: boolean;
 }): Promise<ChatBuildResult | ChatBuildSkip> {
   const startedAt = Date.now();
   let deadlineMs = opts.budgetMs ?? CHAT_BUILD_MAX_DURATION_MS;
@@ -724,6 +849,12 @@ export async function runChatBuildFlow(opts: {
       // página atual com "inspect", sem navegar e sem exigir URL —
       // antes o modelo tentava navigate sem URL/about:blank, caía em
       // INVALID_INPUT e pedia a URL que já estava na tela.
+      // Pedido novo do usuário supersede o run anterior em TODO passo
+      // determinístico inicial — com URL (navigate) ou sem URL (read
+      // da página aberta): sem a flag no read, o passo reusava o run
+      // velho (objetivo antigo) e o stop nomeava a tarefa errada.
+      // Retomada pós-login (resumeLivePage) NÃO é pedido novo: o run
+      // da espera continua sendo o vigente.
       const input = JSON.stringify(
         targetUrl && !opts.resumeLivePage
           ? {
@@ -736,6 +867,7 @@ export async function runChatBuildFlow(opts: {
             }
           : {
               kind: "read",
+              ...(opts.resumeLivePage ? {} : { explicitNewRequest: true }),
               objective: opts.userText.slice(0, 200),
               currentStep: opts.resumeLivePage
                 ? "retomando: ler a tela viva após login/devolução"
@@ -750,7 +882,7 @@ export async function runChatBuildFlow(opts: {
         conversationId: loopConversationId,
         botId: opts.botId,
         flowStartedAtMs: startedAt,
-        harnessExplicitNewRequest: Boolean(targetUrl && !opts.resumeLivePage),
+        harnessExplicitNewRequest: !opts.resumeLivePage,
       });
       const stepResult: BuildStep = { tool: "computer", ok: result.ok, detail: stepDetail(result) };
       steps.push(stepResult);
@@ -777,6 +909,7 @@ export async function runChatBuildFlow(opts: {
         const status = parseComputerToolStatus(result.output || "");
         if (status === "WAITING_HUMAN_LOGIN") {
           waitingLogin = true;
+          loopEvidence.gateOpened = true;
           loopState = "esperando_login";
         } else if (status === "WAITING_HUMAN_CHALLENGE" || status === "WAITING_HUMAN_CONFIRMATION") {
           waitingHuman = true;
@@ -820,6 +953,7 @@ export async function runChatBuildFlow(opts: {
         const clickStatus = parseComputerToolStatus(clickResult.output || "");
         if (clickStatus === "WAITING_HUMAN_LOGIN") {
           waitingLogin = true;
+          loopEvidence.gateOpened = true;
           loopState = "esperando_login";
         } else if (clickStatus === "WAITING_HUMAN_CHALLENGE" || clickStatus === "WAITING_HUMAN_CONFIRMATION") {
           waitingHuman = true;
@@ -836,6 +970,9 @@ export async function runChatBuildFlow(opts: {
   }
 
   const loopModelConfig = opts.modelConfig;
+  // Config que de fato respondeu por último: contingência que salvou
+  // um passo vira a ativa, sem bater na rota morta a cada passo.
+  let activeModelConfig = loopModelConfig;
   while (
     loopModelConfig &&
     iterations - sliceStartIterations < maxIterations &&
@@ -861,7 +998,7 @@ export async function runChatBuildFlow(opts: {
     }
     iterations++;
 
-    let step;
+    let step: ModelStepResult | null = null;
     // Histórico primeiro, objetivo atual (semente) depois: antes a
     // semente vinha antes do histórico e o turno antigo parado era a
     // última palavra antes dos resultados de ferramenta.
@@ -871,43 +1008,61 @@ export async function runChatBuildFlow(opts: {
       ...seedMessages,
       ...toolContextMessages,
     ];
-    try {
-      step = await chatCompletion(
-        browserMode && steps.length >= 1
-          ? chooseCheapStepModel(loopModelConfig)
-          : loopModelConfig,
-        modelMessages
-      );
-    } catch (error) {
+    // Contingência POR PASSO (attemptWithModelFallback +
+    // pickFallbackConfigs): rota primária morta (chave/saldo/modelo)
+    // avança para a próxima rota neste passo, em vez de repetir a
+    // mesma rota e morrer no provedor (bateria #349).
+    const stepConfig =
+      browserMode && steps.length >= 1 && activeModelConfig
+        ? chooseCheapStepModel(activeModelConfig)
+        : activeModelConfig;
+    const attempt = stepConfig
+      ? await attemptBuildStepModel({
+          config: stepConfig,
+          messages: modelMessages,
+          autoFallback: opts.autoModelFallback,
+        })
+      : null;
+    if (attempt?.ok) {
+      step = attempt.value;
+      if (attempt.usedConfig) activeModelConfig = attempt.usedConfig;
+    } else if (attempt) {
+      const error = attempt.error;
       const rawMessage = error instanceof Error ? error.message : "desconhecida";
       // Ferramenta é pedida em texto (sem tools nativas): modelo menor às
       // vezes emite chamada nativa e o provedor rejeita ("Tool choice is
       // none, but model called a tool" — bateria 3, Wikipedia). Recupera
-      // sozinho: 1 retry no modelo primário pedindo JSON puro no texto.
+      // sozinho: 1 retry pedindo JSON puro no texto. Sem contingência
+      // tentada, falha transitória também ganha o retry com backoff;
+      // com a cadeia esgotada, repetir as mesmas rotas mortas não ajuda.
+      const toolChoiceFailure = /tool choice is none|called a tool/i.test(rawMessage);
       const retryable =
-        /tool choice is none|called a tool/i.test(rawMessage) ||
-        classifyModelError(error, {}).retryable;
-      // Retry por passo (teto do run), com backoff curto: 429/5xx
-      // imediato no mesmo provedor tende a repetir (bateria C, sala).
-      if (modelRetriesUsed < 3 && retryable) {
+        toolChoiceFailure ||
+        (!attempt.fallbackAttempted && classifyModelError(error, {}).retryable);
+      if (modelRetriesUsed < 3 && retryable && activeModelConfig) {
         modelRetriesUsed++;
         console.error("[buildRunner] model step failed, retrying", rawMessage);
         await new Promise((resolve) => setTimeout(resolve, 1200));
-        try {
-          step = await chatCompletion(loopModelConfig, [
+        const retry = await attemptBuildStepModel({
+          config: activeModelConfig,
+          messages: [
             ...modelMessages,
             {
               role: "user" as const,
               content:
                 "Responda somente com JSON puro no texto (sem chamada nativa de ferramenta) ou com o texto final, a partir da tela já lida.",
             },
-          ]);
-        } catch (retryError) {
+          ],
+          autoFallback: opts.autoModelFallback,
+        });
+        if (retry.ok) {
+          step = retry.value;
+          if (retry.usedConfig) activeModelConfig = retry.usedConfig;
+        } else {
           console.error(
             "[buildRunner] model retry failed",
-            retryError instanceof Error ? retryError.message : retryError
+            retry.error instanceof Error ? retry.error.message : retry.error
           );
-          step = null;
         }
       }
       if (!step) {
@@ -927,6 +1082,7 @@ export async function runChatBuildFlow(opts: {
         } as ChatBuildSkip;
       }
     }
+    if (!step) break;
 
     // Stop pedido DURANTE a chamada ao modelo: nem a resposta final
     // nem a ferramenta proposta são aproveitadas.
@@ -992,6 +1148,11 @@ export async function runChatBuildFlow(opts: {
             content: loopContinueInstruction(evaluation),
           });
           continue;
+        }
+        if (evaluation.decision === "waiting_login") {
+          waitingLogin = true;
+          loopState = "esperando_login";
+          break;
         }
         if (evaluation.decision === "blocked") {
           blockedReason = evaluation.reason;
@@ -1139,6 +1300,7 @@ export async function runChatBuildFlow(opts: {
       const status = parseComputerToolStatus(result.output || "");
       if (status === "WAITING_HUMAN_LOGIN") {
         waitingLogin = true;
+        loopEvidence.gateOpened = true;
         loopState = "esperando_login";
         break;
       }

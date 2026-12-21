@@ -14,6 +14,8 @@
  * novos para o card sumir com a espera ainda ativa).
  */
 import { normalizeSiteOrigin } from "@/lib/bots/botVaultView";
+import { gatePlatformLabel } from "@/lib/computer/sessionPhase";
+import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import {
   readInterventionStateFromEvents,
   type InterventionEventLike,
@@ -110,9 +112,10 @@ const EMPTY_STATE: CredentialCardState = {
 
 /**
  * Deriva o card do gate pendente (fonte única da Fatia B). Pura.
- * Visível só com gate pendente E origem identificável; o objetivo é
- * sempre o do run vigente que acompanha o gate — nunca herdado de
- * checkpoint/evento de outra missão.
+ * Visível com gate pendente E origem identificável — ou gate manual
+ * com plataforma identificável (manual não guarda, não precisa de
+ * origin/cofre); o objetivo é sempre o do run vigente que acompanha
+ * o gate — nunca herdado de checkpoint/evento de outra missão.
  */
 /** Janela da retomada real: gate resolvido há pouco + run executando. */
 export const RESUMING_WINDOW_MS = 180_000;
@@ -148,11 +151,31 @@ export function credentialCardStateFromGate(
     };
   }
   const origin = normalizeSiteOrigin(gate.origin);
-  const manualOnly = gate.kind === "manual_login";
+  // Defesa #338: plataforma que proíbe automatizar a sessão logada
+  // (Mercado Livre) é manual mesmo se o gate vier com kind errado ou
+  // sem origin — nunca oferece método/cofre para ela.
+  const platformOrigin = normalizeSiteOrigin(gate.platform);
+  const forbiddenPlatform = Boolean(
+    (origin && isAutomatedLoginForbiddenHost(origin)) ||
+      (platformOrigin && isAutomatedLoginForbiddenHost(platformOrigin))
+  );
+  const manualOnly = gate.kind === "manual_login" || forbiddenPlatform;
+  // Manual não guarda nada: sem origin, a plataforma identificável
+  // basta para o card aparecer nomeado (bateria #349: gate manual do
+  // ML sem origin sumia e a espera ficava sem card). Origin NÃO é
+  // sintetizada a partir da plataforma — sem origin, sem cofre.
+  // Card de credencial (não-manual) segue exigindo origin.
+  const platformLabel = gatePlatformLabel(gate.platform);
   return {
-    visible: Boolean(origin),
+    visible: Boolean(origin) || (manualOnly && Boolean(platformLabel)),
     origin,
-    host: origin ? new URL(origin).hostname.replace(/^www\./, "") : null,
+    host: origin
+      ? new URL(origin).hostname.replace(/^www\./, "")
+      : manualOnly && platformOrigin
+        ? new URL(platformOrigin).hostname.replace(/^www\./, "")
+        : manualOnly
+          ? platformLabel
+          : null,
     reason: gate.reason ?? null,
     objective: dto?.run?.objective || null,
     gateId: gate.id,
