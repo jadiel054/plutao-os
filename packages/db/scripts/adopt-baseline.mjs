@@ -82,6 +82,11 @@ export function normalizeExpr(expr) {
   s = s.replace(/\b[a-z0-9_]+\.([a-z0-9_]+)/g, "$1");
   s = s.replace(/([a-z0-9_.]+)\s*=\s*any \(array\[([^\]]*)\]\)/g, "$1 in ($2)");
   s = s.replace(/([a-z0-9_.]+)\s*<>\s*all \(array\[([^\]]*)\]\)/g, "$1 not in ($2)");
+  // Catalog parenthesizes each AND operand; snapshot predicates do not.
+  for (let i = 0; i < 4; i++) {
+    s = s.replace(/\(([^()]*(?:\([^()]*\))?[^()]*)\)(?=\s+and\s+)/g, "$1");
+    s = s.replace(/(?<=\sand\s)\(([^()]*(?:\([^()]*\))?[^()]*)\)/g, "$1");
+  }
   s = s.replace(/\s+in\s+\(/g, " in (");
   s = s.replace(/\s+not in\s+\(/g, " not in (");
   return s.trim();

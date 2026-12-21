@@ -130,7 +130,7 @@ d("baseline adoption (real PostgreSQL)", () => {
 
       // 5. Injected failure after ledger creation rolls back completely.
       const failed = await runAdopt({ PLUTAO_ADOPT_FAIL_AFTER_LEDGER_CREATE: "1" });
-      expect(failed.code).toBe(1);
+      expect(failed.code, failed.stderr).toBe(1);
       expect(await ledgerRows()).toEqual([]);
 
       // 6. Dry-run verifies and writes nothing.
