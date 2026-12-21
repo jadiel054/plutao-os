@@ -597,16 +597,71 @@ describe("stop nomeia a tarefa e grava o aviso (restos 347)", () => {
     expect(filterQueuedFromHistory(messages.rows)).toHaveLength(1);
   });
 
-  it("lápide grava aviso genérico sem nomear objetivo interno", async () => {
+  it("lápide nomeia pelo objectiveHint da tela, sem objetivo interno", async () => {
     const result = await stopActiveRun({
-      userId: USER, conversationId: CONV, executionInFlight: true, ...deps(),
+      userId: USER, conversationId: CONV, executionInFlight: true,
+      objectiveHint: "listar produtos na Kiwify", ...deps(),
     });
     expect(result.stopped).toBe(true);
     if (!result.stopped) throw new Error("lápide deveria parar");
-    expect(result.objective).toBeNull();
-    expect(result.message).toContain("Parei a execução no servidor");
+    expect(result.objective).toContain("listar produtos na Kiwify");
+    expect(result.message).toContain("Parei a tarefa «listar produtos na Kiwify»");
     expect(result.message).not.toContain("antes do primeiro passo");
     expect(filterQueuedFromHistory(messages.rows)).toHaveLength(1);
+  });
+
+  it("lápide sem hint segue genérica; hint não vence objetivo real", async () => {
+    const generic = await stopActiveRun({
+      userId: USER, conversationId: CONV, executionInFlight: true, ...deps(),
+    });
+    expect(generic.stopped).toBe(true);
+    if (!generic.stopped) throw new Error("lápide deveria parar");
+    expect(generic.objective).toBeNull();
+    expect(generic.message).toContain("Parei a execução no servidor");
+
+    await seedRunWithGate();
+    const named = await stopActiveRun({
+      userId: USER, conversationId: CONV,
+      objectiveHint: "tarefa velha da tela", ...deps(),
+    });
+    expect(named.stopped).toBe(true);
+    if (!named.stopped) throw new Error("stop deveria parar");
+    // Objetivo real do run parado vence o hint.
+    expect(named.objective).toContain("Kiwify");
+    expect(named.message).not.toContain("tarefa velha da tela");
+  });
+
+  it("stop para TODOS os runs ativos do bot (3 runs) e nomeia o da sala primeiro", async () => {
+    messages.bots.set("bot-1", USER);
+    messages.conversations.set("conv-sala", { userId: USER, botId: "bot-1" });
+    const salaRun = await ensureRunForStep({
+      userId: USER, botId: "bot-1", conversationId: "conv-sala",
+      objective: "tarefa da sala", explicitNewRequest: true, store,
+    });
+    const botRunA = await ensureRunForStep({
+      userId: USER, botId: "bot-1", conversationId: "conv-sessao-a",
+      objective: "tarefa antiga do bot", explicitNewRequest: true, store,
+    });
+    const botRunB = await ensureRunForStep({
+      userId: USER, botId: "bot-1", conversationId: "conv-sessao-b",
+      objective: "outra tarefa do bot", explicitNewRequest: true, store,
+    });
+    const result = await stopActiveRun({
+      userId: USER, conversationId: "conv-sala", botId: "bot-1",
+      executionInFlight: true, objectiveHint: "hint da tela", ...deps(),
+    });
+    expect(result.stopped).toBe(true);
+    if (!result.stopped) throw new Error("stop deveria parar");
+    expect(result.runIds.sort()).toEqual(
+      [salaRun.id, botRunA.id, botRunB.id].sort()
+    );
+    for (const run of [salaRun, botRunA, botRunB]) {
+      expect((await store.getRun(run.id))!.status).toBe("stopped");
+    }
+    // Nomeia o run da tela/sala primeiro, não o mais recente do bot.
+    expect(result.objective).toContain("tarefa da sala");
+    expect(result.message).toContain("Parei a tarefa «tarefa da sala»");
+    expect(await store.findActiveRunForBot("bot-1")).toBeNull();
   });
 
   it("falha ao gravar o aviso não desfaz a parada e é nomeada", async () => {

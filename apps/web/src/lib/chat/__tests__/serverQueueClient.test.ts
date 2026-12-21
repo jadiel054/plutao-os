@@ -128,6 +128,7 @@ describe("fila do servidor — cliente (Fatia E)", () => {
       gateCancelledKind: null,
       objective: null,
       runId: "run-1",
+      runIds: ["run-1"],
       message: null,
       messageId: null,
       messagePersisted: undefined,
@@ -231,6 +232,31 @@ describe("restos 347 — stop nomeado, fila com leitura conhecida", () => {
     expect(stopMessageToAppend(outcome)).toEqual({
       id: "msg-9",
       content: "Parei a tarefa «ver produtos na Kiwify».",
+    });
+  });
+
+  it("parseia runIds (latch de todos os runs) e manda objectiveHint", async () => {
+    const calls = stubFetch(() => ({
+      stopped: true,
+      runId: "run-1",
+      runIds: ["run-1", "run-2", "run-3"],
+      status: "stopped",
+    }));
+    const outcome = await postChatStop({
+      conversationId: "conv-1",
+      botId: "bot-1",
+      executionInFlight: true,
+      objectiveHint: "  listar produtos na Kiwify  ",
+    });
+    expect(outcome).toMatchObject({
+      kind: "stopped",
+      runIds: ["run-1", "run-2", "run-3"],
+    });
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      conversationId: "conv-1",
+      botId: "bot-1",
+      executionInFlight: true,
+      objectiveHint: "listar produtos na Kiwify",
     });
   });
 

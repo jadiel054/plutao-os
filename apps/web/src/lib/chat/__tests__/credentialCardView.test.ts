@@ -178,3 +178,60 @@ describe("buildCredentialCardPayload", () => {
     ).toBe(false);
   });
 });
+
+describe("credentialCardStateFromGate — manual sem origin (restos 349)", () => {
+  it("manual_login do ML sem origin aparece nomeado pela plataforma, sem sintetizar origin", () => {
+    const state = credentialCardStateFromGate(
+      gateDto({ kind: "manual_login", platform: "mercadolivre.com.br", origin: null })
+    );
+    expect(state.visible).toBe(true);
+    expect(state.manualOnly).toBe(true);
+    expect(state.origin).toBeNull();
+    expect(state.host).toBe("mercadolivre.com.br");
+    expect(state.preselectedMethod).toBeNull();
+    expect(state.gateId).toBe("gate-1");
+  });
+
+  it("manual só com nome da plataforma também aparece", () => {
+    const state = credentialCardStateFromGate(
+      gateDto({ kind: "manual_login", platform: "mercadolivre", origin: "" })
+    );
+    expect(state.visible).toBe(true);
+    expect(state.host).toBe("Mercado Livre");
+    expect(state.origin).toBeNull();
+  });
+
+  it("segurança #338: ML com kind errado vira manual e nunca oferece método", () => {
+    const state = credentialCardStateFromGate(
+      gateDto({ kind: "login_password", platform: "mercadolivre.com.br", origin: null })
+    );
+    expect(state.visible).toBe(true);
+    expect(state.manualOnly).toBe(true);
+    expect(state.preselectedMethod).toBeNull();
+    expect(state.origin).toBeNull();
+  });
+
+  it("manual sem origin e sem plataforma identificável continua escondido", () => {
+    for (const platform of [null, "dashboard", "plutao.internal"]) {
+      const state = credentialCardStateFromGate(
+        gateDto({ kind: "manual_login", platform, origin: null })
+      );
+      expect(state.visible, String(platform)).toBe(false);
+      expect(state.gateId).toBe("gate-1");
+    }
+  });
+
+  it("passado preservado: card seguro da Kiwify com origin segue visível com método", () => {
+    const state = credentialCardStateFromGate(
+      gateDto({
+        kind: "login_password",
+        platform: "dashboard.kiwify.com.br",
+        origin: "https://dashboard.kiwify.com.br/login?next=/produtos",
+      })
+    );
+    expect(state.visible).toBe(true);
+    expect(state.manualOnly).toBe(false);
+    expect(state.preselectedMethod).toBe("email_password");
+    expect(state.host).toBe("dashboard.kiwify.com.br");
+  });
+});

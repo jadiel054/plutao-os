@@ -141,11 +141,17 @@ export type LoopEvidence = {
   files?: number;
   artifacts?: number;
   successfulSteps?: number;
+  /**
+   * Gate de login realmente aberto (card na conversa). Sem ele,
+   * objetivo que exige conta parado na tela/entrada de login NÃO
+   * conclui — nem com JSON cru ecoado pelo modelo (bateria #349).
+   */
+  gateOpened?: boolean;
 };
 
 export type ObjectiveEvaluation = {
   state: AgentLoopState;
-  decision: "complete" | "continue" | "blocked";
+  decision: "complete" | "continue" | "blocked" | "waiting_login";
   /** Critério verificável usado (URL/estado/artefato), em pt-BR. */
   criterion: string;
   reason: string;
@@ -155,6 +161,55 @@ export type ObjectiveEvaluation = {
 export function isMultiStepObjective(objective: string): boolean {
   return /\b(login|entrar|acessar (a )?(conta|área|area)|produtos?|checkout|listar|resumir|encontrar|procurar|criar|publicar|gerar|comprar|vender|configurar|preencher|enviar|baixar|comparar|verificar (os|as|o|a)? ?(produtos|preços|precos|itens|pedidos|vendas))\b/i.test(
     objective
+  );
+}
+
+/** Objetivo que exige conta/login (não só abrir a página pública). */
+export function objectiveRequiresAccount(objective: string): boolean {
+  return /\b(login|entrar|entre|acessar|acesse|conta|produtos?|checkout|pedidos?|vendas?|afiliados?|compras?|an[úu]ncios?|publicar|vender)\b/i.test(
+    objective
+  );
+}
+
+/**
+ * Texto final é dump JSON interno (snapshot/tool ecoado), não resposta:
+ * objeto/array com chaves de tela/tool, status interno solto ou JSON
+ * truncado com chave interna. JSON pedido explicitamente pelo usuário
+ * não é dump — quem chama decide pelo objetivo.
+ */
+export function looksLikeRawJsonDump(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/\b(?:ACTION_OK|WAITING_HUMAN_(?:LOGIN|CHALLENGE|CONFIRMATION)|WAITING_LOGIN|MANUAL_LOGIN|GATE_PENDING)\b/.test(trimmed)) {
+    return true;
+  }
+  const internalKey =
+    /"(?:status|pageUrl|pageTitle|snapshot|snapshotText|elements|href|screenshot|title|text|name|value|label|role|index|inputType|placeholder|tool|capability|gateId|runId|epoch|modelId)"\s*:/;
+  if (!internalKey.test(trimmed)) return false;
+  // Dump começa como JSON (ou cerca de código JSON) — prosa que só
+  // menciona uma chave entre aspas não é dump.
+  return /^(?:```(?:json)?\s*)?[{[]/.test(trimmed) || /\{[^}]*"(?:elements|href|screenshot|snapshot|pageUrl|status)"\s*:/.test(trimmed);
+}
+
+/** Tela observada ainda é entrada/formulário de login (não logado). */
+export function stillOnLoginSurface(evidence: LoopEvidence): boolean {
+  const url = evidence.pageUrl ?? "";
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    if (/\/(?:login|signin|sign-in|auth|entrar|acesso|acessar)(?:\/|$)/.test(path)) return true;
+  } catch {
+    if (/\/(?:login|signin|auth)\b/i.test(url)) return true;
+  }
+  if (/\b(?:login|entrar|acesse sua conta)\b/i.test(evidence.pageTitle ?? "")) return true;
+  const snapshot = evidence.snapshotText ?? "";
+  if (/campo de senha/i.test(snapshot)) return true;
+  const labels = [...snapshot.matchAll(/\[\d+\]\s+\w+\s+"([^"]{1,80})"/g)].map((m) =>
+    m[1].trim().toLowerCase()
+  );
+  return labels.some((label) =>
+    /^(?:entrar|entre|acessar|acesse|login|log in|sign in|fa[çc]a login|fazer login|j[áa] tenho conta|minha conta|(?:entrar|entre|acessar|acesse)(?: na| em| a)? (?:sua |minha )?conta)$/.test(
+      label
+    )
   );
 }
 
@@ -198,6 +253,31 @@ export function evaluateBrowserObjective(input: {
   if (announcesFutureStep(input.finalText)) {
     return continueOrBlock("anunciou o próximo passo em vez de executar.");
   }
+  // JSON cru ecoado (snapshot/tool) nunca é conclusão — salvo JSON
+  // pedido explicitamente no objetivo.
+  if (!/\bjson\b/i.test(input.objective) && looksLikeRawJsonDump(input.finalText)) {
+    return continueOrBlock(
+      "devolveu JSON interno da tela/ferramenta em vez de executar e responder com o resultado observado."
+    );
+  }
+  // Login sem gate: objetivo exige conta e a tela ainda mostra a
+  // entrada/formulário de login. Sem card aberto, concluir aqui é
+  // fingir login que não aconteceu — continuar até clicar na
+  // entrada e a ferramenta parar no gate (manual no ML, seguro nas
+  // demais). Com gate aberto, a espera é nomeada, não conclusão.
+  if (objectiveRequiresAccount(input.objective) && stillOnLoginSurface(ev)) {
+    if (ev.gateOpened) {
+      return {
+        state: "esperando_login",
+        decision: "waiting_login",
+        criterion,
+        reason: "tela de login com espera aberta na conversa — aguardando você entrar para continuar.",
+      };
+    }
+    return continueOrBlock(
+      "objetivo exige conta, a tela ainda mostra a entrada de login e nenhum card de login foi aberto — clicar na entrada de login até a espera abrir."
+    );
+  }
   if (!hasPageEvidence && !(ev.files || ev.artifacts)) {
     return continueOrBlock("nenhuma evidência observada (URL/título/snapshot) sustenta a conclusão.");
   }
@@ -220,7 +300,7 @@ export function loopContinueInstruction(evaluation: ObjectiveEvaluation): string
   return (
     `O objetivo continua aberto: ${evaluation.reason} ` +
     "Execute AGORA o próximo passo com a tool \"computer\" (JSON puro), usando os elementos numerados do snapshot mais recente. " +
-    "Se a tela tiver botão/link de login e o objetivo exigir conta, clique nele; se cair numa tela de login, a ferramenta para no card seguro. " +
+    "Se a tela tiver botão/link de login (\"Entrar\", \"Entre\", \"Acesse\", \"Acesse sua conta\" ou link cujo destino é a tela de login) e o objetivo exigir conta, clique nele; se cair numa tela de login, a ferramenta para no card de login (manual onde a plataforma proíbe automatizar). " +
     "Não responda anunciando o que vai fazer — faça, ou declare o bloqueio concreto que encontrou."
   );
 }
