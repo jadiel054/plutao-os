@@ -114,7 +114,7 @@ CREATE TABLE "mcp_oauth_registration_limits" (
 	"ip_hash" text NOT NULL,
 	"window_start" timestamp with time zone NOT NULL,
 	"attempts" integer DEFAULT 1 NOT NULL,
-	CONSTRAINT "mcp_oauth_registration_limits_ip_hash_window_start_pk" PRIMARY KEY("ip_hash","window_start"),
+	CONSTRAINT "mcp_oauth_registration_limits_pkey" PRIMARY KEY("ip_hash","window_start"),
 	CONSTRAINT "mcp_oauth_registration_limits_attempts_check" CHECK ("mcp_oauth_registration_limits"."attempts" > 0)
 );
 --> statement-breakpoint
@@ -1075,7 +1075,7 @@ CREATE INDEX "connectors_status_idx" ON "connectors" USING btree ("status");--> 
 CREATE INDEX "consent_records_scope_idx" ON "consent_records" USING btree ("scope");--> statement-breakpoint
 CREATE INDEX "consent_records_user_scope_idx" ON "consent_records" USING btree ("user_id","scope");--> statement-breakpoint
 CREATE INDEX "consent_records_user_id_idx" ON "consent_records" USING btree ("user_id");--> statement-breakpoint
-CREATE INDEX "conversations_user_updated_idx" ON "conversations" USING btree ("user_id","updated_at");--> statement-breakpoint
+CREATE INDEX "conversations_user_updated_idx" ON "conversations" USING btree ("user_id","updated_at" DESC NULLS FIRST);--> statement-breakpoint
 CREATE INDEX "conversations_bot_id_idx" ON "conversations" USING btree ("bot_id");--> statement-breakpoint
 CREATE INDEX "custom_mcp_servers_user_idx" ON "custom_mcp_servers" USING btree ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "custom_mcp_servers_user_url_uidx" ON "custom_mcp_servers" USING btree ("user_id","url");--> statement-breakpoint
@@ -1121,19 +1121,19 @@ CREATE INDEX "runtime_jobs_user_id_idx" ON "runtime_jobs" USING btree ("user_id"
 CREATE INDEX "runtime_jobs_locked_at_idx" ON "runtime_jobs" USING btree ("locked_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "runtime_jobs_chat_build_active_uidx" ON "runtime_jobs" USING btree ("user_id",("payload"->>'conversationId')) WHERE kind = 'chat_build' AND status IN ('PENDING','RUNNING','WAITING_APPROVAL') AND ("runtime_jobs"."payload"->>'conversationId') IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "sessions_user_id_idx" ON "sessions" USING btree ("user_id");--> statement-breakpoint
-CREATE INDEX "store_activity_events_created_at_idx" ON "store_activity_events" USING btree ("created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "store_activity_events_created_at_idx" ON "store_activity_events" USING btree ("created_at" DESC NULLS FIRST);--> statement-breakpoint
 CREATE INDEX "store_activity_events_run_key_created_at_idx" ON "store_activity_events" USING btree ("run_key","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "store_conversion_entries_tag_channel_period_uidx" ON "store_conversion_entries" USING btree ("tag","channel","period_start","period_end");--> statement-breakpoint
 CREATE INDEX "store_conversion_entries_tag_idx" ON "store_conversion_entries" USING btree ("tag");--> statement-breakpoint
-CREATE INDEX "store_conversion_entries_period_end_idx" ON "store_conversion_entries" USING btree ("period_end" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "store_conversion_entries_period_end_idx" ON "store_conversion_entries" USING btree ("period_end" DESC NULLS FIRST);--> statement-breakpoint
 CREATE UNIQUE INDEX "store_publications_video_channel_uidx" ON "store_publications" USING btree ("video_id","channel");--> statement-breakpoint
 CREATE INDEX "store_publications_channel_state_idx" ON "store_publications" USING btree ("channel","state");--> statement-breakpoint
-CREATE INDEX "store_publications_published_at_idx" ON "store_publications" USING btree ("published_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "store_publications_published_at_idx" ON "store_publications" USING btree ("published_at" DESC NULLS FIRST);--> statement-breakpoint
 CREATE INDEX "store_run_requests_status_idx" ON "store_run_requests" USING btree ("status","created_at");--> statement-breakpoint
-CREATE INDEX "store_runs_created_at_idx" ON "store_runs" USING btree ("created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "store_runs_created_at_idx" ON "store_runs" USING btree ("created_at" DESC NULLS FIRST);--> statement-breakpoint
 CREATE UNIQUE INDEX "store_videos_run_item_uidx" ON "store_videos" USING btree ("run_id","item_key");--> statement-breakpoint
 CREATE INDEX "store_videos_state_created_at_idx" ON "store_videos" USING btree ("state","created_at");--> statement-breakpoint
-CREATE INDEX "store_videos_created_at_idx" ON "store_videos" USING btree ("created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "store_videos_created_at_idx" ON "store_videos" USING btree ("created_at" DESC NULLS FIRST);--> statement-breakpoint
 CREATE INDEX "supervision_actions_user_mission_idx" ON "supervision_actions" USING btree ("user_id","mission_id","created_at");--> statement-breakpoint
 CREATE INDEX "tasks_mission_id_idx" ON "tasks" USING btree ("mission_id");--> statement-breakpoint
 CREATE INDEX "tasks_status_idx" ON "tasks" USING btree ("status");--> statement-breakpoint
