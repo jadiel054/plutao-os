@@ -22,6 +22,7 @@ import {
   boolean,
   index,
   uniqueIndex,
+  unique,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -1620,7 +1621,7 @@ export const totpSecrets = pgTable(
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
   },
   (table) => [
-    uniqueIndex("totp_secrets_user_id_key").on(table.userId),
+    unique("totp_secrets_user_id_key").on(table.userId),
     index("totp_secrets_user_id_idx").on(table.userId),
   ]
 );
