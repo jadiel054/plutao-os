@@ -871,7 +871,7 @@ export const computerSessions = pgTable(
     index("computer_sessions_bot_idx").on(t.botId, t.userId),
     /** Uma sessão viva genérica por instalação (política da 0031 preservada). */
     uniqueIndex("computer_sessions_single_generic_live_uidx")
-      .on(sql`1`)
+      .on(sql`(1)`)
       .where(sql`"closed_at" IS NULL AND "bot_id" IS NULL`),
     /** Uma sessão viva por usuário+bot (bots distintos trabalham em paralelo). */
     uniqueIndex("computer_sessions_bot_live_uidx")
