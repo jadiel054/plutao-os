@@ -1,0 +1,46 @@
+name: DB Baseline Generation
+
+on:
+  push:
+    branches: [fix/db-schema-and-0058-executions-user-fk]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Generate standalone baseline and Drizzle snapshot
+        run: npm run generate:baseline --workspace @plutao/db
+
+      - name: Validate generated artifact
+        run: |
+          set -euo pipefail
+          test -n "$(find packages/db/drizzle-baseline -maxdepth 1 -name '*.sql' -print -quit)"
+          test -f packages/db/drizzle-baseline/meta/_journal.json
+          test -n "$(find packages/db/drizzle-baseline/meta -maxdepth 1 -name '*_snapshot.json' -print -quit)"
+          echo "Generated SQL:"
+          find packages/db/drizzle-baseline -maxdepth 1 -name '*.sql' -print
+          echo "Generated metadata:"
+          find packages/db/drizzle-baseline/meta -maxdepth 1 -type f -print
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plutao-drizzle-baseline
+          path: packages/db/drizzle-baseline/
+          if-no-files-found: error
+          retention-days: 14
