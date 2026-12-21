@@ -9,13 +9,17 @@
  * fecham gate — só resolução, cancelamento e expiração explícitos.
  *
  * Resolução do run vigente, nesta ordem:
- *   1. run ativo DA CONVERSA (se o dono confere: run.userId nulo é
- *      legado pré-Fatia A e é aceito; dono diferente nunca vaza);
- *   2. fallback: run ativo DO BOT (a sala fala numa conversa, o
- *      computador vive em outra) — SÓ se `run.userId === userId`
- *      estrito, sem userId não há fallback.
- * Havendo run ativo da conversa, o fallback NÃO é consultado: a
- * conversa é a verdade, mesmo sem gate pendente nela.
+ *   1. gate pendente do run ativo DA CONVERSA (se o dono confere:
+ *      run.userId nulo é legado pré-Fatia A e é aceito; dono
+ *      diferente nunca vaza nem cai no fallback);
+ *   2. gate pendente do run ativo DO BOT (a sala fala numa conversa,
+ *      o computador vive em outra) — SÓ se `run.userId === userId`
+ *      estrito, sem userId não há fallback;
+ *   3. sem gate em nenhum: o run da conversa (presença/objetivo),
+ *      senão o run do bot.
+ * Run da conversa SEM gate não sombreia gate pendente do bot
+ * (bateria #349: a sala tinha run próprio rodando e o card manual
+ * do ML, aberto no run do bot, nunca aparecia).
  *
  * Lazy expiry: gate com `expiresAt <= now` fecha como `expired` na
  * leitura (evento gate_cancelled com gateOutcome=expired, run volta a
@@ -109,34 +113,6 @@ export interface ResolvePendingGateInput {
   now?: Date;
 }
 
-async function resolveActiveRun(
-  store: RunStorePort,
-  input: ResolvePendingGateInput
-): Promise<{ run: RunRecord; source: "conversation" | "bot" } | null> {
-  const conversationRun = await store.findActiveRunForConversation(
-    input.conversationId
-  );
-  if (conversationRun) {
-    // Dono diferente do run da conversa: não vaza gate nem run, e o
-    // fallback do bot não contorna isso (a conversa já tem verdade).
-    if (
-      input.userId &&
-      conversationRun.userId &&
-      conversationRun.userId !== input.userId
-    ) {
-      return null;
-    }
-    return { run: conversationRun, source: "conversation" };
-  }
-  if (input.botId && input.userId) {
-    const botRun = await store.findActiveRunForBot(input.botId);
-    if (botRun && botRun.userId === input.userId) {
-      return { run: botRun, source: "bot" };
-    }
-  }
-  return null;
-}
-
 /**
  * Motivo do gate: payload.reason do evento gate_opened DESTE gate
  * (payload.gateId, gravado desde a Fatia B). Gate aberto antes disso
@@ -156,29 +132,28 @@ async function gateReason(
   return typeof reason === "string" && reason.trim() ? reason : null;
 }
 
+type PendingGateCore = Omit<
+  PendingGateResolution,
+  "superseded" | "lastGateClosed" | "hasStepAfterGateClose"
+>;
+
 /**
- * Gate pendente do run vigente da conversa (fallback bot), com lazy
- * expiry. Lança em falha de estado (falha fechada).
+ * Gate pendente DESTE run, com lazy expiry. Lança em falha de
+ * estado (falha fechada).
  */
-async function resolvePendingGateCore(
-  input: ResolvePendingGateInput
-): Promise<
-  Omit<
-    PendingGateResolution,
-    "superseded" | "lastGateClosed" | "hasStepAfterGateClose"
-  >
-> {
-  const store = input.store ?? getRunStore();
-  const resolved = await resolveActiveRun(store, input);
-  if (!resolved) return { ...EMPTY };
-  const { run, source } = resolved;
+async function gateResolutionForRun(
+  store: RunStorePort,
+  run: RunRecord,
+  source: "conversation" | "bot",
+  nowInput: Date | undefined
+): Promise<PendingGateCore> {
 
   const gate = await store.getPendingGate(run.id);
   if (!gate) {
     return { gate: null, run, reason: null, expired: false, source };
   }
 
-  const now = input.now ?? new Date();
+  const now = nowInput ?? new Date();
   if (gate.expiresAt && gate.expiresAt.getTime() <= now.getTime()) {
     // Expiração explícita na leitura: fecha ESTE gate (identidade) e o
     // run volta a rodar. Corrida com resolução/cancelamento simultâneo:
@@ -224,6 +199,66 @@ async function resolvePendingGateCore(
     expired: false,
     source,
   };
+}
+
+/**
+ * Gate pendente vigente: gate da conversa primeiro; conversa sem
+ * gate NÃO sombreia gate pendente do bot (dono estrito); sem gate
+ * em nenhum, o run da conversa é a presença, senão o do bot.
+ */
+async function resolvePendingGateCore(
+  input: ResolvePendingGateInput
+): Promise<PendingGateCore> {
+  const store = input.store ?? getRunStore();
+  const conversationRun = await store.findActiveRunForConversation(
+    input.conversationId
+  );
+  if (
+    conversationRun &&
+    input.userId &&
+    conversationRun.userId &&
+    conversationRun.userId !== input.userId
+  ) {
+    // Dono diferente do run da conversa: não vaza gate nem run, e o
+    // fallback do bot não contorna isso.
+    return { ...EMPTY };
+  }
+
+  const ownRun = (run: RunRecord | null): RunRecord | null =>
+    run && input.userId && run.userId === input.userId ? run : null;
+  // Gate pendente do bot em QUALQUER run vigente dele: o run mais
+  // recente do bot pode ser o da própria sala, sem gate — consultar
+  // só ele sombreava a espera aberta em outra conversa.
+  const botGateResolution = async (): Promise<PendingGateCore | null> => {
+    if (!input.botId || !input.userId) return null;
+    const run = ownRun(
+      await store.findActiveRunWithPendingGateForBot(input.botId)
+    );
+    if (!run || run.id === conversationRun?.id) return null;
+    return gateResolutionForRun(store, run, "bot", input.now);
+  };
+
+  if (conversationRun) {
+    const conversation = await gateResolutionForRun(
+      store,
+      conversationRun,
+      "conversation",
+      input.now
+    );
+    if (conversation.gate) return conversation;
+    const bot = await botGateResolution();
+    if (bot?.gate) return bot;
+    return conversation;
+  }
+  const bot = await botGateResolution();
+  if (bot) return bot;
+  if (input.botId && input.userId) {
+    const botRun = ownRun(await store.findActiveRunForBot(input.botId));
+    if (botRun) {
+      return gateResolutionForRun(store, botRun, "bot", input.now);
+    }
+  }
+  return { ...EMPTY };
 }
 
 /**

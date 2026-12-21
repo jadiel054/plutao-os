@@ -7,6 +7,7 @@
  * no selo, "ocioso" no corpo e "inicializando" no aviso ao mesmo tempo
  * (achado do reteste profundo de 2026-12-15).
  */
+import { loginPlatformLocative } from "@/lib/chat/humanizeActivity";
 
 export type ComputerSessionPhase =
   | "desligado"
@@ -392,7 +393,7 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
     ? "verificando"
     : waitingLogin && phase.phase !== "ao-vivo" && phase.phase !== "inicializando"
     ? waitingPlatform
-      ? `esperando seu login na ${waitingPlatform}`
+      ? `esperando seu login ${loginPlatformLocative(waitingPlatform)}`
       : "esperando seu login"
     : frameRecent && phase.phase !== "ao-vivo"
       ? "reconectando"
@@ -425,10 +426,10 @@ export function deriveComputerPresence(input: PresenceInput): ComputerPresence {
     label =
       input.gateKind === "manual_login"
         ? platform
-          ? `esperando seu login manual na ${platform}`
+          ? `esperando seu login manual ${loginPlatformLocative(platform)}`
           : "esperando seu login manual"
         : platform
-          ? `esperando seu login na ${platform}`
+          ? `esperando seu login ${loginPlatformLocative(platform)}`
           : "esperando seu login";
     tone = "waiting";
   } else if (cancelledWait && !humanInControl) {

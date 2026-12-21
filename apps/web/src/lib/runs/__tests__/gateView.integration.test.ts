@@ -8,7 +8,8 @@
  * - Cancelar sem gate pendente (inclusive cancelar de novo) é conflito
  *   nomeado `no_pending_gate` → 409 na rota, nunca sucesso silencioso.
  * - Fallback por bot exige dono estrito (run.userId === userId); sem
- *   userId não há fallback. Run ativo da conversa vence o fallback.
+ *   userId não há fallback. Gate da conversa vence o do bot; run da
+ *   conversa sem gate não sombreia gate pendente do bot (restos 349).
  * - Gate legado sem expiresAt não expira; gate novo nasce com TTL 24h.
  */
 import { describe, expect, it } from "vitest";
@@ -402,12 +403,52 @@ describe("fallback por bot (sala ≠ conversa da sessão)", () => {
     expect(anonymous.run).toBeNull();
   });
 
-  it("run ativo da conversa vence o fallback: sem gate nela, não pesca o do bot", async () => {
+  it("restos 349: run da conversa sem gate NÃO sombreia o gate pendente do bot", async () => {
     const store = new FakeRunStore();
-    await runWithGate(store, {
+    const { gate } = await runWithGate(store, {
       conversationId: "conv-sessao",
       botId: "bot-loja",
       userId: "user-1",
+      gateKind: "manual_login",
+      pageUrl: "https://www.mercadolivre.com.br/login",
+      objective: "ver afiliados no Mercado Livre",
+    });
+    await createRun(store, {
+      userId: "user-1",
+      botId: "bot-loja",
+      conversationId: "conv-sala",
+      objective: "outra tarefa na sala",
+    });
+    const resolution = await resolvePendingGate({
+      conversationId: "conv-sala",
+      botId: "bot-loja",
+      userId: "user-1",
+      store,
+      now: NOW,
+    });
+    expect(resolution.source).toBe("bot");
+    expect(resolution.gate?.id).toBe(gate.id);
+    expect(resolution.gate?.kind).toBe("manual_login");
+    expect(resolution.run?.conversationId).toBe("conv-sessao");
+    // Cancelar por identidade a partir da sala também alcança o gate.
+    const cancelled = await cancelPendingGate({
+      conversationId: "conv-sala",
+      botId: "bot-loja",
+      userId: "user-1",
+      gateId: gate.id,
+      store,
+      now: NOW,
+    });
+    expect(cancelled.ok).toBe(true);
+  });
+
+  it("sem gate em nenhum, o run da conversa segue sendo a presença", async () => {
+    const store = new FakeRunStore();
+    await createRun(store, {
+      userId: "user-1",
+      botId: "bot-loja",
+      conversationId: "conv-sessao",
+      objective: "tarefa do bot sem gate",
     });
     const ownRun = await createRun(store, {
       userId: "user-1",
@@ -425,6 +466,41 @@ describe("fallback por bot (sala ≠ conversa da sessão)", () => {
     expect(resolution.source).toBe("conversation");
     expect(resolution.run?.id).toBe(ownRun.id);
     expect(resolution.gate).toBeNull();
+  });
+
+  it("gate da conversa vence gate do bot; dono estrito continua valendo", async () => {
+    const store = new FakeRunStore();
+    await runWithGate(store, {
+      conversationId: "conv-sessao",
+      botId: "bot-loja",
+      userId: "user-1",
+      objective: "gate do bot",
+    });
+    const { gate: conversationGate } = await runWithGate(store, {
+      conversationId: "conv-sala",
+      botId: "bot-loja",
+      userId: "user-1",
+      objective: "gate da sala",
+    });
+    const resolution = await resolvePendingGate({
+      conversationId: "conv-sala",
+      botId: "bot-loja",
+      userId: "user-1",
+      store,
+      now: NOW,
+    });
+    expect(resolution.source).toBe("conversation");
+    expect(resolution.gate?.id).toBe(conversationGate.id);
+    // Outro dono: run da conversa dele não pesca gate do bot alheio.
+    const other = await resolvePendingGate({
+      conversationId: "conv-sala",
+      botId: "bot-loja",
+      userId: "user-2",
+      store,
+      now: NOW,
+    });
+    expect(other.gate).toBeNull();
+    expect(other.run).toBeNull();
   });
 
   it("run da conversa de outro dono não vaza gate nem run", async () => {

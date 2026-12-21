@@ -105,6 +105,22 @@ export class FakeRunStore implements RunStorePort {
     return active[0] ? { ...active[0] } : null;
   }
 
+  async findActiveRunWithPendingGateForBot(
+    botId: string
+  ): Promise<RunRecord | null> {
+    this.maybeFailRead();
+    const pending = [...this.gates.values()]
+      .filter((g) => g.status === "pending")
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    for (const gate of pending) {
+      const run = this.runs.get(gate.runId);
+      if (run && run.botId === botId && !isTerminalRunStatus(run.status)) {
+        return { ...run };
+      }
+    }
+    return null;
+  }
+
   async listEvents(runId: string): Promise<RunEventRecord[]> {
     this.maybeFailRead();
     return this.events
