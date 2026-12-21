@@ -41,6 +41,31 @@ jobs:
       - name: Generate standalone baseline and Drizzle snapshot
         run: npm run generate:baseline --workspace @plutao/db
 
+      - name: Bootstrap the first journal entry for the baseline
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const dir = "packages/db/drizzle-baseline";
+          const journalPath = path.join(dir, "meta/_journal.json");
+          const journal = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+          if (journal.entries.length === 0) {
+            const sqlFiles = fs.readdirSync(dir).filter((name) => name.endsWith(".sql"));
+            if (sqlFiles.length !== 1 || sqlFiles[0] !== "0000_plutao_baseline.sql") {
+              throw new Error("Expected exactly one generated initial baseline SQL file");
+            }
+            journal.entries.push({
+              idx: 0,
+              version: journal.version || "7",
+              when: Date.now(),
+              tag: "0000_plutao_baseline",
+              breakpoints: true,
+            });
+            fs.writeFileSync(journalPath, JSON.stringify(journal, null, 2) + "\\n");
+          }
+          NODE
+
       - name: Append production trigger and function to the initial baseline
         run: |
           set -euo pipefail
