@@ -157,7 +157,7 @@ describe("POST /api/chat streaming — fallback real e falha nomeada única", ()
     // tentado; a cadeia chega direto à Groq.
     expect(streamCalls.map((c) => c.model)).toEqual([
       "grok-4.6",
-      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b",
     ]);
     expect(text).toContain("Resposta da contingência.");
     expect(text).toContain('"modelFallback":true');

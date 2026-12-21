@@ -231,6 +231,15 @@ export function pickFallbackConfigs(primary: ModelConfig): ModelConfig[] {
     // Fallback Groq vivo: llama-3.3-70b-versatile e deepseek-r1-distill
     // foram desligados pela Groq em 2026-08-16 / 2025-10-02 — um fallback
     // para modelo morto é o mesmo bug de novo. Substitutos oficiais.
+    // Rota provada na sala do Bot Loja (gpt-oss-20b) entra SEMPRE e
+    // primeiro: antes ela só existia com primária Groq e ia para o fim
+    // da fila, atrás de rotas mortas que consumiam as 3 tentativas.
+    push({
+      provider: "openai",
+      apiKey: groqKey,
+      model: "openai/gpt-oss-20b",
+      baseUrl: "https://api.groq.com/openai/v1",
+    }, -1);
     push({
       provider: "openai",
       apiKey: groqKey,
@@ -240,17 +249,6 @@ export function pickFallbackConfigs(primary: ModelConfig): ModelConfig[] {
     // Quando a primária JÁ é a rota Groq/gpt-oss-120b, oferecer um modelo DISTINTO
     // na MESMA rota (mesma chave), para o fallback não esbarrar em "sem
     // alternativa" quando só existe uma credencial configurada.
-    if (
-      primary.baseUrl === "https://api.groq.com/openai/v1" &&
-      primary.model !== "openai/gpt-oss-20b"
-    ) {
-      push({
-        provider: "openai",
-        apiKey: groqKey,
-        model: "openai/gpt-oss-20b",
-        baseUrl: "https://api.groq.com/openai/v1",
-      }, 6);
-    }
   }
   // Rotas com chave própria presente no ambiente (nunca MODEL_API_KEY
   // cruzada para host alheio — regra do fallback Groq acima).
@@ -311,8 +309,13 @@ export function pickFallbackConfigs(primary: ModelConfig): ModelConfig[] {
       return true;
     })
     .sort((a, b) => {
-      const aSameRoute = a.config.baseUrl === primary.baseUrl ? 1 : 0;
-      const bSameRoute = b.config.baseUrl === primary.baseUrl ? 1 : 0;
+      const proven = (c: ModelConfig) =>
+        c.baseUrl === "https://api.groq.com/openai/v1" &&
+        c.model === "openai/gpt-oss-20b";
+      const aSameRoute =
+        a.config.baseUrl === primary.baseUrl && !proven(a.config) ? 1 : 0;
+      const bSameRoute =
+        b.config.baseUrl === primary.baseUrl && !proven(b.config) ? 1 : 0;
       return aSameRoute - bSameRoute || a.priority - b.priority;
     })
     .map(({ config }) => config);

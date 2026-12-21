@@ -8,6 +8,7 @@ import { MobileNav } from "@/components/MobileNav";
 import { GlobalSearch } from "@/components/GlobalSearch";
 import { PageTransition } from "@/components/PageTransition";
 import { ScrollToTop } from "@/components/ui/micro";
+import { GlobalPendingConfirmations } from "@/components/GlobalPendingConfirmations";
 
 /**
  * Layout do grupo (app): voz global em TODAS as páginas autenticadas.
@@ -31,6 +32,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <GlobalSearch />
       <NixVoiceOrb />
       <ScrollToTop />
+      <GlobalPendingConfirmations />
     </>
   );
 }

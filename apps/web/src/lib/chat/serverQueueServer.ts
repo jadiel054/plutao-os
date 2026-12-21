@@ -748,7 +748,11 @@ async function persistStopMessage(
   messagePersisted: boolean;
 }> {
   const primary = runs[0]!;
-  const rawObjective = primary.objective?.trim();
+  // Nomeia a tarefa de verdade: primeiro objetivo não-sentinela entre
+  // TODOS os runs parados (conversa + bot), não só o primeiro.
+  const rawObjective = runs
+    .map((run) => run.objective?.trim())
+    .find((o) => o && o !== TOMBSTONE_OBJECTIVE);
   const objective =
     rawObjective && rawObjective !== TOMBSTONE_OBJECTIVE
       ? humanizeActivityText(rawObjective, { maxLength: 140 }) || null

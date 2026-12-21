@@ -364,14 +364,34 @@ export async function POST(req: NextRequest) {
       return { ...msg, content: r.text };
     });
 
-    for (const msg of history) {
-      if (msg.content.length > MAX_MESSAGE_LENGTH) {
-        return NextResponse.json(
-          { error: "Mensagem excede o limite permitido (máximo 4000 caracteres)" },
-          { status: 400 }
-        );
-      }
+    // Texto grande vira anexo (método do Jadiel): o teto de 4000 vale
+    // só para a ÚLTIMA mensagem do usuário. Histórico antigo longo
+    // (resposta do assistente, turno anterior) é truncado com marcador
+    // — antes ele envenenava todo envio seguinte com o mesmo 400.
+    const lastUserIndex = history.map((m) => m.role).lastIndexOf("user");
+    if (
+      lastUserIndex >= 0 &&
+      history[lastUserIndex].content.length > MAX_MESSAGE_LENGTH &&
+      !(Array.isArray(body.artifactIds) && body.artifactIds.length > 0)
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Texto grande vira anexo: transforme em arquivo pelo botão de texto longo e envie com uma instrução curta.",
+        },
+        { status: 400 }
+      );
     }
+    history = history.map((msg, i) =>
+      i !== lastUserIndex && msg.content.length > MAX_MESSAGE_LENGTH
+        ? {
+            ...msg,
+            content:
+              msg.content.slice(0, MAX_MESSAGE_LENGTH) +
+              "\n[...trecho longo cortado do histórico; o texto completo ficou na conversa...]",
+          }
+        : msg
+    );
 
     const totalHistoryLength = history.reduce((sum, m) => sum + m.content.length, 0);
     if (totalHistoryLength > MAX_TOTAL_HISTORY_LENGTH) {
@@ -1159,12 +1179,12 @@ export async function POST(req: NextRequest) {
               notice:
                 "\n\nAVISO DO SISTEMA (CRIAÇÃO NO CHAT): o plano foi APROVADO e a execução durável está enfileirada/em andamento (job " +
                 outcome.jobId +
-                "). O progresso aparece nos eventos desta conversa e os arquivos são entregues como artifacts acessíveis ao usuário. Informe que a criação está rodando em segundo plano com checkpoints e retomada automática; NÃO invente arquivos ou resultados que ainda não chegaram como eventos/artifacts.",
+                "). O progresso aparece nos eventos desta conversa e os arquivos são entregues como artifacts acessíveis ao usuário. Informe que a criação está rodando em segundo plano com pontos de retomada e retomada automática; NÃO invente arquivos ou resultados que ainda não chegaram como eventos/artifacts.",
             };
             // Estado real e durável no evento da conversa (não depende do
             // texto do modelo): o painel de eventos mostra a fila real.
             queuedBuildStateMessage =
-              "Plano aprovado: a execução durável foi enfileirada (job " + outcome.jobId + ") e roda em segundo plano com checkpoints e retomada automática. O progresso real aparece nos eventos desta conversa e os arquivos são entregues como artifacts ao concluir.";
+              "Plano aprovado: a execução durável foi enfileirada (job " + outcome.jobId + ") e roda em segundo plano com pontos de retomada e retomada automática. O progresso real aparece nos eventos desta conversa e os arquivos são entregues como artifacts ao concluir.";
             try {
               await emitObservation({
                 conversationId: activeConversationId as string,

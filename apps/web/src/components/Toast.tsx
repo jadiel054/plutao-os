@@ -18,6 +18,10 @@ export interface ToastMessage {
   message: string;
   /** Tempo até sumir sozinho (ms). Padrão 4000. */
   durationMs?: number;
+  /** Ação clicável (ex.: Analisar confirmação pendente). */
+  action?: { label: string; onClick: () => void };
+  /** Não some sozinho: confirmação pendente espera a decisão. */
+  persistent?: boolean;
 }
 
 export interface ToastContainerProps {
@@ -94,12 +98,13 @@ function ToastItem({ toast, onDismiss }: { toast: ToastMessage; onDismiss: (id: 
   onDismissRef.current = onDismiss;
 
   useEffect(() => {
+    if (toast.persistent) return;
     const timer = setTimeout(() => {
       setExiting(true);
       setTimeout(() => onDismissRef.current(toast.id), 200);
     }, duration);
     return () => clearTimeout(timer);
-  }, [toast.id, duration]);
+  }, [toast.id, duration, toast.persistent]);
 
   const dismiss = () => {
     setExiting(true);
@@ -124,6 +129,16 @@ function ToastItem({ toast, onDismiss }: { toast: ToastMessage; onDismiss: (id: 
         <div className="min-w-0 flex-1 text-xs leading-relaxed text-[var(--text-primary)]">
           {toast.title && <div className="mb-0.5 font-semibold">{toast.title}</div>}
           <div className="break-words">{toast.message}</div>
+          {toast.action ? (
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={toast.action.onClick}
+              className="mt-2 min-h-11 rounded-xl border border-[var(--selo)]/60 bg-[var(--selo)]/15 px-4 text-xs font-semibold text-[var(--selo)]"
+            >
+              {toast.action.label}
+            </button>
+          ) : null}
         </div>
         <button
           type="button"
@@ -134,11 +149,13 @@ function ToastItem({ toast, onDismiss }: { toast: ToastMessage; onDismiss: (id: 
           ✕
         </button>
       </div>
-      <div
-        aria-hidden
-        className="plutao-toast-bar absolute bottom-0 left-0 h-0.5 w-full"
-        style={{ background: token.color, animationDuration: `${duration}ms` }}
-      />
+      {toast.persistent ? null : (
+        <div
+          aria-hidden
+          className="plutao-toast-bar absolute bottom-0 left-0 h-0.5 w-full"
+          style={{ background: token.color, animationDuration: `${duration}ms` }}
+        />
+      )}
     </div>
   );
 }

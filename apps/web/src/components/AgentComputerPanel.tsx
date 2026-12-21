@@ -644,7 +644,7 @@ export function AgentComputerPanel({ conversationId, missionId, executing }: Pro
               />
             ) : (
               <p className="text-xs text-[var(--text-muted)] italic mb-1">
-                Nenhum HTML na máquina ainda — a tela aparece assim que o
+                Nenhum Nenhuma página criada ainda — ela aparece aqui quando o bot gravar a primeira tela do app. ainda — a tela aparece assim que o
                 desenvolvimento gravar um arquivo .html na área do app.
               </p>
             )}

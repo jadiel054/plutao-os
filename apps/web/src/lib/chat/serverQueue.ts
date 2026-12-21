@@ -39,7 +39,7 @@ export type ServerQueuedItem = {
   clientId?: string | null;
 };
 
-export const QUEUE_TAB_FALLBACK_LABEL = "só nesta aba — servidor não confirmou a fila";
+export const QUEUE_TAB_FALLBACK_LABEL = "guardada só neste aparelho — pode sumir se recarregar";
 export const QUEUE_TAB_FALLBACK_TOAST =
   "Não consegui gravar a mensagem na fila do servidor — ela ficou só nesta aba e sai ao fim do turno; se recarregar, ela pode se perder.";
 export const QUEUE_CLAIM_TAKEN_MESSAGE =

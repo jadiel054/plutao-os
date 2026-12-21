@@ -8,6 +8,9 @@ import { BotConversation, humanizeAssistantContent } from "@/components/chat/Bot
 
 /** Resposta padrão da fila/stop do servidor (Fatia E) para os mocks. */
 function queueMockResponse(url: string, init?: { method?: string; body?: string }) {
+  if (url.includes("/api/gates")) {
+    return { ok: true, json: async () => ({ gates: [] }) };
+  }
   if (url.includes("/api/chat/queue/claim")) {
     return { ok: true, json: async () => ({ claimed: true, item: null }) };
   }
@@ -286,6 +289,9 @@ describe("BotConversation — fila do servidor, steer, stop e vazio (Fatia E)", 
         }
         if (u.includes("/messages")) {
           return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        if (u.includes("/api/gates")) {
+          return { ok: true, json: async () => ({ gates: [] }) };
         }
         if (u.includes("/api/chat/queue/claim")) {
           order.push("claim");

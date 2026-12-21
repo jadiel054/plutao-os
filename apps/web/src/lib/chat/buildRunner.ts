@@ -681,7 +681,7 @@ export async function runChatBuildFlow(opts: {
       }
     }
     if (!pendingLogin) {
-      await emitComputerState(opts.conversationId, "working", browserMode ? "agente executando no navegador" : "fluxo de criação iniciado");
+      await emitComputerState(opts.conversationId, "working", browserMode ? "trabalhando no navegador" : "fluxo de criação iniciado");
     }
   }
 
@@ -1211,7 +1211,7 @@ export async function runChatBuildFlow(opts: {
     browserMode && budgetExhausted && !blockedReason &&
     (loopEvidence.successfulSteps ?? 0) > 0 && browserSlices < 3;
   if (browserMode && budgetExhausted && !blockedReason && !browserCanContinue) {
-    blockedReason = "orçamento de passos/tempo esgotado sem progresso suficiente para continuar sozinho";
+    blockedReason = "usei o tempo desta rodada sem avançar o bastante para continuar sozinho";
     loopState = "bloqueado_nomeado";
   }
 
