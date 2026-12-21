@@ -189,6 +189,8 @@ export type StopOutcome =
       /** Tarefa parada nomeada (aditivo do servidor). */
       objective?: string | null;
       runId?: string | null;
+      /** TODOS os runs parados (conversa + bot): latch da tela cobre todos. */
+      runIds?: string[];
       /** Texto gravado no histórico pelo servidor (sobrevive a reload). */
       message?: string | null;
       /** Id da linha gravada — cliente exibe sem duplicar. */
@@ -200,6 +202,7 @@ export type StopOutcome =
       status: string | null;
       objective?: string | null;
       runId?: string | null;
+      runIds?: string[];
       message?: string | null;
       messageId?: string | null;
       messagePersisted?: boolean;
@@ -211,7 +214,16 @@ export async function postChatStop(input: {
   botId?: string | null;
   /** Havia turno em execução na tela: stop vira lápide se o run ainda não nasceu. */
   executionInFlight?: boolean;
+  /**
+   * Objetivo que a tela lia ao parar (run da tela): só nomeia o aviso
+   * gravado quando os runs parados não têm objetivo real (lápide/
+   * genérico) — objetivo real do servidor sempre vence o hint.
+   */
+  objectiveHint?: string | null;
 }): Promise<StopOutcome> {
+  const objectiveHint = input.objectiveHint?.trim()
+    ? input.objectiveHint.trim().slice(0, 200)
+    : null;
   const result = await queueFetch(
     "/api/chat/stop",
     {
@@ -220,6 +232,7 @@ export async function postChatStop(input: {
         conversationId: input.conversationId,
         ...(input.botId ? { botId: input.botId } : {}),
         ...(input.executionInFlight ? { executionInFlight: true } : {}),
+        ...(objectiveHint ? { objectiveHint } : {}),
       }),
     },
     (data) => {
@@ -236,6 +249,11 @@ export async function postChatStop(input: {
             : null,
         objective: text(record.objective),
         runId: text(record.runId),
+        runIds: Array.isArray(record.runIds)
+          ? record.runIds.filter(
+              (id): id is string => typeof id === "string" && Boolean(id.trim())
+            )
+          : [],
         // stopped: message é o aviso gravado; not_stopped: message é
         // o motivo e o aviso gravado (retry) vem em stopMessage.
         message: text(record.stopMessage) ?? (record.stopped ? text(record.message) : null),
@@ -251,6 +269,13 @@ export async function postChatStop(input: {
   const shared = {
     objective: result.value.objective,
     runId: result.value.runId,
+    // Servidor antigo sem runIds: o runId único ainda alimenta o latch.
+    runIds:
+      result.value.runIds.length > 0
+        ? result.value.runIds
+        : result.value.runId
+          ? [result.value.runId]
+          : [],
     message: result.value.message,
     messageId: result.value.messageId,
     messagePersisted: result.value.messagePersisted,
