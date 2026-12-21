@@ -163,7 +163,7 @@ export function buildExecutionTimeline(input: {
       items.push({
         when: lastComputer.createdAt ?? null,
         label: humanizeStateLabel(state),
-        detail: "Estado atual do computador do bot.",
+        detail: "Estado atual do navegador.",
       });
     }
   }

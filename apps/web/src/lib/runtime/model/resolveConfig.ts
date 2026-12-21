@@ -165,7 +165,8 @@ export function isTransientCloudFailure(err: unknown): boolean {
  *
  * Além do transitório (408/429/5xx/rede), falha de CONFIGURAÇÃO da rota
  * primária (400 modelo/parâmetro recusado, 401/403 chave sem acesso à
- * rota, 404 modelo inexistente no endpoint, 422) é exatamente o caso em
+ * rota, 402 sem crédito/saldo na rota, 404 modelo inexistente no
+ * endpoint, 422) é exatamente o caso em
  * que outra rota/modelo resolve — antes ela propagava direto e cada
  * envio (pedido simples, retry, item da fila, recriar) repetia o mesmo
  * toast de erro sem nunca tentar a contingência. Erro embutido no SSE e
@@ -187,28 +188,38 @@ export function shouldAttemptModelFallback(err: unknown): boolean {
   const status = anyErr?.httpStatus ?? anyErr?.http_status ?? anyErr?.status;
   return (
     typeof status === "number" &&
-    [400, 401, 403, 404, 408, 413, 422, 429].includes(status)
+    [400, 401, 402, 403, 404, 408, 413, 422, 429].includes(status)
   );
 }
 
 /**
- * Config de fallback para falha do provedor primário (5xx/timeout/rede,
- * nunca 4xx de cliente). Retorna a primeira config DISTINTA da primária
- * entre: config global do ambiente (MODEL_*), Gemini (se GEMINI_API_KEY)
- * e Groq (se GROQ_API_KEY/MODEL_API_KEY). Retorna null se não há alternativa.
+ * Configs de contingência para falha da rota primária, em ordem de
+ * tentativa. A contingência era tiro único e a ordem antiga
+ * (global -> Gemini -> Groq) gastava a vaga num candidato morto: a
+ * Groq provada nunca era alcançada. Agora é uma LISTA distinta para a
+ * cadeia (attemptWithModelFallback, até 3 tentativas):
+ *
+ * 1. rotas de base DISTINTA da primária antes de irmão da mesma rota
+ *    (irmão compartilha base/chave: se a rota morreu por chave/saldo,
+ *    ele morre igual e só consome vaga);
+ * 2. entre as distintas, a Groq (rota provada) primeiro, depois a
+ *    config global do ambiente, Gemini, xAI, OpenAI e OpenRouter —
+ *    candidato morto não fica na frente da rota que responde;
+ * 3. sem duplicatas (mesma base+modelo) e sem a própria primária.
  */
-export function pickFallbackConfig(primary: ModelConfig): ModelConfig | null {
-  const candidates: ModelConfig[] = [];
+export function pickFallbackConfigs(primary: ModelConfig): ModelConfig[] {
+  const raw: Array<{ config: ModelConfig; priority: number }> = [];
+  const push = (config: ModelConfig, priority: number) => raw.push({ config, priority });
   const globalCfg = getModelConfig();
-  if (globalCfg) candidates.push(globalCfg);
+  if (globalCfg) push(globalCfg, 1);
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
-    candidates.push({
+    push({
       provider: "gemini",
       apiKey: geminiKey,
       model: "gemini-3.1-flash-lite",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    });
+    }, 2);
   }
   // Fallback Groq usa SÓ GROQ_API_KEY. MODEL_API_KEY é a chave do provedor
   // principal global — que pode ser a Apinex (sk-apx-...) ou outro gateway —
@@ -220,12 +231,12 @@ export function pickFallbackConfig(primary: ModelConfig): ModelConfig | null {
     // Fallback Groq vivo: llama-3.3-70b-versatile e deepseek-r1-distill
     // foram desligados pela Groq em 2026-08-16 / 2025-10-02 — um fallback
     // para modelo morto é o mesmo bug de novo. Substitutos oficiais.
-    candidates.push({
+    push({
       provider: "openai",
       apiKey: groqKey,
       model: "openai/gpt-oss-120b",
       baseUrl: "https://api.groq.com/openai/v1",
-    });
+    }, 0);
     // Quando a primária JÁ é a rota Groq/gpt-oss-120b, oferecer um modelo DISTINTO
     // na MESMA rota (mesma chave), para o fallback não esbarrar em "sem
     // alternativa" quando só existe uma credencial configurada.
@@ -233,42 +244,42 @@ export function pickFallbackConfig(primary: ModelConfig): ModelConfig | null {
       primary.baseUrl === "https://api.groq.com/openai/v1" &&
       primary.model !== "openai/gpt-oss-20b"
     ) {
-      candidates.push({
+      push({
         provider: "openai",
         apiKey: groqKey,
         model: "openai/gpt-oss-20b",
         baseUrl: "https://api.groq.com/openai/v1",
-      });
+      }, 6);
     }
   }
   // Rotas com chave própria presente no ambiente (nunca MODEL_API_KEY
   // cruzada para host alheio — regra do fallback Groq acima).
   const xaiKey = process.env.XAI_API_KEY?.trim();
   if (xaiKey) {
-    candidates.push({
+    push({
       provider: "xai",
       apiKey: xaiKey,
       model: primary.model === "grok-4.3" ? "grok-4.6" : "grok-4.3",
       baseUrl: "https://api.x.ai/v1",
-    });
+    }, 3);
   }
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
   if (openaiKey) {
-    candidates.push({
+    push({
       provider: "openai",
       apiKey: openaiKey,
       model: primary.model === "gpt-4o-mini" ? "gpt-4o" : "gpt-4o-mini",
       baseUrl: "https://api.openai.com/v1",
-    });
+    }, 4);
   }
   const openrouterKey = process.env.OPENROUTER_API_KEY?.trim();
   if (openrouterKey) {
-    candidates.push({
+    push({
       provider: "openai",
       apiKey: openrouterKey,
       model: "anthropic/claude-sonnet-4.5",
       baseUrl: "https://openrouter.ai/api/v1",
-    });
+    }, 5);
   }
   // Último recurso REAL com uma credencial só: outro modelo conhecido na
   // MESMA rota/chave da primária. Sem isto, conta só com MODEL_API_KEY
@@ -288,14 +299,31 @@ export function pickFallbackConfig(primary: ModelConfig): ModelConfig | null {
   };
   const sibling = SAME_ROUTE_SIBLING[primary.model];
   if (sibling && primary.apiKey) {
-    candidates.push({ ...primary, model: sibling });
+    push({ ...primary, model: sibling }, 7);
   }
-  return (
-    candidates.find(
-      (c) =>
-        !(c.provider === primary.provider && c.model === primary.model && c.baseUrl === primary.baseUrl)
-    ) ?? null
-  );
+  const identity = (c: ModelConfig) => `${c.baseUrl}\0${c.model}`;
+  const seen = new Set<string>([identity(primary)]);
+  return raw
+    .filter(({ config }) => {
+      const id = identity(config);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    })
+    .sort((a, b) => {
+      const aSameRoute = a.config.baseUrl === primary.baseUrl ? 1 : 0;
+      const bSameRoute = b.config.baseUrl === primary.baseUrl ? 1 : 0;
+      return aSameRoute - bSameRoute || a.priority - b.priority;
+    })
+    .map(({ config }) => config);
+}
+
+/**
+ * Compatibilidade: primeira contingência da lista (chamadores de tiro
+ * único). Quem pode, deve usar pickFallbackConfigs + cadeia.
+ */
+export function pickFallbackConfig(primary: ModelConfig): ModelConfig | null {
+  return pickFallbackConfigs(primary)[0] ?? null;
 }
 function firstEnv(keys: string[]): string | null {
   for (const k of keys) {

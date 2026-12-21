@@ -107,7 +107,7 @@ describe("GET /api/computer/[conversationId]/gate", () => {
   it("sem run/gate → gate/run/superseded/lastGateClosed nulos", async () => {
     const res = await GET(getReq(), params);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ gate: null, run: null, superseded: null, lastGateClosed: null });
+    expect(await res.json()).toEqual({ gate: null, run: null, superseded: null, lastGateClosed: null, source: null, hasStepAfterGateClose: null });
   });
 
   it("fallback por bot: gate do bot em outra conversa aparece com ?botId=", async () => {
@@ -118,7 +118,7 @@ describe("GET /api/computer/[conversationId]/gate", () => {
     expect(body.run.conversationId).toBe("conv-sessao");
     // Sem botId, a conversa da sala não pesca o gate do bot.
     const semBot = await (await GET(getReq(), params)).json();
-    expect(semBot).toEqual({ gate: null, run: null, superseded: null, lastGateClosed: null });
+    expect(semBot).toEqual({ gate: null, run: null, superseded: null, lastGateClosed: null, source: null, hasStepAfterGateClose: null });
   });
 
   it("401 sem usuário, 404 conversa de outro dono", async () => {

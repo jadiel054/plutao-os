@@ -85,6 +85,7 @@ import {
 import { filterGatesForContext, normalizeToolCallGate } from "@/lib/chat/gateStatus";
 import { dispatchAppNotification } from "@/lib/notifications/notifyService";
 import { applyMessageView, type MessageViewMode } from "@/lib/chat/messageView";
+import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
 import { deriveAgentActivity } from "@/lib/chat/activityState";
 import { providerDisplayName } from "@/lib/chat/toolLogos";
 import { resolveBotDeepLinkConversation } from "@/lib/chat/botDeepLink";
@@ -106,6 +107,7 @@ import {
 import { decideStreamEnd } from "@/lib/chat/streamEnd";
 import { EMPTY_DONE_NAMED_MESSAGE } from "@/lib/chat/emptyAnswer";
 import {
+  canDispatchQueuedNow,
   claimServerQueueItem,
   deleteServerQueueItem,
   fetchServerQueue,
@@ -114,14 +116,21 @@ import {
   postChatStop,
   postServerQueueItem,
   prePersistUserMessage,
+  queueHeldNote,
   QUEUE_CLAIM_FAILED_MESSAGE,
   QUEUE_CLAIM_TAKEN_MESSAGE,
   QUEUE_TAB_FALLBACK_LABEL,
   QUEUE_TAB_FALLBACK_TOAST,
+  shouldDispatchQueuedOnRunTransition,
+  stopMessageToAppend,
   stopOutcomeMessage,
   type QueuePersistence,
 } from "@/lib/chat/serverQueue";
-import { usePendingGate } from "@/components/chat/usePendingGate";
+import {
+  announceGateChanged,
+  usePendingGate,
+} from "@/components/chat/usePendingGate";
+import { deriveComputerPresence } from "@/lib/computer/sessionPhase";
 import { isStopAbort } from "@/lib/chat/stopAbort";
 
 type PendingWriteGate = {
@@ -303,11 +312,42 @@ function ChatPageInner() {
   );
   // Presença única (Fatia D): gate/run por identidade alimenta o
   // avatar — "esperando seu login" vence "No navegador" genérico.
-  const { dto: pendingGateDto, loaded: pendingGateLoaded } = usePendingGate(
+  const {
+    dto: pendingGateDto,
+    loaded: pendingGateLoaded,
+    refresh: refreshPendingGate,
+  } = usePendingGate(
     activeConversationId,
     selectedBotId,
     !isGuest && Boolean(activeConversationId)
   );
+  // Latch pós-stop + presença derivada para guard da fila/compositor:
+  // run parado aqui não volta a "executando" por poll velho, e run
+  // "running" fantasma pós-cancelamento não enfileira/segura fila.
+  const [stoppedRunId, setStoppedRunId] = useState<string | null>(null);
+  const pendingGateExtra = pendingGateDto as
+    | (typeof pendingGateDto & {
+        source?: "conversation" | "bot" | null;
+        hasStepAfterGateClose?: boolean | null;
+      })
+    | null;
+  const runLatchedStopped = Boolean(
+    pendingGateDto?.run?.id && pendingGateDto.run.id === stoppedRunId
+  );
+  const runPresence = deriveComputerPresence({
+    runStatus: runLatchedStopped
+      ? null
+      : (pendingGateDto?.run?.status ?? null),
+    gatePending: !runLatchedStopped && Boolean(pendingGateDto?.gate),
+    waitingLogin: !runLatchedStopped && Boolean(pendingGateDto?.gate),
+    gateKind: runLatchedStopped ? null : (pendingGateDto?.gate?.kind ?? null),
+    gatePlatform: pendingGateDto?.gate?.platform ?? null,
+    lastGateClosed: pendingGateDto?.lastGateClosed ?? null,
+    hasStepAfterGateClose:
+      pendingGateExtra?.hasStepAfterGateClose ?? undefined,
+    loaded: pendingGateLoaded,
+    executing: sending,
+  });
   const handleGateResolved = (g: PendingWriteGate, result: GateResolution) => {
     // Atualiza timeline de mensagens/cards quando o estado do gate muda
     setMessages((prevMessages) =>
@@ -475,8 +515,13 @@ function ChatPageInner() {
   const inputMessageRef = useRef("");
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
-  const serverRunStatusRef = useRef<string | null>(null);
-  serverRunStatusRef.current = pendingGateDto?.run?.status ?? null;
+  const presenceExecutingRef = useRef(false);
+  presenceExecutingRef.current = runPresence.executing;
+  const pendingGateLoadedRef = useRef(false);
+  pendingGateLoadedRef.current = pendingGateLoaded;
+  // Despacho segurado só pela leitura desconhecida: retoma quando a
+  // primeira leitura do run voltar (efeito abaixo).
+  const queueDispatchPendingRef = useRef(false);
   const queueHoldRef = useRef(false);
   const sendNowInFlightRef = useRef(new Set<string>());
   const [sendNowInFlight, setSendNowInFlight] = useState<ReadonlySet<string>>(new Set());
@@ -588,16 +633,35 @@ function ChatPageInner() {
    * próximo; claim sem resposta segura o item na fila, nomeado.
    */
   async function dispatchNextQueued() {
+    // Despacho exige leitura conhecida do run: sem pendingGateLoaded,
+    // "sem run" pode ser poll que não voltou — segurar e retomar na
+    // leitura, nunca despachar em paralelo com execução desconhecida.
+    const executing = isTurnExecuting({
+      localSending: sendingRef.current,
+      hasActiveController: Boolean(activeControllerRef.current),
+      serverExecuting: presenceExecutingRef.current,
+    });
     if (
       queueDispatchingRef.current ||
-      queueHoldRef.current ||
-      isTurnExecuting({
-        localSending: sendingRef.current,
-        hasActiveController: Boolean(activeControllerRef.current),
-        serverRunStatus: serverRunStatusRef.current,
+      !canDispatchQueuedNow({
+        runReadingKnown: pendingGateLoadedRef.current,
+        hasConversation: Boolean(activeConversationIdRef.current),
+        executing,
+        held: queueHoldRef.current,
       })
-    )
+    ) {
+      if (
+        activeConversationIdRef.current &&
+        !pendingGateLoadedRef.current &&
+        !executing &&
+        !queueHoldRef.current &&
+        queueRef.current.length > 0
+      ) {
+        queueDispatchPendingRef.current = true;
+      }
       return;
+    }
+    queueDispatchPendingRef.current = false;
     queueDispatchingRef.current = true;
     try {
       for (;;) {
@@ -650,6 +714,9 @@ function ChatPageInner() {
   useEffect(() => {
     if (sending || queue.length === 0 || loading) return;
     if (!queueRestoredPendingRef.current && !serverQueuePendingRef.current) return;
+    // Leitura do run desconhecida: não consome as flags — o efeito
+    // roda de novo quando pendingGateLoaded virar.
+    if (activeConversationId && !pendingGateLoaded) return;
     const timer = window.setTimeout(() => {
       if (prevSendingRef.current) return;
       if (!queueRestoredPendingRef.current && !serverQueuePendingRef.current) return;
@@ -659,7 +726,15 @@ function ChatPageInner() {
     }, 600);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue.length, sending, loading]);
+  }, [queue.length, sending, loading, pendingGateLoaded, activeConversationId]);
+  // Despacho segurado pela leitura desconhecida retoma na leitura.
+  useEffect(() => {
+    if (!pendingGateLoaded || sending || queue.length === 0) return;
+    if (!queueDispatchPendingRef.current) return;
+    queueDispatchPendingRef.current = false;
+    void dispatchNextQueued();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingGateLoaded, sending, queue.length]);
   activeConversationIdRef.current = activeConversationId;
   serverConversationsRef.current = serverConversations;
   const isSendNowAbortRef = useRef(false);
@@ -1403,16 +1478,31 @@ function ChatPageInner() {
   }, [sending]);
 
   // Fila enfileirada durante execução só do servidor (sem turno
-  // local): despacha quando o run sai de "running" — nunca em
-  // paralelo, nunca encalhada. Stop segura (queueHoldRef no guard).
+  // local): despacha SÓ na transição running→terminal/ausente da
+  // MESMA conversa, com leitura conhecida. running→waiting_user é
+  // espera de login viva (não despacha por cima do card); leitura
+  // inicial ausente não é fim de turno. Stop segura no guard.
   const serverRunStatus = pendingGateDto?.run?.status ?? null;
+  const prevServerRunRef = useRef<{
+    conversationId: string | null;
+    status: string | null;
+  }>({ conversationId: null, status: null });
   useEffect(() => {
-    if (serverRunStatus === "running" || sending) return;
+    const prev = prevServerRunRef.current;
+    prevServerRunRef.current = {
+      conversationId: activeConversationId,
+      status: serverRunStatus,
+    };
+    if (!pendingGateLoaded || sending) return;
+    if (prev.conversationId !== activeConversationId) return;
+    if (!shouldDispatchQueuedOnRunTransition(prev.status, serverRunStatus)) {
+      return;
+    }
     if (queueRef.current.length === 0) return;
     const timer = window.setTimeout(() => void dispatchNextQueued(), 50);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverRunStatus, sending]);
+  }, [serverRunStatus, sending, pendingGateLoaded, activeConversationId]);
 
   function selectMission(id: string | null) {
     setActiveMissionId(id);
@@ -1515,11 +1605,14 @@ function ChatPageInner() {
       );
       return;
     }
+    // Latch otimista no run que a tela lia: presença/compositor param
+    // na hora, sem esperar o poll confirmar (fantasma pós-stop).
+    const optimisticRunId = pendingGateDto?.run?.id ?? null;
+    if (optimisticRunId) setStoppedRunId(optimisticRunId);
     activeControllerRef.current?.abort();
     abortController?.abort();
-    // Stop no servidor: nomeia gate cancelado e fila segurada; turno
-    // local limpa na hora (sem fantasma "Trabalhando" se o stream
-    // demorar a assentar — o fencing do servidor segura passo tardio).
+    // Stop no servidor: nomeia a tarefa e gate cancelado; aviso
+    // gravado entra na conversa uma vez só (sobrevive a reload).
     const stopConversationId =
       activeConversationIdRef.current ?? activeConversationId;
     if (stopConversationId) {
@@ -1528,10 +1621,47 @@ function ChatPageInner() {
         botId: selectedBotIdRef.current,
         executionInFlight: true,
       });
-      addToast(
-        stopOutcomeMessage(outcome, { queuedHeld: queueRef.current.length }),
-        outcome.kind === "stopped" ? "info" : "warning"
-      );
+      if (outcome.kind === "failed") {
+        setStoppedRunId((prev) => (prev === optimisticRunId ? null : prev));
+      } else if (outcome.runId) {
+        setStoppedRunId(outcome.runId);
+      }
+      const append = stopMessageToAppend(outcome);
+      if (append) {
+        if (!messagesRef.current.some((m) => m.id === append.id)) {
+          const stopMsg: Message = {
+            id: append.id,
+            role: "assistant",
+            content: append.content,
+            timestamp: new Date().toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+          };
+          messagesRef.current = [...messagesRef.current, stopMsg];
+          setMessages((prev) =>
+            prev.some((m) => m.id === append.id) ? prev : [...prev, stopMsg]
+          );
+        }
+        const notes = [
+          queueHeldNote(queueRef.current.length),
+          outcome.kind !== "failed" && outcome.messagePersisted === false
+            ? "Não consegui gravar esse aviso na conversa — ele pode sumir ao recarregar."
+            : "",
+        ].filter(Boolean);
+        if (notes.length > 0) addToast(notes.join(" "), "warning");
+      } else {
+        addToast(
+          stopOutcomeMessage(outcome, {
+            queuedHeld: queueRef.current.length,
+            objective: pendingGateDto?.run?.objective ?? null,
+          }),
+          outcome.kind === "stopped" ? "info" : "warning"
+        );
+      }
+      // Superfícies relêem gate/run na hora (card, painel, sala).
+      announceGateChanged(stopConversationId);
+      void refreshPendingGate();
     } else {
       addToast(
         stopOutcomeMessage(
@@ -2288,7 +2418,7 @@ function ChatPageInner() {
     const executing = isTurnExecuting({
       localSending: sendingRef.current,
       hasActiveController: Boolean(activeControllerRef.current),
-      serverRunStatus: serverRunStatusRef.current,
+      serverExecuting: presenceExecutingRef.current,
     });
     if (executing) {
       if (queueRef.current.length >= COMPOSER_QUEUE_MAX) {
@@ -2676,11 +2806,13 @@ function ChatPageInner() {
       status: browserPresence.status,
       controller: browserPresence.controller,
       frameAt: browserPresence.frameAt,
-      waitingLogin: Boolean(pendingGateDto?.gate),
-      gateKind: pendingGateDto?.gate?.kind ?? null,
-      runStatus: pendingGateDto?.run?.status ?? null,
+      waitingLogin: !runLatchedStopped && Boolean(pendingGateDto?.gate),
+      gateKind: runLatchedStopped ? null : (pendingGateDto?.gate?.kind ?? null),
+      runStatus: runLatchedStopped
+        ? null
+        : (pendingGateDto?.run?.status ?? null),
       loaded: pendingGateLoaded,
-      gatePending: Boolean(pendingGateDto?.gate),
+      gatePending: !runLatchedStopped && Boolean(pendingGateDto?.gate),
       gatePlatform: pendingGateDto?.gate?.platform ?? null,
       lastGateClosed: pendingGateDto?.lastGateClosed ?? null,
     },
@@ -2883,7 +3015,7 @@ function ChatPageInner() {
           <div ref={messagesScrollRef} onScroll={handleMessagesScroll} className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain pb-5 pt-3">
             {messages.length === 0 ? (
               <p className="px-2 pt-2 text-center text-sm text-[var(--text-muted)]">
-                Esta conversa ainda não tem mensagens — o computador do bot
+                Esta conversa ainda não tem mensagens — o navegador
                 aparece aqui quando estiver ligado.
               </p>
             ) : null}
@@ -2936,7 +3068,7 @@ function ChatPageInner() {
 
               // Assistente: texto fluindo direto na página, sem balão.
               const viewMode = messageViews[m.id] ?? "original";
-              const displayContent = applyMessageView(m.content, viewMode);
+              const displayContent = humanizeActivityText(applyMessageView(m.content, viewMode));
               const toolCalls = (m.steps ?? [])
                 .filter((s): s is { type: "tool_call"; toolCall: ToolCallItem } => s.type === "tool_call")
                 .map((s) => s.toolCall);
@@ -3017,8 +3149,7 @@ function ChatPageInner() {
               );
             })}
             {(() => {
-              const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
-              return lastAssistant && activeConversationId ? (
+              return activeConversationId ? (
                 <>
                   {/* F5: parou no login → card seguro na conversa atual
                       (chat principal e chat do bot, mesmo componente). */}
@@ -3175,6 +3306,7 @@ function ChatPageInner() {
             <AgentComputerPanel
               conversationId={activeConversationId}
               missionId={activeMissionId}
+              executing={runPresence.executing}
             />
           </div>
         </div>
@@ -3353,7 +3485,7 @@ function ChatPageInner() {
                   ? "Limite do modo Convidado atingido. Faça login para continuar."
                   : queue.length >= COMPOSER_QUEUE_MAX
                     ? "Aguarde o Plutão responder…"
-                    : sending || serverRunStatus === "running"
+                    : runPresence.executing
                       ? "Executando… digite e toque em Enfileirar para a próxima"
                       : pendingArtifacts.length
                       ? "Instrução sobre o arquivo…"
@@ -3365,11 +3497,11 @@ function ChatPageInner() {
             {/* Botão único à direita (Jadiel, 2026-12-18): vazio grava
                 (ditado real), digitando envia, executando para. Sem
                 microfone separado; ligação por voz fica no topo. */}
-            {!inputMessage.trim() && pendingArtifacts.length === 0 && !sending && serverRunStatus !== "running" ? (
+            {!inputMessage.trim() && pendingArtifacts.length === 0 && !runPresence.executing ? (
               <ComposerMicButton disabled={guestLimitReached || queue.length >= COMPOSER_QUEUE_MAX} />
             ) : (
               <SendMessageButton
-                isProcessing={sending || serverRunStatus === "running"}
+                isProcessing={runPresence.executing}
                 hasDraft={Boolean(inputMessage.trim()) || pendingArtifacts.length > 0}
                 onStop={() => void stopAgentExecution()}
                 disabled={guestLimitReached || queue.length >= COMPOSER_QUEUE_MAX || (!inputMessage.trim() && pendingArtifacts.length === 0)}

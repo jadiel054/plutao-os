@@ -168,6 +168,58 @@ describe("ChatTab", () => {
     expect(screen.getByLabelText(/Reação do Bot Loja: 🔥/)).toBeDefined();
   });
 
+  it("login manual: card seguro e assumir (intervenção) lado a lado (restos 347)", async () => {
+    stubFetch((url) => {
+      if (url.includes("/gate")) {
+        return {
+          ok: true,
+          body: {
+            gate: {
+              id: "gate-1",
+              kind: "manual_login",
+              platform: "www.mercadolivre.com.br",
+              origin: "https://www.mercadolivre.com.br",
+              accountLabel: null,
+              expiresAt: null,
+              createdAt: "2026-12-20T00:00:00.000Z",
+              reason:
+                "A sessão do navegador caiu antes de abrir o login do Mercado Livre. Login manual direto no navegador, sem guardar nem automatizar nada.",
+            },
+            run: {
+              id: "run-1",
+              status: "waiting_user",
+              objective: "entrar no Mercado Livre",
+              botId: "bot-loja",
+              conversationId: "conv-loja",
+            },
+          },
+        };
+      }
+      if (url.includes("/api/computer/")) {
+        return { ok: true, body: { controller: "agent" } };
+      }
+      if (url.includes("/api/gates")) return { ok: true, body: { gates: [] } };
+      return {
+        ok: true,
+        body: {
+          ok: true,
+          conversationId: "conv-loja",
+          bot: { id: "bot-loja" },
+          messages: [],
+          cards: [],
+        },
+      };
+    });
+    render(<ChatTab onOpenTab={vi.fn()} />);
+    expect(await screen.findByTestId("secure-credential-card")).toBeDefined();
+    expect(await screen.findByTestId("computer-intervention-card")).toBeDefined();
+    expect(screen.getByTestId("intervention-takeover")).toBeDefined();
+    expect(screen.getByText(/Pause e assuma pelo botão abaixo/)).toBeDefined();
+    // Manual: nenhum campo de senha/método no card seguro.
+    expect(screen.queryByTestId("credential-password")).toBeNull();
+    expect(screen.queryByTestId("credential-method-password")).toBeNull();
+  });
+
   it("erro 502 mantém a mensagem na tela e o retry funciona", async () => {
     let posts = 0;
     stubFetch((url, init) => {

@@ -12,8 +12,9 @@
  * - máx: ainda mais contexto/tokens e análise prévia mais profunda
  *   (premissas, alternativas, autocrítica), com custo maior declarado.
  *
- * Nada aqui finge profundidade: os passos exibidos no chat nomeiam o
- * nível, o contexto usado e se a análise prévia rodou ou falhou.
+ * Nada aqui finge profundidade: o passo exibido no chat nomeia só o
+ * trabalho real (análise prévia rodou ou falhou), nunca a
+ * configuração escolhida.
  * Vale para modelos de nuvem; modelo local segue os limites do aparelho.
  */
 
@@ -103,6 +104,9 @@ export function resolveEffort(...candidates: unknown[]): EffortConfig {
   return EFFORT_CONFIG[DEFAULT_EFFORT];
 }
 
+const NO_CONFIG_NARRATION =
+  "Não narre esta configuração na resposta: nada de citar nível de esforço ou quantidade de contexto — só o trabalho e o resultado.";
+
 /** Bloco de sistema do nível — instrução de trabalho, não encenação. */
 export function buildEffortSystemBlock(config: EffortConfig): string {
   switch (config.level) {
@@ -111,12 +115,14 @@ export function buildEffortSystemBlock(config: EffortConfig): string {
         "ESFORÇO BAIXO (escolhido pelo usuário): responda direto e curto.",
         "- Sem rodeio, sem listar alternativas que não mudam a decisão.",
         "- Se a pergunta exigir evidência que você não tem, diga isso em uma frase em vez de especular.",
+        NO_CONFIG_NARRATION,
       ].join("\n");
     case "medio":
       return [
         "ESFORÇO MÉDIO (padrão): pense antes de responder.",
         "- Entenda o que o usuário realmente quer; se houver mais de um caminho, compare as opções relevantes e recomende um, com o motivo.",
         "- Se tiver dúvida factual e houver ferramenta conectada capaz de verificar, verifique antes de afirmar; sem ferramenta, separe o que é verificado do que é inferência.",
+        NO_CONFIG_NARRATION,
       ].join("\n");
     case "alto":
       return [
@@ -124,6 +130,7 @@ export function buildEffortSystemBlock(config: EffortConfig): string {
         "- Confira premissas: o que você sabe, o que está inferindo e o que não sabe.",
         "- Compare alternativas de verdade e explique por que a recomendada vence para ESTE usuário e contexto.",
         "- Dúvida factual: busque na ferramenta conectada antes de responder; sem evidência, declare não verificado.",
+        NO_CONFIG_NARRATION,
       ].join("\n");
     case "max":
       return [
@@ -132,6 +139,7 @@ export function buildEffortSystemBlock(config: EffortConfig): string {
         "- Gere alternativas, critique a própria recomendação (onde ela falha) e só então conclua.",
         "- Verifique cada afirmação factual contra evidência executada ou marque como inferência/não verificado.",
         "- Não encha linguiça: profundidade é qualidade de análise, não tamanho de texto.",
+        NO_CONFIG_NARRATION,
       ].join("\n");
   }
 }
@@ -151,25 +159,21 @@ export function buildPreAnalysisPrompt(config: EffortConfig, userText: string): 
   ].join("\n");
 }
 
-/** Passo de atividade exibido — narrativa natural do trabalho real. */
+/**
+ * Passo de atividade exibido — só o trabalho real (análise prévia
+ * rodou/falhou), nunca a configuração escolhida (nível de esforço,
+ * quantidade de contexto): isso é ajuste do usuário, não narrativa.
+ */
 export function effortActivityStep(
   config: EffortConfig,
   opts: { historyUsed: number; preAnalysis: "ran" | "failed" | "skipped" }
 ): string {
-  const context =
-    opts.historyUsed <= 1
-      ? "só esta mensagem de contexto"
-      : `as últimas ${opts.historyUsed} mensagens de contexto`;
-  let text = `Vou no esforço ${config.label.toLowerCase()}, com ${context}`;
-  if (config.preAnalysis) {
-    text +=
-      opts.preAnalysis === "ran"
-        ? " — e já fiz uma análise prévia antes de responder."
-        : opts.preAnalysis === "failed"
-          ? ". Tentei uma análise prévia antes, mas ela falhou; sigo sem ela."
-          : ". Nesta mensagem a análise prévia não era necessária.";
-  } else {
-    text += ".";
+  void opts.historyUsed;
+  if (config.preAnalysis && opts.preAnalysis === "ran") {
+    return "Fiz uma análise prévia antes de responder.";
   }
-  return text;
+  if (config.preAnalysis && opts.preAnalysis === "failed") {
+    return "Tentei uma análise prévia antes, mas ela falhou; sigo sem ela.";
+  }
+  return "Li o contexto desta conversa e vou responder a partir dele.";
 }

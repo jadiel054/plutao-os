@@ -34,7 +34,11 @@ function queueMockResponse(url: string, init?: { method?: string; body?: string 
 }
 
 vi.mock("@/components/SecureCredentialCard", () => ({
-  SecureCredentialCard: () => null,
+  SecureCredentialCard: () => <div data-testid="secure-card-stub" />,
+}));
+
+vi.mock("@/components/ComputerInterventionCard", () => ({
+  ComputerInterventionCard: () => <div data-testid="intervention-card-stub" />,
 }));
 
 afterEach(() => {
@@ -60,7 +64,8 @@ describe("BotConversation (Sala do Bot)", () => {
         pageUrl: "https://dashboard.kiwify.com.br/produtos?token=segredo123",
       })
     );
-    expect(out).toContain("dashboard.kiwify.com.br/produtos");
+    expect(out).toContain("Kiwify/produtos");
+    expect(out).not.toContain("dashboard");
     expect(out).not.toContain("segredo123");
     expect(out).not.toContain("https://");
   });
@@ -99,6 +104,9 @@ describe("BotConversation (Sala do Bot)", () => {
 
     render(<BotConversation botId="bot-1" botName="Bot Loja" embedded />);
     expect(await screen.findByText(/Abri Kiwify/)).toBeTruthy();
+    // Assumir presente na sala, ao lado do card seguro (restos 347).
+    expect(screen.getByTestId("secure-card-stub")).toBeTruthy();
+    expect(screen.getByTestId("intervention-card-stub")).toBeTruthy();
     expect(screen.queryByText(/ACTION_OK/)).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Mensagem para Bot Loja"), {
@@ -678,5 +686,186 @@ describe("BotConversation — restos pós-E (redirect/stop/duplicação)", () =>
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(chatCalls).toBe(1);
     expect(screen.getByText(/na fila: depois liste produtos/)).toBeTruthy();
+  });
+});
+
+describe("BotConversation — restos 347 (stop nomeado/latch/origem/fantasma)", () => {
+  it("stop exibe aviso gravado uma vez e latch mata o fantasma do poll velho", async () => {
+    const encoder = new TextEncoder();
+    const releaseRef: { current: (() => void) | null } = { current: null };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        releaseRef.current = () => {
+          controller.enqueue(
+            encoder.encode(
+              'event: done\ndata: {"full":"turno pronto","conversationId":"conv-1"}\n\n'
+            )
+          );
+          controller.close();
+        };
+      },
+    });
+    let gateReads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        if (u.includes("/gate")) {
+          gateReads += 1;
+          // Poll velho continua dizendo running mesmo após o stop:
+          // quem segura o fantasma é o latch, não a releitura.
+          return {
+            ok: true,
+            json: async () => ({
+              gate: null,
+              run: {
+                id: "run-1",
+                status: "running",
+                objective: "ver produtos na Kiwify",
+                botId: "bot-1",
+                conversationId: "conv-1",
+              },
+              superseded: null,
+              lastGateClosed: null,
+              source: "conversation",
+              hasStepAfterGateClose: null,
+            }),
+          };
+        }
+        if (u.includes("/api/chat/stop")) {
+          return {
+            ok: true,
+            json: async () => ({
+              stopped: true,
+              runId: "run-1",
+              status: "stopped",
+              objective: "ver produtos na Kiwify",
+              message: "Parei a tarefa «ver produtos na Kiwify».",
+              messageId: "msg-stop-1",
+              messagePersisted: true,
+            }),
+          };
+        }
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        if (u.includes("/messages")) {
+          return { ok: true, json: async () => ({ messages: [] }) };
+        }
+        return {
+          ok: true,
+          headers: { get: (): string => "text/event-stream" },
+          body: stream,
+          json: async () => ({}),
+        };
+      })
+    );
+
+    render(
+      <BotConversation botId="bot-1" botName="Bot Loja" conversationId="conv-1" embedded />
+    );
+    const input = await screen.findByLabelText("Mensagem para Bot Loja");
+    // Run já executando na sala: Parar direto (compositor em Enfileirar).
+    fireEvent.click(await screen.findByRole("button", { name: "Parar" }));
+
+    expect(
+      await screen.findByText("Parei a tarefa «ver produtos na Kiwify».")
+    ).toBeTruthy();
+    expect(screen.getAllByText("Parei a tarefa «ver produtos na Kiwify».")).toHaveLength(1);
+    // Latch: sem Parar/Enfileirar fantasma, compositor volta a Enviar.
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Parar" })).toBeNull()
+    );
+    expect(screen.getByRole("button", { name: "Enviar" })).toBeTruthy();
+    expect(input.getAttribute("placeholder")).not.toContain("Enfileirar");
+    // announceGateChanged + refresh: gate relido após o stop.
+    await waitFor(() => expect(gateReads).toBeGreaterThan(1));
+    releaseRef.current?.();
+  });
+
+  it("tarefa do chat principal na sala nomeia a origem no cabeçalho", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        if (u.includes("/gate")) {
+          return {
+            ok: true,
+            json: async () => ({
+              gate: {
+                id: "g1",
+                kind: "login_password",
+                platform: "kiwify",
+                origin: null,
+                accountLabel: null,
+                expiresAt: null,
+                createdAt: null,
+                reason: null,
+              },
+              run: {
+                id: "run-1",
+                status: "waiting_user",
+                objective: "ver produtos na Kiwify",
+                botId: "bot-1",
+                conversationId: "conv-principal",
+              },
+              superseded: null,
+              lastGateClosed: null,
+              source: "bot",
+              hasStepAfterGateClose: null,
+            }),
+          };
+        }
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        return { ok: true, json: async () => ({ messages: [] }) };
+      })
+    );
+    render(
+      <BotConversation botId="bot-1" botName="Bot Loja" conversationId="conv-sala" embedded />
+    );
+    expect(
+      await screen.findByText(/tarefa do chat principal: ver produtos na Kiwify/)
+    ).toBeTruthy();
+    expect(screen.getByText(/esperando seu login na Kiwify/)).toBeTruthy();
+  });
+
+  it("fantasma pós-cancelamento antigo: espera cancelada, compositor Enviar", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        const u = String(url);
+        if (u.includes("/gate")) {
+          return {
+            ok: true,
+            json: async () => ({
+              gate: null,
+              run: {
+                id: "run-1",
+                status: "running",
+                objective: "ver produtos na Kiwify",
+                botId: "bot-1",
+                conversationId: "conv-1",
+              },
+              superseded: null,
+              lastGateClosed: {
+                outcome: "cancelled",
+                at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+              },
+              source: "conversation",
+              hasStepAfterGateClose: false,
+            }),
+          };
+        }
+        const queueResponse = queueMockResponse(u, init);
+        if (queueResponse) return queueResponse;
+        return { ok: true, json: async () => ({ messages: [] }) };
+      })
+    );
+    render(
+      <BotConversation botId="bot-1" botName="Bot Loja" conversationId="conv-1" embedded />
+    );
+    expect(await screen.findByText("espera cancelada")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Parar" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Enviar" })).toBeTruthy();
   });
 });

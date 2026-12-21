@@ -385,6 +385,26 @@ describe("getOfficeOverview — run conta como execução (bateria D)", () => {
     expect(overview.team.busy).toBe(1);
   });
 
+  it("tarefa do chat principal nomeia a origem no presenceObjective", async () => {
+    seedBot();
+    state.statuses.set("bot-1", emptyStatus({
+      availability: "busy",
+      activeExecutions: 1,
+      presence: {
+        label: "trabalhando no navegador", tone: "working", waitingLogin: false,
+        executing: true, cancelledWait: false, runStatus: "running",
+        objective: "ver produtos na Kiwify", lastGateClosed: null,
+        objectiveOrigin: "tarefa do chat principal",
+        runConversationId: "conv-principal",
+      },
+    }));
+    const overview = await getOfficeOverview("user-1");
+    expect(overview.bots[0].presenceObjective).toBe(
+      "tarefa do chat principal: ver produtos na Kiwify"
+    );
+    expect(overview.bots[0].presenceExecuting).toBe(true);
+  });
+
   it("fantasma pós-cancelamento: disponível, 0 trabalhando", async () => {
     seedBot();
     state.statuses.set("bot-1", emptyStatus({

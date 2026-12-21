@@ -17,7 +17,8 @@
 
 import { chatCompletion } from "@/lib/runtime/model/client";
 import { classifyModelError } from "@/lib/runtime/model/modelCall";
-import { plainComputerError } from "@/lib/computer/sessionPhase";
+import { gatePlatformLabel, plainComputerError } from "@/lib/computer/sessionPhase";
+import { loginPlatformPhrase } from "./humanizeActivity";
 import type { ModelConfig, ModelMessage } from "@/lib/runtime/model/types";
 import { runNote } from "@/lib/runtime/tools/note";
 import { runFilesystem } from "@/lib/runtime/tools/filesystem";
@@ -435,19 +436,26 @@ export function humanizeComputerToolOutput(output: string): string {
     );
   }
   if (parsed.status === "WAITING_HUMAN_LOGIN") {
-    // Só o host na tela: URL de challenge com parâmetros nunca é despejada.
+    // Plataforma pelo nome (gatePlatformLabel: "da Kiwify"), nunca
+    // hostname pelado (dashboard.*.kiwify.*) nem URL de challenge.
     let host: string | null = null;
     try { host = pageUrl ? new URL(pageUrl).hostname.replace(/^www\./, "") : null; } catch { host = null; }
-    if (isAutomatedLoginForbiddenHost(pageUrl)) {
+    const platform = gatePlatformLabel(host);
+    const where = platform ? loginPlatformPhrase(platform) : host ? ` em ${host}` : "";
+    const manual = parsed.manualLogin === true || isAutomatedLoginForbiddenHost(pageUrl);
+    if (manual) {
+      const fell = parsed.sessionLost === true;
       return (
-        `Parei numa tela de login${host ? ` em ${host}` : ""}. ` +
-        "Esta plataforma exige login manual direto no navegador, sem guardar nada no cofre: " +
-        "use o card de login manual nesta conversa, assuma o navegador, entre você mesmo e " +
-        "devolva o controle que eu continuo a tarefa daqui."
+        (fell
+          ? `A sessão do navegador caiu antes de abrir o login${where}. `
+          : `Parei numa tela de login${where}. `) +
+        "Login manual direto no navegador, sem guardar nem automatizar nada: " +
+        "use o card de login manual nomeado nesta conversa, assuma o navegador pelo card ao lado, " +
+        "entre você mesmo e devolva o controle que eu continuo a tarefa daqui."
       );
     }
     return (
-      `Parei numa tela de login${host ? ` em ${host}` : ""}. ` +
+      `Parei numa tela de login${where}. ` +
       "Use o card seguro nesta conversa para guardar o login (email/senha ou email/código); " +
       "depois eu continuo a tarefa daqui, sem você precisar repetir o pedido."
     );
@@ -991,7 +999,7 @@ export async function runChatBuildFlow(opts: {
           finalText =
             `Travei aqui e vou nomear o bloqueio em vez de fingir conclusão: ${evaluation.reason}` +
             (loopEvidence.pageUrl ? ` Última página observada: ${shortUrlForDisplay(loopEvidence.pageUrl)}. ` : "") +
-            " O objetivo ficou salvo no checkpoint — assuma o navegador ou me peça para continuar que eu retomo daqui.";
+            " O objetivo ficou salvo — assuma o navegador ou me peça para continuar que eu retomo daqui.";
           break;
         }
         loopState = "concluido_evidencia";
@@ -1215,7 +1223,7 @@ export async function runChatBuildFlow(opts: {
       : browserCanContinue
       ? "Continuando automaticamente do ponto onde parei, sem você precisar pedir — o objetivo segue aberto e eu retomo daqui com a tela atual."
       : blockedReason
-      ? `Travei aqui e vou nomear o bloqueio: ${blockedReason}. O objetivo ficou salvo no checkpoint — assuma o navegador ou me peça para continuar que eu retomo daqui.`
+      ? `Travei aqui e vou nomear o bloqueio: ${blockedReason}. O objetivo ficou salvo — assuma o navegador ou me peça para continuar que eu retomo daqui.`
       : waitingGate
       ? "Preciso da sua aprovação no card para continuar (repositório/publicação). Aprovando, eu retomo daqui e te trago o resultado — inclusive a URL, se houver deploy."
       : pausedForHuman
@@ -1227,7 +1235,7 @@ export async function runChatBuildFlow(opts: {
             ? `Executei no navegador (${steps.filter((st) => st.ok).length} de ${steps.length} passo(s) concluído(s)).`
             : "Não consegui executar no navegador: o modelo não propôs nenhuma ação. Seu pedido ficou registrado; tente de novo em instantes."
         : steps.length
-          ? `Criação em andamento (execução durável com checkpoint): ${steps.filter((st) => st.ok).length}/${steps.length} etapas concluídas. A execução continua automaticamente — isto NÃO é o resultado final.`
+          ? `Criação em andamento: ${steps.filter((st) => st.ok).length}/${steps.length} etapas concluídas. A execução continua automaticamente — isto NÃO é o resultado final.`
           : "Não foi possível iniciar a criação agora.";
   }
 

@@ -63,13 +63,58 @@ describe("humanizeActivity — termos da bateria D", () => {
       "terminal isolado no ambiente isolado"
     );
     expect(humanizeStateLabel("standard")).toBe("padrão");
+    expect(humanizeStateLabel("computer")).toBe("navegador");
     expect(humanizeStateLabel("write_gate")).toBe("confirmação antes de gravar");
-    expect(humanizeToolName("Computer")).toBe("computador do bot");
+    expect(humanizeToolName("Computer")).toBe("navegador");
   });
 
   it("não quebra URL com computer no host", () => {
     expect(humanizeActivityText("abriu https://computer.exemplo.com/pagina")).toContain(
       "computer.exemplo.com/pagina"
     );
+  });
+});
+
+describe("humanizeActivity — restos 347 (termos/dump)", () => {
+  it("host pelado dashboard.*.kiwify.* vira Kiwify nomeada", () => {
+    expect(
+      humanizeActivityText("Parei numa tela de login em dashboard.kiwify.com.br.")
+    ).toBe("Parei numa tela de login na Kiwify.");
+    expect(humanizeActivityText("login da dashboard.app.kiwify.com")).toBe(
+      "login na Kiwify"
+    );
+    expect(humanizeActivityText("abri dashboard.kiwify.com.br/produtos")).not.toContain(
+      "dashboard"
+    );
+  });
+
+  it("'conectores indisponíveis' e 'computador do bot' não vão crus", () => {
+    expect(humanizeActivityText("Conectores indisponíveis no momento.")).toBe(
+      "conexões não confirmadas aqui no momento."
+    );
+    expect(humanizeActivityText("o computador do bot caiu")).toBe("o navegador caiu");
+    expect(humanizeActivityText("bot-loja.plutao.internal")).toBe("navegador");
+  });
+
+  it("esforço não narra configuração (sem pensamento equilibrado)", () => {
+    for (const raw of [
+      "Vou no esforço médio, com as últimas 10 mensagens de contexto.",
+      "esforço médio aplicado",
+      "esforço baixo",
+      "esforço alto",
+      "esforço máximo",
+    ]) {
+      const out = humanizeActivityText(raw);
+      expect(out, raw).not.toMatch(/esforço|pensamento (equilibrado|rápido|aprofundado|máximo)/i);
+    }
+    expect(humanizeActivityText("esforço médio aplicado")).toBe("aplicado");
+  });
+
+  it("dump model/org/organization/modelId/orgId/providerId nunca aparece", () => {
+    const dump =
+      '{"model":"gpt-oss-120b","org":"org_123","organization":"acme","modelId":"m-1","orgId":"o-1","providerId":"p-1"}';
+    const out = humanizeActivityText(`resultado ${dump} fim`);
+    expect(out).not.toMatch(/gpt-oss|org_123|acme|m-1|o-1|p-1|\{/);
+    expect(sanitizeAssistantHistoryContent(dump)).not.toMatch(/gpt-oss|org_123|\{/);
   });
 });

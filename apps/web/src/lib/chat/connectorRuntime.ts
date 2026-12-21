@@ -148,6 +148,66 @@ export function mcpServerToConnectorView(server: CustomMcpServerRecord): Connect
   };
 }
 
+/**
+ * Bloco de sistema dos conectores (prompt): só CONECTADO entra
+ * detalhado (conta/capacidades executáveis). O catálogo desconectado
+ * inteiro NÃO é injetado — só a contagem — e o modelo é instruído a
+ * não recitar inventário sem o usuário perguntar. Pura (testável).
+ */
+export function buildConnectorSystemBlock(
+  connectors: ConnectorPublicView[]
+): string[] {
+  const connected = connectors.filter((c) => c.status === "connected");
+  const disconnectedCount =
+    connectors.length -
+    connected.length +
+    CONNECTOR_CATALOG.filter(
+      (entry) => !connectors.some((c) => c.provider === entry.provider)
+    ).length;
+  const lines: string[] = [
+    "FERRAMENTAS NATIVAS DE EXPORTAÇÃO (sempre disponíveis; gravam em exports/ — caminho relativo à raiz do sandbox do usuário):",
+    "- files.export_pdf: { filename, title, content } -> gera arquivo PDF real",
+    "- files.export_xlsx: { filename, sheets: [{ name, rows }] } -> gera planilha Excel real",
+    "- files.export_markdown: { filename, content, title, origin } -> gera arquivo Markdown com frontmatter",
+    "- files.export_html: { filename, title, content } -> gera documento HTML autônomo estilizado",
+    "",
+    "CONECTORES CONECTADOS NESTA CONTA (fonte de verdade — não invente status):",
+    "Só execute tools de conectores com status CONECTADO. Não recite este inventário nem liste conectores/ferramentas na resposta sem o usuário perguntar; mencione um conector só quando ele for relevante para o pedido.",
+    "",
+    "ESCRITAS E APROVAÇÃO HUMANA (Princípio 1):",
+    "- Capabilities mode=write (ex.: repo_create, push_files, project_create, deploy_create) existem e são executáveis quando o conector está connected.",
+    "- O runtime cria a confirmação de aprovação e o chat mostra o card Aprovar/Recusar. Essa é a única confirmação humana.",
+    "- NÃO peça 'confirma no chat' / 'posso prosseguir?' para escritas. NÃO diga que só tem leitura se write estiver na lista.",
+    "- NÃO ofereça guia manual ou CLI no lugar de usar a tool.",
+    "- Intenção natural do usuário (ex.: criar site, criar repo, publicar no Vercel) deve mapear para as tools disponíveis nesta sessão.",
+    "- Fluxo típico de site/app: GitHub (repo_create + push_files) → Vercel (project_create / deploy_create) com aprovação em cada escrita.",
+  ];
+  if (connected.length === 0) {
+    lines.push("- Nenhum conector conectado nesta conta.");
+  }
+  for (const c of connected) {
+    const caps =
+      c.capabilities.length > 0
+        ? c.capabilities
+            .map(
+              (cap) =>
+                `${cap.name}[${cap.mode}]${cap.description ? ` (${cap.description})` : ""}`
+            )
+            .join("; ")
+        : "(sem capabilities listadas)";
+    const account = c.accountLogin ? `@${c.accountLogin}` : c.accountLabel || "—";
+    lines.push(
+      `- ${c.displayName} [${c.provider}]: status=connected; conta=${account}; capabilities=${caps}`
+    );
+  }
+  if (disconnectedCount > 0) {
+    lines.push(
+      `- Outros ${disconnectedCount} conector(es) do catálogo estão desconectados (detalhe fora do contexto de propósito). Se o usuário pedir um deles pelo nome, oriente conectar na página Conectores (/conectores); sem pergunta, não liste nem recite o catálogo.`
+    );
+  }
+  return lines;
+}
+
 export async function loadConnectorRuntime(
   userId: string
 ): Promise<ConnectorRuntimeSnapshot> {
@@ -249,51 +309,7 @@ export async function loadConnectorRuntime(
     /* migration pending */
   }
 
-  const lines: string[] = [
-    "FERRAMENTAS NATIVAS DE EXPORTAÇÃO (sempre disponíveis; gravam em exports/ — caminho relativo à raiz do sandbox do usuário):",
-    "- files.export_pdf: { filename, title, content } -> gera arquivo PDF real",
-    "- files.export_xlsx: { filename, sheets: [{ name, rows }] } -> gera planilha Excel real",
-    "- files.export_markdown: { filename, content, title, origin } -> gera arquivo Markdown com frontmatter",
-    "- files.export_html: { filename, title, content } -> gera documento HTML autônomo estilizado",
-    "",
-    "CONECTORES (fonte de verdade — não invente status):",
-    "Para cada provedor: se está no catálogo, se está CONECTADO, conta, e o que você PODE fazer (capabilities).",
-    "Só execute tools de conectores com status CONECTADO. Se desconectado, oriente a página Conectores (/conectores).",
-    "",
-    "ESCRITAS E APROVAÇÃO HUMANA (Princípio 1):",
-    "- Capabilities mode=write (ex.: repo_create, push_files, project_create, deploy_create) existem e são executáveis quando o conector está connected.",
-    "- O runtime cria write_gate e o chat mostra o card Aprovar/Recusar. Essa é a única confirmação humana.",
-    "- NÃO peça 'confirma no chat' / 'posso prosseguir?' para escritas. NÃO diga que só tem leitura se write estiver na lista.",
-    "- NÃO ofereça guia manual ou CLI no lugar de usar a tool.",
-    "- Intenção natural do usuário (ex.: criar site, criar repo, publicar no Vercel) deve mapear para as tools disponíveis nesta sessão.",
-    "- Fluxo típico de site/app: GitHub (repo_create + push_files) → Vercel (project_create / deploy_create) com gates em cada write.",
-  ];
-
-  for (const c of connectors) {
-    const caps =
-      c.capabilities.length > 0
-        ? c.capabilities
-            .map(
-              (cap) =>
-                `${cap.name}[${cap.mode}]${cap.description ? ` (${cap.description})` : ""}`
-            )
-            .join("; ")
-        : "(sem capabilities listadas)";
-    const scopes = c.scopes.length > 0 ? c.scopes.join(", ") : "—";
-    const account = c.accountLogin ? `@${c.accountLogin}` : c.accountLabel || "—";
-    lines.push(
-      `- ${c.displayName} [${c.provider}]: status=${c.status}; conta=${account}; scopes/permissões=${scopes}; capabilities=${caps}`
-    );
-  }
-
-  const present = new Set(connectors.map((c) => c.provider));
-  for (const entry of CONNECTOR_CATALOG) {
-    if (!present.has(entry.provider)) {
-      lines.push(
-        `- ${entry.displayName} [${entry.provider}]: status=disconnected; conta=—; capabilities=(conecte para habilitar)`
-      );
-    }
-  }
+  const lines = buildConnectorSystemBlock(connectors);
 
   return {
     connectors,

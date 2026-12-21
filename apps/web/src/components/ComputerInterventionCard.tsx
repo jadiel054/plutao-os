@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RealComputerView } from "@/components/RealComputerView";
 import type { PendingGateDto } from "@/lib/chat/credentialCardView";
-import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { humanizeActivityText, loginPlatformLocative } from "@/lib/chat/humanizeActivity";
 import { gatePlatformLabel } from "@/lib/computer/sessionPhase";
 import { announceGateChanged } from "@/components/chat/usePendingGate";
 
@@ -199,7 +199,7 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-semibold text-[var(--selo)]">
           {gatePlatformLabel(gatePlatform)
-            ? `Login na ${gatePlatformLabel(gatePlatform)} — você pode assumir o navegador`
+            ? `Login ${loginPlatformLocative(gatePlatformLabel(gatePlatform))} — você pode assumir o navegador`
             : "Você pode assumir o navegador"}
         </p>
         {humanInControl ? (
@@ -218,8 +218,8 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
       ) : null}
       {waiting && !humanInControl ? (
         <p className="text-[11px] text-[var(--text-secondary)]">
-          Faça a ação necessária DIRETO no navegador isolado. NUNCA cole senha e nem token no
-          chat.
+          Pause e assuma pelo botão abaixo: faça a ação necessária DIRETO no navegador
+          isolado. NUNCA cole senha e nem token no chat.
         </p>
       ) : null}
 

@@ -35,10 +35,16 @@ type Props = {
   alt: string;
   /** URL atual da página (barra de endereço); opcional nos chamadores. */
   currentUrl?: string | null;
+  /**
+   * Assumir o controle (takeover) do chamador. Com ele, o texto
+   * "pause e assuma" ganha o botão adjacente; sem ele, a tela só
+   * declara leitura — nunca manda assumir sem botão ao lado.
+   */
+  onTakeover?: () => void;
   onInput: (payload: ComputerInputPayload, label?: string) => Promise<ComputerInputResult>;
 };
 
-export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, alt, currentUrl, onInput }: Props) {
+export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, alt, currentUrl, onTakeover, onInput }: Props) {
   const [address, setAddress] = useState(currentUrl ?? "");
   const [addressFocused, setAddressFocused] = useState(false);
   // Exibição humanizada (Fatia D): domínio interno e query longa
@@ -46,7 +52,7 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
   const displayAddress = addressFocused
     ? address
     : /\.internal\b/i.test(address)
-      ? "computador do bot"
+      ? "navegador"
       : address
         ? shortUrlForDisplay(address)
         : "";
@@ -294,8 +300,20 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
         <span className="text-[11px] text-[var(--text-muted)]">
           {interactive
             ? "Toque/clique na tela, arraste ou role para descer, digite com o teclado."
-            : "Agente no controle — pause e assuma para interagir você mesmo."}
+            : onTakeover
+              ? "Agente no controle — pause e assuma para interagir você mesmo:"
+              : "Agente no controle — tela somente leitura."}
         </span>
+        {!interactive && onTakeover ? (
+          <button
+            type="button"
+            onClick={onTakeover}
+            className="min-h-11 rounded-lg bg-[var(--selo)] px-3 py-2 text-xs font-semibold text-[var(--base)] cursor-pointer"
+            data-testid="browser-screen-takeover"
+          >
+            Assumir controle
+          </button>
+        ) : null}
       </div>
       <form
         className="flex min-w-0 items-center gap-2"
@@ -369,7 +387,7 @@ export function InteractiveBrowserScreen({ frameSrc, interactive, height = 340, 
       <input
         ref={keyboardRef}
         type="text"
-        aria-label="Digitar na página do navegador do bot"
+        aria-label="Digitar na página do navegador"
         autoCapitalize="off"
         autoCorrect="off"
         autoComplete="off"

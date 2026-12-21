@@ -148,6 +148,34 @@ describe("humanizeComputerToolOutput — JSON interno nunca vai para a tela", ()
     expect(text).not.toContain("?");
   });
 
+  it("login dashboard.kiwify.* nomeia 'da Kiwify', nunca o hostname", () => {
+    const text = humanizeComputerToolOutput(
+      JSON.stringify({
+        status: "WAITING_HUMAN_LOGIN",
+        pageUrl: "https://dashboard.kiwify.com.br/login?x=1",
+      })
+    );
+    expect(text).toContain("da Kiwify");
+    expect(text).not.toContain("dashboard");
+    expect(text).not.toContain("kiwify.com");
+  });
+
+  it("sessão caiu + manual (ML): orientação manual nomeada, sem guardar", () => {
+    const text = humanizeComputerToolOutput(
+      JSON.stringify({
+        status: "WAITING_HUMAN_LOGIN",
+        pageUrl: "https://www.mercadolivre.com.br/login",
+        manualLogin: true,
+        sessionLost: true,
+      })
+    );
+    expect(text).toContain("sessão do navegador caiu");
+    expect(text).toContain("Mercado Livre");
+    expect(text).toContain("sem guardar nem automatizar");
+    expect(text).toContain("assuma o navegador pelo card ao lado");
+    expect(text).not.toContain("guardar o login");
+  });
+
   it("saída ilegível não vaza texto cru", () => {
     expect(humanizeComputerToolOutput("lixo {")).toBe("Executei a ação no navegador.");
   });

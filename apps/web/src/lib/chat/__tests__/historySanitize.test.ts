@@ -97,3 +97,39 @@ describe("evidência como JSON no histórico da sala (restos pós-Fatia E)", () 
     expect(meta).toContain('"status":"ok"');
   });
 });
+
+describe("dump model/org na metadata (restos 347)", () => {
+  it("chaves internas somem em qualquer profundidade; identidade do gate fica", () => {
+    const msgs = sanitizeHistoryMessages([
+      {
+        role: "assistant",
+        content: "Pronto.",
+        metadata: {
+          model: "gpt-oss-120b",
+          steps: [
+            {
+              type: "tool_call",
+              toolCall: {
+                id: "step-1",
+                provider: "computer",
+                gateId: "gate-123",
+                fullOutput: {
+                  model: "gpt-oss-120b",
+                  org: "org_123",
+                  organization: "acme",
+                  modelId: "m-1",
+                  orgId: "o-1",
+                  providerId: "p-1",
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    const meta = JSON.stringify(msgs[0].metadata);
+    expect(meta).not.toMatch(/gpt-oss|org_123|acme|modelId|orgId|providerId|"model"|"org"/);
+    expect(meta).toContain("gate-123");
+    expect(meta).toContain('"provider":"computer"');
+  });
+});

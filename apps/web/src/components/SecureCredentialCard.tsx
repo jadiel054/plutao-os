@@ -25,7 +25,7 @@ import {
 } from "@/lib/chat/credentialCardView";
 import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import { gatePlatformLabel } from "@/lib/computer/sessionPhase";
-import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { humanizeActivityText, loginPlatformPreposition } from "@/lib/chat/humanizeActivity";
 import { announceGateChanged } from "@/components/chat/usePendingGate";
 
 type BotOption = { id: string; name: string };
@@ -353,7 +353,8 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
       <p className="text-sm text-[var(--text-primary)]">
         Parei numa tela de login
         {gatePlatformLabel(state.platform ?? state.host)
-          ? <> da <strong>{gatePlatformLabel(state.platform ?? state.host)}</strong></>
+          ? <> {loginPlatformPreposition(gatePlatformLabel(state.platform ?? state.host))}{" "}
+              <strong>{gatePlatformLabel(state.platform ?? state.host)}</strong></>
           : <> em <strong>{state.host}</strong></>}
         .{" "}
         {manualOnly

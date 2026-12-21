@@ -56,6 +56,7 @@ const streamCalls: Array<{ model: string; messages: Array<{ role: string; conten
   [];
 let primaryFails = true;
 let fallbackFails = false;
+let primaryStatus = 404;
 
 vi.mock("@/lib/runtime/model/client", () => ({
   chatCompletion: vi.fn(async () => ({
@@ -71,7 +72,9 @@ vi.mock("@/lib/runtime/model/client", () => ({
   ) {
     streamCalls.push({ model: config.model, messages });
     if (config.model === "grok-4.6" && primaryFails) {
-      throw Object.assign(new Error("invalid api key for route"), { httpStatus: 401 });
+      throw Object.assign(new Error("primary route failure"), {
+        httpStatus: primaryStatus,
+      });
     }
     if (config.model === "grok-4.3" && fallbackFails) {
       throw Object.assign(new Error("provider down"), { httpStatus: 503 });
@@ -106,6 +109,7 @@ describe("POST /api/chat streaming — fallback real e falha nomeada única", ()
     streamCalls.length = 0;
     primaryFails = true;
     fallbackFails = false;
+    primaryStatus = 404;
     for (const key of [
       "GROQ_API_KEY",
       "GEMINI_API_KEY",
@@ -117,25 +121,47 @@ describe("POST /api/chat streaming — fallback real e falha nomeada única", ()
     }
   });
 
-  it("primária 401 -> contingência grok-4.3 responde, sem evento error", async () => {
+  it("primária 404 -> contingência grok-4.3 responde, modelFallback true, sem evento error", async () => {
     const res = await POST(streamReq({ message: "oi, tudo bem?" }));
     const text = await res.text();
     expect(streamCalls.map((c) => c.model)).toEqual(["grok-4.6", "grok-4.3"]);
     expect(text).toContain("event: done");
     expect(text).toContain("Resposta da contingência.");
+    expect(text).toContain('"modelFallback":true');
     expect(text).not.toContain("event: error");
     expect(text).not.toContain("Erro no streaming de resposta");
   });
 
-  it("primária e contingência falham -> done com falha nomeada, nunca vazio/toast", async () => {
+  it("primária e contingência falham -> done com falha nomeada e modelFallback false", async () => {
     fallbackFails = true;
     const res = await POST(streamReq({ message: "oi, tudo bem?" }));
     const text = await res.text();
     expect(streamCalls.map((c) => c.model)).toEqual(["grok-4.6", "grok-4.3"]);
     expect(text).toContain("event: done");
     expect(text).toContain("O modelo não respondeu neste turno");
+    // Tentativa de contingência que falhou não promete contingência:
+    // a flag do done (toast do cliente) só nasce com o sucesso.
+    expect(text).toContain('"modelFallback":false');
+    expect(text).not.toContain('"modelFallback":true');
     expect(text).not.toContain("event: error");
     expect(text).not.toContain('"full":""');
+  });
+
+
+  it("primária 402 sem saldo -> pula irmão mesma chave e a Groq responde", async () => {
+    primaryStatus = 402;
+    vi.stubEnv("GROQ_API_KEY", "gk-teste");
+    const res = await POST(streamReq({ message: "oi, tudo bem?" }));
+    const text = await res.text();
+    // Irmão grok-4.3 (mesma base+chave condenada pelo 402) nem é
+    // tentado; a cadeia chega direto à Groq.
+    expect(streamCalls.map((c) => c.model)).toEqual([
+      "grok-4.6",
+      "openai/gpt-oss-120b",
+    ]);
+    expect(text).toContain("Resposta da contingência.");
+    expect(text).toContain('"modelFallback":true');
+    expect(text).not.toContain("event: error");
   });
 
   it("pós-stop: pedido novo não leva o contexto da Wikipedia ao modelo", async () => {

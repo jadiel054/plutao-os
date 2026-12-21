@@ -491,3 +491,97 @@ describe("um gate por run + falha fechada", () => {
     expect(await store.getGate("gate-inexistente")).toBeNull();
   });
 });
+
+describe("restos 347 — DTO source + hasStepAfterGateClose", () => {
+  it("cancelado sem passo: DTO expõe source e hasStep=false (fantasma sem janela)", async () => {
+    const store = new FakeRunStore();
+    const { gate } = await runWithGate(store, {
+      conversationId: "conv-principal",
+      botId: "bot-loja",
+    });
+    const cancelled = await cancelPendingGate({
+      conversationId: "conv-sala",
+      botId: "bot-loja",
+      userId: "user-1",
+      gateId: gate.id,
+      store,
+      now: NOW,
+    });
+    expect(cancelled.ok).toBe(true);
+    const resolution = await resolvePendingGate({
+      conversationId: "conv-sala",
+      botId: "bot-loja",
+      userId: "user-1",
+      store,
+      now: new Date(NOW.getTime() + 24 * 60 * 60 * 1000),
+    });
+    expect(resolution.source).toBe("bot");
+    expect(resolution.run?.conversationId).toBe("conv-principal");
+    expect(resolution.lastGateClosed?.outcome).toBe("cancelled");
+    expect(resolution.hasStepAfterGateClose).toBe(false);
+    const dto = pendingGateToDto(resolution);
+    expect(dto.source).toBe("bot");
+    expect(dto.hasStepAfterGateClose).toBe(false);
+    expect(dto.gate).toBeNull();
+  });
+
+  it("passo real depois do fechamento: hasStep=true; enfileirar não é passo", async () => {
+    const store = new FakeRunStore();
+    const { run, gate } = await runWithGate(store);
+    await cancelPendingGate({
+      conversationId: "conv-1",
+      userId: "user-1",
+      gateId: gate.id,
+      store,
+      now: NOW,
+    });
+    const afterCancel = (await store.getRun(run.id))!;
+    await appendRunEvent(store, {
+      runId: run.id,
+      epoch: afterCancel.epoch,
+      type: "message_queued",
+      actor: "user",
+      payload: { preview: "depois" },
+    });
+    let resolution = await resolvePendingGate({
+      conversationId: "conv-1",
+      userId: "user-1",
+      store,
+      now: NOW,
+    });
+    expect(resolution.hasStepAfterGateClose).toBe(false);
+
+    const current = (await store.getRun(run.id))!;
+    await appendRunEvent(store, {
+      runId: run.id,
+      epoch: current.epoch,
+      type: "thought",
+      actor: "model",
+      payload: { text: "retomando" },
+    });
+    resolution = await resolvePendingGate({
+      conversationId: "conv-1",
+      userId: "user-1",
+      store,
+      now: NOW,
+    });
+    expect(resolution.hasStepAfterGateClose).toBe(true);
+    expect(pendingGateToDto(resolution).source).toBe("conversation");
+  });
+
+  it("gate pendente: hasStep=null (não aplicável), source presente", async () => {
+    const store = new FakeRunStore();
+    await runWithGate(store);
+    const dto = pendingGateToDto(
+      await resolvePendingGate({
+        conversationId: "conv-1",
+        userId: "user-1",
+        store,
+        now: NOW,
+      })
+    );
+    expect(dto.gate).not.toBeNull();
+    expect(dto.hasStepAfterGateClose).toBeNull();
+    expect(dto.source).toBe("conversation");
+  });
+});

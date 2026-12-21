@@ -7,6 +7,7 @@ vi.mock("@/lib/runtime/model/config", () => ({
 import {
   isTransientCloudFailure,
   pickFallbackConfig,
+  pickFallbackConfigs,
   shouldAttemptModelFallback,
 } from "../resolveConfig";
 import type { ModelConfig } from "../types";
@@ -98,8 +99,8 @@ describe("pickFallbackConfig", () => {
 });
 
 describe("shouldAttemptModelFallback + contingência com uma credencial", () => {
-  it("rota primária mal configurada (400/401/403/404/422) tenta outra rota", () => {
-    for (const status of [400, 401, 403, 404, 422, 429, 503]) {
+  it("rota primária mal configurada/sem saldo (400/401/402/403/404/422) tenta outra rota", () => {
+    for (const status of [400, 401, 402, 403, 404, 422, 429, 503]) {
       expect(shouldAttemptModelFallback(errWith(status))).toBe(true);
     }
     expect(
@@ -132,5 +133,100 @@ describe("shouldAttemptModelFallback + contingência com uma credencial", () => 
     expect(fb?.model).toBe("grok-4.3");
     expect(fb?.baseUrl).toBe("https://api.x.ai/v1");
     expect(fb?.apiKey).toBe("k-global");
+  });
+});
+
+describe("pickFallbackConfigs — lista ordenada distinta para a cadeia", () => {
+  function stubAllKeys() {
+    for (const key of [
+      "GROQ_API_KEY",
+      "MODEL_API_KEY",
+      "GEMINI_API_KEY",
+      "OPENAI_API_KEY",
+      "XAI_API_KEY",
+      "OPENROUTER_API_KEY",
+    ]) {
+      vi.stubEnv(key, "");
+    }
+  }
+
+  it("Groq provada não fica atrás de global/Gemini mortos", () => {
+    stubAllKeys();
+    vi.stubEnv("GEMINI_API_KEY", "gk-gemini");
+    vi.stubEnv("GROQ_API_KEY", "gk-groq");
+    // Global distinto (gateway) e Gemini vinham antes da Groq no tiro
+    // único; na lista a Groq é a primeira contingência.
+    vi.mocked(getModelConfig).mockReturnValue({
+      provider: "openai",
+      apiKey: "k-global",
+      model: "modelo-global",
+      baseUrl: "https://gateway.example/v1",
+    });
+    const primary: ModelConfig = {
+      provider: "xai",
+      apiKey: "k-primaria",
+      model: "grok-4.6",
+      baseUrl: "https://api.x.ai/v1",
+    };
+    const configs = pickFallbackConfigs(primary);
+    expect(configs.map((c) => c.baseUrl)).toEqual([
+      "https://api.groq.com/openai/v1",
+      "https://gateway.example/v1",
+      "https://generativelanguage.googleapis.com/v1beta/openai",
+      "https://api.x.ai/v1",
+    ]);
+    expect(configs[0].model).toBe("openai/gpt-oss-120b");
+    // Wrapper de compatibilidade = primeiro da lista.
+    expect(pickFallbackConfig(primary)).toEqual(configs[0]);
+  });
+
+  it("rota de base distinta vem antes do irmão da mesma rota", () => {
+    stubAllKeys();
+    vi.stubEnv("GEMINI_API_KEY", "gk-gemini");
+    vi.stubEnv("GROQ_API_KEY", "gk-groq");
+    vi.mocked(getModelConfig).mockReturnValue(null);
+    const primary: ModelConfig = {
+      provider: "openai",
+      apiKey: "gk-groq",
+      model: "openai/gpt-oss-120b",
+      baseUrl: "https://api.groq.com/openai/v1",
+    };
+    const configs = pickFallbackConfigs(primary);
+    // Gemini (base distinta) primeiro; irmão gpt-oss-20b uma vez só,
+    // por último — não gasta a primeira vaga da cadeia.
+    expect(configs.map((c) => c.model)).toEqual([
+      "gemini-3.1-flash-lite",
+      "openai/gpt-oss-20b",
+    ]);
+  });
+
+  it("sem duplicatas nem a própria primária na lista", () => {
+    stubAllKeys();
+    vi.stubEnv("GROQ_API_KEY", "gk-groq");
+    // Global idêntico ao candidato Groq: entra uma vez só.
+    vi.mocked(getModelConfig).mockReturnValue({
+      provider: "openai",
+      apiKey: "gk-groq",
+      model: "openai/gpt-oss-120b",
+      baseUrl: "https://api.groq.com/openai/v1",
+    });
+    const primary: ModelConfig = {
+      provider: "gemini",
+      apiKey: "gk-gemini",
+      model: "gemini-3.1-flash-lite",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    };
+    const configs = pickFallbackConfigs(primary);
+    const identities = configs.map((c) => `${c.baseUrl}|${c.model}`);
+    expect(new Set(identities).size).toBe(identities.length);
+    expect(identities).not.toContain(
+      `${primary.baseUrl}|${primary.model}`
+    );
+    expect(configs[0].baseUrl).toBe("https://api.groq.com/openai/v1");
+  });
+
+  it("402 (sem saldo) dispara contingência; 402 não é transitório", () => {
+    expect(shouldAttemptModelFallback(errWith(402))).toBe(true);
+    expect(isTransientCloudFailure(errWith(402))).toBe(false);
   });
 });

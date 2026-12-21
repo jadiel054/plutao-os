@@ -5,6 +5,7 @@ import { providerDisplayName } from "@/lib/chat/toolLogos";
 import { groupConsecutiveByProvider } from "@/lib/chat/toolGroups";
 import { extractResultLinks } from "@/lib/chat/resultLinks";
 import { humanizeActivityText, humanizeToolName } from "@/lib/chat/humanizeActivity";
+import { sanitizeAssistantHistoryContent } from "@/lib/chat/historySanitize";
 import { ToolLogo } from "./ToolLogos";
 
 export type ToolCallItem = {
@@ -24,12 +25,21 @@ type ActionCardsProps = {
   toolCalls: ToolCallItem[];
 };
 
-function formatPayload(value: unknown): string {
-  // Fatia D: detalhe expansível também é humanizado — payload cru
-  // (JSON de tool) nunca vai para a tela, nem escondido no detalhe.
+/**
+ * Detalhe expansível da operação: payload de tool NUNCA vira JSON na
+ * tela (nem dump model/org/organization/modelId/orgId/providerId).
+ * Evidência legível vira prosa; dump sem prosa volta vazio e o resumo
+ * da operação (summaryInput/summaryOutput) é quem aparece.
+ */
+export function formatPayload(value: unknown): string {
   if (value === undefined || value === null) return "";
-  if (typeof value === "string") return humanizeActivityText(value);
-  return humanizeActivityText(JSON.stringify(value));
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  if (!text) return "";
+  const out = sanitizeAssistantHistoryContent(text);
+  // Sobrou cara de JSON (objeto/array cru): não é texto de tela.
+  if (/^\s*[[{]/.test(out) || /\{\s*"/.test(out)) return "";
+  if (out.startsWith("Registrei o resultado da ação")) return "";
+  return out;
 }
 
 function humanOperation(provider: string, capability: string): string {

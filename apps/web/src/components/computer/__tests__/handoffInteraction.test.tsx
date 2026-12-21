@@ -108,6 +108,29 @@ describe("InteractiveBrowserScreen — input chega ao navegador do bot", () => {
     expect((screen.getByRole("button", { name: "Ir" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("'pause e assuma' só com botão Assumir controle adjacente (restos 347)", () => {
+    const onTakeover = vi.fn();
+    render(
+      <InteractiveBrowserScreen
+        frameSrc="data:image/jpeg;base64,/9j/abc"
+        interactive={false}
+        alt="tela"
+        onTakeover={onTakeover}
+        onInput={async () => ({ ok: true, pageUrl: null, pageTitle: null, message: null })}
+      />
+    );
+    expect(screen.getByText(/pause e assuma/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("browser-screen-takeover"));
+    expect(onTakeover).toHaveBeenCalledTimes(1);
+  });
+
+  it("sem onTakeover, tela não manda assumir sem botão ao lado", () => {
+    setup(false);
+    expect(screen.queryByText(/pause e assuma/)).toBeNull();
+    expect(screen.getByText(/somente leitura/)).toBeTruthy();
+    expect(screen.queryByTestId("browser-screen-takeover")).toBeNull();
+  });
+
   it("barra de endereço navega com guard: domínio vira https, interno é recusado", async () => {
     const { inputs } = setup();
     const field = screen.getByLabelText("Endereço do site");

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  canDispatchQueuedNow,
   claimServerQueueItem,
   isTurnExecuting,
   mergeServerQueueItems,
@@ -7,6 +8,8 @@ import {
   postChatStop,
   postServerQueueItem,
   prePersistUserMessage,
+  shouldDispatchQueuedOnRunTransition,
+  stopMessageToAppend,
   stopOutcomeMessage,
 } from "../serverQueue";
 
@@ -123,6 +126,11 @@ describe("fila do servidor — cliente (Fatia E)", () => {
       kind: "stopped",
       status: "stopped",
       gateCancelledKind: null,
+      objective: null,
+      runId: "run-1",
+      message: null,
+      messageId: null,
+      messagePersisted: undefined,
     });
     expect(calls[0].url).toBe("/api/chat/stop");
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({
@@ -191,5 +199,136 @@ describe("restos pós-E — cliente", () => {
       prePersistUserMessage({ conversationId: "conv-1", text: "tarefa", clientId: "c-1" })
     ).resolves.toBe(true);
     expect(calls.map((c) => c.url)).toEqual(["/api/chat/queue", "/api/chat/queue/claim"]);
+  });
+});
+
+describe("restos 347 — stop nomeado, fila com leitura conhecida", () => {
+  it("parseia objective/message/messageId e nomeia a tarefa", async () => {
+    stubFetch(() => ({
+      stopped: true,
+      runId: "run-9",
+      status: "stopped",
+      objective: "ver produtos na Kiwify",
+      message: "Parei a tarefa «ver produtos na Kiwify».",
+      messageId: "msg-9",
+      messagePersisted: true,
+    }));
+    const outcome = await postChatStop({ conversationId: "conv-1" });
+    expect(outcome).toMatchObject({
+      kind: "stopped",
+      objective: "ver produtos na Kiwify",
+      runId: "run-9",
+      messageId: "msg-9",
+      messagePersisted: true,
+    });
+    expect(stopOutcomeMessage(outcome, { queuedHeld: 1 })).toContain(
+      "Parei a tarefa «ver produtos na Kiwify»."
+    );
+    expect(stopOutcomeMessage(outcome, { queuedHeld: 1 })).toContain(
+      "continuam na fila"
+    );
+    // Exibir sem duplicar: id da linha gravada.
+    expect(stopMessageToAppend(outcome)).toEqual({
+      id: "msg-9",
+      content: "Parei a tarefa «ver produtos na Kiwify».",
+    });
+  });
+
+  it("sem objective do servidor, fallback é o objetivo que a tela lia", () => {
+    const message = stopOutcomeMessage(
+      { kind: "stopped", status: "stopped", gateCancelledKind: "login_code" },
+      { objective: "entrar na Kiwify" }
+    );
+    expect(message).toContain("Parei a tarefa «entrar na Kiwify»");
+    expect(message).toContain("cancelei a espera do código de login");
+  });
+
+  it("retry ja_parado devolve stopMessage (não o motivo) para exibir", async () => {
+    stubFetch(() => ({
+      stopped: false,
+      reason: "ja_parado",
+      message: "A execução já estava parada.",
+      status: "not_stopped",
+      runId: "run-9",
+      stopMessage: "Parei a tarefa «ver produtos».",
+      messageId: "msg-9",
+      messagePersisted: true,
+    }));
+    const outcome = await postChatStop({ conversationId: "conv-1" });
+    expect(stopOutcomeMessage(outcome)).toContain("Parei a tarefa «ver produtos»");
+    expect(stopMessageToAppend(outcome)?.id).toBe("msg-9");
+  });
+
+  it("presença executando manda sobre status cru (fantasma não enfileira)", () => {
+    expect(
+      isTurnExecuting({
+        localSending: false,
+        hasActiveController: false,
+        serverRunStatus: "running",
+        serverExecuting: false,
+      })
+    ).toBe(false);
+    expect(
+      isTurnExecuting({
+        localSending: false,
+        hasActiveController: false,
+        serverRunStatus: "waiting_user",
+        serverExecuting: true,
+      })
+    ).toBe(true);
+  });
+
+  it("despacho só running→terminal/ausente, nunca waiting_user nem leitura inicial", () => {
+    expect(shouldDispatchQueuedOnRunTransition("running", "completed")).toBe(true);
+    expect(shouldDispatchQueuedOnRunTransition("running", "stopped")).toBe(true);
+    expect(shouldDispatchQueuedOnRunTransition("running", null)).toBe(true);
+    expect(shouldDispatchQueuedOnRunTransition("running", "waiting_user")).toBe(false);
+    expect(shouldDispatchQueuedOnRunTransition("running", "takeover")).toBe(false);
+    expect(shouldDispatchQueuedOnRunTransition(null, null)).toBe(false);
+    expect(shouldDispatchQueuedOnRunTransition("waiting_user", null)).toBe(false);
+    expect(shouldDispatchQueuedOnRunTransition("queued", "completed")).toBe(false);
+  });
+
+  it("despacho exige leitura conhecida do run quando há conversa", () => {
+    expect(
+      canDispatchQueuedNow({
+        runReadingKnown: false,
+        hasConversation: true,
+        executing: false,
+        held: false,
+      })
+    ).toBe(false);
+    expect(
+      canDispatchQueuedNow({
+        runReadingKnown: true,
+        hasConversation: true,
+        executing: false,
+        held: false,
+      })
+    ).toBe(true);
+    expect(
+      canDispatchQueuedNow({
+        runReadingKnown: false,
+        hasConversation: false,
+        executing: false,
+        held: false,
+      })
+    ).toBe(true);
+    expect(
+      canDispatchQueuedNow({
+        runReadingKnown: true,
+        hasConversation: true,
+        executing: true,
+        held: false,
+      })
+    ).toBe(false);
+    expect(
+      canDispatchQueuedNow({
+        runReadingKnown: true,
+        hasConversation: true,
+        executing: false,
+        held: true,
+      })
+    ).toBe(false);
   });
 });

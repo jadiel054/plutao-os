@@ -684,6 +684,9 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
           interactive={controller === "human"}
           height={340}
           alt="Quadro real do navegador remoto, atualizado a cada 2 segundos"
+          onTakeover={
+            controller !== "human" ? () => void changeControl("takeover") : undefined
+          }
           onInput={handleInput}
         />
       ) : (

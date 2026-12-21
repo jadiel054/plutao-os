@@ -529,3 +529,110 @@ describe("gate de segurança — mouse/key do agente e parada dura", () => {
     expect(registrableDomain("https://www.mercadolivre.com.br/login")).toBe("mercadolivre.com.br");
   });
 });
+
+describe("sessão cai/sem sessão com login conhecido — gate manual nomeado (restos 347)", () => {
+  function noSession() {
+    h.ensureSession.mockResolvedValue(null);
+    h.reserve.mockResolvedValue({ ok: false, reason: "SESSION_UNAVAILABLE" });
+  }
+
+  it("ML (host proibido) sem sessão → WAITING_HUMAN_LOGIN + run/gate manual_login nomeado, nada automatizado", async () => {
+    noSession();
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({
+        kind: "navigate",
+        url: "https://www.mercadolivre.com.br/login",
+        objective: "entrar no Mercado Livre e ver pedidos",
+        explicitNewRequest: true,
+      }),
+    });
+    expect(result.ok).toBe(true);
+    const out = JSON.parse(result.ok ? result.output : "") as Record<string, unknown>;
+    expect(out).toMatchObject({
+      status: "WAITING_HUMAN_LOGIN",
+      manualLogin: true,
+      sessionLost: true,
+    });
+    expect(String(out.detail)).toContain("Mercado Livre");
+    expect(String(out.detail)).toContain("sem guardar nem automatizar");
+    expect(String(out.detail)).not.toContain("checkpoint");
+    // requestHumanIntervention = run+gate persistido (recordGateOpened).
+    expect(h.requestHumanIntervention).toHaveBeenCalledTimes(1);
+    const [conv, request] = h.requestHumanIntervention.mock.calls[0] as unknown as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(conv).toBe("conv-1");
+    expect(request.gateKind).toBe("manual_login");
+    expect(request.pageUrl).toBe("https://www.mercadolivre.com.br/login");
+    expect(String(request.reason)).toContain("Mercado Livre");
+    expect(String(request.instruction)).toContain("assuma o navegador pelo card ao lado");
+    expect(String(request.instruction)).toContain("Nada é guardado");
+    expect(h.executeAction).not.toHaveBeenCalled();
+  });
+
+  it("não-ML (Kiwify) com intenção de login sem sessão → idem card manual nomeado 'da Kiwify'", async () => {
+    noSession();
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({
+        kind: "navigate",
+        url: "https://dashboard.kiwify.com.br/produtos",
+        objective: "entrar na Kiwify e ver produtos",
+        explicitNewRequest: true,
+      }),
+    });
+    expect(result.ok).toBe(true);
+    const out = JSON.parse(result.ok ? result.output : "") as Record<string, unknown>;
+    expect(out).toMatchObject({ status: "WAITING_HUMAN_LOGIN", manualLogin: true });
+    expect(String(out.detail)).toContain("da Kiwify");
+    expect(String(out.detail)).not.toContain("dashboard");
+    const [, request] = h.requestHumanIntervention.mock.calls[0] as unknown as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(request.gateKind).toBe("manual_login");
+    expect(String(request.reason)).toContain("da Kiwify");
+    expect(String(request.reason)).not.toContain("dashboard");
+    expect(h.executeAction).not.toHaveBeenCalled();
+  });
+
+  it("sem login conhecido sem sessão → SESSION_UNAVAILABLE honesta, nenhum gate inventado", async () => {
+    noSession();
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({
+        kind: "navigate",
+        url: "https://pt.wikipedia.org/wiki/Plut%C3%A3o",
+        objective: "ler o artigo sobre Plutão",
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, error: "SESSION_UNAVAILABLE" });
+    expect(h.requestHumanIntervention).not.toHaveBeenCalled();
+  });
+
+  it("reason do login normal nomeia a plataforma, não dashboard.*.kiwify.*", async () => {
+    h.ensureSession.mockResolvedValue(fakeSession());
+    h.executeAction.mockResolvedValue({
+      pageUrl: "https://dashboard.kiwify.com.br/login",
+      pageTitle: "Entrar",
+      isLogin: true,
+    });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({
+        kind: "navigate",
+        url: "https://dashboard.kiwify.com.br/login",
+        objective: "entrar na Kiwify",
+      }),
+    });
+    expect(result.ok).toBe(true);
+    const [, request] = h.requestHumanIntervention.mock.calls[0] as unknown as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(String(request.reason)).toContain("da Kiwify");
+    expect(String(request.reason)).not.toContain("dashboard");
+  });
+});

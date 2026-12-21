@@ -29,7 +29,7 @@ const TOOL_LABELS: Record<string, string> = {
   browser_reload: "recarregar a página",
   browser_evaluate: "inspecionar a página",
   browser_step: "passo no navegador",
-  computer: "computador do bot",
+  computer: "navegador",
   navigate: "abrir página",
   click: "clicar na página",
   type: "digitar na página",
@@ -96,7 +96,7 @@ const STATE_LABELS: Record<string, string> = {
   gate_pending: "aguardando sua aprovação",
   waiting_login: "esperando seu login",
   manual_login: "login manual",
-  computer: "computador",
+  computer: "navegador",
   blocked: "bloqueado",
   verifying: "verificando resultado",
   planning: "planejando",
@@ -148,6 +148,8 @@ function humanizeParsed(parsed: Record<string, unknown>): string | null {
     "summaryOutput", "fullInput", "fullOutput", "checkpoint", "gate",
     "gateId", "runId", "conversationId", "botId", "epoch", "seq",
     "intervention", "observation", "detail", "error", "ok",
+    // Dump de provedor/modelo nunca é conteúdo da tela.
+    "model", "org", "organization", "modelId", "orgId", "providerId",
   ]);
   const keys = Object.keys(parsed);
   if (keys.some((k) => internalKeys.has(k))) {
@@ -212,6 +214,14 @@ export function scrubEmbeddedJson(text: string): string {
  * Ordem importa: frases inteiras antes dos tokens soltos.
  */
 const TERM_REPLACEMENTS: Array<[RegExp, string | ((match: string, ...groups: string[]) => string)]> = [
+  // Host pelado de plataforma nomeada nunca vai cru (dashboard.*.kiwify.*).
+  [/\b(em|no|na|de|da|do|para|pra)\s+dashboard\.(?:[a-z0-9-]+\.)*kiwify\.(?:com\.br|com)\b/gi, "na Kiwify"],
+  [/\bdashboard\.(?:[a-z0-9-]+\.)*kiwify\.(?:com\.br|com)\b/gi, "Kiwify"],
+  [/\bcomputador do bot\b/gi, "navegador"],
+  // "Conectores indisponíveis" é afirmação falsa quando há conector
+  // ligado: na tela vira o que de fato se sabe (não confirmado aqui).
+  [/\bconectores indisponíveis\b/gi, "conexões não confirmadas aqui"],
+  [/\bconector indisponível\b/gi, "conexão não confirmada aqui"],
   // Bateria E: termos internos que vazavam em cards/timeline/histórico.
   [/\bfontes da ferramenta\b/gi, "fontes consultadas"],
   [/\bfonte da ferramenta\b/gi, "fonte consultada"],
@@ -222,10 +232,10 @@ const TERM_REPLACEMENTS: Array<[RegExp, string | ((match: string, ...groups: str
   [/\bferramentas disponíveis\b/gi, "recursos que posso usar"],
   [/\bferramenta disponível\b/gi, "recurso que posso usar"],
   [/\besforço de raciocínio\b/gi, "tempo de pensamento"],
-  [/\besforço (médio|medio)\b/gi, "pensamento equilibrado"],
-  [/\besforço baixo\b/gi, "pensamento rápido"],
-  [/\besforço alto\b/gi, "pensamento aprofundado"],
-  [/\besforço (máximo|maximo|máx|max)\b/gi, "pensamento máximo"],
+  // Nível de esforço é configuração do usuário: não se narra na tela
+  // (nem como "pensamento equilibrado/rápido/aprofundado").
+  [/\b(vou|indo|trabalhando|respondendo) no esforço (médio|medio|baixo|alto|máximo|maximo|máx|max)\b[,]?/gi, ""],
+  [/\besforço (médio|medio|baixo|alto|máximo|maximo|máx|max)\b/gi, ""],
   [/\bo modelo não respondeu\b/gi, "não consegui concluir este passo"],
   [/\bmodelo não respondeu\b/gi, "não consegui concluir este passo"],
   [/\bfalha na chamada ao modelo\b/gi, "não consegui concluir este passo"],
@@ -283,8 +293,8 @@ const TERM_REPLACEMENTS: Array<[RegExp, string | ((match: string, ...groups: str
   [/\bbrowser_(navigate|click|type|snapshot|screenshot|scroll|wait|back|forward|reload|evaluate|step)\b/gi,
     (_m: string, verb: string) => humanizeToolName(`browser_${verb.toLowerCase()}`)],
   // Host interno do bot nunca aparece: é o computador dele, não um site.
-  [/\b[a-z0-9-]+\.plutao\.internal\b/gi, "computador do bot"],
-  [/\b[a-z0-9-]+\.internal\b/gi, "computador do bot"],
+  [/\b[a-z0-9-]+\.plutao\.internal\b/gi, "navegador"],
+  [/\b[a-z0-9-]+\.internal\b/gi, "navegador"],
   [/\bgate mantido\b/gi, "login ainda aguardando você"],
   [/\bgate\b/gi, "espera de login"],
   [/\bsuperseded\b/gi, "substituída por um pedido novo"],
@@ -297,10 +307,16 @@ export function humanizeActivityText(
 ): string {
   if (!raw) return "";
   let out = scrubEmbeddedJson(String(raw)).replace(/```[a-zA-Z0-9_-]*\n?/g, "");
+  const hadEffortNarration = /\besforço (médio|medio|baixo|alto|máximo|maximo|máx|max)\b/i.test(out);
   for (const [pattern, replacement] of TERM_REPLACEMENTS) {
     out = out.replace(pattern, replacement as never);
   }
-  out = shortenUrlsInText(out)
+  out = shortenUrlsInText(out);
+  if (hadEffortNarration) {
+    // Resíduo da frase de configuração removida (vírgula órfã etc.).
+    out = out.replace(/^[\s,;:—-]+/, "").replace(/\s+([,;:])\s*([.!?])/g, "$2");
+  }
+  out = out
     .replace(/[ \t]{2,}/g, " ")
     .replace(/\s+([.,;:])/g, "$1")
     .trim();
@@ -316,4 +332,24 @@ export function humanizeEventPreview(
   opts: { maxLength?: number } = {}
 ): string {
   return humanizeActivityText(preview, opts);
+}
+
+/** Plataformas com nome masculino para a preposição do login. */
+const MASCULINE_PLATFORMS = new Set(["Mercado Livre", "Mercado Pago", "TikTok Shop"]);
+
+/** "da Kiwify" / "do Mercado Livre" — nome da plataforma, com preposição. */
+export function loginPlatformPhrase(label: string | null | undefined): string {
+  if (!label) return "";
+  return MASCULINE_PLATFORMS.has(label) ? ` do ${label}` : ` da ${label}`;
+}
+
+/** "na Kiwify" / "no Mercado Livre". */
+export function loginPlatformLocative(label: string | null | undefined): string {
+  if (!label) return "";
+  return MASCULINE_PLATFORMS.has(label) ? `no ${label}` : `na ${label}`;
+}
+
+/** Só a preposição: "da" (Kiwify) / "do" (Mercado Livre). */
+export function loginPlatformPreposition(label: string | null | undefined): string {
+  return label && MASCULINE_PLATFORMS.has(label) ? "do" : "da";
 }
