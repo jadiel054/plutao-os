@@ -499,7 +499,7 @@ export const conversations = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
   (t) => [
-    index("conversations_user_updated_idx").on(t.userId, t.updatedAt),
+    index("conversations_user_updated_idx").on(t.userId, t.updatedAt.desc().nullsFirst()),
     index("conversations_bot_id_idx").on(t.botId),
   ]
 );
@@ -1184,7 +1184,7 @@ export const storeRuns = pgTable(
     itemStatus: jsonb("item_status").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("store_runs_created_at_idx").on(table.createdAt.desc())]
+  (table) => [index("store_runs_created_at_idx").on(table.createdAt.desc().nullsFirst())]
 );
 
 /**
@@ -1242,7 +1242,7 @@ export const storeActivityEvents = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    index("store_activity_events_created_at_idx").on(table.createdAt.desc()),
+    index("store_activity_events_created_at_idx").on(table.createdAt.desc().nullsFirst()),
     index("store_activity_events_run_key_created_at_idx").on(table.runKey, table.createdAt),
   ]
 );
@@ -1308,7 +1308,7 @@ export const storeVideos = pgTable(
   (table) => [
     uniqueIndex("store_videos_run_item_uidx").on(table.runId, table.itemKey),
     index("store_videos_state_created_at_idx").on(table.state, table.createdAt),
-    index("store_videos_created_at_idx").on(table.createdAt.desc()),
+    index("store_videos_created_at_idx").on(table.createdAt.desc().nullsFirst()),
   ]
 );
 
@@ -1457,7 +1457,7 @@ export const storePublications = pgTable(
   (table) => [
     uniqueIndex("store_publications_video_channel_uidx").on(table.videoId, table.channel),
     index("store_publications_channel_state_idx").on(table.channel, table.state),
-    index("store_publications_published_at_idx").on(table.publishedAt.desc()),
+    index("store_publications_published_at_idx").on(table.publishedAt.desc().nullsFirst()),
   ]
 );
 
@@ -1509,7 +1509,7 @@ export const storeConversionEntries = pgTable(
       table.periodEnd
     ),
     index("store_conversion_entries_tag_idx").on(table.tag),
-    index("store_conversion_entries_period_end_idx").on(table.periodEnd.desc()),
+    index("store_conversion_entries_period_end_idx").on(table.periodEnd.desc().nullsFirst()),
   ]
 );
 
