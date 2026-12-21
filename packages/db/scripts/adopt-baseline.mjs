@@ -47,6 +47,14 @@ export function normalizeExpr(expr) {
   let s = String(expr).trim().toLowerCase();
   s = s.replace(/"([a-z0-9_]+)"/g, "$1");
   s = s.replace(/::[a-z][a-z0-9_ ]*(\[\])?/g, "");
+  // Catalog renders interval '15 minutes' as '00:15:00'::interval.
+  s = s.replace(/interval '(\d+) minutes?'/g, (_, m) => {
+    const mins = Number(m);
+    const hh = String(Math.floor(mins / 60)).padStart(2, "0");
+    const mm = String(mins % 60).padStart(2, "0");
+    return `'${hh}:${mm}:00'`;
+  });
+  s = s.replace(/interval '(\d+) hours?'/g, (_, h) => `'${String(Number(h)).padStart(2, "0")}:00:00'`);
   s = s.replace(/\s+/g, " ");
   // Strip redundant outer parens repeatedly.
   for (;;) {

@@ -123,7 +123,7 @@ d("baseline adoption (real PostgreSQL)", () => {
       // 4. Divergence refused before any write; ledger stays absent.
       await pool.query("CREATE TABLE public.adopt_probe_extra (id int)");
       const mismatch = await runAdopt();
-      expect(mismatch.code).toBe(2);
+      expect(mismatch.code, mismatch.stderr).toBe(2);
       expect(mismatch.stderr).toContain("adopt_probe_extra");
       expect(await ledgerRows()).toEqual([]);
       await pool.query("DROP TABLE public.adopt_probe_extra");
@@ -135,7 +135,7 @@ d("baseline adoption (real PostgreSQL)", () => {
 
       // 6. Dry-run verifies and writes nothing.
       const dry = await runAdopt({}, ["--dry-run"]);
-      expect(dry.code).toBe(0);
+      expect(dry.code, dry.stderr).toBe(0);
       expect(dry.stdout).toContain("dry-run-ok");
       expect(await ledgerRows()).toEqual([]);
 
@@ -149,7 +149,7 @@ d("baseline adoption (real PostgreSQL)", () => {
       );
       const expectedHash = createHash("sha256").update(sql).digest("hex");
       const adopted = await runAdopt();
-      expect(adopted.code).toBe(0);
+      expect(adopted.code, adopted.stderr).toBe(0);
       expect(adopted.stdout).toContain('"status": "adopted"');
       expect(adopted.stdout).toContain(expectedHash);
       const rows = await ledgerRows();
