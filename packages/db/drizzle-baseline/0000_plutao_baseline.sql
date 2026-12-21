@@ -455,7 +455,7 @@ CREATE TABLE "cron_cursors" (
 	"lease_owner" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "cron_cursors_user_id_unique" UNIQUE("user_id")
+	CONSTRAINT "cron_cursors_user_id_key" UNIQUE("user_id")
 );
 --> statement-breakpoint
 CREATE TABLE "custom_mcp_servers" (
@@ -539,7 +539,7 @@ CREATE TABLE "founder_waitlist" (
 	"email" text NOT NULL,
 	"position" integer NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "founder_waitlist_email_unique" UNIQUE("email")
+	CONSTRAINT "founder_waitlist_email_key" UNIQUE("email")
 );
 --> statement-breakpoint
 CREATE TABLE "guest_sessions" (
@@ -554,7 +554,7 @@ CREATE TABLE "guest_sessions" (
 	"converted_user_id" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "guest_sessions_token_unique" UNIQUE("token")
+	CONSTRAINT "guest_sessions_token_key" UNIQUE("token")
 );
 --> statement-breakpoint
 CREATE TABLE "magic_link_tokens" (
@@ -626,7 +626,7 @@ CREATE TABLE "password_reset_tokens" (
 	"expires_at" timestamp with time zone NOT NULL,
 	"used_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "password_reset_tokens_token_unique" UNIQUE("token")
+	CONSTRAINT "password_reset_tokens_token_key" UNIQUE("token")
 );
 --> statement-breakpoint
 CREATE TABLE "projects" (
@@ -736,7 +736,7 @@ CREATE TABLE "runtime_jobs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"completed_at" timestamp with time zone,
-	CONSTRAINT "runtime_jobs_execution_id_unique" UNIQUE("execution_id")
+	CONSTRAINT "runtime_jobs_execution_id_key" UNIQUE("execution_id")
 );
 --> statement-breakpoint
 CREATE TABLE "sessions" (
@@ -747,7 +747,7 @@ CREATE TABLE "sessions" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"user_agent" text,
 	"ip" text,
-	CONSTRAINT "sessions_token_unique" UNIQUE("token")
+	CONSTRAINT "sessions_token_key" UNIQUE("token")
 );
 --> statement-breakpoint
 CREATE TABLE "store_activity_events" (
@@ -918,7 +918,7 @@ CREATE TABLE "users" (
 	"preferences" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "users_email_unique" UNIQUE("email")
+	CONSTRAINT "users_email_key" UNIQUE("email")
 );
 --> statement-breakpoint
 ALTER TABLE "artemis_tasks" ADD CONSTRAINT "artemis_tasks_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -1067,7 +1067,7 @@ CREATE INDEX "computer_sessions_user_conversation_idx" ON "computer_sessions" US
 CREATE INDEX "computer_sessions_lease_idx" ON "computer_sessions" USING btree ("lease_expires_at");--> statement-breakpoint
 CREATE INDEX "computer_sessions_billing_month_idx" ON "computer_sessions" USING btree ("billing_month");--> statement-breakpoint
 CREATE INDEX "computer_sessions_bot_idx" ON "computer_sessions" USING btree ("bot_id","user_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "computer_sessions_single_generic_live_uidx" ON "computer_sessions" USING btree (1) WHERE "closed_at" IS NULL AND "bot_id" IS NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "computer_sessions_single_generic_live_uidx" ON "computer_sessions" USING btree ((1)) WHERE "closed_at" IS NULL AND "bot_id" IS NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "computer_sessions_bot_live_uidx" ON "computer_sessions" USING btree ("user_id","bot_id") WHERE "closed_at" IS NULL AND "bot_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "connectors_user_provider_uidx" ON "connectors" USING btree ("user_id","provider");--> statement-breakpoint
 CREATE INDEX "connectors_user_id_idx" ON "connectors" USING btree ("user_id");--> statement-breakpoint
