@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   generate:
@@ -44,3 +44,17 @@ jobs:
           path: packages/db/drizzle-baseline/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Commit generated baseline to the working branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/db-schema-and-0058-executions-user-fk'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packages/db/drizzle-baseline/
+          if git diff --cached --quiet; then
+            echo "Baseline is already current."
+          else
+            git commit -m "chore(db): persist generated standalone baseline [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
