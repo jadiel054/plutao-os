@@ -4848,7 +4848,7 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "cron_cursors_user_id_unique": {
+        "cron_cursors_user_id_key": {
           "name": "cron_cursors_user_id_key",
           "nullsNotDistinct": false,
           "columns": [
@@ -5587,7 +5587,7 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "founder_waitlist_email_unique": {
+        "founder_waitlist_email_key": {
           "name": "founder_waitlist_email_key",
           "nullsNotDistinct": false,
           "columns": [
@@ -5766,7 +5766,7 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "guest_sessions_token_unique": {
+        "guest_sessions_token_key": {
           "name": "guest_sessions_token_key",
           "nullsNotDistinct": false,
           "columns": [
@@ -6506,7 +6506,7 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "password_reset_tokens_token_unique": {
+        "password_reset_tokens_token_key": {
           "name": "password_reset_tokens_token_key",
           "nullsNotDistinct": false,
           "columns": [
@@ -7671,7 +7671,7 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "runtime_jobs_execution_id_unique": {
+        "runtime_jobs_execution_id_key": {
           "name": "runtime_jobs_execution_id_key",
           "nullsNotDistinct": false,
           "columns": [
@@ -7766,7 +7766,7 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "sessions_token_unique": {
+        "sessions_token_key": {
           "name": "sessions_token_key",
           "nullsNotDistinct": false,
           "columns": [
@@ -9281,7 +9281,7 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "users_email_unique": {
+        "users_email_key": {
           "name": "users_email_key",
           "nullsNotDistinct": false,
           "columns": [
