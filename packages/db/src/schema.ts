@@ -29,7 +29,7 @@ import { sql } from "drizzle-orm";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
-  email: text("email").notNull().unique(),
+  email: text("email").notNull().unique("users_email_key"),
     name: text("name"),
     /** Foto de perfil (0056): URL do Google/GitHub ou upload no Blob. null = letra inicial. */
     avatarUrl: text("avatar_url"),
@@ -162,7 +162,7 @@ export const usageCounters = pgTable(
 
 export const founderWaitlist = pgTable("founder_waitlist", {
   id: uuid("id").primaryKey().defaultRandom(),
-  email: text("email").notNull().unique(),
+  email: text("email").notNull().unique("founder_waitlist_email_key"),
   position: integer("position").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -185,7 +185,7 @@ export const sessions = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    token: text("token").notNull().unique(),
+    token: text("token").notNull().unique("sessions_token_key"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     userAgent: text("user_agent"),
@@ -199,7 +199,7 @@ export const passwordResetTokens = pgTable("password_reset_tokens", {
   userId: uuid("user_id")
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
-  token: text("token").notNull().unique(),
+  token: text("token").notNull().unique("password_reset_tokens_token_key"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   usedAt: timestamp("used_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -456,7 +456,7 @@ export const guestSessions = pgTable(
   "guest_sessions",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    token: text("token").notNull().unique(),
+    token: text("token").notNull().unique("guest_sessions_token_key"),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
@@ -543,7 +543,7 @@ export const runtimeJobs = pgTable(
     }),
     executionId: uuid("execution_id")
       .references(() => executions.id, { onDelete: "cascade" })
-      .unique(),
+      .unique("runtime_jobs_execution_id_key"),
     kind: text("kind").notNull().default("mission_execution"),
     status: text("status").notNull().default("PENDING"),
     payload: jsonb("payload").notNull().default({}),
@@ -1064,7 +1064,7 @@ export const cronCursors = pgTable("cron_cursors", {
   id: uuid("id").primaryKey().defaultRandom(),
   userId: uuid("user_id")
     .notNull()
-    .unique()
+    .unique("cron_cursors_user_id_key")
     .references(() => users.id, { onDelete: "cascade" }),
   lastRunAt: timestamp("last_run_at", { withTimezone: true }),
   lastCycleId: uuid("last_cycle_id"),
