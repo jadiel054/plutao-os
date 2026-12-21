@@ -6,7 +6,7 @@ import { defineConfig } from "drizzle-kit";
  * See Neon skill / docs for pooled vs direct.
  */
 export default defineConfig({
-  schema: "./src/schema.ts",
+  schema: "./src/schema*.ts",
   out: "./drizzle",
   dialect: "postgresql",
   dbCredentials: {
