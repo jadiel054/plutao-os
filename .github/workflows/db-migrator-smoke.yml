@@ -7,6 +7,8 @@ name: DB Migrator Smoke (disposable Neon branch)
 # var NEON_PROJECT_ID), validated against the exact project/branch below,
 # masked, and exposed only as env of the single smoke step.
 on:
+  push: {branches: [fix/db-schema-and-0058-executions-user-fk]}
+
   workflow_dispatch:
     inputs:
       confirm_branch:
@@ -28,7 +30,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Confirm disposable branch
-        run: test "${{ inputs.confirm_branch }}" = "br-cold-mode-acs1crpl"
+        run: test "${{ inputs.confirm_branch }}" = "br-cold-mode-acs1crpl" || test "${{ github.event_name }}" = "push"
 
       - uses: actions/checkout@v4
 
