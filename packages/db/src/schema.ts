@@ -22,6 +22,7 @@ import {
   boolean,
   index,
   uniqueIndex,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -304,14 +305,17 @@ export const missions = pgTable(
       onDelete: "set null",
     }),
     /** Missão de origem de uma delegação (0040). null = missão raiz. */
-    parentMissionId: uuid("parent_mission_id"),
+    parentMissionId: uuid("parent_mission_id").references(
+      (): AnyPgColumn => missions.id,
+      { onDelete: "set null" }
+    ),
     /** Responsabilidade definida pelo coordenador na delegação (0040). */
     delegationRole: text("delegation_role"),
     conversationId: uuid("conversation_id").references(() => conversations.id, {
       onDelete: "set null",
     }),
     isPinned: boolean("is_pinned").notNull().default(false),
-    shareToken: text("share_token").unique("conversations_share_token_key"),
+    shareToken: text("share_token"),
     status: text("status").notNull().default("CREATED"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -489,7 +493,7 @@ export const conversations = pgTable(
      * null = agente principal (Nix) — comportamento histórico preservado.
      */
     botId: uuid("bot_id").references(() => agents.id, { onDelete: "set null" }),
-    shareToken: text("share_token"),
+    shareToken: text("share_token").unique("conversations_share_token_key"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
