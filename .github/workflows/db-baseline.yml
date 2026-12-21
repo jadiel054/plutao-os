@@ -12,7 +12,21 @@ permissions:
 jobs:
   generate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: plutao_baseline_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d plutao_baseline_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -26,6 +40,47 @@ jobs:
 
       - name: Generate standalone baseline and Drizzle snapshot
         run: npm run generate:baseline --workspace @plutao/db
+
+      - name: Apply baseline with the real Drizzle migrator
+        working-directory: packages/db
+        run: npx drizzle-kit migrate --config=drizzle.baseline.config.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/plutao_baseline_test
+
+      - name: Verify baseline and a subsequent migration
+        working-directory: packages/db
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/plutao_baseline_test
+        run: |
+          set -euo pipefail
+          TABLES=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
+          MIGRATIONS=$(psql "$DATABASE_URL" -Atc 'SELECT count(*) FROM drizzle.__drizzle_migrations')
+          test "$TABLES" = "63"
+          test "$MIGRATIONS" = "1"
+          cp -R drizzle-baseline drizzle-baseline-smoke
+          cat > drizzle-baseline-smoke/0001_smoke.sql <<'SQL'
+          CREATE TABLE public.baseline_smoke_probe (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid()
+          );
+          SQL
+          node -e 'const fs=require("node:fs"); const p="drizzle-baseline-smoke/meta/_journal.json"; const j=JSON.parse(fs.readFileSync(p,"utf8")); j.entries.push({idx:1,version:"7",when:1797835000000,tag:"0001_smoke",breakpoints:true}); fs.writeFileSync(p,JSON.stringify(j,null,2)+"\\n");'
+          cat > drizzle.baseline.smoke.config.ts <<'TS'
+          import { defineConfig } from "drizzle-kit";
+          export default defineConfig({
+            schema: "./src/schema*.ts",
+            out: "./drizzle-baseline-smoke",
+            dialect: "postgresql",
+            dbCredentials: { url: process.env.DATABASE_URL! },
+            strict: true,
+          });
+          TS
+          npx drizzle-kit migrate --config=drizzle.baseline.smoke.config.ts
+          TABLES_AFTER=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
+          MIGRATIONS_AFTER=$(psql "$DATABASE_URL" -Atc 'SELECT count(*) FROM drizzle.__drizzle_migrations')
+          PROBE=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='baseline_smoke_probe'")
+          test "$TABLES_AFTER" = "64"
+          test "$MIGRATIONS_AFTER" = "2"
+          test "$PROBE" = "1"
 
       - name: Validate generated artifact
         run: |
