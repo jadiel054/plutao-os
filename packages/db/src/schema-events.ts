@@ -12,6 +12,7 @@ import {
   bigint,
   index,
   uniqueIndex,
+  unique,
 } from "drizzle-orm/pg-core";
 import { conversations } from "./schema";
 
@@ -49,7 +50,7 @@ export const conversationEvents = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("conversation_events_conversation_id_seq_uidx").on(t.conversationId, t.seq),
+    unique("conversation_events_conversation_id_seq_uidx").on(t.conversationId, t.seq),
     index("conversation_events_conversation_created_idx").on(t.conversationId, t.createdAt),
     index("conversation_events_conversation_seq_idx").on(t.conversationId, t.seq),
   ]

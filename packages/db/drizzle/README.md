@@ -1,5 +1,15 @@
 # Migrations — @plutao/db
 
+> **Historical archive — non-executable.** This directory is the pre-ledger
+> chain (55 journal entries, idx 0–54, through `0059`). It was applied
+> physically to production without a Drizzle ledger and must never be
+> replayed. Future migrations live in `../drizzle-baseline/` on top of
+> `0000_plutao_baseline`; adoption of that baseline on an existing
+> database is `../scripts/adopt-baseline.mjs` (see
+> `docs/DATABASE_MIGRATION_BASELINE.md`). Production `npm run migrate`
+> stays fail-closed until adoption is proven on the Neon safety clone
+> and a production window is explicitly approved.
+
 ## Baseline (`0000_baseline`)
 
 Reflects the Neon database **plutao** as of 2026-09-09:
@@ -46,7 +56,7 @@ already has the real table, so nothing needs to be applied there.
 
 | `0045_nix_deep_knowledge` | Tables `repo_analysis` (content-level knowledge, unique `(user_id, repo, path)`, `blob_sha` for per-file incremental analysis, `status` analyzed/pending/failed for progressive coverage with checkpoints, `facts` jsonb), `repo_scan_state` (per-repo cursor/checkpoint: last HEAD, last path, DETAILED coverage counters — analyzed, partial, unsupported, skipped, pending, failed — so coverage is never an artificial 100%), `research_sessions` (research memory: question hash with NON-unique index — history of the same question enables change detection between queries; sources with fetched-evidence, findings, alternatives with pros/cons/cost/risk, conclusions, `previous_session_id` + `changed_since_last`), `cron_cursors` (fair per-user rotation, no starvation, ATOMIC per-user execution lease `lease_until`/`lease_owner` — real mutual exclusion with expiry and crash recovery) and `supervision_actions` (auditable supervision decisions: cause, attempt, target bot, reason — basis for backoff/dedup) | Additive/idempotent (`IF NOT EXISTS`; no existing data touched). Preflight: none. Rollback: `DROP TABLE IF EXISTS supervision_actions; DROP TABLE IF EXISTS cron_cursors; DROP TABLE IF EXISTS research_sessions; DROP TABLE IF EXISTS repo_scan_state; DROP TABLE IF EXISTS repo_analysis;`. Apply with the direct Neon URL before deploying the v2 self-knowledge/deep-research front; all new modules degrade gracefully (fail-closed) while the tables are absent. |
 
-Journal: `meta/_journal.json` lists all applied and pending migration tags.
+Journal: `meta/_journal.json` lists the 55 historical tags (idx 0–54, through `0059_production_schema_reconciliation`). It is an archive record, not proof of a production ledger — production has no `drizzle.__drizzle_migrations` yet.
 
 ## Operator procedure (existing Neon)
 

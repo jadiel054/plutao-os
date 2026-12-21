@@ -10,14 +10,18 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "generate": "drizzle-kit generate",
-    "migrate": "test -n \"$DATABASE_URL_UNPOOLED\" || (echo 'DATABASE_URL_UNPOOLED direta é obrigatória para migrations; nenhum SQL foi executado.' >&2; exit 1); drizzle-kit migrate",
-    "studio": "drizzle-kit studio"
+    "migrate": "echo 'BLOCKED: production has no Drizzle ledger yet. Run the reviewed baseline adoption (npm run adopt:baseline) in a controlled window first; do not replay historical migrations.' >&2; exit 1",
+    "studio": "drizzle-kit studio",
+    "generate:baseline": "drizzle-kit generate --config=drizzle.baseline.config.ts --name=plutao_baseline",
+    "adopt:baseline": "node scripts/adopt-baseline.mjs",
+    "adopt:baseline:dry-run": "node scripts/adopt-baseline.mjs --dry-run"
   },
   "dependencies": {
     "@neondatabase/serverless": "^0.10.0",
     "@vercel/blob": "2.8.1",
     "drizzle-orm": "0.45.3",
-    "shell-quote": "1.11.0"
+    "shell-quote": "1.11.0",
+    "pg": "^8.13.1"
   },
   "devDependencies": {
     "drizzle-kit": "0.31.11",
