@@ -80,6 +80,7 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/plutao_baseline_test
         run: |
           set -euo pipefail
+          set -x
           EXPECTED_TABLES=$(grep -R -E '^[[:space:]]*CREATE TABLE' drizzle-baseline --include='*.sql' | wc -l | tr -d ' ')
           EXPECTED_MIGRATIONS=$(node -e 'const j=require("./drizzle-baseline/meta/_journal.json"); process.stdout.write(String(j.entries.length));')
           TABLES=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
@@ -118,6 +119,7 @@ jobs:
           TABLES_AFTER=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
           MIGRATIONS_AFTER=$(psql "$DATABASE_URL" -Atc 'SELECT count(*) FROM drizzle.__drizzle_migrations')
           PROBE=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='baseline_smoke_probe'")
+          echo "after-smoke expected_tables=$((EXPECTED_TABLES + 1)) actual_tables=$TABLES_AFTER expected_migrations=$((EXPECTED_MIGRATIONS + 1)) actual_migrations=$MIGRATIONS_AFTER probe=$PROBE"
           test "$TABLES_AFTER" = "$((EXPECTED_TABLES + 1))"
           test "$MIGRATIONS_AFTER" = "$((EXPECTED_MIGRATIONS + 1))"
           test "$PROBE" = "1"
