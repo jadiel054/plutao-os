@@ -4250,7 +4250,7 @@
           "name": "computer_sessions_single_generic_live_uidx",
           "columns": [
             {
-              "expression": "1",
+              "expression": "(1)",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4849,7 +4849,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "cron_cursors_user_id_unique": {
-          "name": "cron_cursors_user_id_unique",
+          "name": "cron_cursors_user_id_key",
           "nullsNotDistinct": false,
           "columns": [
             "user_id"
@@ -5588,7 +5588,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "founder_waitlist_email_unique": {
-          "name": "founder_waitlist_email_unique",
+          "name": "founder_waitlist_email_key",
           "nullsNotDistinct": false,
           "columns": [
             "email"
@@ -5767,7 +5767,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "guest_sessions_token_unique": {
-          "name": "guest_sessions_token_unique",
+          "name": "guest_sessions_token_key",
           "nullsNotDistinct": false,
           "columns": [
             "token"
@@ -6507,7 +6507,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "password_reset_tokens_token_unique": {
-          "name": "password_reset_tokens_token_unique",
+          "name": "password_reset_tokens_token_key",
           "nullsNotDistinct": false,
           "columns": [
             "token"
@@ -7672,7 +7672,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "runtime_jobs_execution_id_unique": {
-          "name": "runtime_jobs_execution_id_unique",
+          "name": "runtime_jobs_execution_id_key",
           "nullsNotDistinct": false,
           "columns": [
             "execution_id"
@@ -7767,7 +7767,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "sessions_token_unique": {
-          "name": "sessions_token_unique",
+          "name": "sessions_token_key",
           "nullsNotDistinct": false,
           "columns": [
             "token"
@@ -9282,7 +9282,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "users_email_unique": {
-          "name": "users_email_unique",
+          "name": "users_email_key",
           "nullsNotDistinct": false,
           "columns": [
             "email"
