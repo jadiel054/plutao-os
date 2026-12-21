@@ -157,6 +157,50 @@ d("POST /api/conversations/[id]/messages — contrato", () => {
     env.db = prev;
     expect(r.status).toBe(500);
   });
+
+  it("usa batch transacional no caminho Neon HTTP e não chama transaction interativa", async () => {
+    const { convId, userId } = await seedConv();
+    env.authUser = { id: userId };
+    const previousDb = env.db;
+    const baseDb = previousDb as object;
+    const batch = vi.fn(async (queries: Array<PromiseLike<unknown>>) => {
+      const results: unknown[] = [];
+      for (const query of queries) results.push(await query);
+      return results;
+    });
+    env.db = new Proxy(baseDb, {
+      get(target, property) {
+        if (property === "batch") return batch;
+        if (property === "session") return { constructor: { name: "NeonHttpSession" } };
+        if (property === "transaction") {
+          return () => {
+            throw new Error("Neon HTTP must use batch, not interactive transaction");
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    try {
+      const r = await callPost(convId, {
+        userText: "pergunta Neon",
+        assistantText: "resposta Neon",
+        clientMessageId: "cid-neon-batch",
+      });
+      expect(r.status).toBe(200);
+      expect(r.json.persisted).toBe(true);
+      expect(batch).toHaveBeenCalledTimes(1);
+      expect(batch.mock.calls[0]?.[0]).toHaveLength(2);
+      const rows = await pool.query(
+        'SELECT role FROM "messages" WHERE "conversation_id" = $1 ORDER BY "created_at"',
+        [convId]
+      );
+      expect(rows.rows.map((row) => row.role)).toEqual(["user", "assistant"]);
+    } finally {
+      env.db = previousDb;
+    }
+  });
 });
 
 // Commit trivial para re-disparar o CI (job "Build web" falhou de forma intermitente).
