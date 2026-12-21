@@ -155,12 +155,20 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          HAS_LOCAL_CHANGES=0
+          if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+            git stash push --include-untracked -m "generated Drizzle baseline"
+            HAS_LOCAL_CHANGES=1
+          fi
           git fetch origin "$GITHUB_REF_NAME"
           git reset --hard "origin/$GITHUB_REF_NAME"
+          if [ "$HAS_LOCAL_CHANGES" = "1" ]; then
+            git stash pop
+          fi
           git add packages/db/drizzle-baseline/
           if git diff --cached --quiet; then
             echo "Baseline is already current."
           else
-            git commit -m "chore(db): persist generated standalone baseline [skip ci]"
+            git commit -m "chore(db): persist generated standalone baseline"
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
