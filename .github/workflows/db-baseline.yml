@@ -63,7 +63,7 @@ jobs:
             id uuid PRIMARY KEY DEFAULT gen_random_uuid()
           );
           SQL
-          node -e 'const fs=require("node:fs"); const p="drizzle-baseline-smoke/meta/_journal.json"; const j=JSON.parse(fs.readFileSync(p,"utf8")); j.entries.push({idx:1,version:"7",when:1797835000000,tag:"0001_smoke",breakpoints:true}); fs.writeFileSync(p,JSON.stringify(j,null,2)+"\\n");'
+          node -e 'const fs=require("node:fs"); const p="drizzle-baseline-smoke/meta/_journal.json"; const j=JSON.parse(fs.readFileSync(p,"utf8")); j.entries.push({idx:1,version:"7",when:1797835000000,tag:"0001_smoke",breakpoints:true}); fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n");'
           cat > drizzle.baseline.smoke.config.ts <<'TS'
           import { defineConfig } from "drizzle-kit";
           export default defineConfig({
