@@ -11,6 +11,7 @@ import {
   index,
 } from "drizzle-orm/pg-core";
 import { users, missions } from "./schema";
+import { sql } from "drizzle-orm";
 
 export const writeGates = pgTable(
   "write_gates",
@@ -45,7 +46,9 @@ export const writeGates = pgTable(
     consumedBy: text("consumed_by"),
     executedAt: timestamp("executed_at", { withTimezone: true }),
     /** Gate validity deadline; expired gates can never be consumed. */
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true })
+      .notNull()
+      .default(sql`now() + interval '15 minutes'`),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
