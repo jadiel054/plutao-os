@@ -10,6 +10,7 @@ import {
   index,
   integer,
   primaryKey,
+  check,
 } from "drizzle-orm/pg-core";
 import { users } from "./schema";
 import { sql } from "drizzle-orm";
@@ -38,6 +39,7 @@ export const mcpOauthRegistrationLimits = pgTable(
   (t) => [
     primaryKey({ columns: [t.ipHash, t.windowStart] }),
     index("mcp_oauth_registration_limits_window_start_idx").on(t.windowStart),
+    check("mcp_oauth_registration_limits_attempts_check", sql`${t.attempts} > 0`),
   ]
 );
 
