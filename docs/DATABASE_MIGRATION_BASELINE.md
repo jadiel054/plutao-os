@@ -6,7 +6,9 @@
 - A manual Neon snapshot was created before schema changes: `snap-dark-tooth-acnq5z25`.
 - The production database contains the operational tables and data; this plan does not authorize deleting or truncating them.
 - `drizzle.__drizzle_migrations` does not exist in production.
-- The active journal has 53 entries through `0057_runs_run_events_gates`; the journal has historical numbering gaps. Those gaps are not proof of missing schema changes.
+- The active journal has 54 entries through `0058_executions_user_fk`; historical numbering gaps and the duplicated `0020`/`0021` hardening SQL require reconciliation before adopting a new baseline.
+- A production clone created for validation contains 63 public tables. The TypeScript Drizzle modules originally described 61; catalog comparison identified `backup_codes` and `totp_secrets` as missing declarations. Both are now represented in `schema.ts` on this PR branch.
+- Production also contains the trigger `computer_sessions_close_on_bot_unlink` and function `close_bot_session_on_unlink()`. These must be represented in the canonical baseline as custom SQL, because Drizzle table declarations alone do not capture them. `show_db_tree()` is an operator helper and must be classified separately rather than assumed to be application schema.
 - Production `executions` had 44 rows and zero orphaned `user_id` values.
 - The missing FK `executions.user_id -> users.id ON DELETE CASCADE` was added and validated in production using Neon’s temporary-branch migration workflow. It is represented by migration `0058_executions_user_fk.sql` in this branch.
 
@@ -30,6 +32,7 @@ The normal `drizzle-kit migrate` command is deliberately blocked until baseline 
 ## Current code corrections in this PR
 
 - Drizzle Kit schema discovery includes all `schema*.ts` modules.
+- `backup_codes` and `totp_secrets` are now included in the Drizzle schema from verified production catalog definitions.
 - Runtime Drizzle client includes `schema-events` and `schema-artemis` in its schema object.
 - The missing `executions.user_id` FK is represented as migration 0058.
 - The package migration script fails closed while the production ledger is absent and baseline adoption is not yet implemented.
