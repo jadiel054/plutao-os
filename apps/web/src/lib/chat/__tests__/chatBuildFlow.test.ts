@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  attemptBuildStepModel,
   dispatchChatBuildTool,
   extractBuildFiles,
+  findLoginEntryLabel,
   humanizeComputerToolOutput,
   runChatBuildFlow,
   scrubRawComputerJson,
 } from "../buildRunner";
+import type { ModelConfig, ModelStepResult } from "@/lib/runtime/model/types";
 import { InMemoryStorage, setStorageBackend, resetStorage } from "@/lib/runtime/tools/storage";
 
 const USER_ID = "11111111-1111-4111-8111-111111111111";
@@ -191,5 +194,159 @@ describe("humanizeComputerToolOutput — JSON interno nunca vai para a tela", ()
     expect(scrubbed).toContain("Abri a Kiwify");
     expect(scrubbed).not.toContain("ACTION_OK");
     expect(scrubRawComputerJson("Resposta normal.", fallback)).toBe("Resposta normal.");
+  });
+});
+
+describe("findLoginEntryLabel — variantes Entre/Acesse + href (restos 349)", () => {
+  const objective = "entre no Mercado Livre e veja meus afiliados";
+  it("rótulos reais de cabeçalho são entrada de login", () => {
+    for (const label of [
+      "Entre",
+      "Acesse",
+      "Entrar",
+      "Acessar",
+      "Entre na sua conta",
+      "Acesse sua conta",
+      "Acesse a conta",
+      "Faça login",
+      "Já tenho conta",
+      "Minha conta",
+    ]) {
+      const snapshot = `[1] link "Ofertas" [2] link "${label}" [3] link "Compras"`;
+      expect(findLoginEntryLabel(snapshot, objective), label).toBe(label);
+    }
+  });
+
+  it("rótulo genérico com href de login é entrada; cadastro/contato não", () => {
+    expect(
+      findLoginEntryLabel(
+        '[1] link "Crie a sua conta" (href=https://www.mercadolivre.com.br/registration) [2] link "Conta" (href=https://www.mercadolivre.com.br/lgz/login?platform=ml)',
+        objective
+      )
+    ).toBe("Conta");
+    expect(
+      findLoginEntryLabel(
+        '[1] link "Entre em contato" (href=https://exemplo.com/contato) [2] link "Crie a sua conta" (href=https://exemplo.com/cadastro)',
+        objective
+      )
+    ).toBeNull();
+    expect(
+      findLoginEntryLabel(
+        '[1] link "Ajuda" (href=https://exemplo.com/ajuda/login)',
+        objective
+      )
+    ).toBeNull();
+  });
+
+  it("sem objetivo de conta, não clica em login; passado Kiwify preservado", () => {
+    expect(
+      findLoginEntryLabel('[1] link "Entre"', "abra o site e liste as ofertas públicas")
+    ).toBeNull();
+    expect(
+      findLoginEntryLabel(
+        '[1] button "Entrar" [2] link "Já tenho conta"',
+        "abra a Kiwify, faça login e liste meus produtos"
+      )
+    ).toBe("Entrar");
+  });
+
+  it("scrub: dump de tela truncado vira frase humanizada, nunca JSON cru", () => {
+    const fallback = "Executei no navegador e a página atual é o Mercado Livre.";
+    const dump =
+      '{"title":"Mercado Livre","text":"Entre","elements":[{"label":"Entre","href":"https://www.mercadolivre.com.br/login?sig=segredo"}';
+    expect(scrubRawComputerJson(dump, fallback)).toBe(fallback);
+    expect(
+      scrubRawComputerJson("O título exato da página é “Wikipédia, a enciclopédia livre”.", fallback)
+    ).toContain("Wikipédia");
+  });
+});
+
+describe("attemptBuildStepModel — contingência por passo (restos 349)", () => {
+  const primary: ModelConfig = {
+    provider: "openai",
+    apiKey: "chave-primaria",
+    model: "modelo-primario",
+    baseUrl: "https://provedor-morto.exemplo/v1",
+  };
+  const groq: ModelConfig = {
+    provider: "openai",
+    apiKey: "chave-groq",
+    model: "openai/gpt-oss-20b",
+    baseUrl: "https://api.groq.com/openai/v1",
+  };
+  const okStep = (model: string): ModelStepResult => ({
+    provider: "openai",
+    model,
+    content: "passo executado",
+    toolProposal: null,
+    latencyMs: 1,
+  });
+  const httpError = (status: number) =>
+    Object.assign(new Error(`HTTP ${status}`), { httpStatus: status });
+
+  it("primária morta (402) avança para a contingência e adota a config que respondeu", async () => {
+    const tried: string[] = [];
+    const attempt = await attemptBuildStepModel({
+      config: primary,
+      messages: [{ role: "user", content: "continue" }],
+      fallbackConfigs: () => [groq],
+      complete: async (config) => {
+        tried.push(config.model);
+        if (config === primary) throw httpError(402);
+        return okStep(config.model);
+      },
+    });
+    expect(attempt.ok).toBe(true);
+    expect(tried).toEqual(["modelo-primario", "openai/gpt-oss-20b"]);
+    if (attempt.ok) {
+      expect(attempt.usedFallback).toBe(true);
+      expect(attempt.usedConfig).toBe(groq);
+    }
+  });
+
+  it("candidato morto não encerra o passo: próximo da cadeia responde", async () => {
+    const dead: ModelConfig = { ...groq, model: "modelo-morto", baseUrl: "https://morto.exemplo/v1", apiKey: "k2" };
+    const attempt = await attemptBuildStepModel({
+      config: primary,
+      messages: [{ role: "user", content: "continue" }],
+      fallbackConfigs: () => [dead, groq],
+      complete: async (config) => {
+        if (config !== groq) throw httpError(401);
+        return okStep(config.model);
+      },
+    });
+    expect(attempt.ok).toBe(true);
+    if (attempt.ok) expect(attempt.usedConfig).toBe(groq);
+  });
+
+  it("contingência desligada não tenta outra rota; cadeia esgotada falha nomeada uma vez", async () => {
+    let calls = 0;
+    const off = await attemptBuildStepModel({
+      config: primary,
+      messages: [{ role: "user", content: "continue" }],
+      autoFallback: false,
+      fallbackConfigs: () => [groq],
+      complete: async () => {
+        calls++;
+        throw httpError(402);
+      },
+    });
+    expect(off.ok).toBe(false);
+    expect(calls).toBe(1);
+    if (!off.ok) expect(off.fallbackAttempted).toBe(false);
+
+    const exhausted = await attemptBuildStepModel({
+      config: primary,
+      messages: [{ role: "user", content: "continue" }],
+      fallbackConfigs: () => [groq],
+      complete: async () => {
+        throw httpError(402);
+      },
+    });
+    expect(exhausted.ok).toBe(false);
+    if (!exhausted.ok) {
+      expect(exhausted.fallbackAttempted).toBe(true);
+      expect(exhausted.usedConfig).toBeNull();
+    }
   });
 });
