@@ -1571,3 +1571,45 @@ export const customMcpServers = pgTable(
     uniqueIndex("custom_mcp_servers_user_url_uidx").on(table.userId, table.url),
   ]
 );
+
+/**
+ * Recovery codes for account MFA.
+ * Present in the verified Neon production schema; included here so fresh
+ * databases and schema snapshots do not silently omit the existing table.
+ */
+export const backupCodes = pgTable(
+  "backup_codes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("backup_codes_user_id_idx").on(table.userId)]
+);
+
+/**
+ * Encrypted TOTP secrets for account MFA.
+ * The database stores ciphertext only; plaintext secret handling stays in
+ * the authentication service and must never be exposed by schema tooling.
+ */
+export const totpSecrets = pgTable(
+  "totp_secrets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    secretEnc: text("secret_enc").notNull(),
+    enabled: boolean("enabled").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("totp_secrets_user_id_key").on(table.userId),
+    index("totp_secrets_user_id_idx").on(table.userId),
+  ]
+);
