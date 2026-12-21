@@ -57,3 +57,19 @@ The baseline generator is isolated at `packages/db/drizzle.baseline.config.ts` a
 - Rebuilding or replacing the production database.
 - Running historical migrations against production.
 - Creating or populating `drizzle.__drizzle_migrations` with guessed hashes/timestamps.
+## Empty-schema replay validation
+
+The generated baseline SQL plus the custom session trigger/function was replayed into a new, empty schema named `baseline_validation_v2` on a disposable Neon branch cloned from production. The replay completed successfully.
+
+Post-replay catalog comparison against production returned zero differences for:
+
+- Table/column inventory and column types, nullability, and defaults: 63 tables / 712 columns.
+- Index names and definitions: 218 indexes.
+- Primary-key and unique constraints: 62 primary keys / 12 unique constraints.
+- CHECK constraints: 9.
+- Foreign-key semantics and delete actions: 77.
+- Application trigger and function: one each, with matching definitions.
+
+Foreign-key constraint names are not identical between the historical production schema and the fresh Drizzle baseline, but the table/column relationships and ON DELETE semantics match exactly. Unique and primary-key names are aligned. This is intentional: the baseline is a clean reconstruction of the same schema, not a replay of legacy naming accidents.
+
+This proves the baseline DDL can build the complete schema in an empty namespace. Production still has no Drizzle migration ledger; adoption/stamping and a subsequent real migration remain separate validation steps. The production migration command remains blocked until those steps are tested safely.
