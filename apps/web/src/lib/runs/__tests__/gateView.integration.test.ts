@@ -33,6 +33,7 @@ import {
   pendingGateToDto,
   resolvePendingGate,
 } from "../gateView";
+import { claimRunOwnership, RUN_OWNER_LEASE_MS } from "../runOwner";
 
 const NOW = new Date("2026-12-20T12:00:00.000Z");
 
@@ -659,5 +660,51 @@ describe("restos 347 — DTO source + hasStepAfterGateClose", () => {
     expect(dto.gate).not.toBeNull();
     expect(dto.hasStepAfterGateClose).toBeNull();
     expect(dto.source).toBe("conversation");
+  });
+});
+
+describe("reaper na leitura (PR-2 dono do run)", () => {
+  it("running órfão (lease vencido) fecha worker_lost na leitura do gate", async () => {
+    const store = new FakeRunStore();
+    const run = await createRun(store, {
+      userId: "user-1",
+      botId: null,
+      conversationId: "conv-1",
+      objective: "ver produtos na Kiwify",
+      createdBy: "user",
+    });
+    await claimRunOwnership(store, run.id, "worker-morto", run.updatedAt);
+    const later = new Date(
+      run.updatedAt.getTime() + RUN_OWNER_LEASE_MS * 2 + 1_000
+    );
+    const resolution = await resolvePendingGate({
+      conversationId: "conv-1",
+      userId: "user-1",
+      store,
+      now: later,
+    });
+    expect(resolution.gate).toBeNull();
+    expect(resolution.run?.status).toBe("failed");
+    const failed = (await store.listEvents(run.id)).filter(
+      (e) => e.type === "run_failed"
+    );
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.payload.reason).toBe("worker_lost");
+  });
+
+  it("waiting com lease vencido NUNCA é reapado na leitura", async () => {
+    const store = new FakeRunStore();
+    const { run, gate } = await runWithGate(store);
+    await claimRunOwnership(store, run.id, "worker-a", NOW);
+    const resolution = await resolvePendingGate({
+      conversationId: "conv-1",
+      userId: "user-1",
+      store,
+      // Lease vencido há muito, gate ainda dentro do TTL de 24h.
+      now: new Date(NOW.getTime() + 2 * 60 * 60_000),
+    });
+    expect(resolution.gate?.id).toBe(gate.id);
+    expect(resolution.run?.status).toBe("waiting_user");
+    expect((await store.getRun(run.id))!.status).toBe("waiting_user");
   });
 });

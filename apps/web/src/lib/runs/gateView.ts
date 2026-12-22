@@ -39,6 +39,7 @@ import {
   type RunStorePort,
 } from "./runStore";
 import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { isRunStale, reapStaleRun } from "./runOwner";
 
 export interface PendingGateResolution {
   /** Gate pendente vigente; null = nenhum (ou acabou de expirar). */
@@ -150,6 +151,19 @@ export async function gateResolutionForRun(
 
   const gate = await store.getPendingGate(run.id);
   if (!gate) {
+    // Reaper na leitura (PR-2): `running` órfão (lease vencido, sem
+    // escrita recente) fecha como worker_lost aqui, em vez de bloquear
+    // presença/despacho para sempre. Sem gate pendente só: espera
+    // vigente (waiting_*) nunca é reapada — isRunStale já exclui, e
+    // gate pendente nem chega neste ramo. Falha de escrita lança
+    // (falha fechada, como o resto da leitura de estado).
+    const now = nowInput ?? new Date();
+    if (isRunStale(run, now)) {
+      const reaped = await reapStaleRun(store, run, now);
+      if (reaped.run) {
+        return { gate: null, run: reaped.run, reason: null, expired: false, source };
+      }
+    }
     return { gate: null, run, reason: null, expired: false, source };
   }
 
