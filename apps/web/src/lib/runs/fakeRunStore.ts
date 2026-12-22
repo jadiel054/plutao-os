@@ -121,6 +121,11 @@ export class FakeRunStore implements RunStorePort {
     return null;
   }
 
+  async listActiveRunsForBot(botId: string): Promise<RunRecord[]> {
+    this.maybeFailRead();
+    return [...this.runs.values()].filter(r=>r.botId===botId&&!isTerminalRunStatus(r.status))
+      .sort((a,b)=>b.createdAt.getTime()-a.createdAt.getTime()).map(r=>({...r}));
+  }
   async listEvents(runId: string): Promise<RunEventRecord[]> {
     this.maybeFailRead();
     return this.events
@@ -305,6 +310,25 @@ export class FakeRunStore implements RunStorePort {
         }
       }
       return { committed: true as const };
+    });
+  }
+  async commitSupersedeAndCreate(input:{supersede:CommitAppendInput;create:CreateRunInput}) {
+    return this.serialized(()=>{
+      this.maybeFailWrite();
+      const sup=input.supersede; const old=this.runs.get(sup.runId);
+      if(!old||old.epoch!==sup.expectedEpoch||old.status!==sup.expectedStatus||old.lastSeq!==sup.expectedLastSeq)
+        return {committed:false as const,reason:"conflict" as const};
+      const c=input.create;
+      if(c.conversationId&&[...this.runs.values()].some(r=>r.id!==old.id&&r.conversationId===c.conversationId&&!isTerminalRunStatus(r.status)))
+        throw uniqueError("runs_conversation_active_uidx");
+      const now=this.now(); const seq=sup.expectedLastSeq+1;
+      old.status=sup.newStatus; old.lastSeq=seq; old.updatedAt=now; old.finishedAt=now;
+      this.events.push({id:sup.event.id,runId:old.id,epoch:sup.expectedEpoch,seq,type:sup.event.type,actor:sup.event.actor,correlationId:sup.event.correlationId,idempotencyKey:sup.event.idempotencyKey,payload:sup.event.payload,createdAt:now});
+      if(sup.gateOp?.kind==="close"){const g=this.gates.get(sup.gateOp.gateId);if(g&&g.status==="pending"){g.status="cancelled";g.resolvedAt=now;g.updatedAt=now;}}
+      const run:RunRecord={id:c.id,userId:c.userId,botId:c.botId,conversationId:c.conversationId,objective:c.objective,status:"running",epoch:1,createdBy:c.createdBy,supersedesRunId:c.supersedesRunId,dod:c.dod,budget:c.budget,lastSeq:1,createdAt:now,updatedAt:now,finishedAt:null};
+      this.runs.set(run.id,run);
+      this.events.push({id:c.firstEvent.id,runId:run.id,epoch:1,seq:1,type:"plan_updated",actor:c.firstEvent.actor,correlationId:c.firstEvent.correlationId,idempotencyKey:c.firstEvent.idempotencyKey,payload:c.firstEvent.payload,createdAt:now});
+      return {committed:true as const,run:{...run}};
     });
   }
 }

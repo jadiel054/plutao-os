@@ -10,7 +10,7 @@ import { and, desc, eq, count } from "drizzle-orm";
 import { botMessages, conversations, missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getRunStore } from "@/lib/runs/runStore";
-import { hasStepAfterGateClose } from "@/lib/runs/gateView";
+import { expireGateForRun, hasStepAfterGateClose } from "@/lib/runs/gateView";
 import {
   deriveComputerPresence,
   runOriginLabel,
@@ -128,9 +128,15 @@ export async function getBotOperationalStatus(
     let runCountsAsExecution = false;
     try {
       const store = getRunStore();
-      const run = await store.findActiveRunForBot(botId);
-      if (run && run.userId === userId) {
-        const gate = await store.getPendingGate(run.id);
+      const activeRuns = (await store.listActiveRunsForBot(botId)).filter(r=>r.userId===userId);
+      // F10: run com gate vence o mais recente; expiração única (F8).
+      let run = await store.findActiveRunWithPendingGateForBot(botId);
+      if (run && run.userId !== userId) run = null;
+      run = run ?? activeRuns[0] ?? null;
+      if (run) {
+        const resolution = await expireGateForRun(store, run);
+        run = resolution.run ?? run;
+        const gate = resolution.gate;
         // Sem gate pendente, o último fechamento separa retomada real
         // do fantasma pós-cancelamento (run volta "running" parado).
         let lastGateClosed: { outcome: string; at: string } | null = null;
@@ -187,6 +193,8 @@ export async function getBotOperationalStatus(
         });
         runCountsAsExecution =
           derived.executing || derived.waitingLogin || derived.humanInControl;
+        // Contador: todos os runs vigentes, sem somar missão+run da mesma tarefa.
+        (presence as { activeRunCount?: number }).activeRunCount = activeRuns.length;
         presence =
           derived.cancelledWait && running > 0
             ? {
@@ -225,7 +233,8 @@ export async function getBotOperationalStatus(
       }
     }
 
-    const activeExecutions = running + (runCountsAsExecution ? 1 : 0);
+    const activeRunCount = (presence as { activeRunCount?: number }).activeRunCount ?? (runCountsAsExecution ? 1 : 0);
+    const activeExecutions = Math.max(running, runCountsAsExecution ? Math.max(1, activeRunCount) : 0);
     return {
       botId,
       availability: activeExecutions > 0 ? "busy" : "available",

@@ -40,7 +40,9 @@ import {
   recordObservationForConversation,
   recordRunOutcomeForConversation,
   recordTakeoverForConversation,
+  type RunIdentity,
 } from "@/lib/runs/runRecorder";
+import { getRunStore } from "@/lib/runs/runStore";
 import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import { runGithub } from "@/lib/runtime/tools/github";
 import { runVercel } from "@/lib/runtime/tools/vercel";
@@ -820,6 +822,14 @@ export async function runChatBuildFlow(opts: {
   // (bloqueio nomeado, nenhuma ação); na criação, sem missão de
   // navegador, leitura indisponível não inventa parada.
   let stoppedByUser = false;
+  // F2: identidade do run DESTE fluxo, capturada no primeiro passo de
+  // navegador; desfecho/observação/takeover só escrevem nela.
+  let runIdentity: RunIdentity | null = null;
+  const captureRunIdentity = async () => {
+    if (runIdentity || !loopConversationId) return;
+    const active = await getRunStore().findActiveRunForConversation(loopConversationId).catch(() => null);
+    if (active) runIdentity = { runId: active.id, epoch: active.epoch };
+  };
   let redirectedByUser = false;
   const checkStoppedByUser = async (): Promise<boolean> => {
     if (stoppedByUser) return true;
@@ -884,6 +894,7 @@ export async function runChatBuildFlow(opts: {
         flowStartedAtMs: startedAt,
         harnessExplicitNewRequest: !opts.resumeLivePage,
       });
+      await captureRunIdentity();
       const stepResult: BuildStep = { tool: "computer", ok: result.ok, detail: stepDetail(result) };
       steps.push(stepResult);
       await opts.onStep?.(stepResult);
@@ -938,6 +949,7 @@ export async function runChatBuildFlow(opts: {
           botId: opts.botId,
           flowStartedAtMs: startedAt,
         });
+        await captureRunIdentity();
         const clickStep: BuildStep = { tool: "computer", ok: clickResult.ok, detail: stepDetail(clickResult) };
         steps.push(clickStep);
         await opts.onStep?.(clickStep);
@@ -1209,6 +1221,7 @@ export async function runChatBuildFlow(opts: {
       botId: opts.botId,
       flowStartedAtMs: startedAt,
     });
+    if (step.toolProposal.name === "computer") await captureRunIdentity();
 
     if (opts.conversationId) {
       try {
@@ -1501,13 +1514,14 @@ export async function runChatBuildFlow(opts: {
   // login/humano/aprovação não é desfecho — o gate já está gravado.
   // Falha de registro LANÇA (falha fechada): não entregar conclusão
   // que o estado não registrou.
-  if (browserMode && opts.conversationId && !stoppedByUser && !redirectedByUser) {
+  if (browserMode && opts.conversationId && runIdentity && !stoppedByUser && !redirectedByUser) {
     if (pausedForHuman) {
       await recordTakeoverForConversation({
         conversationId: opts.conversationId,
         started: true,
         botId: opts.botId ?? null,
         userId: opts.userId,
+        identity: runIdentity,
       });
     } else if (!waitingLogin && !waitingHuman && !waitingGate) {
       if (continuing) {
@@ -1515,18 +1529,20 @@ export async function runChatBuildFlow(opts: {
           budgetSlice: true,
           successfulSteps: loopEvidence.successfulSteps ?? 0,
           pageUrl: loopEvidence.pageUrl ?? undefined,
-        });
+        }, undefined, runIdentity);
       } else if (blockedReason) {
         await recordRunOutcomeForConversation({
           conversationId: opts.conversationId,
           outcome: "failed",
           reason: blockedReason,
+          identity: runIdentity,
         });
       } else if (modelFailed) {
         await recordRunOutcomeForConversation({
           conversationId: opts.conversationId,
           outcome: "failed",
           reason: "o modelo não respondeu neste passo",
+          identity: runIdentity,
         });
       } else if (hasEvidence) {
         await recordRunOutcomeForConversation({
@@ -1537,12 +1553,14 @@ export async function runChatBuildFlow(opts: {
             loopEvidence.pageTitle ?? "",
             `${loopEvidence.successfulSteps ?? 0} passo(s) de navegador com evidência`,
           ].filter(Boolean),
+          identity: runIdentity,
         });
       } else {
         await recordRunOutcomeForConversation({
           conversationId: opts.conversationId,
           outcome: "failed",
           reason: "loop terminou sem evidência de conclusão",
+          identity: runIdentity,
         });
       }
     }

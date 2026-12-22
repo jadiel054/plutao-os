@@ -26,6 +26,7 @@ import {
   createRun,
   getRunStore,
   openGate,
+  supersedeAndCreateRun,
   type RunRecord,
   type RunStorePort,
 } from "./runStore";
@@ -145,41 +146,38 @@ export async function ensureRunForStep(input: {
       }
     }
   }
-  const active = await store.findActiveRunForConversation(input.conversationId);
-  if (active && !input.explicitNewRequest && active.botId === input.botId) {
-    return active;
-  }
-  let supersedesRunId: string | null = null;
-  if (active) {
-    const superseded = await supersedeRun(
-      store,
-      active,
-      input.explicitNewRequest
-        ? "pedido novo explícito substituiu o run anterior"
-        : "bot da conversa mudou; run anterior substituído"
-    );
-    supersedesRunId = superseded.id;
-  } else {
-    const latest = await store.findLatestRunForConversation(input.conversationId);
-    if (latest?.status === "superseded") supersedesRunId = latest.id;
-  }
-  try {
-    return await createRun(store, {
-      userId: input.userId,
-      botId: input.botId,
-      conversationId: input.conversationId,
-      objective: input.objective,
-      createdBy: "user",
-      supersedesRunId,
-    });
-  } catch (err) {
-    // Corrida de criação: outro passo criou o run vigente primeiro.
-    if (isUniqueViolation(err)) {
-      const raced = await store.findActiveRunForConversation(input.conversationId);
-      if (raced) return raced;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const active = await store.findActiveRunForConversation(input.conversationId);
+    if (active && !input.explicitNewRequest && active.botId === input.botId) return active;
+    if (!active) {
+      const latest = await store.findLatestRunForConversation(input.conversationId);
+      try {
+        return await createRun(store, { userId: input.userId, botId: input.botId,
+          conversationId: input.conversationId, objective: input.objective, createdBy: "user",
+          supersedesRunId: latest?.status === "superseded" ? latest.id : null });
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          const raced = await store.findActiveRunForConversation(input.conversationId);
+          if (raced) return raced;
+          continue;
+        }
+        throw err;
+      }
     }
-    throw err;
+    // F3: supersede+criar atômico; corrida vira reuso do vencedor.
+    try {
+      const result = await supersedeAndCreateRun(store, { run: active,
+        reason: input.explicitNewRequest ? "pedido novo explícito substituiu o run anterior" : "bot da conversa mudou; run anterior substituído",
+        create: { userId: input.userId, botId: input.botId, conversationId: input.conversationId,
+          objective: input.objective, createdBy: "user" } });
+      if (result.committed) return result.run;
+    } catch (err) {
+      if (!isUniqueViolation(err) && !(err instanceof RunTransitionError) && !(err instanceof StaleRunEpochError)) throw err;
+    }
+    const raced = await store.findActiveRunForConversation(input.conversationId);
+    if (raced && raced.id !== active.id) return raced;
   }
+  throw new Error("não foi possível garantir run vigente após corridas de supersede");
 }
 
 /** Supersede o run vigente da conversa (pedido novo sobre gate velho). */
@@ -205,7 +203,14 @@ export async function supersedeRunById(
 ): Promise<RunRecord | null> {
   const run = await store.getRun(runId);
   if (!run || isTerminalRunStatus(run.status)) return run;
-  return supersedeRun(store, run, reason);
+  try { return await supersedeRun(store, run, reason); }
+  catch (err) {
+    if (err instanceof RunTransitionError || err instanceof StaleRunEpochError) {
+      const current = await store.getRun(runId);
+      if (current && isTerminalRunStatus(current.status)) return current;
+    }
+    throw err;
+  }
 }
 
 export async function recordToolStarted(
@@ -495,18 +500,31 @@ export async function recordGateClosedForConversation(input: {
  * transiciona o run DO GATE, e devolução com gate pendente volta para
  * waiting_user sem fechar o gate (R4).
  */
+export type RunIdentity = { runId: string; epoch: number };
+async function runByIdentity(store: RunStorePort, identity: RunIdentity): Promise<RunRecord | null> {
+  const run = await store.getRun(identity.runId);
+  if (!run || run.epoch !== identity.epoch || isTerminalRunStatus(run.status)) return null;
+  return run;
+}
 export async function recordTakeoverForConversation(input: {
   conversationId: string;
   started: boolean;
   store?: RunStorePort;
   botId?: string | null;
   userId?: string | null;
+  identity?: RunIdentity | null;
 }): Promise<boolean> {
   const store = input.store ?? getRunStore();
-  let active = await store.findActiveRunForConversation(input.conversationId);
-  if (!active && input.botId && input.userId) {
-    const botRun = await store.findActiveRunForBot(input.botId);
-    if (botRun && botRun.userId === input.userId) active = botRun;
+  let active: RunRecord | null;
+  if (input.identity) {
+    active = await runByIdentity(store, input.identity);
+    if (!active) return false;
+  } else {
+    active = await store.findActiveRunForConversation(input.conversationId);
+    if (!active && input.botId && input.userId) {
+      const botRun = await store.findActiveRunWithPendingGateForBot(input.botId) ?? await store.findActiveRunForBot(input.botId);
+      if (botRun && botRun.userId === input.userId) active = botRun;
+    }
   }
   if (!active) return false;
   if (input.started && active.status === "takeover") return true;
@@ -533,9 +551,14 @@ export async function recordRunOutcomeForConversation(input: {
   evidence?: string[];
   reason?: string;
   store?: RunStorePort;
+  identity?: RunIdentity | null;
 }): Promise<boolean> {
   const store = input.store ?? getRunStore();
-  const active = await store.findActiveRunForConversation(input.conversationId);
+  // F2: com identidade, desfecho só no run/época do fluxo; fluxo velho
+  // superseded é descartado, nunca conclui o run novo da conversa.
+  const active = input.identity
+    ? await runByIdentity(store, input.identity)
+    : await store.findActiveRunForConversation(input.conversationId);
   if (!active || isTerminalRunStatus(active.status)) return false;
   if (input.outcome === "completed" && active.status !== "running") return false;
   await appendRunEvent(store, {
@@ -563,9 +586,11 @@ export async function recordRunOutcomeForConversation(input: {
 export async function recordObservationForConversation(
   conversationId: string,
   payload: Record<string, unknown>,
-  store: RunStorePort = getRunStore()
+  store: RunStorePort = getRunStore(),
+  identity?: RunIdentity | null
 ): Promise<boolean> {
-  const active = await store.findActiveRunForConversation(conversationId);
+  const active = identity ? await runByIdentity(store, identity)
+    : await store.findActiveRunForConversation(conversationId);
   if (!active) return false;
   await recordObservation(active, payload, store);
   return true;
