@@ -162,6 +162,8 @@ export interface RunStorePort {
    * run da sala) — ele não pode sombrear a espera aberta (restos 349).
    */
   findActiveRunWithPendingGateForBot(botId: string): Promise<RunRecord | null>;
+  /** Todos os runs vigentes do bot (contador sem sombreamento). */
+  listActiveRunsForBot(botId: string): Promise<RunRecord[]>;
   listEvents(runId: string): Promise<RunEventRecord[]>;
   getPendingGate(runId: string): Promise<GateRecord | null>;
   /** Gate por identidade, qualquer status (null se não existir). */
@@ -181,6 +183,11 @@ export interface RunStorePort {
   commitAppend(
     input: CommitAppendInput
   ): Promise<{ committed: true } | { committed: false; reason: "conflict" }>;
+  /** Atômico: supersede (CAS+evento+gate) E cria run novo, tudo ou nada. */
+  commitSupersedeAndCreate(input: {
+    supersede: CommitAppendInput;
+    create: CreateRunInput;
+  }): Promise<{ committed: true; run: RunRecord } | { committed: false; reason: "conflict" }>;
 }
 
 export class GateAlreadyPendingError extends Error {
@@ -460,6 +467,41 @@ export async function createRun(
         ...input.payload,
       }),
     },
+  });
+}
+
+function buildCreateRunInput(input: Parameters<typeof createRun>[1]): CreateRunInput {
+  return {
+    id: randomUUID(), userId: input.userId, botId: input.botId,
+    conversationId: input.conversationId, objective: input.objective.slice(0, 500),
+    createdBy: input.createdBy ?? "harness", supersedesRunId: input.supersedesRunId ?? null,
+    dod: sanitizeRunPayload(input.dod), budget: sanitizeRunPayload(input.budget),
+    firstEvent: { id: randomUUID(), actor: input.actor ?? "harness",
+      correlationId: input.correlationId ?? null, idempotencyKey: null,
+      payload: sanitizeRunPayload({ objective: input.objective.slice(0, 500),
+        ...(input.supersedesRunId ? { supersedesRunId: input.supersedesRunId } : {}), ...input.payload }) },
+  };
+}
+
+/** PR-1 F3: supersede+criar numa transação só; conflito = corrida, chamador relê vencedor. */
+export async function supersedeAndCreateRun(
+  store: RunStorePort,
+  input: { run: RunRecord; reason: string; actor?: RunActor; create: Parameters<typeof createRun>[1] }
+): Promise<{ committed: true; run: RunRecord } | { committed: false; reason: "conflict" }> {
+  const pendingGate = await store.getPendingGate(input.run.id);
+  const next = nextRunFoldState(
+    { status: input.run.status, pendingGateKind: pendingGate?.kind ?? null, epoch: input.run.epoch, lastSeq: input.run.lastSeq },
+    { type: "run_superseded", gateKind: pendingGate?.kind ?? null }
+  );
+  return store.commitSupersedeAndCreate({
+    supersede: {
+      runId: input.run.id, expectedEpoch: input.run.epoch, expectedStatus: input.run.status,
+      expectedLastSeq: input.run.lastSeq, advanceEpoch: false, newStatus: next.status,
+      event: { id: randomUUID(), type: "run_superseded", actor: input.actor ?? "user",
+        correlationId: null, idempotencyKey: null, payload: { reason: input.reason } },
+      gateOp: pendingGate ? { kind: "close", gateId: pendingGate.id, status: "cancelled" } : null,
+    },
+    create: buildCreateRunInput({ ...input.create, supersedesRunId: input.run.id }),
   });
 }
 
@@ -980,6 +1022,74 @@ export class DrizzleRunStore implements RunStorePort {
       );
     }
     return { committed: true };
+  }
+  async listActiveRunsForBot(botId: string): Promise<RunRecord[]> {
+    const rows = await this.db.select().from(runs).where(and(eq(runs.botId, botId),
+      notInArray(runs.status, ["completed", "failed", "stopped", "superseded"])))
+      .orderBy(desc(runs.createdAt)).limit(100);
+    return rows.map(toRunRecord);
+  }
+
+  async commitSupersedeAndCreate(input: {
+    supersede: CommitAppendInput; create: CreateRunInput;
+  }): Promise<{ committed: true; run: RunRecord } | { committed: false; reason: "conflict" }> {
+    const sup = input.supersede; const seq = sup.expectedLastSeq + 1; const now = new Date();
+    const casMatched = and(eq(runs.id, sup.runId), eq(runs.epoch, sup.expectedEpoch),
+      eq(runs.status, sup.newStatus), eq(runs.lastSeq, seq));
+    const c = input.create;
+    const results = await this.runAtomic((host) => {
+      const queries: Array<PromiseLike<unknown>> = [
+        host.update(runs).set({ status: sup.newStatus, lastSeq: seq, updatedAt: now, finishedAt: now })
+          .where(and(eq(runs.id, sup.runId), eq(runs.epoch, sup.expectedEpoch),
+            eq(runs.status, sup.expectedStatus), eq(runs.lastSeq, sup.expectedLastSeq)))
+          .returning({ id: runs.id }),
+        host.insert(runEvents).select(host.select({
+          id: sql`${sup.event.id}::uuid`.as("id"), runId: sql`${sup.runId}::uuid`.as("runId"),
+          epoch: sql`${sup.expectedEpoch}::integer`.as("epoch"), seq: sql`${seq}::bigint`.as("seq"),
+          type: sql`${sup.event.type}::text`.as("type"), actor: sql`${sup.event.actor}::text`.as("actor"),
+          correlationId: sql`${sup.event.correlationId}::text`.as("correlationId"),
+          idempotencyKey: sql`${sup.event.idempotencyKey}::text`.as("idempotencyKey"),
+          payload: sql`${JSON.stringify(sup.event.payload)}::jsonb`.as("payload"),
+          createdAt: sql`now()`.as("createdAt"),
+        }).from(runs).where(casMatched)).returning({ id: runEvents.id }),
+      ];
+      if (sup.gateOp?.kind === "close") {
+        const gateId = sup.gateOp.gateId;
+        queries.push(host.update(runGates).set({ status: "cancelled", resolvedAt: now, updatedAt: now })
+          .where(and(eq(runGates.id, gateId), eq(runGates.status, "pending"),
+            exists(host.select({ one: sql`1` }).from(runs).where(casMatched))))
+          .returning({ id: runGates.id }));
+      }
+      // Run novo só nasce se o CAS casou (exists), na mesma transação.
+      queries.push(host.insert(runs).select(host.select({
+        id: sql`${c.id}::uuid`.as("id"), userId: sql`${c.userId}::uuid`.as("userId"),
+        botId: sql`${c.botId}::uuid`.as("botId"), conversationId: sql`${c.conversationId}::uuid`.as("conversationId"),
+        objective: sql`${c.objective}::text`.as("objective"), status: sql`'queued'::text`.as("status"),
+        epoch: sql`1::integer`.as("epoch"), createdBy: sql`${c.createdBy}::text`.as("createdBy"),
+        supersedesRunId: sql`${c.supersedesRunId}::uuid`.as("supersedesRunId"),
+        dod: sql`${JSON.stringify(c.dod)}::jsonb`.as("dod"), budget: sql`${JSON.stringify(c.budget)}::jsonb`.as("budget"),
+        lastSeq: sql`0::bigint`.as("lastSeq"), createdAt: sql`now()`.as("createdAt"), updatedAt: sql`now()`.as("updatedAt"),
+        finishedAt: sql`null::timestamptz`.as("finishedAt"),
+      }).from(runs).where(casMatched)).returning({ id: runs.id }));
+      queries.push(host.insert(runEvents).select(host.select({
+        id: sql`${c.firstEvent.id}::uuid`.as("id"), runId: sql`${c.id}::uuid`.as("runId"),
+        epoch: sql`1::integer`.as("epoch"), seq: sql`1::bigint`.as("seq"),
+        type: sql`'plan_updated'::text`.as("type"), actor: sql`${c.firstEvent.actor}::text`.as("actor"),
+        correlationId: sql`${c.firstEvent.correlationId}::text`.as("correlationId"),
+        idempotencyKey: sql`${c.firstEvent.idempotencyKey}::text`.as("idempotencyKey"),
+        payload: sql`${JSON.stringify(c.firstEvent.payload)}::jsonb`.as("payload"),
+        createdAt: sql`now()`.as("createdAt"),
+      }).from(runs).where(eq(runs.id, c.id))).returning({ id: runEvents.id }));
+      queries.push(host.update(runs).set({ status: "running", lastSeq: 1, updatedAt: now })
+        .where(and(eq(runs.id, c.id), eq(runs.status, "queued"), eq(runs.lastSeq, 0)))
+        .returning({ id: runs.id }));
+      return queries;
+    });
+    const updated = results[0] as Array<{ id: string }>;
+    if (updated.length === 0) return { committed: false, reason: "conflict" };
+    const created = await this.getRun(c.id);
+    if (!created) throw new RunNotFoundError(c.id);
+    return { committed: true, run: created };
   }
 }
 

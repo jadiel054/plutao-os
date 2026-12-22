@@ -127,7 +127,13 @@ export function GlobalPendingConfirmations() {
   const pathname = usePathname();
   const [writeGates, setWriteGates] = useState<WriteGate[]>([]);
   const [runGates, setRunGates] = useState<RunGate[]>([]);
-  const [snoozedIds, setSnoozedIds] = useState<ReadonlySet<string>>(new Set());
+  const [snoozedIds, setSnoozedIdsState] = useState<ReadonlySet<string>>(() => {
+    try { return new Set(JSON.parse(sessionStorage.getItem("plutao-snoozed-confirmations") ?? "[]")); } catch { return new Set(); }
+  });
+  const setSnoozedIds = (ids: ReadonlySet<string>) => {
+    setSnoozedIdsState(ids);
+    try { sessionStorage.setItem("plutao-snoozed-confirmations", JSON.stringify([...ids])); } catch {}
+  };
   const [runReviewId, setRunReviewId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
@@ -162,7 +168,7 @@ export function GlobalPendingConfirmations() {
     void refresh();
     const timer = setInterval(() => {
       if (!document.hidden) void refresh();
-    }, 5000);
+    }, 2000);
     const onVisible = () => {
       if (!document.hidden) void refresh();
     };
@@ -210,34 +216,22 @@ export function GlobalPendingConfirmations() {
       : [];
 
   const cancelRunGate = async (gate: RunGate) => {
-    if (!gate.conversationId || cancelling) return;
-    setCancelling(true);
-    setCancelError(null);
+    if (cancelling) return;
+    setCancelling(true); setCancelError(null);
     try {
-      const res = await fetch(
-        `/api/computer/${encodeURIComponent(gate.conversationId)}/gate`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "cancel", gateId: gate.id }),
-        }
-      );
+      const res = await fetch("/api/confirmations/cancel", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gateId: gate.id }),
+      });
       if (res.status === 409) {
-        // Espera já mudou de estado (resolvida/cancelada em outra
-        // tela): relê a fila — a folha fecha se ela sumiu, sem erro.
-        void refresh();
-        return;
+        setCancelError("Esta espera já mudou de estado — nada foi cancelado agora. Relendo a lista.");
+        void refresh(); return;
       }
       if (!res.ok) throw new Error("cancel failed");
-      setRunReviewId(null);
-      void refresh();
+      setRunReviewId(null); void refresh();
     } catch {
-      setCancelError(
-        "Não consegui cancelar agora. A espera continua aberta — tente de novo."
-      );
-    } finally {
-      setCancelling(false);
-    }
+      setCancelError("Não consegui cancelar agora. A espera continua aberta — tente de novo.");
+    } finally { setCancelling(false); }
   };
 
   return (
@@ -349,7 +343,7 @@ export function GlobalPendingConfirmations() {
                 ) : null}
                 <button
                   type="button"
-                  disabled={cancelling || !runReview.conversationId}
+                  disabled={cancelling}
                   onClick={() => void cancelRunGate(runReview)}
                   className="plutao-press mt-3 inline-flex min-h-11 w-full items-center justify-center rounded-full border border-red-400/45 bg-red-500/10 px-5 text-[13px] font-bold text-red-200 transition hover:bg-red-500/16 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-300 disabled:cursor-wait disabled:opacity-60 cursor-pointer"
                 >

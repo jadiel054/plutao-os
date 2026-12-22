@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, gt, isNull, notInArray, or } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { createDb, runGates, runs } from "@plutao/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { listPendingGates } from "@/lib/connectors/gates";
 import { describeWriteGate } from "@/lib/connectors/gateDetailView";
 import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { getRunStore } from "@/lib/runs/runStore";
+import { expireGateForRun } from "@/lib/runs/gateView";
 
 export const runtime = "nodejs";
 
@@ -22,7 +24,9 @@ export async function GET() {
   const user = await getAuthOrGuestUser();
   if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
-  const writeGates = await listPendingGates(user.id).catch(() => []);
+  let writeGates;
+  try { writeGates = await listPendingGates(user.id); }
+  catch { return NextResponse.json({ error: "CONFIRMATIONS_UNAVAILABLE", unknown: true }, { status: 503 }); }
 
   let runGateRows: Array<{
     id: string;
@@ -33,6 +37,8 @@ export async function GET() {
     conversationId: string | null;
     botId: string | null;
     objective: string;
+    runId: string;
+    runStatus: string;
   }> = [];
   try {
     const db = createDb();
@@ -46,21 +52,36 @@ export async function GET() {
         conversationId: runs.conversationId,
         botId: runs.botId,
         objective: runs.objective,
+        runId: runs.id,
+        runStatus: runs.status,
       })
       .from(runGates)
       .innerJoin(runs, eq(runGates.runId, runs.id))
       .where(
-        and(
-          eq(runs.userId, user.id),
-          notInArray(runs.status, TERMINAL_RUN_STATUSES),
-          eq(runGates.status, "pending"),
-          or(isNull(runGates.expiresAt), gt(runGates.expiresAt, new Date()))
-        )
+        and(eq(runs.userId, user.id), eq(runGates.status, "pending"))
       )
       .orderBy(desc(runGates.createdAt))
       .limit(20);
   } catch {
-    runGateRows = [];
+    return NextResponse.json({ error: "CONFIRMATIONS_UNAVAILABLE", unknown: true }, { status: 503 });
+  }
+  // F8: expiração/órfão fechados na mesma leitura do toast.
+  try {
+    const store = getRunStore(); const visible = [];
+    for (const row of runGateRows) {
+      const run = await store.getRun(row.runId);
+      if (!run) continue;
+      if (TERMINAL_RUN_STATUSES.includes(run.status)) {
+        const { closeGate } = await import("@/lib/runs/runStore");
+        await closeGate(store, { runId: run.id, epoch: run.epoch, outcome: "cancelled", actor: "harness", expectedGateId: row.id, payload: { reason: "gate órfão de run encerrado" } }).catch(()=>null);
+        continue;
+      }
+      const resolution = await expireGateForRun(store, run);
+      if (resolution.gate?.id === row.id) visible.push(row);
+    }
+    runGateRows = visible;
+  } catch {
+    return NextResponse.json({ error: "CONFIRMATIONS_UNAVAILABLE", unknown: true }, { status: 503 });
   }
 
   return NextResponse.json({
@@ -87,6 +108,7 @@ export async function GET() {
       kind: g.kind,
       platform: g.platform,
       conversationId: g.conversationId,
+      runId: g.runId,
       botId: g.botId,
       objective: humanizeActivityText(g.objective, { maxLength: 140 }),
       createdAt: new Date(g.createdAt).toISOString(),

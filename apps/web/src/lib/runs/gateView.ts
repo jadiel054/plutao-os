@@ -141,7 +141,7 @@ type PendingGateCore = Omit<
  * Gate pendente DESTE run, com lazy expiry. Lança em falha de
  * estado (falha fechada).
  */
-async function gateResolutionForRun(
+export async function gateResolutionForRun(
   store: RunStorePort,
   run: RunRecord,
   source: "conversation" | "bot",
@@ -459,4 +459,22 @@ export function pendingGateToDto(resolution: PendingGateResolution): {
     source: resolution.source,
     hasStepAfterGateClose: resolution.hasStepAfterGateClose,
   };
+}
+
+/** F8: expiração única reutilizável por presença/contador/toast. */
+export async function expireGateForRun(store: RunStorePort, run: RunRecord, now?: Date) {
+  return gateResolutionForRun(store, run, "bot", now);
+}
+
+/** F8/F11: cancela gate por identidade, mesmo sem conversa ou com outro gate pendente do bot. */
+export async function cancelGateById(input: { gateId: string; userId: string; store?: RunStorePort }) {
+  const store = input.store ?? getRunStore();
+  const gate = await store.getGate(input.gateId);
+  if (!gate) return { ok: false as const, reason: "no_pending_gate" as const };
+  const run = await store.getRun(gate.runId);
+  if (!run || (run.userId && run.userId !== input.userId)) return { ok: false as const, reason: "no_pending_gate" as const };
+  if (gate.status !== "pending") return { ok: false as const, reason: "no_pending_gate" as const };
+  const { closed } = await closeGate(store, { runId: run.id, epoch: run.epoch, outcome: "cancelled",
+    actor: "user", expectedGateId: gate.id, payload: { reason: "gate cancelado pelo usuário" } });
+  return closed ? { ok: true as const, run } : { ok: false as const, reason: "gate_mismatch" as const };
 }
