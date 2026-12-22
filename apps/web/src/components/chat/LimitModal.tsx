@@ -9,7 +9,9 @@ export interface LimitModalProps {
     used?: number;
     max?: number | null;
     renews?: string;
+    title?: string;
     message?: string;
+    action?: { label: string; href: string };
   } | null;
   onClose: () => void;
 }
@@ -17,10 +19,14 @@ export interface LimitModalProps {
 export function LimitModal({ isOpen, limitData, onClose }: LimitModalProps) {
   if (!isOpen) return null;
 
-  const title = "Sua sonda atingiu o limite da órbita";
+  const title = limitData?.title || "Você atingiu o limite de mensagens de hoje";
   const message =
     limitData?.message ||
-    "Sua sonda atingiu o limite da Órbita Livre (30 mensagens em nuvem hoje). As transmissões renovam amanhã — ou conheça Caronte para ir além.";
+    "Seu plano inclui um limite de mensagens por dia, e ele foi atingido. Suas mensagens voltam amanhã — ou você pode conhecer os planos do Plutão para continuar agora com um limite maior.";
+  const action = limitData?.action ?? {
+    label: "Conhecer os planos do Plutão",
+    href: "/planos",
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-end justify-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center">
@@ -47,7 +53,7 @@ export function LimitModal({ isOpen, limitData, onClose }: LimitModalProps) {
           <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--text-primary)]">
             {title}
           </h2>
-          <p className="text-xs sm:text-sm text-[var(--text-secondary)] font-mono leading-relaxed">
+          <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
             {message}
           </p>
         </div>
@@ -56,24 +62,24 @@ export function LimitModal({ isOpen, limitData, onClose }: LimitModalProps) {
         {limitData?.max && (
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--base)] border border-[var(--border)] text-xs font-mono text-[var(--text-muted)]">
             <span>Uso de hoje:</span>
-            <strong className="text-[var(--selo)]">{limitData.used}/{limitData.max} msgs</strong>
+            <strong className="text-[var(--selo)]">{limitData.used}/{limitData.max} mensagens</strong>
           </div>
         )}
 
         {/* Actions */}
         <div className="space-y-2.5 pt-2">
           <Link
-            href="/planos"
+            href={action.href}
             className="flex min-h-11 w-full items-center justify-center rounded-2xl bg-[var(--selo)] hover:bg-[var(--accent-hover)] text-[var(--base)] text-xs font-bold transition-all shadow-md text-center cursor-pointer"
           >
-            Conhecer os planos
+            {action.label}
           </Link>
           <button
             type="button"
             onClick={onClose}
             className="min-h-11 w-full rounded-2xl border border-[var(--border)] bg-[var(--base)] hover:bg-[var(--surface)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all cursor-pointer"
           >
-            Amanhã eu continuo
+            Entendi, continuo amanhã
           </button>
         </div>
       </div>

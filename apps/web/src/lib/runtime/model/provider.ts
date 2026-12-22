@@ -15,7 +15,7 @@
  */
 
 import { getModelConfig } from "./config";
-import { chatCompletion } from "./client";
+import { callModelWithContingency } from "./path";
 import { LocalAdapter, getLocalAdapter, resetLocalAdapter } from "./localAdapter";
 import { getModelSelector, ModelMode } from "@plutao/domain";
 import type { ModelMessage, ModelStepResult } from "./types";
@@ -89,11 +89,15 @@ export class GroqProvider implements IModelProvider {
       throw new Error("MODEL_NOT_CONFIGURED");
     }
 
-    const result = await chatCompletion(config, messages);
+    const { result, config: answeredConfig } = await callModelWithContingency({
+      primary: config,
+      messages,
+      pathLabel: "missao-provider",
+    });
     
     return {
-      provider: config.provider,
-      model: config.model,
+      provider: answeredConfig.provider,
+      model: answeredConfig.model,
       content: result.content,
       toolProposal: result.toolProposal,
       usage: result.usage,

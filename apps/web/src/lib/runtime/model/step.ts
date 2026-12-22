@@ -62,15 +62,19 @@ async function getModelProvider(mode: ModelMode, cloudConfig?: ModelConfig): Pro
     const provider = await ModelProviderFactory.getProvider({ mode });
     // Se cloudConfig foi resolvida e o provedor não é local, substituímos a chamada do chatCompletion criando um wrapper local
     if (cloudConfig && provider.getProviderType() !== "local") {
-      const { chatCompletion } = await import("./client");
+      const { callModelWithContingency } = await import("./path");
       return {
         getProviderType: () => "groq",
         getModelId: () => cloudConfig.model,
         callModel: async (messages: ModelMessage[]): Promise<ModelStepResult> => {
-          const res = await chatCompletion(cloudConfig, messages);
+          const { result: res, config: answeredConfig } = await callModelWithContingency({
+            primary: cloudConfig,
+            messages,
+            pathLabel: "missao",
+          });
           return {
-            provider: cloudConfig.provider,
-            model: cloudConfig.model,
+            provider: answeredConfig.provider,
+            model: answeredConfig.model,
             content: res.content,
             toolProposal: res.toolProposal,
             usage: res.usage,

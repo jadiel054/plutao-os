@@ -11,7 +11,7 @@
  * honestamente que a análise semântica NÃO aconteceu. Nada é inventado.
  */
 
-import { chatCompletion } from "@/lib/runtime/model/client";
+import { callModelWithContingency } from "@/lib/runtime/model/path";
 import { resolveUserCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 import type { ResearchAlternative } from "./researchStore";
 
@@ -166,10 +166,15 @@ export function createModelSynthesizer(userId: string): ResearchSynthesizer {
       }
       modelLabel = `${resolution.config.provider}/${resolution.config.model}`;
       const { system, user } = buildSynthesisMessages(input);
-      const step = await chatCompletion(resolution.config, [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ]);
+      const { result: step } = await callModelWithContingency({
+        primary: resolution.config,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        pathLabel: "sintese",
+        requireContent: true,
+      });
       const parsed = parseModelSynthesis(step.content);
       if (!parsed) {
         return { ok: false, reason: `resposta do modelo ${modelLabel} não continha síntese JSON válida` };

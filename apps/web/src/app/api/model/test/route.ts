@@ -8,6 +8,10 @@ import { getModelConfig } from "@/lib/runtime/model/config";
 import { resolveCloudModelConfig, isLocalCatalogModel } from "@/lib/runtime/model/resolveConfig";
 import { chatCompletion } from "@/lib/runtime/model/client";
 import type { ModelConfig } from "@/lib/runtime/model/types";
+import {
+  buildDailyLimitNotice,
+  buildPremiumLimitNotice,
+} from "@/lib/chat/modelLimitMessage";
 
 export const runtime = "nodejs";
 
@@ -82,11 +86,12 @@ export async function POST(req: NextRequest) {
 
     // Rate limits check
     if (planDef.cloudMessagesPerDay !== null && currentUsage.messages >= planDef.cloudMessagesPerDay) {
+      const notice = buildDailyLimitNotice({
+        planLabel: planDef.label,
+        maxPerDay: planDef.cloudMessagesPerDay,
+      });
       return NextResponse.json(
-        {
-          limit: true,
-          error: `Sua sonda atingiu o limite da ${planDef.label} (${planDef.cloudMessagesPerDay} mensagens em nuvem hoje).`,
-        },
+        { limit: true, title: notice.title, action: notice.action, error: notice.message, message: notice.message },
         { status: 429 }
       );
     }
@@ -101,11 +106,12 @@ export async function POST(req: NextRequest) {
     }
 
     if (isPremium && planDef.premiumPerDay !== null && currentUsage.premiumMessages >= planDef.premiumPerDay) {
+      const notice = buildPremiumLimitNotice({
+        planLabel: planDef.label,
+        maxPerDay: planDef.premiumPerDay,
+      });
       return NextResponse.json(
-        {
-          limit: true,
-          error: `Sua cota diária de modelos premium (${planDef.premiumPerDay} msgs) foi atingida.`,
-        },
+        { limit: true, title: notice.title, action: notice.action, error: notice.message, message: notice.message },
         { status: 429 }
       );
     }

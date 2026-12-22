@@ -22,7 +22,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { agents, conversations, messages } from "@plutao/db";
 import { getDb } from "@/lib/db";
-import { chatCompletion } from "@/lib/runtime/model/client";
+import { callModelWithContingency } from "@/lib/runtime/model/path";
 import { resolveCloudModelConfig } from "@/lib/runtime/model/resolveConfig";
 import { allocateBotHandle } from "./handle";
 import { listStoreActivityEvents } from "./storeActivity";
@@ -462,7 +462,13 @@ export async function sendStoreChatMessage(
       conversion,
     });
 
-    const result = await chatCompletion(groqChatConfig(), [
+    // Sala-texto tinha tiro único Groq sem contingência (auditoria B):
+    // agora primária provada + cadeia, payload com orçamento da rota.
+    const { result } = await callModelWithContingency({
+      primary: groqChatConfig(),
+      pathLabel: "sala-texto",
+      requireContent: true,
+      messages: [
       { role: "system", content: systemPrompt },
       ...priorHistory
         .filter(
@@ -471,7 +477,8 @@ export async function sendStoreChatMessage(
         )
         .map((entry) => ({ role: entry.role, content: entry.content })),
       { role: "user", content: message },
-    ]);
+      ],
+    });
     replyContent = result.content.trim();
     if (!replyContent) throw new Error("STORE_CHAT_EMPTY_REPLY");
   } catch (error) {

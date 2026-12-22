@@ -9,7 +9,7 @@
  * exigindo gates específicos (fail-closed preservado).
  */
 
-import { chatCompletion } from "@/lib/runtime/model/client";
+import { callModelWithContingency } from "@/lib/runtime/model/path";
 import type { ModelConfig, ModelMessage } from "@/lib/runtime/model/types";
 import { createWriteGate } from "@/lib/connectors/gates";
 
@@ -101,7 +101,12 @@ export async function generateChatBuildPlan(opts: {
     ),
     { role: "user", content: opts.userText },
   ];
-  const step = await chatCompletion(opts.modelConfig, messages);
+  const { result: step } = await callModelWithContingency({
+    primary: opts.modelConfig,
+    messages,
+    pathLabel: "plano-criacao",
+    requireContent: true,
+  });
   return parseChatBuildPlan(step.content);
 }
 

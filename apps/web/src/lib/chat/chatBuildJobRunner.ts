@@ -27,6 +27,7 @@ import {
 } from "@/lib/runtime/durableJobs";
 import { getOwnedConversation } from "@/lib/missions/ownership";
 import { getModelConfig } from "@/lib/runtime/model/config";
+import { resolveUserCloudModelConfig } from "@/lib/runtime/model/resolveUserConfig";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 
 export type ChatBuildJobRunResult = {
@@ -54,7 +55,11 @@ export async function processChatBuildJob(opts: {
   if (!(await getOwnedConversation(cbPayload.conversationId, opts.userId))) {
     throw new Error("CONVERSATION_NOT_FOUND");
   }
-  const modelConfig = getModelConfig();
+  // PR-3: job durável usa a primária do usuário (preferência >
+  // global), igual ao pedido que o enfileirou — não só a global.
+  const userResolution = await resolveUserCloudModelConfig(opts.userId).catch(() => null);
+  const modelConfig =
+    (userResolution?.ok ? userResolution.config : null) ?? getModelConfig();
   if (!modelConfig) throw new Error("MODEL_NOT_CONFIGURED");
 
   const run = await runChatBuildFlow({

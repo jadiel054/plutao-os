@@ -77,7 +77,7 @@ export async function POST(request: Request) {
           error: "TRANSCRIBE_UNAVAILABLE",
           message:
             upstream.status === 429
-              ? "A franquia gratuita de transcrição acabou por agora. Aguarde e tente de novo."
+              ? "A transcrição atingiu o limite de uso deste momento. Aguarde cerca de um minuto e tente de novo."
               : "Não foi possível transcrever agora. Tente de novo em instantes.",
         },
         { status: upstream.status === 429 ? 429 : 502 }

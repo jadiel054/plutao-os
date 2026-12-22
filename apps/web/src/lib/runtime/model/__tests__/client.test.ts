@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chatCompletion,
+  resetModelCircuitBreaker,
   completionParamsForModel,
   GPT_OSS_MAX_COMPLETION_TOKENS,
   streamChatCompletion,
@@ -22,6 +23,7 @@ function okJsonResponse(body: unknown) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  resetModelCircuitBreaker();
 });
 
 describe("completionParamsForModel — modelos de raciocínio gpt-oss", () => {
@@ -64,7 +66,9 @@ describe("chatCompletion — corpo enviado por modelo", () => {
 
     expect(res.content).toBe("ranking ok");
     expect(sentBody.model).toBe("openai/gpt-oss-120b");
-    expect(sentBody.max_completion_tokens).toBe(GPT_OSS_MAX_COMPLETION_TOKENS);
+    // PR-3: na Groq a conclusão é limitada a 2048 para entrada+conclusão
+    // caber nos 8.000 TPM (estouro provado em produção).
+    expect(sentBody.max_completion_tokens).toBe(2048);
     expect(sentBody.reasoning_effort).toBe("low");
     expect(sentBody).not.toHaveProperty("max_tokens");
     expect(sentBody).not.toHaveProperty("include_reasoning");
@@ -127,7 +131,7 @@ describe("streamChatCompletion — corpo enviado por modelo", () => {
 
     expect(chunks.join("")).toBe("olá");
     expect(final?.value.fullContent).toBe("olá");
-    expect(sentBody.max_completion_tokens).toBe(GPT_OSS_MAX_COMPLETION_TOKENS);
+    expect(sentBody.max_completion_tokens).toBe(2048);
     expect(sentBody.reasoning_effort).toBe("low");
     expect(sentBody).not.toHaveProperty("max_tokens");
   });
