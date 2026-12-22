@@ -99,6 +99,12 @@ describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
     // depender do modelo anunciar passo; parou DURO no gate.
     expect(chatCompletionMock).not.toHaveBeenCalled();
     expect(computerStepMock).toHaveBeenCalledTimes(2);
+    // PR-2: stepSeq monotônico por turno em cada passo do loop.
+    const seqs = computerStepMock.mock.calls.map(
+      (call) => (call[0] as { stepSeq?: number }).stepSeq
+    );
+    expect(seqs[0]).toBeTypeOf("number");
+    expect(seqs[1]).toBe((seqs[0] as number) + 1);
     expect(flow.status).toBe("waiting_login");
     expect(flow.loopState).toBe("esperando_login");
     expect(flow.finalText).toContain("card seguro");
@@ -125,6 +131,35 @@ describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
     if (!flow.executed) throw new Error("esperava fluxo executado");
     expect(chatCompletionMock).not.toHaveBeenCalled();
     expect(flow.status).toBe("waiting_login");
+  });
+
+  it("continuação retoma o contador de stepSeq persistido, sem reusar", async () => {
+    computerStepMock.mockResolvedValueOnce(
+      computerOk({
+        status: "WAITING_HUMAN_LOGIN",
+        pageUrl: "https://dashboard.kiwify.com.br/login",
+        page: "[0] input \"Email\"",
+      })
+    );
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra a Kiwify e faça login",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      targetUrl: "https://dashboard.kiwify.com.br/login",
+      initialState: {
+        iterations: 2,
+        files: [],
+        toolContextMessages: [],
+        computerStepSeq: 41,
+      },
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(computerStepMock).toHaveBeenCalledWith(
+      expect.objectContaining({ stepSeq: 41 })
+    );
   });
 
   it("conclusão com evidência observada encerra como completed", async () => {

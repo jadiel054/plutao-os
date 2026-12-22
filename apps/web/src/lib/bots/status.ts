@@ -11,6 +11,7 @@ import { botMessages, conversations, missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getRunStore } from "@/lib/runs/runStore";
 import { expireGateForRun, hasStepAfterGateClose } from "@/lib/runs/gateView";
+import { isRunStale, reapStaleRun } from "@/lib/runs/runOwner";
 import {
   deriveComputerPresence,
   runOriginLabel,
@@ -128,7 +129,26 @@ export async function getBotOperationalStatus(
     let runCountsAsExecution = false;
     try {
       const store = getRunStore();
-      const activeRuns = (await store.listActiveRunsForBot(botId)).filter(r=>r.userId===userId);
+      // Reaper na leitura de status (PR-2): `running` órfão fecha como
+      // worker_lost e sai da contagem/presença, em vez de bot "ocupado"
+      // para sempre. Waiting/takeover nunca são stale (isRunStale).
+      const reapNow = new Date();
+      const activeRuns: Awaited<ReturnType<typeof store.listActiveRunsForBot>> = [];
+      for (const candidate of (await store.listActiveRunsForBot(botId)).filter(
+        (r) => r.userId === userId
+      )) {
+        if (
+          isRunStale(candidate, reapNow) &&
+          !(await store.getPendingGate(candidate.id))
+        ) {
+          const reaped = await reapStaleRun(store, candidate, reapNow);
+          if (reaped.reaped) continue;
+          if (reaped.run && reaped.run.status !== "running") continue;
+          activeRuns.push(reaped.run ?? candidate);
+        } else {
+          activeRuns.push(candidate);
+        }
+      }
       // F10: run com gate vence o mais recente; expiração única (F8).
       let run = await store.findActiveRunWithPendingGateForBot(botId);
       if (run && run.userId !== userId) run = null;

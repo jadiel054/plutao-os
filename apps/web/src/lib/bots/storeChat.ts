@@ -43,6 +43,7 @@ import {
 } from "@/lib/chat/historySanitize";
 import { getLatestCheckpoint } from "@/lib/chat/computerFlow";
 import { resumeAfterHumanReturn } from "@/lib/chat/computerResume";
+import { resolvePendingGate } from "@/lib/runs/gateView";
 import { runChatBuildFlow } from "@/lib/chat/buildRunner";
 import { loadConnectorRuntime } from "@/lib/chat/connectorRuntime";
 import { buildConnectedConnectorSummary } from "@/lib/chat/connectorSummary";
@@ -336,11 +337,20 @@ export async function sendStoreChatMessage(
   if (detectContinueRequest(message)) {
     const checkpoint = await getLatestCheckpoint(conversation.id).catch(() => null);
     if (checkpoint?.objective?.trim()) {
+      // Identidade da retomada (PR-2): run/gate vigentes atravessam
+      // para o claim da retomada ser estável por gate.
+      const gateResolution = await resolvePendingGate({
+        conversationId: conversation.id,
+        botId: agent.id,
+        userId,
+      }).catch(() => null);
       const resumed = await resumeAfterHumanReturn({
         userId,
         conversationId: conversation.id,
         context: "Login feito / controle devolvido. Continue a tarefa original até concluir.",
         botId: agent.id,
+        runId: gateResolution?.run?.id ?? null,
+        gateId: gateResolution?.gate?.id ?? null,
       }).catch(() => null);
       if (resumed?.resumed) {
         const history = await listStoreChatMessages(conversation.id, 5);
