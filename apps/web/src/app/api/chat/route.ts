@@ -49,6 +49,9 @@ import {
 import { findChatCloudModel } from "@/lib/chat/modelOptions";
 import { redactSecrets, secretExposureNotice } from "@/lib/security/credentials";
 import { persistMessagePair as persistMessagePairLib } from "@/lib/chat/persistChatMessages";
+import { claimChatTurn, finishChatTurn, parseTurnClientId } from "@/lib/chat/turnClaim";
+import { isRunStale, reapStaleRun } from "@/lib/runs/runOwner";
+import { resolvePendingGate } from "@/lib/runs/gateView";
 import { emitConnectorToolEvents } from "./emitConnectorToolEvents";
 import {
   buildEvidenceSystemBlock,
@@ -243,9 +246,12 @@ async function persistMessagePair(
   conversationId: string | null,
   userText: string,
   assistantText: string,
-  metadata?: Record<string, unknown>
+  metadata?: Record<string, unknown>,
+  clientId?: string | null
 ) {
-  return persistMessagePairLib(db, conversationId, userText, assistantText, metadata);
+  return persistMessagePairLib(db, conversationId, userText, assistantText, metadata, {
+    clientId,
+  });
 }
 
 async function incrementUsageCounter(db: ReturnType<typeof getDb>, userId: string, isPremium: boolean) {
@@ -449,6 +455,71 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Bot não encontrado." }, { status: 404 });
     }
     const activeBot = botResolution.bot;
+
+    // TURNO IDEMPOTENTE (PR-2): clientId é o mesmo da pré-gravação.
+    // Claim atômico na linha pré-persistida ANTES de executar qualquer
+    // coisa: duplicado concorrente = 409 nomeado; já pareado = 200
+    // duplicate sem reexecutar. Sem clientId/convidado/sem linha,
+    // compatível com o fluxo anterior. paired/executing já no início
+    // também impede turno longo de voltar para a fila e redrenar.
+    const turnClientId = parseTurnClientId(body.clientId);
+    if (turnClientId && activeConversationId && !user.isGuest) {
+      let turnClaim: Awaited<ReturnType<typeof claimChatTurn>>;
+      try {
+        turnClaim = await claimChatTurn({
+          conversationId: activeConversationId,
+          clientId: turnClientId,
+        });
+      } catch (err) {
+        console.error("[chat turn claim]", err);
+        return NextResponse.json(
+          {
+            error:
+              "Não consegui confirmar se esta mensagem já está em execução — nada foi executado de novo; tente de novo em instantes.",
+            code: "turno_estado_indisponivel",
+          },
+          { status: 503 }
+        );
+      }
+      if (turnClaim.kind === "executing") {
+        return NextResponse.json(
+          {
+            error:
+              "Esta mensagem já está em execução em outra aba ou aparelho — não vou executar duplicada. Aguarde a resposta dela na conversa.",
+            code: "turno_ja_em_execucao",
+            duplicate: true,
+            conversationId: activeConversationId,
+          },
+          { status: 409 }
+        );
+      }
+      if (turnClaim.kind === "paired") {
+        return NextResponse.json({
+          duplicate: true,
+          code: "turno_ja_concluido",
+          message: {
+            role: "assistant",
+            content:
+              "Esta mensagem já foi respondida — não executei de novo. A resposta dela está na conversa.",
+          },
+          conversationId: activeConversationId,
+          missionId,
+          bot: activeBot ? { id: activeBot.id, name: activeBot.name } : null,
+        });
+      }
+    }
+    // Fecha o claim em retorno que não passa pelo par: released =
+    // falhou antes de executar (retry do mesmo clientId pode tentar),
+    // paired = concluiu fora do par (retomada). Best-effort: executing
+    // velho é reivindicável depois do teto, nunca trava para sempre.
+    const finishTurnClaim = async (outcome: "paired" | "released") => {
+      if (!turnClientId || !activeConversationId || user.isGuest) return;
+      await finishChatTurn({
+        conversationId: activeConversationId,
+        clientId: turnClientId,
+        outcome,
+      }).catch(() => undefined);
+    };
     if (activeBot && botResolution.persist && activeConversationId) {
       // Primeira mensagem de uma conversa antiga sem bot: persiste o vínculo.
       try {
@@ -468,12 +539,26 @@ export async function POST(req: NextRequest) {
     // Retomada explícita (continue/página atual) preserva tudo.
     const explicitResume =
       detectContinueRequest(lastUserText) || detectCurrentPageRequest(lastUserText);
-    const latestRun =
+    let latestRun =
       activeConversationId && !user.isGuest
         ? await getRunStore()
             .findLatestRunForConversation(activeConversationId)
             .catch(() => null)
         : null;
+    // Reaper na leitura do turno (PR-2): run `running` órfão fecha
+    // como worker_lost antes de dirigir contexto/execução, em vez de
+    // bloquear o pedido novo. Waiting/takeover nunca são stale; gate
+    // pendente protege a espera vigente.
+    if (latestRun && isRunStale(latestRun, new Date())) {
+      const store = getRunStore();
+      const pendingGate = await store.getPendingGate(latestRun.id).catch(() => null);
+      if (!pendingGate) {
+        const reaped = await reapStaleRun(store, latestRun, new Date()).catch(
+          () => null
+        );
+        if (reaped?.run) latestRun = reaped.run;
+      }
+    }
     const turnCut = applyStoppedRunContextCut(history, latestRun, {
       explicitResume,
       currentText: lastUserText,
@@ -644,10 +729,14 @@ export async function POST(req: NextRequest) {
           executedEvidence: evidence,
           decision,
         });
-        await persistMessagePairLib(db, activeConversationId, lastUserText, finalReply, {
-          internalTool: "system.bots.create",
-          trace,
-        });
+        await persistMessagePairLib(
+          db,
+          activeConversationId,
+          lastUserText,
+          finalReply,
+          { internalTool: "system.bots.create", trace },
+          { clientId: turnClientId }
+        );
         return NextResponse.json({
           message: { role: "assistant", content: finalReply },
           internalTool: {
@@ -710,10 +799,14 @@ export async function POST(req: NextRequest) {
           executedEvidence: [internalTool.evidence],
           decision,
         });
-        await persistMessagePairLib(db, activeConversationId, lastUserText, replyContent, {
-          internalTool: internalTool.tool,
-          trace,
-        });
+        await persistMessagePairLib(
+          db,
+          activeConversationId,
+          lastUserText,
+          replyContent,
+          { internalTool: internalTool.tool, trace },
+          { clientId: turnClientId }
+        );
         return NextResponse.json({
           message: { role: "assistant", content: replyContent },
           internalTool: {
@@ -750,13 +843,24 @@ export async function POST(req: NextRequest) {
     ) {
       const checkpoint = await getLatestCheckpoint(activeConversationId).catch(() => null);
       if (checkpoint?.objective?.trim()) {
+        // Identidade da retomada (PR-2): run/gate vigentes atravessam
+        // para o claim resume:<gateId> ser estável. Leitura falhou =
+        // sem ids; a retomada lê de novo e falha fechada se precisar.
+        const gateResolution = await resolvePendingGate({
+          conversationId: activeConversationId,
+          botId: activeBot?.id ?? null,
+          userId: user.id,
+        }).catch(() => null);
         const resumed = await resumeAfterHumanReturn({
           userId: user.id,
           conversationId: activeConversationId,
           context: "Login feito / controle devolvido. Continue a tarefa original até concluir.",
           botId: activeBot?.id ?? null,
+          runId: gateResolution?.run?.id ?? null,
+          gateId: gateResolution?.gate?.id ?? null,
         }).catch(() => null);
         if (resumed?.resumed) {
+          await finishTurnClaim("paired");
           return NextResponse.json({
             message: {
               role: "assistant",
@@ -842,7 +946,7 @@ export async function POST(req: NextRequest) {
           executedEvidence,
           decision,
         });
-        await persistMessagePairLib(db, activeConversationId, lastUserText, finalReply, { trace });
+        await persistMessagePairLib(db, activeConversationId, lastUserText, finalReply, { trace }, { clientId: turnClientId });
         return { flow, finalReply, trace };
       };
 
@@ -1032,6 +1136,7 @@ export async function POST(req: NextRequest) {
     // 4. Rate limits check
     if (planDef.cloudMessagesPerDay !== null && currentUsage.messages >= planDef.cloudMessagesPerDay) {
       const limitMsg = `Sua sonda atingiu o limite da ${planDef.label} (${planDef.cloudMessagesPerDay} mensagens em nuvem hoje). As transmissões renovam amanhã — ou conheça Caronte para ir além.`;
+      await finishTurnClaim("released");
       return NextResponse.json(
         {
           limit: true,
@@ -1048,6 +1153,7 @@ export async function POST(req: NextRequest) {
 
     if (isTargetModelPremium && planDef.premiumPerDay !== null && currentUsage.premiumMessages >= planDef.premiumPerDay) {
       const limitMsg = `Sua cota diária de modelos premium para o plano ${planDef.label} foi atingida (${planDef.premiumPerDay} mensagens). As transmissões renovam amanhã.`;
+      await finishTurnClaim("released");
       return NextResponse.json(
         {
           limit: true,
@@ -1373,6 +1479,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
         vercelConnected: connectorSnap.vercelConnected,
       });
 
+      await finishTurnClaim("released");
       return NextResponse.json({
         message: { role: "assistant", content: replyContent },
         readArtifacts: [],
@@ -2177,10 +2284,14 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             // Stop durante a contagem de uso: não persiste resposta
             // depois do abort quando ele é detectável.
             if (requestAborted()) return;
-            await persistMessagePair(db, activeConversationId, lastUserText, assistantContent, {
-              steps: steps.length > 0 ? steps : undefined,
-              trace,
-            });
+            await persistMessagePair(
+              db,
+              activeConversationId,
+              lastUserText,
+              assistantContent,
+              { steps: steps.length > 0 ? steps : undefined, trace },
+              turnClientId
+            );
             await emitConnectorToolEvents(activeConversationId, toolRunRes);
 
             emit("done", {
@@ -2617,10 +2728,14 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
         { status: 499 }
       );
     }
-    await persistMessagePair(db, activeConversationId, lastUserText, assistantContent, {
-      steps: steps.length > 0 ? steps : undefined,
-      trace,
-    });
+    await persistMessagePair(
+      db,
+      activeConversationId,
+      lastUserText,
+      assistantContent,
+      { steps: steps.length > 0 ? steps : undefined, trace },
+      turnClientId
+    );
     await emitConnectorToolEvents(activeConversationId, toolRunRes);
 
     return NextResponse.json({
