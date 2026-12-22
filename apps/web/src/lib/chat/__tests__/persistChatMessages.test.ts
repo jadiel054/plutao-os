@@ -143,3 +143,68 @@ describe("persistMessagePair — linha entregue (restos pós-E)", () => {
     expect(inserted[0]).toMatchObject({ role: "assistant", content: "pronto" });
   });
 });
+
+describe("persistMessagePair — turno idempotente por clientId (PR-2)", () => {
+  function dbWithRow(row: { id: string; metadata: Record<string, unknown> } | null) {
+    const inserted: unknown[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({ limit: async () => (row ? [row] : []) }),
+          }),
+        }),
+      }),
+      insert: () => ({
+        values: async (values: unknown) => {
+          inserted.push(values);
+        },
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => (row ? [{ id: row.id }] : []),
+          }),
+        }),
+      }),
+    };
+    return { db, inserted };
+  }
+
+  it("linha paired/executing do claim: consome e grava só o assistente", async () => {
+    const { db, inserted } = dbWithRow({
+      id: "msg-1",
+      metadata: { clientId: "c-1", queueState: "paired", turnState: "executing" },
+    });
+    await persistMessagePair(db as never, "conv-1", "tarefa", "pronto", undefined, {
+      clientId: "c-1",
+    });
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]).toMatchObject({ role: "assistant", content: "pronto" });
+  });
+
+  it("linha já paired: não grava assistente duplicado", async () => {
+    const { db, inserted } = dbWithRow({
+      id: "msg-1",
+      metadata: { clientId: "c-1", queueState: "paired", turnState: "paired" },
+    });
+    await persistMessagePair(db as never, "conv-1", "tarefa", "pronto de novo", undefined, {
+      clientId: "c-1",
+    });
+    expect(inserted).toHaveLength(0);
+  });
+
+  it("sem linha pré-gravada: par nasce com clientId paired (retry vira duplicate)", async () => {
+    const { db, inserted } = dbWithRow(null);
+    await persistMessagePair(db as never, "conv-1", "tarefa", "pronto", undefined, {
+      clientId: "c-1",
+    });
+    expect(inserted).toHaveLength(1);
+    const pair = inserted[0] as Array<Record<string, unknown>>;
+    expect(pair[0]).toMatchObject({
+      role: "user",
+      metadata: { clientId: "c-1", queueState: "paired", turnState: "paired" },
+    });
+    expect(pair[1]).toMatchObject({ role: "assistant", content: "pronto" });
+  });
+});

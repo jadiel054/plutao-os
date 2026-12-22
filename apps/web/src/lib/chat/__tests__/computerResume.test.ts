@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   getModelConfig: vi.fn(),
   computeDurableView: vi.fn(),
   computeLatestCheckpoint: vi.fn(),
+  getPendingLoginIntervention: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -40,6 +41,7 @@ vi.mock("@/lib/chat/computerFlow", async (importOriginal) => {
   return {
     ...original,
     getLatestCheckpoint: h.computeLatestCheckpoint,
+    getPendingLoginIntervention: h.getPendingLoginIntervention,
   };
 });
 
@@ -53,6 +55,71 @@ vi.mock("@/lib/chat/computer", async (importOriginal) => {
 
 import { browserSessionNotice, resumeAfterHumanReturn, type ResumeOutcome } from "../computerResume";
 import type { ComputerCheckpoint } from "../computerFlow";
+import { FakeRunStore } from "@/lib/runs/fakeRunStore";
+import { appendRunEvent, setRunStoreForTests } from "@/lib/runs/runStore";
+import {
+  ensureRunForStep,
+  recordGateClosedForConversation,
+  recordGateOpened,
+} from "@/lib/runs/runRecorder";
+import { claimRunOwnership } from "@/lib/runs/runOwner";
+
+let runStore: FakeRunStore;
+
+/** Run ativo (+ gate opcional já resolvido) no fake, por identidade. */
+async function seedRun(input?: {
+  conversationId?: string;
+  botId?: string | null;
+  objective?: string;
+  withResolvedGate?: boolean;
+}) {
+  const run = await ensureRunForStep({
+    userId: "user-1",
+    botId: input?.botId ?? null,
+    conversationId: input?.conversationId ?? "conv-1",
+    objective: input?.objective ?? "comprar licença no portal",
+    explicitNewRequest: true,
+    store: runStore,
+  });
+  let gateId: string | null = null;
+  if (input?.withResolvedGate) {
+    await recordGateOpened({
+      conversationId: input?.conversationId ?? "conv-1",
+      userId: "user-1",
+      botId: input?.botId ?? null,
+      objective: run.objective,
+      gateKind: "login_password",
+      pageUrl: "https://portal.test/login",
+      reason: "login pendente",
+      run,
+      store: runStore,
+    });
+    const gate = await runStore.getPendingGate(run.id);
+    if (!gate) throw new Error("gate não abriu no setup");
+    gateId = gate.id;
+    await recordGateClosedForConversation({
+      conversationId: input?.conversationId ?? "conv-1",
+      outcome: "resolved",
+      runId: run.id,
+      expectedGateId: gate.id,
+      store: runStore,
+    });
+  }
+  const fresh = await runStore.getRun(run.id);
+  if (!fresh) throw new Error("run sumiu no setup");
+  return { run: fresh, gateId };
+}
+
+function flowOk() {
+  h.runChatBuildFlow.mockResolvedValue({
+    executed: true,
+    iterations: 1,
+    steps: [{ ok: true }],
+    files: [],
+    finalText: "pronto",
+    notice: "",
+  });
+}
 
 const MODEL_CONFIG = { model: "test-model", provider: "test" };
 
@@ -70,9 +137,12 @@ function fullCheckpoint(): ComputerCheckpoint {
 }
 
 beforeEach(() => {
-  for (const fn of [h.runChatBuildFlow, h.getModelConfig, h.computeDurableView, h.computeLatestCheckpoint]) {
+  runStore = new FakeRunStore();
+  setRunStoreForTests(runStore);
+  for (const fn of [h.runChatBuildFlow, h.getModelConfig, h.computeDurableView, h.computeLatestCheckpoint, h.getPendingLoginIntervention]) {
     fn.mockReset();
   }
+  h.getPendingLoginIntervention.mockResolvedValue(null);
   h.emitComputerState.mockClear();
 });
 
@@ -214,5 +284,211 @@ describe("resumeAfterHumanReturn", () => {
       context: null,
     });
     expect(result).toMatchObject({ resumed: false, reason: "resume_failed", detail: "modelo explodiu" });
+  });
+});
+
+describe("resumeAfterHumanReturn — identidade e claim (PR-2 F5)", () => {
+  it("erro de leitura do gate → run_state_unavailable, checkpoint velho NÃO retoma (fail-closed)", async () => {
+    h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+    h.computeDurableView.mockResolvedValue({ status: "ready" });
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    h.getPendingLoginIntervention.mockRejectedValue(new Error("conexão caiu"));
+    const result = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+    });
+    expect(result).toMatchObject({ resumed: false, reason: "run_state_unavailable" });
+    expect(h.runChatBuildFlow).not.toHaveBeenCalled();
+  });
+
+  it.each(["run_superseded", "run_stopped"] as const)(
+    "run %s + checkpoint sem pedido novo → run_not_active, nada executa",
+    async (terminalEvent) => {
+      const { run } = await seedRun();
+      await appendRunEvent(runStore, {
+        runId: run.id,
+        epoch: run.epoch,
+        type: terminalEvent,
+        actor: "user",
+        payload: { reason: "encerrado no setup" },
+      });
+      h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+      h.computeDurableView.mockResolvedValue({ status: "ready" });
+      h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+      const result = await resumeAfterHumanReturn({
+        userId: "user-1",
+        conversationId: "conv-1",
+        context: null,
+      });
+      expect(result).toMatchObject({ resumed: false, reason: "run_not_active", runId: run.id });
+      expect(h.runChatBuildFlow).not.toHaveBeenCalled();
+    }
+  );
+
+  it("run terminal + pedido explícito novo → executa SEM o checkpoint velho", async () => {
+    const { run } = await seedRun();
+    await appendRunEvent(runStore, {
+      runId: run.id,
+      epoch: run.epoch,
+      type: "run_superseded",
+      actor: "user",
+      payload: { reason: "pedido novo" },
+    });
+    h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+    h.computeDurableView.mockResolvedValue({ status: "ready" });
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    flowOk();
+    const result = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "abra o site novo e leia o título",
+    });
+    expect(result).toMatchObject({ resumed: true, source: "instruction" });
+    const userText = String((h.runChatBuildFlow.mock.calls[0]![0] as Record<string, unknown>).userText);
+    expect(userText).toContain("abra o site novo");
+    expect(userText).not.toContain("comprar licença no portal");
+  });
+
+  it("runId explícito terminal → run_not_active mesmo com contexto (identidade estrita)", async () => {
+    const { run } = await seedRun();
+    await appendRunEvent(runStore, {
+      runId: run.id,
+      epoch: run.epoch,
+      type: "run_stopped",
+      actor: "user",
+      payload: {},
+    });
+    h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    const result = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+      runId: run.id,
+    });
+    expect(result).toMatchObject({ resumed: false, reason: "run_not_active", runId: run.id });
+    expect(h.runChatBuildFlow).not.toHaveBeenCalled();
+  });
+
+  it("gateId resolvido: duplicado retorna already_resuming sem executar de novo", async () => {
+    const { run, gateId } = await seedRun({ withResolvedGate: true });
+    h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+    h.computeDurableView.mockResolvedValue({ status: "ready" });
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    flowOk();
+    const first = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+      runId: run.id,
+      gateId,
+    });
+    const second = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+      runId: run.id,
+      gateId,
+    });
+    expect(first).toMatchObject({ resumed: true, runId: run.id, gateId });
+    expect(second).toMatchObject({ resumed: false, reason: "already_resuming", runId: run.id, gateId });
+    expect(h.runChatBuildFlow).toHaveBeenCalledTimes(1);
+    const claims = (await runStore.listEvents(run.id)).filter(
+      (e) => e.idempotencyKey === `resume:${gateId}`
+    );
+    expect(claims).toHaveLength(1);
+  });
+
+  it("sem modelo não queima o claim: mesma devolução retoma quando o modelo volta", async () => {
+    const { run, gateId } = await seedRun({ withResolvedGate: true });
+    h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+    h.computeDurableView.mockResolvedValue({ status: "ready" });
+    h.getModelConfig.mockReturnValue(null);
+    const first = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+      gateId,
+    });
+    expect(first).toMatchObject({ resumed: false, reason: "model_not_configured" });
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    flowOk();
+    const second = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+      gateId,
+    });
+    expect(second).toMatchObject({ resumed: true, runId: run.id, gateId });
+    expect(h.runChatBuildFlow).toHaveBeenCalledTimes(1);
+  });
+
+  it("gateId de outro run (mismatch) → run_not_active, nada executa", async () => {
+    const a = await seedRun({ withResolvedGate: true });
+    const b = await seedRun({ conversationId: "conv-2", objective: "outra tarefa" });
+    h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    const result = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+      runId: b.run.id,
+      gateId: a.gateId,
+    });
+    expect(result).toMatchObject({ resumed: false, reason: "run_not_active" });
+    expect(h.runChatBuildFlow).not.toHaveBeenCalled();
+  });
+
+  it("sem ids: resolve o run ativo do BOT em outra conversa e o objetivo dele dirige", async () => {
+    const { run } = await seedRun({
+      conversationId: "conv-sala",
+      botId: "bot-loja",
+      objective: "ver produtos na Kiwify",
+    });
+    h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+    h.computeDurableView.mockResolvedValue({ status: "ready" });
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    flowOk();
+    const result = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+      botId: "bot-loja",
+    });
+    expect(result).toMatchObject({ resumed: true, runId: run.id });
+    const userText = String((h.runChatBuildFlow.mock.calls[0]![0] as Record<string, unknown>).userText);
+    expect(userText).toContain("ver produtos na Kiwify");
+    const claims = (await runStore.listEvents(run.id)).filter((e) =>
+      e.idempotencyKey?.startsWith(`resume:${run.id}:`)
+    );
+    expect(claims).toHaveLength(1);
+  });
+
+  it("dono de outro worker → already_resuming, sem executar e sem queimar o claim do gate", async () => {
+    const { run, gateId } = await seedRun({ withResolvedGate: true });
+    await claimRunOwnership(runStore, run.id, "worker-outro-processo", new Date());
+    h.computeLatestCheckpoint.mockResolvedValue(fullCheckpoint());
+    h.computeDurableView.mockResolvedValue({ status: "ready" });
+    h.getModelConfig.mockReturnValue(MODEL_CONFIG);
+    flowOk();
+    const result = await resumeAfterHumanReturn({
+      userId: "user-1",
+      conversationId: "conv-1",
+      context: "login concluído",
+      runId: run.id,
+      gateId,
+    });
+    expect(result).toMatchObject({
+      resumed: false,
+      reason: "already_resuming",
+      runId: run.id,
+      gateId,
+    });
+    expect(h.runChatBuildFlow).not.toHaveBeenCalled();
+    const claims = (await runStore.listEvents(run.id)).filter(
+      (e) => e.idempotencyKey === `resume:${gateId}`
+    );
+    expect(claims).toHaveLength(0);
   });
 });
