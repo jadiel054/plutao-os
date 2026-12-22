@@ -1,16 +1,14 @@
 # Migrations de bots / computador — VERIFICADO: JÁ APLICADAS EM PRODUÇÃO
 
-> ## ⚠️ PENDENTE DE APLICAÇÃO: 0057 (Fatia A — runs/run_events/gates)
+> ## STATUS: 0057, 0058 E 0059 FISICAMENTE APLICADAS EM PRODUÇÃO
 >
-> `0057_runs_run_events_gates.sql` foi criada na Fatia A do plano
-> `plano-arquitetura-loop-gate-card-2026-12-20` e **NÃO está aplicada**
-> (registrada em 2026-12-20; nenhuma afirmação de aplicação).
-> **Ordem obrigatória: aplicar a 0057 no Neon ANTES do merge/deploy do
-> código da Fatia A.** O código novo falha fechado sem as tabelas
-> (erro de estado lança; o loop não executa passo sem registrar run) —
-> merge antes da migration quebra o loop de navegador por desenho,
-> nunca em silêncio. Aplicação só com autorização explícita do Jadiel.
-
+> `0057_runs_run_events_gates.sql` está aplicada: `runs`, `run_events` e `gates` existem em produção (56 runs, 409 run_events, 30 gates; 7 gates pendentes alinhados aos 7 runs `waiting_user`).
+>
+> `0058_executions_user_fk.sql` está aplicada e validada: FK `executions.user_id -> users.id ON DELETE CASCADE`, com 44 execuções existentes e zero órfãs.
+>
+> `0059_production_schema_reconciliation.sql` está aplicada: quatro FKs adicionais, três índices ausentes e o default `sessions.created_at DEFAULT now()`; preflight sem órfãos e constraints validadas.
+>
+> Essas aplicações foram feitas de forma controlada pelo fluxo do Neon, sem apagar dados. A produção **não possui** `drizzle.__drizzle_migrations`; portanto, o estado físico foi confirmado por consultas ao catálogo, não pelo ledger. As entradas 0057–0059 no journal local não significam que exista bookkeeping em produção.
 > **NÃO RODE `drizzle-kit migrate` NESTE BANCO.**
 > Testado em 2026-12-06 no branch temporário do Neon
 > `test-migrations-0036-0043` (cópia da main): as migrations 0036–0045
@@ -54,7 +52,9 @@
 
 | 0056 | `0056_user_avatar.sql` | **APLICADA em produção em 2026-12-15** (autorização do Jadiel; colunas `users.avatar_url`/`users.avatar_source` verificadas no Neon) — foto de perfil do Google/GitHub ou upload (PR #286). |
 
-| 0057 | `0057_runs_run_events_gates.sql` | **PENDENTE — NÃO APLICADA** (Fatia A, 2026-12-20): tabelas `runs`/`run_events`/`gates`. Aplicar ANTES do merge/deploy da Fatia A, só com autorização do Jadiel. |
+| 0057 | `0057_runs_run_events_gates.sql` | **APLICADA fisicamente em produção em 2026-12-20/21**: `runs` (56), `run_events` (409), `gates` (30); 7 gates pendentes correspondem aos 7 runs `waiting_user`. |
+| 0058 | `0058_executions_user_fk.sql` | **APLICADA e validada em produção em 2026-12-21**: FK `executions.user_id -> users.id ON DELETE CASCADE`; 44 linhas verificadas, zero órfãs. |
+| 0059 | `0059_production_schema_reconciliation.sql` | **APLICADA e validada em produção em 2026-12-21**: quatro FKs adicionais, três índices e default `sessions.created_at DEFAULT now()`; zero órfãos no preflight. |
 
 ## Como conferir (somente leitura, sem aplicar nada)
 

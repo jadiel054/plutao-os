@@ -10,8 +10,10 @@ import {
   index,
   integer,
   primaryKey,
+  check,
 } from "drizzle-orm/pg-core";
 import { users } from "./schema";
+import { sql } from "drizzle-orm";
 
 export const mcpOauthClients = pgTable(
   "mcp_oauth_clients",
@@ -35,8 +37,9 @@ export const mcpOauthRegistrationLimits = pgTable(
     attempts: integer("attempts").notNull().default(1),
   },
   (t) => [
-    primaryKey({ columns: [t.ipHash, t.windowStart] }),
+    primaryKey({ name: "mcp_oauth_registration_limits_pkey", columns: [t.ipHash, t.windowStart] }),
     index("mcp_oauth_registration_limits_window_start_idx").on(t.windowStart),
+    check("mcp_oauth_registration_limits_attempts_check", sql`${t.attempts} > 0`),
   ]
 );
 
@@ -61,6 +64,9 @@ export const mcpOauthGrants = pgTable(
   (t) => [
     index("mcp_oauth_grants_user_id_idx").on(t.userId),
     index("mcp_oauth_grants_client_id_idx").on(t.clientId),
+    index("mcp_oauth_grants_refresh_hash_idx")
+      .on(t.refreshTokenHash)
+      .where(sql`refresh_token_hash IS NOT NULL`),
   ]
 );
 

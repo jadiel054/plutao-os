@@ -22,12 +22,14 @@ import {
   boolean,
   index,
   uniqueIndex,
+  unique,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
-  email: text("email").notNull().unique(),
+  email: text("email").notNull().unique("users_email_key"),
     name: text("name"),
     /** Foto de perfil (0056): URL do Google/GitHub ou upload no Blob. null = letra inicial. */
     avatarUrl: text("avatar_url"),
@@ -48,7 +50,7 @@ export const users = pgTable("users", {
   preferences: jsonb("preferences").notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [index("idx_users_stripe_customer_id").on(t.stripeCustomerId)]);
 
 export const consentRecords = pgTable(
   "consent_records",
@@ -63,6 +65,7 @@ export const consentRecords = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    index("consent_records_scope_idx").on(t.scope),
     index("consent_records_user_scope_idx").on(t.userId, t.scope),
     index("consent_records_user_id_idx").on(t.userId),
   ]
@@ -114,7 +117,6 @@ export const magicLinkTokens = pgTable(
   },
   (t) => [
     index("magic_link_tokens_email_idx").on(t.email),
-    uniqueIndex("magic_link_tokens_token_uidx").on(t.token),
   ]
 );
 
@@ -160,7 +162,7 @@ export const usageCounters = pgTable(
 
 export const founderWaitlist = pgTable("founder_waitlist", {
   id: uuid("id").primaryKey().defaultRandom(),
-  email: text("email").notNull().unique(),
+  email: text("email").notNull().unique("founder_waitlist_email_key"),
   position: integer("position").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -169,12 +171,11 @@ export const billingEvents = pgTable(
   "billing_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    stripeEventId: text("stripe_event_id").notNull().unique(),
+    stripeEventId: text("stripe_event_id").notNull().unique("billing_events_stripe_event_id_key"),
     type: text("type").notNull(),
     payload: jsonb("payload").notNull(),
     processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("billing_events_stripe_event_id_uidx").on(t.stripeEventId)]
 );
 
 export const sessions = pgTable(
@@ -184,7 +185,7 @@ export const sessions = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    token: text("token").notNull().unique(),
+    token: text("token").notNull().unique("sessions_token_key"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     userAgent: text("user_agent"),
@@ -198,7 +199,7 @@ export const passwordResetTokens = pgTable("password_reset_tokens", {
   userId: uuid("user_id")
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
-  token: text("token").notNull().unique(),
+  token: text("token").notNull().unique("password_reset_tokens_token_key"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   usedAt: timestamp("used_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -269,7 +270,10 @@ export const agents = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("agents_user_kind_idx").on(t.userId, t.kind)]
+  (t) => [
+    index("agents_user_kind_idx").on(t.userId, t.kind),
+    uniqueIndex("agents_user_handle_uidx").on(t.userId, t.handle),
+  ]
 );
 
 export const missions = pgTable(
@@ -302,7 +306,10 @@ export const missions = pgTable(
       onDelete: "set null",
     }),
     /** Missão de origem de uma delegação (0040). null = missão raiz. */
-    parentMissionId: uuid("parent_mission_id"),
+    parentMissionId: uuid("parent_mission_id").references(
+      (): AnyPgColumn => missions.id,
+      { onDelete: "set null" }
+    ),
     /** Responsabilidade definida pelo coordenador na delegação (0040). */
     delegationRole: text("delegation_role"),
     conversationId: uuid("conversation_id").references(() => conversations.id, {
@@ -449,7 +456,7 @@ export const guestSessions = pgTable(
   "guest_sessions",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    token: text("token").notNull().unique(),
+    token: text("token").notNull().unique("guest_sessions_token_key"),
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
@@ -487,14 +494,13 @@ export const conversations = pgTable(
      * null = agente principal (Nix) — comportamento histórico preservado.
      */
     botId: uuid("bot_id").references(() => agents.id, { onDelete: "set null" }),
-    shareToken: text("share_token"),
+    shareToken: text("share_token").unique("conversations_share_token_key"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
   },
   (t) => [
-    index("conversations_user_updated_idx").on(t.userId, t.updatedAt),
+    index("conversations_user_updated_idx").on(t.userId, t.updatedAt.desc().nullsFirst()),
     index("conversations_bot_id_idx").on(t.botId),
-    uniqueIndex("conversations_share_token_uidx").on(t.shareToken),
   ]
 );
 
@@ -512,6 +518,9 @@ export const messages = pgTable(
   },
   (t) => [
     index("messages_conversation_created_idx").on(t.conversationId, t.createdAt),
+    uniqueIndex("messages_local_client_msg_uidx")
+      .on(t.conversationId, t.role, sql`(${t.metadata}->>'clientMessageId')`)
+      .where(sql`(${t.metadata}->>'clientMessageId') IS NOT NULL`),
   ]
 );
 
@@ -534,7 +543,7 @@ export const runtimeJobs = pgTable(
     }),
     executionId: uuid("execution_id")
       .references(() => executions.id, { onDelete: "cascade" })
-      .unique(),
+      .unique("runtime_jobs_execution_id_key"),
     kind: text("kind").notNull().default("mission_execution"),
     status: text("status").notNull().default("PENDING"),
     payload: jsonb("payload").notNull().default({}),
@@ -553,6 +562,9 @@ export const runtimeJobs = pgTable(
     index("runtime_jobs_mission_id_idx").on(t.missionId),
     index("runtime_jobs_user_id_idx").on(t.userId),
     index("runtime_jobs_locked_at_idx").on(t.lockedAt),
+    uniqueIndex("runtime_jobs_chat_build_active_uidx")
+      .on(t.userId, sql`(${t.payload}->>'conversationId')`)
+      .where(sql`kind = 'chat_build' AND status IN ('PENDING','RUNNING','WAITING_APPROVAL') AND (${t.payload}->>'conversationId') IS NOT NULL`),
   ]
 );
 
@@ -859,7 +871,7 @@ export const computerSessions = pgTable(
     index("computer_sessions_bot_idx").on(t.botId, t.userId),
     /** Uma sessão viva genérica por instalação (política da 0031 preservada). */
     uniqueIndex("computer_sessions_single_generic_live_uidx")
-      .on(sql`1`)
+      .on(sql`(1)`)
       .where(sql`"closed_at" IS NULL AND "bot_id" IS NULL`),
     /** Uma sessão viva por usuário+bot (bots distintos trabalham em paralelo). */
     uniqueIndex("computer_sessions_bot_live_uidx")
@@ -1052,7 +1064,7 @@ export const cronCursors = pgTable("cron_cursors", {
   id: uuid("id").primaryKey().defaultRandom(),
   userId: uuid("user_id")
     .notNull()
-    .unique()
+    .unique("cron_cursors_user_id_key")
     .references(() => users.id, { onDelete: "cascade" }),
   lastRunAt: timestamp("last_run_at", { withTimezone: true }),
   lastCycleId: uuid("last_cycle_id"),
@@ -1172,7 +1184,7 @@ export const storeRuns = pgTable(
     itemStatus: jsonb("item_status").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("store_runs_created_at_idx").on(table.createdAt.desc())]
+  (table) => [index("store_runs_created_at_idx").on(table.createdAt.desc().nullsFirst())]
 );
 
 /**
@@ -1230,7 +1242,7 @@ export const storeActivityEvents = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    index("store_activity_events_created_at_idx").on(table.createdAt.desc()),
+    index("store_activity_events_created_at_idx").on(table.createdAt.desc().nullsFirst()),
     index("store_activity_events_run_key_created_at_idx").on(table.runKey, table.createdAt),
   ]
 );
@@ -1296,7 +1308,7 @@ export const storeVideos = pgTable(
   (table) => [
     uniqueIndex("store_videos_run_item_uidx").on(table.runId, table.itemKey),
     index("store_videos_state_created_at_idx").on(table.state, table.createdAt),
-    index("store_videos_created_at_idx").on(table.createdAt.desc()),
+    index("store_videos_created_at_idx").on(table.createdAt.desc().nullsFirst()),
   ]
 );
 
@@ -1445,7 +1457,7 @@ export const storePublications = pgTable(
   (table) => [
     uniqueIndex("store_publications_video_channel_uidx").on(table.videoId, table.channel),
     index("store_publications_channel_state_idx").on(table.channel, table.state),
-    index("store_publications_published_at_idx").on(table.publishedAt.desc()),
+    index("store_publications_published_at_idx").on(table.publishedAt.desc().nullsFirst()),
   ]
 );
 
@@ -1497,7 +1509,7 @@ export const storeConversionEntries = pgTable(
       table.periodEnd
     ),
     index("store_conversion_entries_tag_idx").on(table.tag),
-    index("store_conversion_entries_period_end_idx").on(table.periodEnd.desc()),
+    index("store_conversion_entries_period_end_idx").on(table.periodEnd.desc().nullsFirst()),
   ]
 );
 
@@ -1569,5 +1581,47 @@ export const customMcpServers = pgTable(
   (table) => [
     index("custom_mcp_servers_user_idx").on(table.userId),
     uniqueIndex("custom_mcp_servers_user_url_uidx").on(table.userId, table.url),
+  ]
+);
+
+/**
+ * Recovery codes for account MFA.
+ * Present in the verified Neon production schema; included here so fresh
+ * databases and schema snapshots do not silently omit the existing table.
+ */
+export const backupCodes = pgTable(
+  "backup_codes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("backup_codes_user_id_idx").on(table.userId)]
+);
+
+/**
+ * Encrypted TOTP secrets for account MFA.
+ * The database stores ciphertext only; plaintext secret handling stays in
+ * the authentication service and must never be exposed by schema tooling.
+ */
+export const totpSecrets = pgTable(
+  "totp_secrets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    secretEnc: text("secret_enc").notNull(),
+    enabled: boolean("enabled").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+  },
+  (table) => [
+    unique("totp_secrets_user_id_key").on(table.userId),
+    index("totp_secrets_user_id_idx").on(table.userId),
   ]
 );

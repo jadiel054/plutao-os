@@ -1,0 +1,174 @@
+name: DB Baseline Generation
+
+on:
+  push:
+    branches: [fix/db-schema-and-0058-executions-user-fk]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: plutao_baseline_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d plutao_baseline_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Generate standalone baseline and Drizzle snapshot
+        run: npm run generate:baseline --workspace @plutao/db
+
+      - name: Bootstrap the first journal entry for the baseline
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const dir = "packages/db/drizzle-baseline";
+          const journalPath = path.join(dir, "meta/_journal.json");
+          const journal = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+          if (journal.entries.length === 0) {
+            const sqlFiles = fs.readdirSync(dir).filter((name) => name.endsWith(".sql"));
+            if (sqlFiles.length !== 1 || sqlFiles[0] !== "0000_plutao_baseline.sql") {
+              throw new Error("Expected exactly one generated initial baseline SQL file");
+            }
+            journal.entries.push({
+              idx: 0,
+              version: journal.version || "7",
+              when: Date.now(),
+              tag: "0000_plutao_baseline",
+              breakpoints: true,
+            });
+            fs.writeFileSync(journalPath, JSON.stringify(journal, null, 2) + "\n");
+          }
+          NODE
+
+      - name: Append production trigger and function to the initial baseline
+        run: |
+          set -euo pipefail
+          BASELINE="packages/db/drizzle-baseline/0000_plutao_baseline.sql"
+          test -f "$BASELINE"
+          if ! grep -q "CREATE TRIGGER computer_sessions_close_on_bot_unlink" "$BASELINE"; then
+            cat packages/db/drizzle-baseline-custom.sql >> "$BASELINE"
+          fi
+
+      - name: Validate generated artifact
+        run: |
+          set -euo pipefail
+          test -n "$(find packages/db/drizzle-baseline -maxdepth 1 -name '*.sql' -print -quit)"
+          test -f packages/db/drizzle-baseline/meta/_journal.json
+          test -n "$(find packages/db/drizzle-baseline/meta -maxdepth 1 -name '*_snapshot.json' -print -quit)"
+          echo "Generated SQL:"
+          find packages/db/drizzle-baseline -maxdepth 1 -name '*.sql' -print
+          echo "Generated metadata:"
+          find packages/db/drizzle-baseline/meta -maxdepth 1 -type f -print
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plutao-drizzle-baseline
+          path: packages/db/drizzle-baseline/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Apply baseline with the real Drizzle migrator
+        working-directory: packages/db
+        run: npx drizzle-kit migrate --config=drizzle.baseline.config.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/plutao_baseline_test
+
+      - name: Verify baseline and a subsequent migration
+        working-directory: packages/db
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/plutao_baseline_test
+        run: |
+          set -euo pipefail
+          set -x
+          EXPECTED_TABLES=$(grep -R -E '^[[:space:]]*CREATE TABLE' drizzle-baseline --include='*.sql' | wc -l | tr -d ' ')
+          EXPECTED_MIGRATIONS=$(node -e 'const j=require("./drizzle-baseline/meta/_journal.json"); process.stdout.write(String(j.entries.length));')
+          TABLES=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
+          MIGRATIONS=$(psql "$DATABASE_URL" -Atc 'SELECT count(*) FROM drizzle.__drizzle_migrations')
+          test "$TABLES" = "$EXPECTED_TABLES"
+          test "$MIGRATIONS" = "$EXPECTED_MIGRATIONS"
+
+          cp -R drizzle-baseline drizzle-baseline-smoke
+          node <<'NODE'
+          const fs = require("node:fs");
+          const dir = "drizzle-baseline-smoke";
+          const journalPath = dir + "/meta/_journal.json";
+          const journal = JSON.parse(fs.readFileSync(journalPath, "utf8"));
+          const idx = journal.entries.length;
+          const tag = String(idx).padStart(4, "0") + "_smoke";
+          const when = Math.max(Date.now(), journal.entries.at(-1).when + 1);
+          fs.writeFileSync(
+            dir + "/" + tag + ".sql",
+            "CREATE TABLE public.baseline_smoke_probe (id uuid PRIMARY KEY DEFAULT gen_random_uuid());\n"
+          );
+          journal.entries.push({ idx, version: "7", when, tag, breakpoints: true });
+          fs.writeFileSync(journalPath, JSON.stringify(journal, null, 2) + "\n");
+          NODE
+
+          cat > drizzle.baseline.smoke.config.ts <<'TS'
+          import { defineConfig } from "drizzle-kit";
+          export default defineConfig({
+            schema: "./src/schema*.ts",
+            out: "./drizzle-baseline-smoke",
+            dialect: "postgresql",
+            dbCredentials: { url: process.env.DATABASE_URL! },
+            strict: true,
+          });
+          TS
+          npx drizzle-kit migrate --config=drizzle.baseline.smoke.config.ts
+          TABLES_AFTER=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
+          MIGRATIONS_AFTER=$(psql "$DATABASE_URL" -Atc 'SELECT count(*) FROM drizzle.__drizzle_migrations')
+          PROBE=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='baseline_smoke_probe'")
+          echo "after-smoke expected_tables=$((EXPECTED_TABLES + 1)) actual_tables=$TABLES_AFTER expected_migrations=$((EXPECTED_MIGRATIONS + 1)) actual_migrations=$MIGRATIONS_AFTER probe=$PROBE"
+          test "$TABLES_AFTER" = "$((EXPECTED_TABLES + 1))"
+          test "$MIGRATIONS_AFTER" = "$((EXPECTED_MIGRATIONS + 1))"
+          test "$PROBE" = "1"
+
+      - name: Commit generated baseline to the working branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/db-schema-and-0058-executions-user-fk'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          HAS_LOCAL_CHANGES=0
+          if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+            git stash push --include-untracked -m "generated Drizzle baseline"
+            HAS_LOCAL_CHANGES=1
+          fi
+          git fetch origin "$GITHUB_REF_NAME"
+          git reset --hard "origin/$GITHUB_REF_NAME"
+          if [ "$HAS_LOCAL_CHANGES" = "1" ]; then
+            git stash pop
+          fi
+          git add packages/db/drizzle-baseline/
+          if git diff --cached --quiet; then
+            echo "Baseline is already current."
+          else
+            git commit -m "chore(db): persist generated standalone baseline"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
