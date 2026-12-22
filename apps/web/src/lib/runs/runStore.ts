@@ -188,6 +188,26 @@ export interface RunStorePort {
     supersede: CommitAppendInput;
     create: CreateRunInput;
   }): Promise<{ committed: true; run: RunRecord } | { committed: false; reason: "conflict" }>;
+  /**
+   * Atômico (PR-2 F1, dono do run): troca SÓ o budget jsonb, sem evento
+   * (heartbeat/claim não poluem o log), sem tocar status/epoch/last_seq/
+   * updated_at. O CAS inclui o budget esperado além de epoch/last_seq:
+   * como esta escrita não avança seq, sem o budget na condição dois
+   * claims concorrentes passariam os dois. `updated:false` = conflito;
+   * nada foi escrito, o chamador relê e reavalia.
+   */
+  updateRunBudgetCas(
+    input: UpdateRunBudgetCasInput
+  ): Promise<{ updated: true } | { updated: false; reason: "conflict" }>;
+}
+
+export interface UpdateRunBudgetCasInput {
+  runId: string;
+  expectedEpoch: number;
+  expectedLastSeq: number;
+  /** Budget exatamente como lido; igualdade jsonb é semântica no PG. */
+  expectedBudget: Record<string, unknown>;
+  budget: Record<string, unknown>;
 }
 
 export class GateAlreadyPendingError extends Error {
@@ -1090,6 +1110,28 @@ export class DrizzleRunStore implements RunStorePort {
     const created = await this.getRun(c.id);
     if (!created) throw new RunNotFoundError(c.id);
     return { committed: true, run: created };
+  }
+
+  async updateRunBudgetCas(
+    input: UpdateRunBudgetCasInput
+  ): Promise<{ updated: true } | { updated: false; reason: "conflict" }> {
+    // UPDATE único = atômico por si; sem batch/transação. budget é
+    // jsonb NOT NULL (schema-runs), então a igualdade nunca cai em NULL.
+    const updated = await this.db
+      .update(runs)
+      .set({ budget: input.budget })
+      .where(
+        and(
+          eq(runs.id, input.runId),
+          eq(runs.epoch, input.expectedEpoch),
+          eq(runs.lastSeq, input.expectedLastSeq),
+          sql`${runs.budget} = ${JSON.stringify(input.expectedBudget)}::jsonb`
+        )
+      )
+      .returning({ id: runs.id });
+    return updated.length > 0
+      ? { updated: true as const }
+      : { updated: false as const, reason: "conflict" as const };
   }
 }
 

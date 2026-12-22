@@ -23,7 +23,12 @@ function capturingPort() {
     },
     {
       transaction: async (built: BuiltQuery[]) => {
-        captured.push(...built);
+        // No neon real, clientQuery é preguiçoso e só o transaction
+        // executa; aqui o mock já capturou na chamada — não duplicar
+        // (built chega como promises, sem sql).
+        captured.push(
+          ...built.filter((q) => q && typeof q.sql === "string")
+        );
         return built.map(() => ({
           rows: [],
           fields: [],
@@ -50,8 +55,11 @@ describe("SQL da fila no servidor", () => {
       cap: 3,
     });
     expect(inserted).toBeNull(); // mock não devolve linha
-    expect(captured).toHaveLength(1);
-    const { sql, params } = captured[0];
+    // Transação (batch): lock por conversa ANTES do insert-select.
+    expect(captured).toHaveLength(2);
+    expect(captured[0].sql).toMatch(/pg_advisory_xact_lock\(hashtext\(/i);
+    expect(captured[0].params).toContain(CONV);
+    const { sql, params } = captured[1];
     expect(sql).toMatch(/insert into "messages"/i);
     expect(sql).toMatch(/select count\(\*\) from messages m/i);
     expect(sql).toMatch(/queueState' = 'queued'/);
@@ -71,14 +79,56 @@ describe("SQL da fila no servidor", () => {
     expect(sql).toMatch(/returning/i);
   });
 
-  it("claim vira delivered (não apaga) só em linha ainda queued", async () => {
+  it("claim vira delivered (não apaga) só em linha ainda queued, com lease", async () => {
     const { port, captured } = capturingPort();
-    await port.claimQueued(CONV, ITEM);
-    const { sql } = captured[0];
+    await port.claimQueued(CONV, ITEM, {
+      claimedAt: "2026-12-22T19:00:00.000Z",
+      claimExpiresAt: "2026-12-22T19:02:00.000Z",
+    });
+    const { sql, params } = captured[0];
     expect(sql).toMatch(/update "messages"/i);
     expect(sql).not.toMatch(/delete from/i);
     expect(sql).toMatch(/delivered/);
     expect(sql).toMatch(/queueState' = 'queued'/);
+    expect(sql).toMatch(/claimedAt/);
+    expect(sql).toMatch(/claimExpiresAt/);
+    expect(params).toContain("2026-12-22T19:00:00.000Z");
+    expect(params).toContain("2026-12-22T19:02:00.000Z");
+  });
+
+  it("requeue só de delivered com lease vencido (paired nunca)", async () => {
+    const { port, captured } = capturingPort();
+    await port.requeueExpiredClaims(CONV, "2026-12-22T19:05:00.000Z");
+    const { sql, params } = captured[0];
+    expect(sql).toMatch(/update "messages"/i);
+    expect(sql).toMatch(/queueState' = 'delivered'/);
+    expect(sql).not.toMatch(/paired/);
+    expect(sql).toMatch(/claimExpiresAt/);
+    expect(sql).toMatch(/"queued"/);
+    expect(params).toContain("2026-12-22T19:05:00.000Z");
+  });
+
+  it("stop grava sob o mesmo lock por conversa, antes do insert", async () => {
+    const { port, captured } = capturingPort();
+    await expect(
+      port.insertStopMessageIfAbsent({
+        id: ITEM,
+        conversationId: CONV,
+        content: "Parei a execução.",
+        metadata: { origin: "stop", stopRunId: "run-1", stopRunIds: ["run-1"] },
+        runIds: ["run-1"],
+      })
+    ).rejects.toMatchObject({ code: "stop_sem_registro" });
+    // findExisting (select) + batch [lock, insert] + findExisting.
+    const lockIdx = captured.findIndex((q) =>
+      /pg_advisory_xact_lock\(hashtext\(/i.test(q.sql)
+    );
+    const insertIdx = captured.findIndex((q) => /insert into "messages"/i.test(q.sql));
+    expect(lockIdx).toBeGreaterThanOrEqual(0);
+    expect(insertIdx).toBe(lockIdx + 1);
+    expect(captured[lockIdx].params).toContain(CONV);
+    expect(captured[insertIdx].sql).toMatch(/not exists/i);
+    expect(captured[insertIdx].sql).toMatch(/stopRunId/);
   });
 
   it("promote queue→steer só em linha ainda queued, via jsonb_set", async () => {

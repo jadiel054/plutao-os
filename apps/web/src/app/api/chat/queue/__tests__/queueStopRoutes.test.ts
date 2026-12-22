@@ -113,7 +113,7 @@ describe("rotas da fila (Fatia E)", () => {
     await expect(bad.json()).resolves.toEqual({ discarded: false });
   });
 
-  it("claim devolve {claimed,item,runId}; itemId inválido não reivindica", async () => {
+  it("claim devolve {claimed,item,runId,eventRecorded}; itemId inválido não reivindica", async () => {
     h.claimServerMessage.mockResolvedValue({
       claimed: true,
       item: { id: ITEM, text: "oi", mode: "queue" },
@@ -121,9 +121,17 @@ describe("rotas da fila (Fatia E)", () => {
       eventRecorded: false,
     });
     const res = await CLAIM(req("/api/chat/queue/claim", { conversationId: CONV, itemId: ITEM }));
-    await expect(res.json()).resolves.toMatchObject({ claimed: true, item: { id: ITEM } });
+    await expect(res.json()).resolves.toMatchObject({
+      claimed: true,
+      item: { id: ITEM },
+      eventRecorded: false,
+    });
     const bad = await CLAIM(req("/api/chat/queue/claim", { conversationId: CONV, itemId: "x" }));
-    await expect(bad.json()).resolves.toMatchObject({ claimed: false, item: null });
+    await expect(bad.json()).resolves.toMatchObject({
+      claimed: false,
+      item: null,
+      eventRecorded: false,
+    });
   });
 });
 

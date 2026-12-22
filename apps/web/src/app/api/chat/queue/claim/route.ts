@@ -1,6 +1,6 @@
 /**
  * CLAIM da fila (Fatia E): POST /api/chat/queue/claim
- * {conversationId,itemId} -> {claimed,item,runId}.
+ * {conversationId,itemId} -> {claimed,item,runId,eventRecorded}.
  * Reivindicar é o DELETE atômico da linha enfileirada: só quem
  * reivindica despacha; claimed:false = outra aba/aparelho assumiu
  * (ou já foi descartado) — nunca despachar duplicado.
@@ -30,7 +30,12 @@ export async function POST(req: NextRequest) {
     );
   }
   if (!isUuid(body.itemId)) {
-    return NextResponse.json({ claimed: false, item: null, runId: null });
+    return NextResponse.json({
+      claimed: false,
+      item: null,
+      runId: null,
+      eventRecorded: false,
+    });
   }
   try {
     const result = await claimServerMessage({
@@ -42,6 +47,7 @@ export async function POST(req: NextRequest) {
       claimed: result.claimed,
       item: result.item,
       runId: result.runId,
+      eventRecorded: result.eventRecorded,
     });
   } catch (err) {
     return queueErrorResponse(err, "POST /api/chat/queue/claim");

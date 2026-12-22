@@ -33,6 +33,19 @@ import { runChatBuildFlow } from "./buildRunner";
 import { loadConnectorRuntime } from "./connectorRuntime";
 import { buildConnectedConnectorSummary } from "./connectorSummary";
 import { persistMessagePair } from "./persistChatMessages";
+import { isTerminalRunStatus } from "@plutao/domain";
+import {
+  appendRunEvent,
+  getRunStore,
+  type GateRecord,
+  type RunRecord,
+  type RunStorePort,
+} from "@/lib/runs/runStore";
+import {
+  claimRunOwnership,
+  getProcessWorkerId,
+  startRunOwnershipHeartbeat,
+} from "@/lib/runs/runOwner";
 
 /** Persiste pedido+resultado sem nunca derrubar a retomada. */
 async function safePersistPair(
@@ -56,7 +69,12 @@ export type ResumeOutcome = {
     | "model_not_configured"
     | "build_already_running"
     | "run_state_unavailable"
+    | "already_resuming"
+    | "run_not_active"
     | "resume_failed";
+  /** Identidade do run/gate resolvida para esta retomada, quando houver. */
+  runId?: string;
+  gateId?: string;
   /** De onde veio o contexto que o agente recebeu. */
   source?: BrowserHandoffDecision["kind"];
   /** Rótulo curto para a tela ("contexto da conversa X"). */
@@ -153,6 +171,134 @@ export async function previewBrowserHandoff(
   };
 }
 
+/**
+ * Identidade da retomada (PR-2 F5): o run/gate de quem a devolução é.
+ *
+ * - `runId`/`gateId` explícitos mandam: gate precisa existir, pertencer
+ *   ao run informado (se houver) e não estar cancelado/expirado; run
+ *   precisa existir, ser do usuário (dono nulo = legado) e estar ativo.
+ *   Identidade que não confere NÃO cai para checkpoint/contexto: é
+ *   `run_not_active`, sem executar nada.
+ * - Sem ids (chamadores atuais): run ativo da conversa, senão o run do
+ *   gate pendente, senão o run ativo do bot com dono estrito — mesma
+ *   ordem de gateView. Sem run ativo, o último run da conversa decide
+ *   se o checkpoint ainda pode dirigir: terminal/superseded/stopped
+ *   bloqueia o checkpoint (pedido explícito novo ainda executa, sem o
+ *   checkpoint velho). Sem run nenhum (legado pré-runs), o checkpoint
+ *   segue dirigindo como antes, mas sem claim — não há onde gravar.
+ * - Erro de leitura LANÇA: quem chama falha fechado, nunca retoma pelo
+ *   checkpoint velho fingindo que não há espera/run.
+ */
+type ResumeIdentity =
+  | {
+      kind: "active";
+      run: RunRecord;
+      /** Gate resolvido desta devolução (identidade estável do claim). */
+      gate: GateRecord | null;
+    }
+  | { kind: "legacy" }
+  | { kind: "checkpoint_blocked"; run: RunRecord }
+  | { kind: "not_active"; detail: string; runId?: string; gateId?: string };
+
+async function resolveResumeIdentity(
+  store: RunStorePort,
+  opts: {
+    userId: string;
+    conversationId: string;
+    botId?: string | null;
+    runId?: string | null;
+    gateId?: string | null;
+  },
+  pendingGateRunId: string | null
+): Promise<ResumeIdentity> {
+  const ownerOk = (run: RunRecord) => !run.userId || run.userId === opts.userId;
+  const botOk = (run: RunRecord) =>
+    !opts.botId || !run.botId || run.botId === opts.botId;
+
+  if (opts.gateId) {
+    const gate = await store.getGate(opts.gateId);
+    if (!gate) {
+      return {
+        kind: "not_active",
+        detail: "gate da devolução não encontrado — nenhuma retomada executada.",
+        gateId: opts.gateId,
+      };
+    }
+    if (opts.runId && opts.runId !== gate.runId) {
+      return {
+        kind: "not_active",
+        detail: "gate e run da devolução não são do mesmo run — nenhuma retomada executada.",
+        runId: opts.runId,
+        gateId: gate.id,
+      };
+    }
+    if (gate.status === "cancelled" || gate.status === "expired") {
+      return {
+        kind: "not_active",
+        detail: `gate da devolução está ${gate.status} — checkpoint dessa espera não retoma.`,
+        runId: gate.runId,
+        gateId: gate.id,
+      };
+    }
+    const run = await store.getRun(gate.runId);
+    if (!run || !ownerOk(run) || !botOk(run) || isTerminalRunStatus(run.status)) {
+      return {
+        kind: "not_active",
+        detail: "run do gate da devolução não está ativo — nenhuma retomada executada.",
+        runId: gate.runId,
+        gateId: gate.id,
+      };
+    }
+    // Gate ainda pendente: a espera não terminou. Não vira identidade
+    // estável do claim (senão a retomada pós-resolução nasceria
+    // duplicada); o claim usa runId:epoch:lastSeq e o fluxo esbarra
+    // na parada dura como hoje.
+    return { kind: "active", run, gate: gate.status === "resolved" ? gate : null };
+  }
+
+  if (opts.runId) {
+    const run = await store.getRun(opts.runId);
+    if (!run || !ownerOk(run) || !botOk(run) || isTerminalRunStatus(run.status)) {
+      return {
+        kind: "not_active",
+        detail: "run da devolução não está ativo — nenhuma retomada executada.",
+        runId: opts.runId,
+      };
+    }
+    return { kind: "active", run, gate: null };
+  }
+
+  const conversationRun = await store.findActiveRunForConversation(opts.conversationId);
+  if (conversationRun && !ownerOk(conversationRun)) {
+    return {
+      kind: "not_active",
+      detail: "run ativo da conversa é de outro dono — nenhuma retomada executada.",
+    };
+  }
+  // Gate pendente do bot pode viver em outra conversa: ele é a espera
+  // vigente e manda na identidade, sem sombrear pelo run da conversa.
+  if (pendingGateRunId && pendingGateRunId !== conversationRun?.id) {
+    const gateRun = await store.getRun(pendingGateRunId);
+    if (gateRun && gateRun.userId === opts.userId && !isTerminalRunStatus(gateRun.status)) {
+      return { kind: "active", run: gateRun, gate: null };
+    }
+  }
+  if (conversationRun) return { kind: "active", run: conversationRun, gate: null };
+  if (opts.botId) {
+    const botRun =
+      (await store.findActiveRunWithPendingGateForBot(opts.botId)) ??
+      (await store.findActiveRunForBot(opts.botId));
+    if (botRun && botRun.userId === opts.userId) {
+      return { kind: "active", run: botRun, gate: null };
+    }
+  }
+  const latest = await store.findLatestRunForConversation(opts.conversationId);
+  if (latest && ownerOk(latest) && isTerminalRunStatus(latest.status)) {
+    return { kind: "checkpoint_blocked", run: latest };
+  }
+  return { kind: "legacy" };
+}
+
 export async function resumeAfterHumanReturn(opts: {
   userId: string;
   conversationId: string;
@@ -161,23 +307,55 @@ export async function resumeAfterHumanReturn(opts: {
   contextConversationId?: string | null;
   /** Bot dono do computador/cofre, quando o chamador sabe (sala/Bot Loja). */
   botId?: string | null;
+  /** Run desta devolução, quando o chamador sabe (identidade estrita). */
+  runId?: string | null;
+  /** Gate resolvido desta devolução, quando o chamador sabe. */
+  gateId?: string | null;
 }): Promise<ResumeOutcome> {
-  const pendingGate = await getPendingLoginIntervention(opts.conversationId, {
-    botId: opts.botId ?? null,
-    userId: opts.userId,
-  }).catch(() => null);
+  // Falha fechada (F5): erro de leitura do gate/run NÃO vira "sem
+  // espera" retomando pelo checkpoint velho — nomeia e não executa.
+  let pendingGate: Awaited<ReturnType<typeof getPendingLoginIntervention>>;
+  let identity: ResumeIdentity;
+  const store = getRunStore();
+  try {
+    pendingGate = await getPendingLoginIntervention(opts.conversationId, {
+      botId: opts.botId ?? null,
+      userId: opts.userId,
+    });
+    identity = await resolveResumeIdentity(store, opts, pendingGate?.runId ?? null);
+  } catch {
+    return {
+      resumed: false,
+      reason: "run_state_unavailable",
+      detail:
+        "Não consegui ler o estado da espera/missão agora — nenhuma retomada executada pelo checkpoint; tente de novo em instantes.",
+    };
+  }
+  if (identity.kind === "not_active") {
+    return {
+      resumed: false,
+      reason: "run_not_active",
+      detail: identity.detail,
+      ...(identity.runId ? { runId: identity.runId } : {}),
+      ...(identity.gateId ? { gateId: identity.gateId } : {}),
+    };
+  }
+  const activeRun = identity.kind === "active" ? identity.run : null;
   const [rawCheckpoint, conversation] = await Promise.all([
     getLatestCheckpoint(opts.conversationId).catch(() => null),
     opts.contextConversationId === null
       ? Promise.resolve({ title: null, messages: [] as HandoffMessage[] })
       : loadConversationContext(opts.contextConversationId ?? opts.conversationId),
   ]);
-  // Retomada por identidade (Fatia C): com gate pendente, o objetivo é
-  // o do run vigente — checkpoint velho de run superseded nunca dirige.
+  // Retomada por identidade: o objetivo é o do run vigente — checkpoint
+  // de run terminal/superseded/stopped não dirige nada (some da decisão;
+  // pedido explícito/contexto ainda podem executar como pedido novo).
   const checkpoint =
-    rawCheckpoint && pendingGate?.objective
-      ? { ...rawCheckpoint, objective: pendingGate.objective }
-      : rawCheckpoint;
+    identity.kind === "checkpoint_blocked"
+      ? null
+      : rawCheckpoint && (activeRun?.objective || pendingGate?.objective)
+        ? { ...rawCheckpoint, objective: activeRun?.objective || pendingGate!.objective! }
+        : rawCheckpoint;
   const decision = decideBrowserHandoff({
     instruction: opts.context,
     // Sem seleção e sem pedido: balão pergunta — checkpoint/contexto da
@@ -189,6 +367,17 @@ export async function resumeAfterHumanReturn(opts: {
     pageUrl: checkpoint?.pageUrl ?? null,
   });
   if (decision.kind === "needs_instruction" || !decision.directive) {
+    // Só havia checkpoint de run terminal: nomeia isso, não "sem tarefa".
+    if (identity.kind === "checkpoint_blocked" && rawCheckpoint) {
+      return {
+        resumed: false,
+        reason: "run_not_active",
+        source: decision.kind,
+        label: decision.label,
+        detail: `a tarefa anterior terminou (${identity.run.status}) — o checkpoint dela não retoma; me peça de novo se quiser uma tarefa nova.`,
+        runId: identity.run.id,
+      };
+    }
     return {
       resumed: false,
       reason: "needs_instruction",
@@ -214,6 +403,121 @@ export async function resumeAfterHumanReturn(opts: {
     };
   }
 
+  // CLAIM ATÔMICO da retomada (F5): observation com idempotencyKey
+  // resume:<gateId> (gate resolvido = identidade estável da devolução)
+  // ou resume:<runId:epoch:lastSeq> sem gate. Duplicado — clique duplo,
+  // retry da rota, after() repetido — volta já retomando SEM executar
+  // de novo nem persistir mensagem duplicada. O claim só nasce depois
+  // da decisão e do modelo configurado: needs_instruction/sem modelo
+  // não queimam a identidade de uma retomada que nunca executou.
+  // Limite honesto: sem gateId, duplicado SEQUENCIAL depois que a
+  // primeira retomada já avançou o lastSeq gera chave nova (é
+  // indistinguível de uma devolução nova legítima) — chamador que
+  // sabe o gate deve passá-lo; build_already_running é a segunda linha.
+  // Heartbeat do dono durante a retomada inteira; limpo no finally
+  // do fluxo, sempre (sucesso, falha ou retorno antecipado).
+  let stopOwnershipHeartbeat: (() => void) | null = null;
+  let ownershipWorkerId: string | null = null;
+  if (activeRun) {
+    const resolvedGate = identity.kind === "active" ? identity.gate : null;
+    // DONO DO RUN (PR-2) ANTES do claim da retomada: outro worker com
+    // lease vigente já está executando — não executa duplicado e não
+    // queima a identidade resume:<gateId> desta devolução.
+    const workerId = getProcessWorkerId();
+    let ownership: Awaited<ReturnType<typeof claimRunOwnership>>;
+    try {
+      ownership = await claimRunOwnership(store, activeRun.id, workerId, new Date());
+    } catch {
+      return {
+        resumed: false,
+        reason: "run_state_unavailable",
+        source: decision.kind,
+        label: decision.label,
+        detail:
+          "Não consegui assumir a execução desta tarefa agora — nenhuma ação executada; tente de novo em instantes.",
+        browserNotice,
+        runId: activeRun.id,
+        ...(resolvedGate ? { gateId: resolvedGate.id } : {}),
+      };
+    }
+    if (!ownership.claimed) {
+      return {
+        resumed: false,
+        reason:
+          ownership.reason === "owned_by_other"
+            ? "already_resuming"
+            : ownership.reason === "terminal"
+              ? "run_not_active"
+              : "run_state_unavailable",
+        source: decision.kind,
+        label: decision.label,
+        detail:
+          ownership.reason === "owned_by_other"
+            ? "esta tarefa já está sendo executada por outro processo — não executei a retomada duplicada."
+            : "Não consegui assumir a execução desta tarefa agora — nenhuma ação executada; tente de novo em instantes.",
+        browserNotice,
+        runId: activeRun.id,
+        ...(resolvedGate ? { gateId: resolvedGate.id } : {}),
+      };
+    }
+    ownershipWorkerId = workerId;
+    const claimKey = resolvedGate
+      ? `resume:${resolvedGate.id}`
+      : `resume:${activeRun.id}:${activeRun.epoch}:${activeRun.lastSeq}`;
+    try {
+      const claim = await appendRunEvent(store, {
+        runId: activeRun.id,
+        epoch: activeRun.epoch,
+        type: "observation",
+        actor: "harness",
+        correlationId: resolvedGate?.id ?? null,
+        idempotencyKey: claimKey,
+        payload: {
+          resumeClaim: true,
+          source: decision.kind,
+          ...(resolvedGate ? { gateId: resolvedGate.id } : {}),
+        },
+      });
+      if (claim.duplicate) {
+        return {
+          resumed: false,
+          reason: "already_resuming",
+          source: decision.kind,
+          label: decision.label,
+          detail: "esta devolução já está retomando a tarefa — não executei de novo.",
+          browserNotice,
+          runId: activeRun.id,
+          ...(resolvedGate ? { gateId: resolvedGate.id } : {}),
+        };
+      }
+    } catch {
+      // Run virou terminal/época mudou entre resolver e claim, ou a
+      // escrita falhou: falha fechada, nenhuma execução sem claim.
+      const current = await store.getRun(activeRun.id).catch(() => null);
+      return {
+        resumed: false,
+        reason:
+          current && (isTerminalRunStatus(current.status) || current.epoch !== activeRun.epoch)
+            ? "run_not_active"
+            : "run_state_unavailable",
+        source: decision.kind,
+        label: decision.label,
+        detail:
+          "Não consegui registrar a retomada no estado da missão — nenhuma ação executada; tente de novo em instantes.",
+        browserNotice,
+        runId: activeRun.id,
+      };
+    }
+  }
+
+  // Claims vencidos: heartbeat do dono até o fim da retomada.
+  if (activeRun && ownershipWorkerId) {
+    stopOwnershipHeartbeat = startRunOwnershipHeartbeat(
+      store,
+      activeRun.id,
+      ownershipWorkerId
+    );
+  }
   await emitComputerState(
     opts.conversationId,
     "working",
@@ -291,6 +595,10 @@ export async function resumeAfterHumanReturn(opts: {
       iterations: flow.iterations,
       stepsOk: flow.steps.filter((s) => s.ok).length,
       stepsTotal: flow.steps.length,
+      ...(activeRun ? { runId: activeRun.id } : {}),
+      ...(identity.kind === "active" && identity.gate
+        ? { gateId: identity.gate.id }
+        : {}),
     };
   } catch (error) {
     await safePersistPair(
@@ -306,5 +614,7 @@ export async function resumeAfterHumanReturn(opts: {
       detail: error instanceof Error ? error.message : undefined,
       browserNotice,
     };
+  } finally {
+    stopOwnershipHeartbeat?.();
   }
 }

@@ -17,6 +17,7 @@ import {
   recordGateOpened,
   recordToolFinished,
 } from "@/lib/runs/runRecorder";
+import { claimRunOwnership } from "@/lib/runs/runOwner";
 import {
   claimServerMessage,
   discardServerMessage,
@@ -88,7 +89,11 @@ class FakeMessages implements ServerQueueMessagePort {
     const [row] = this.rows.splice(idx, 1);
     return row;
   }
-  async claimQueued(conversationId: string, itemId: string) {
+  async claimQueued(
+    conversationId: string,
+    itemId: string,
+    claim?: { claimedAt: string; claimExpiresAt: string }
+  ) {
     const row = this.rows.find(
       (r) =>
         r.id === itemId &&
@@ -96,8 +101,32 @@ class FakeMessages implements ServerQueueMessagePort {
         r.metadata?.queueState === "queued"
     );
     if (!row) return null;
-    row.metadata = { ...row.metadata, queueState: "delivered" };
+    const claimedAt = claim?.claimedAt ?? new Date().toISOString();
+    const claimExpiresAt =
+      claim?.claimExpiresAt ??
+      new Date(Date.parse(claimedAt) + 2 * 60_000).toISOString();
+    row.metadata = {
+      ...row.metadata,
+      queueState: "delivered",
+      deliveredAt: claimedAt,
+      claimedAt,
+      claimExpiresAt,
+    };
     return { ...row, metadata: { ...row.metadata } };
+  }
+  async requeueExpiredClaims(conversationId: string, nowIso: string) {
+    const requeued: QueuedMessageRow[] = [];
+    for (const row of this.rows) {
+      if (row.conversationId !== conversationId) continue;
+      if (row.metadata?.queueState !== "delivered") continue;
+      const expires = row.metadata?.claimExpiresAt;
+      if (typeof expires !== "string" || expires > nowIso) continue;
+      const { claimedAt: _c, claimExpiresAt: _e, deliveredAt: _d, ...rest } =
+        row.metadata;
+      row.metadata = { ...rest, queueState: "queued", requeuedAt: nowIso };
+      requeued.push({ ...row, metadata: { ...row.metadata } });
+    }
+    return requeued;
   }
   async findByClientId(conversationId: string, clientId: string) {
     const row = this.rows.find(
@@ -675,5 +704,198 @@ describe("stop nomeia a tarefa e grava o aviso (restos 347)", () => {
     expect(result.messagePersisted).toBe(false);
     expect(result.messageId).toBeNull();
     expect(result.message).toContain("Parei a tarefa «");
+  });
+});
+
+describe("PR-2 — lease do claim, requeue e conserto do evento (F6/F7)", () => {
+  function expireClaim(itemId: string) {
+    const row = messages.rows.find((r) => r.id === itemId)!;
+    row.metadata = {
+      ...row.metadata,
+      claimExpiresAt: new Date(Date.now() - 1000).toISOString(),
+    };
+  }
+
+  it("claim grava lease de 2 min e devolve eventRecorded", async () => {
+    const { item } = await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "vai", clientId: "c-1", ...deps(),
+    });
+    const claimed = await claimServerMessage({
+      userId: USER, conversationId: CONV, itemId: item.id, ...deps(),
+    });
+    // Sem missão ativa: nada a registrar, nomeado no retorno.
+    expect(claimed).toMatchObject({ claimed: true, eventRecorded: false });
+    const meta = messages.rows.find((r) => r.id === item.id)!.metadata!;
+    expect(meta.queueState).toBe("delivered");
+    const leaseMs =
+      Date.parse(String(meta.claimExpiresAt)) - Date.parse(String(meta.claimedAt));
+    expect(leaseMs).toBe(2 * 60_000);
+  });
+
+  it("claim expirado sem pareamento volta para a fila no list e redrena", async () => {
+    const { item } = await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "não perde", clientId: "c-1", ...deps(),
+    });
+    await claimServerMessage({ userId: USER, conversationId: CONV, itemId: item.id, ...deps() });
+    expireClaim(item.id);
+    const items = await listServerQueue({ userId: USER, conversationId: CONV, ...deps() });
+    expect(items.map((i) => i.id)).toEqual([item.id]);
+    const meta = messages.rows.find((r) => r.id === item.id)!.metadata!;
+    expect(meta.queueState).toBe("queued");
+    expect(meta.claimExpiresAt).toBeUndefined();
+    // Redrena: novo claim leva, com lease novo; o seguinte recusa.
+    const again = await claimServerMessage({
+      userId: USER, conversationId: CONV, itemId: item.id, ...deps(),
+    });
+    expect(again.claimed).toBe(true);
+    const third = await claimServerMessage({
+      userId: USER, conversationId: CONV, itemId: item.id, ...deps(),
+    });
+    expect(third).toMatchObject({ claimed: false, eventRecorded: false });
+  });
+
+  it("claim direto em item expirado requeueia e reivindica de novo", async () => {
+    const { item } = await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "de novo", clientId: "c-1", ...deps(),
+    });
+    await claimServerMessage({ userId: USER, conversationId: CONV, itemId: item.id, ...deps() });
+    expireClaim(item.id);
+    const again = await claimServerMessage({
+      userId: USER, conversationId: CONV, itemId: item.id, ...deps(),
+    });
+    expect(again.claimed).toBe(true);
+    expect(again.item?.id).toBe(item.id);
+  });
+
+  it("claim válido não volta para a fila", async () => {
+    const { item } = await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "em despacho", clientId: "c-1", ...deps(),
+    });
+    await claimServerMessage({ userId: USER, conversationId: CONV, itemId: item.id, ...deps() });
+    expect(await listServerQueue({ userId: USER, conversationId: CONV, ...deps() })).toEqual([]);
+    const again = await claimServerMessage({
+      userId: USER, conversationId: CONV, itemId: item.id, ...deps(),
+    });
+    expect(again.claimed).toBe(false);
+    expect(messages.rows.find((r) => r.id === item.id)!.metadata?.queueState).toBe("delivered");
+  });
+
+  it("paired nunca volta, mesmo com lease expirado", async () => {
+    const { item } = await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "já virou turno", clientId: "c-1", ...deps(),
+    });
+    await claimServerMessage({ userId: USER, conversationId: CONV, itemId: item.id, ...deps() });
+    const row = messages.rows.find((r) => r.id === item.id)!;
+    row.metadata = { ...row.metadata, queueState: "paired" };
+    expireClaim(item.id);
+    expect(await listServerQueue({ userId: USER, conversationId: CONV, ...deps() })).toEqual([]);
+    const again = await claimServerMessage({
+      userId: USER, conversationId: CONV, itemId: item.id, ...deps(),
+    });
+    expect(again.claimed).toBe(false);
+    expect(row.metadata?.queueState).toBe("paired");
+  });
+
+  it("retry de enqueue conserta message_queued ausente, uma vez só", async () => {
+    const { run } = await seedRunWithGate();
+    // Linha gravada sem evento (append falhou na primeira tentativa).
+    const inserted = await messages.insertQueuedIfAllowed({
+      id: "item-sem-evento",
+      conversationId: CONV,
+      text: "segue aí",
+      metadata: {
+        queueState: "queued", queueMode: "queue", clientId: "c-1",
+        queuedAt: new Date().toISOString(),
+      },
+      clientId: "c-1",
+      cap: 3,
+    });
+    expect(inserted).not.toBeNull();
+    expect(
+      (await store.listEvents(run.id)).filter((e) => e.type === "message_queued")
+    ).toHaveLength(0);
+
+    const retry = await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "segue aí",
+      mode: "queue", clientId: "c-1", ...deps(),
+    });
+    expect(retry).toMatchObject({ duplicate: true, runId: run.id });
+    expect(retry.item.id).toBe("item-sem-evento");
+    const events = (await store.listEvents(run.id)).filter(
+      (e) => e.type === "message_queued"
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0].payload).toMatchObject({ messageId: "item-sem-evento", mode: "queue" });
+
+    // Retry de novo: evento existe, não duplica.
+    await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "segue aí",
+      mode: "queue", clientId: "c-1", ...deps(),
+    });
+    expect(
+      (await store.listEvents(run.id)).filter((e) => e.type === "message_queued")
+    ).toHaveLength(1);
+    expect(await listServerQueue({ userId: USER, conversationId: CONV, ...deps() })).toHaveLength(1);
+  });
+
+  it("retry de steer sem evento registra e sobe a época uma vez só", async () => {
+    const { run } = await seedRunWithGate();
+    await messages.insertQueuedIfAllowed({
+      id: "item-steer-sem-evento",
+      conversationId: CONV,
+      text: "muda o rumo",
+      metadata: {
+        queueState: "queued", queueMode: "steer", clientId: "c-s",
+        queuedAt: new Date().toISOString(),
+      },
+      clientId: "c-s",
+      cap: 3,
+    });
+    const epochBefore = (await store.getRun(run.id))!.epoch;
+    await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "muda o rumo",
+      mode: "steer", clientId: "c-s", ...deps(),
+    });
+    expect((await store.getRun(run.id))!.epoch).toBe(epochBefore + 1);
+    await enqueueServerMessage({
+      userId: USER, conversationId: CONV, text: "muda o rumo",
+      mode: "steer", clientId: "c-s", ...deps(),
+    });
+    expect((await store.getRun(run.id))!.epoch).toBe(epochBefore + 1);
+    expect(
+      (await store.listEvents(run.id)).filter((e) => e.type === "message_queued")
+    ).toHaveLength(1);
+  });
+});
+
+describe("PR-2 integração — reaper na leitura da fila", () => {
+  it("list fecha running órfão (worker_lost); waiting com gate nunca fecha", async () => {
+    const run = await ensureRunForStep({
+      userId: USER,
+      botId: null,
+      conversationId: CONV,
+      objective: "ver produtos",
+      explicitNewRequest: true,
+      store,
+    });
+    const past = new Date(Date.now() - 5 * 60_000);
+    await claimRunOwnership(store, run.id, "worker-morto", past);
+    store.runs.get(run.id)!.updatedAt = past;
+    await listServerQueue({ userId: USER, conversationId: CONV, ...deps() });
+    expect((await store.getRun(run.id))!.status).toBe("failed");
+    expect(
+      (await store.listEvents(run.id)).filter(
+        (e) => e.type === "run_failed" && e.payload.reason === "worker_lost"
+      )
+    ).toHaveLength(1);
+  });
+
+  it("waiting_user com lease vencido segue esperando após list", async () => {
+    const { run } = await seedRunWithGate();
+    const past = new Date(Date.now() - 5 * 60_000);
+    await claimRunOwnership(store, run.id, "worker-a", past);
+    store.runs.get(run.id)!.updatedAt = past;
+    await listServerQueue({ userId: USER, conversationId: CONV, ...deps() });
+    expect((await store.getRun(run.id))!.status).toBe("waiting_user");
   });
 });

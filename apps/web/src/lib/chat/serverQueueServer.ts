@@ -34,6 +34,13 @@
  * despacha um turno genérico normal. Nada aqui executa a mensagem —
  * quem despacha é o cliente, pelo fluxo de chat existente.
  *
+ * PR-2 (auditoria F6/F7): inserts da fila/stop serializam por
+ * conversa com pg_advisory_xact_lock na mesma transação (cap e
+ * clientId únicos sem índice); claim grava lease de 2 min e, antes
+ * de list/claim, delivered expirado sem pareamento volta a queued
+ * para redrenar (paired nunca); retry de enqueue de item queued
+ * conserta o message_queued ausente com append idempotente.
+ *
  * Erros nomeados em pt-BR, sem termo interno na mensagem. Payload de
  * evento nunca carrega o texto inteiro (só preview curto) nem segredo.
  */
@@ -51,10 +58,19 @@ import {
   type RunStorePort,
 } from "@/lib/runs/runStore";
 import { humanizeActivityText } from "@/lib/chat/humanizeActivity";
+import { isRunStale, reapStaleRun } from "@/lib/runs/runOwner";
 import { stopOutcomeMessage } from "./serverQueue";
 
 export const SERVER_QUEUE_MAX = 3;
 export const SERVER_QUEUE_TEXT_MAX = 24_000;
+/**
+ * Lease do claim: quem reivindica tem esta janela para despachar e o
+ * turno parear (delivered→paired). Claim expirado sem pareamento =
+ * despacho não confirmado (aba caiu/resposta perdida): o item volta
+ * para a fila e é redrenado, em vez de ficar delivered para sempre
+ * sem nunca virar turno (F7).
+ */
+export const SERVER_QUEUE_CLAIM_LEASE_MS = 2 * 60_000;
 const PREVIEW_MAX = 120;
 
 export type ServerQueueMode = "queue" | "steer";
@@ -111,11 +127,15 @@ export interface ServerQueueMessagePort {
   getBotOwner(botId: string): Promise<string | null>;
   listQueued(conversationId: string): Promise<QueuedMessageRow[]>;
   /**
-   * Insert atômico com teto e idempotência na MESMA instrução: só
-   * grava se houver menos de `cap` itens queued e nenhum queued com o
-   * mesmo clientId. Null = não gravou (teto ou duplicado — quem chama
-   * relê para distinguir). Sem isso, duas requisições concorrentes
-   * furariam o teto contando antes de gravar.
+   * Insert com teto e idempotência serializados por conversa: só
+   * grava se houver menos de `cap` itens queued e nenhum
+   * queued/delivered/paired com o mesmo clientId. Null = não gravou
+   * (teto ou duplicado — quem chama relê para distinguir). A
+   * instrução única NÃO basta sem índice único: em READ COMMITTED,
+   * duas transações concorrentes não enxergam a linha não-commitada
+   * uma da outra e ambas passariam no count/not-exists (F6) — por
+   * isso a implementação Drizzle roda lock+insert na mesma
+   * transação (pg_advisory_xact_lock por conversa).
    */
   insertQueuedIfAllowed(input: {
     id: string;
@@ -137,12 +157,26 @@ export interface ServerQueueMessagePort {
   /**
    * Claim atômico queued→delivered (UPDATE só de linha ainda queued):
    * quem reivindica primeiro leva; o segundo recebe null. A linha
-   * entregue fica como histórico + lápide do clientId.
+   * entregue fica como histórico + lápide do clientId. Grava o lease
+   * (claimedAt/claimExpiresAt) no metadata: sem pareamento até
+   * claimExpiresAt, o item volta para a fila (requeueExpiredClaims).
    */
   claimQueued(
     conversationId: string,
-    itemId: string
+    itemId: string,
+    claim?: { claimedAt: string; claimExpiresAt: string }
   ): Promise<QueuedMessageRow | null>;
+  /**
+   * Requeue atômico (UPDATE único): delivered com claim expirado e
+   * sem pareamento volta a queued (lease removido) para redrenar.
+   * Paired nunca volta (predicado é só delivered); claim válido
+   * também não. Opcional na porta para fakes antigos continuarem
+   * compatíveis — produção (Drizzle) sempre implementa.
+   */
+  requeueExpiredClaims?(
+    conversationId: string,
+    nowIso: string
+  ): Promise<QueuedMessageRow[]>;
   /** Linha da fila/entregue pelo clientId (idempotência pós-claim). */
   findByClientId(
     conversationId: string,
@@ -199,8 +233,52 @@ const rowSelection = {
   createdAt: messages.createdAt,
 };
 
+type QueueQueryHost = Pick<Db, "insert" | "update" | "select" | "execute">;
+
 export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
   constructor(private readonly db: Db = getDb()) {}
+
+  /**
+   * Executa o conjunto atomicamente: batch transacional no Neon HTTP
+   * (produção; db.transaction lança nesse driver) ou transação
+   * interativa onde o driver suporta (pg/testes) — mesmo padrão do
+   * runStore. É o que mantém o advisory lock vivo até o commit.
+   */
+  private async runAtomic(
+    build: (host: QueueQueryHost) => Array<PromiseLike<unknown>>
+  ): Promise<unknown[]> {
+    const db = this.db as Db & {
+      batch?: (queries: Array<PromiseLike<unknown>>) => Promise<unknown[]>;
+    };
+    const isNeonHttp =
+      typeof db.batch === "function" &&
+      (db as unknown as { session?: { constructor?: { name?: string } } })
+        .session?.constructor?.name !== "NodePgSession";
+    if (isNeonHttp && db.batch) {
+      return db.batch(build(this.db));
+    }
+    return this.db.transaction(async (tx) => {
+      const out: unknown[] = [];
+      for (const query of build(tx as unknown as QueueQueryHost)) {
+        out.push(await query);
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Lock transacional por conversa (F6): serializa insertQueued/
+   * insertStop concorrentes na mesma conversa sem índice único —
+   * quem espera só avalia count/not-exists depois do commit do
+   * outro, enxergando a linha dele. Solta sozinho no commit/rollback.
+   */
+  private conversationLock(host: QueueQueryHost, conversationId: string) {
+    // execute (não select sem FROM): é a forma que o batch do
+    // neon-http aceita (_prepare) e roda na mesma transação.
+    return host.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${conversationId}))`
+    );
+  }
 
   async getConversation(conversationId: string) {
     const rows = await this.db
@@ -232,29 +310,35 @@ export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
   async insertQueuedIfAllowed(
     input: Parameters<ServerQueueMessagePort["insertQueuedIfAllowed"]>[0]
   ): Promise<QueuedMessageRow | null> {
-    const db = this.db;
-    const rows = await db
-      .insert(messages)
-      .select(
-        db
-          .select({
-            id: sql`${input.id}::uuid`.as("id"),
-            conversationId: sql`${input.conversationId}::uuid`.as("conversationId"),
-            role: sql`'user'::text`.as("role"),
-            content: sql`${input.text}::text`.as("content"),
-            metadata: sql`${JSON.stringify(input.metadata)}::jsonb`.as("metadata"),
-            createdAt: sql`now()`.as("createdAt"),
-          })
-          .from(conversations)
-          .where(
-            and(
-              eq(conversations.id, input.conversationId),
-              sql`(select count(*) from messages m where m.conversation_id = ${input.conversationId}::uuid and m.metadata->>'queueState' = 'queued') < ${input.cap}`,
-              sql`not exists (select 1 from messages m where m.conversation_id = ${input.conversationId}::uuid and m.metadata->>'queueState' in ('queued','delivered','paired') and m.metadata->>'clientId' = ${input.clientId})`
+    // Lock ANTES do insert-select, na mesma transação: concorrentes
+    // da mesma conversa serializam e o segundo enxerga o commit do
+    // primeiro no count/not-exists (cap e clientId únicos sem índice).
+    const results = await this.runAtomic((host) => [
+      this.conversationLock(host, input.conversationId),
+      host
+        .insert(messages)
+        .select(
+          host
+            .select({
+              id: sql`${input.id}::uuid`.as("id"),
+              conversationId: sql`${input.conversationId}::uuid`.as("conversationId"),
+              role: sql`'user'::text`.as("role"),
+              content: sql`${input.text}::text`.as("content"),
+              metadata: sql`${JSON.stringify(input.metadata)}::jsonb`.as("metadata"),
+              createdAt: sql`now()`.as("createdAt"),
+            })
+            .from(conversations)
+            .where(
+              and(
+                eq(conversations.id, input.conversationId),
+                sql`(select count(*) from messages m where m.conversation_id = ${input.conversationId}::uuid and m.metadata->>'queueState' = 'queued') < ${input.cap}`,
+                sql`not exists (select 1 from messages m where m.conversation_id = ${input.conversationId}::uuid and m.metadata->>'queueState' in ('queued','delivered','paired') and m.metadata->>'clientId' = ${input.clientId})`
+              )
             )
-          )
-      )
-      .returning(rowSelection);
+        )
+        .returning(rowSelection),
+    ]);
+    const rows = results[1] as Array<Parameters<typeof toRow>[0]>;
     return rows[0] ? toRow(rows[0]) : null;
   }
 
@@ -277,12 +361,17 @@ export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
 
   async claimQueued(
     conversationId: string,
-    itemId: string
+    itemId: string,
+    claim?: { claimedAt: string; claimExpiresAt: string }
   ): Promise<QueuedMessageRow | null> {
+    const claimedAt = claim?.claimedAt ?? new Date().toISOString();
+    const claimExpiresAt =
+      claim?.claimExpiresAt ??
+      new Date(Date.parse(claimedAt) + SERVER_QUEUE_CLAIM_LEASE_MS).toISOString();
     const rows = await this.db
       .update(messages)
       .set({
-        metadata: sql`jsonb_set(jsonb_set(coalesce(${messages.metadata}, '{}'::jsonb), '{queueState}', '"delivered"'::jsonb), '{deliveredAt}', to_jsonb(now()::text))`,
+        metadata: sql`jsonb_set(jsonb_set(jsonb_set(jsonb_set(coalesce(${messages.metadata}, '{}'::jsonb), '{queueState}', '"delivered"'::jsonb), '{deliveredAt}', to_jsonb(${claimedAt}::text)), '{claimedAt}', to_jsonb(${claimedAt}::text)), '{claimExpiresAt}', to_jsonb(${claimExpiresAt}::text))`,
       })
       .where(
         and(
@@ -293,6 +382,30 @@ export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
       )
       .returning(rowSelection);
     return rows[0] ? toRow(rows[0]) : null;
+  }
+
+  async requeueExpiredClaims(
+    conversationId: string,
+    nowIso: string
+  ): Promise<QueuedMessageRow[]> {
+    // UPDATE único e atômico: só delivered (paired nunca), lease
+    // presente e vencido. CASE protege o cast de claimExpiresAt
+    // malformado (legado/manual) sem derrubar list/claim. Lease e
+    // deliveredAt saem para o próximo claim gravar os seus.
+    const rows = await this.db
+      .update(messages)
+      .set({
+        metadata: sql`jsonb_set(jsonb_set(coalesce(${messages.metadata}, '{}'::jsonb) - 'claimedAt' - 'claimExpiresAt' - 'deliveredAt', '{queueState}', '"queued"'::jsonb), '{requeuedAt}', to_jsonb(${nowIso}::text))`,
+      })
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          sql`${messages.metadata}->>'queueState' = 'delivered'`,
+          sql`case when ${messages.metadata}->>'claimExpiresAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' then (${messages.metadata}->>'claimExpiresAt')::timestamptz <= ${nowIso}::timestamptz else false end`
+        )
+      )
+      .returning(rowSelection);
+    return rows.map(toRow);
   }
 
   async findByClientId(
@@ -379,28 +492,34 @@ export class DrizzleServerQueueMessages implements ServerQueueMessagePort {
     };
     const existing = await findExisting();
     if (existing) return existing;
-    const db = this.db;
-    const rows = await db
-      .insert(messages)
-      .select(
-        db
-          .select({
-            id: sql`${input.id}::uuid`.as("id"),
-            conversationId: sql`${input.conversationId}::uuid`.as("conversationId"),
-            role: sql`'assistant'::text`.as("role"),
-            content: sql`${input.content}::text`.as("content"),
-            metadata: sql`${JSON.stringify(input.metadata)}::jsonb`.as("metadata"),
-            createdAt: sql`now()`.as("createdAt"),
-          })
-          .from(conversations)
-          .where(
-            and(
-              eq(conversations.id, input.conversationId),
-              sql`not exists (select 1 from messages m where m.conversation_id = ${input.conversationId}::uuid and (${matchFor(sql`m.metadata`)}))`
+    // Mesmo lock por conversa do insert da fila (F6): stops
+    // concorrentes serializam e o segundo enxerga o aviso commitado
+    // do primeiro no not-exists — sem linha duplicada e sem índice.
+    const results = await this.runAtomic((host) => [
+      this.conversationLock(host, input.conversationId),
+      host
+        .insert(messages)
+        .select(
+          host
+            .select({
+              id: sql`${input.id}::uuid`.as("id"),
+              conversationId: sql`${input.conversationId}::uuid`.as("conversationId"),
+              role: sql`'assistant'::text`.as("role"),
+              content: sql`${input.content}::text`.as("content"),
+              metadata: sql`${JSON.stringify(input.metadata)}::jsonb`.as("metadata"),
+              createdAt: sql`now()`.as("createdAt"),
+            })
+            .from(conversations)
+            .where(
+              and(
+                eq(conversations.id, input.conversationId),
+                sql`not exists (select 1 from messages m where m.conversation_id = ${input.conversationId}::uuid and (${matchFor(sql`m.metadata`)}))`
+              )
             )
-          )
-      )
-      .returning(rowSelection);
+        )
+        .returning(rowSelection),
+    ]);
+    const rows = results[1] as Array<Parameters<typeof toRow>[0]>;
     if (rows[0]) return toRow(rows[0]);
     // Corrida: outra requisição gravou primeiro — devolve a dela.
     const raced = await findExisting();
@@ -514,6 +633,72 @@ async function appendUserEventWithFreshEpoch(
   );
 }
 
+/**
+ * Conserta o registro de item AINDA queued no retry do enqueue: a
+ * linha pode ter gravado e o append do message_queued falhado (ou
+ * não havia missão ativa na primeira vez). Se o evento já existe —
+ * chave base ou a do upgrade steer — não registra de novo nem sobe
+ * época outra vez; se falta, append idempotente pela chave base
+ * (steer sobe a época uma única vez, no commit que gravar). Sem
+ * missão ativa devolve null: nada a registrar ainda.
+ */
+async function ensureQueuedEventRecorded(
+  store: RunStorePort,
+  conversationId: string,
+  item: ServerQueueItem
+): Promise<RunRecord | null> {
+  const active = await store.findActiveRunForConversation(conversationId);
+  if (!active) return null;
+  if (item.clientId) {
+    const [base, upgrade] = await Promise.all([
+      store.getEventByIdempotencyKey(active.id, item.clientId),
+      store.getEventByIdempotencyKey(active.id, `${item.clientId}:steer`),
+    ]);
+    if (base || upgrade) return active;
+  }
+  return appendUserEventWithFreshEpoch(store, conversationId, (run) => ({
+    runId: run.id,
+    epoch: run.epoch,
+    type: "message_queued",
+    actor: "user",
+    idempotencyKey: item.clientId || null,
+    advanceEpoch: item.mode === "steer",
+    payload: { messageId: item.id, mode: item.mode, preview: previewOf(item.text) },
+  }));
+}
+
+/**
+ * Antes de list/claim: delivered com lease vencido e sem pareamento
+ * volta para a fila (despacho não confirmado é redrenado, nunca
+ * perdido). Falha aqui LANÇA — listar/reivindicar por cima de um
+ * estado não-consertado arriscaria despacho duplicado.
+ */
+async function requeueExpiredClaims(
+  port: ServerQueueMessagePort,
+  conversationId: string
+): Promise<void> {
+  if (!port.requeueExpiredClaims) return;
+  await port.requeueExpiredClaims(conversationId, new Date().toISOString());
+}
+
+/**
+ * Reaper na leitura da fila (PR-2): run `running` órfão da conversa
+ * fecha como worker_lost antes de list/claim, para presença/despacho
+ * não ficarem bloqueados por um worker morto. Waiting/takeover nunca
+ * são stale; gate pendente também protege (espera vigente não morre).
+ */
+async function reapStaleActiveRun(
+  store: RunStorePort,
+  conversationId: string
+): Promise<void> {
+  const active = await store.findActiveRunForConversation(conversationId);
+  if (!active) return;
+  const now = new Date();
+  if (!isRunStale(active, now)) return;
+  if (await store.getPendingGate(active.id)) return;
+  await reapStaleRun(store, active, now);
+}
+
 // ---------------------------------------------------------------------------
 // Fila: enqueue / list / claim / discard.
 // ---------------------------------------------------------------------------
@@ -556,7 +741,8 @@ export async function enqueueServerMessage(input: {
   await requireOwnedConversation(port, input.userId, input.conversationId);
 
   // Idempotência: mesmo clientId já na fila OU já entregue devolve o
-  // existente, sem duplicar linha nem registrar evento de novo —
+  // existente, sem duplicar linha nem evento (retry de queued só
+  // conserta o message_queued se ele estiver ausente) —
   // exceto o upgrade queue→steer ("enviar agora") de item AINDA na
   // fila, que promove e sobe a época uma única vez. Item entregue
   // (claim já feito) nunca é promovido de novo: repetir o steer
@@ -591,8 +777,12 @@ export async function enqueueServerMessage(input: {
       // Saiu da fila entre a leitura e a promoção (claim concorrente):
       // devolve o que existia; o claim do outro lado é quem despacha.
     }
-    const active = await store.findActiveRunForConversation(input.conversationId);
-    return { item: existingItem, runId: active?.id ?? null, duplicate: true };
+    // Retry de item ainda queued conserta o message_queued ausente
+    // (linha gravou, evento falhou); entregue/pareado não registra.
+    const run = stillQueued
+      ? await ensureQueuedEventRecorded(store, input.conversationId, existingItem)
+      : await store.findActiveRunForConversation(input.conversationId);
+    return { item: existingItem, runId: run?.id ?? null, duplicate: true };
   }
 
   const inserted = await port.insertQueuedIfAllowed({
@@ -612,8 +802,14 @@ export async function enqueueServerMessage(input: {
     // Corrida: ou o mesmo clientId entrou primeiro, ou a fila encheu.
     const raced = await port.findByClientId(input.conversationId, clientId);
     if (raced) {
-      const active = await store.findActiveRunForConversation(input.conversationId);
-      return { item: rowToItem(raced), runId: active?.id ?? null, duplicate: true };
+      const racedItem = rowToItem(raced);
+      // Mesmo conserto do retry: quem perdeu a corrida garante o
+      // evento do item queued (append idempotente, uma vez só).
+      const run =
+        raced.metadata?.queueState === "queued"
+          ? await ensureQueuedEventRecorded(store, input.conversationId, racedItem)
+          : await store.findActiveRunForConversation(input.conversationId);
+      return { item: racedItem, runId: run?.id ?? null, duplicate: true };
     }
     throw new ServerQueueError(
       "fila_cheia",
@@ -641,9 +837,14 @@ export async function listServerQueue(input: {
   userId: string;
   conversationId: string;
   messagesPort?: ServerQueueMessagePort;
+  runStore?: RunStorePort;
 }): Promise<ServerQueueItem[]> {
   const port = input.messagesPort ?? getMessages();
   await requireOwnedConversation(port, input.userId, input.conversationId);
+  await reapStaleActiveRun(input.runStore ?? getRunStore(), input.conversationId);
+  // Claim expirado sem pareamento volta antes da leitura: a lista já
+  // mostra o item para redrenar.
+  await requeueExpiredClaims(port, input.conversationId);
   const rows = await port.listQueued(input.conversationId);
   return rows
     .map(rowToItem)
@@ -668,8 +869,19 @@ export async function claimServerMessage(input: {
   const port = input.messagesPort ?? getMessages();
   const store = input.runStore ?? getRunStore();
   await requireOwnedConversation(port, input.userId, input.conversationId);
+  await reapStaleActiveRun(store, input.conversationId);
 
-  const claimedRow = await port.claimQueued(input.conversationId, input.itemId);
+  // Antes de reivindicar: claim expirado sem pareamento volta para a
+  // fila — inclusive o próprio item, que pode ser reivindicado de
+  // novo (redespacho) em vez de ficar delivered sem turno.
+  await requeueExpiredClaims(port, input.conversationId);
+  const claimedAt = new Date();
+  const claimedRow = await port.claimQueued(input.conversationId, input.itemId, {
+    claimedAt: claimedAt.toISOString(),
+    claimExpiresAt: new Date(
+      claimedAt.getTime() + SERVER_QUEUE_CLAIM_LEASE_MS
+    ).toISOString(),
+  });
   if (!claimedRow) {
     // Já reivindicado (delivered)/descartado: uma vez só, sem duplicar.
     return { claimed: false, item: null, runId: null, eventRecorded: false };

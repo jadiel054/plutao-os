@@ -61,10 +61,16 @@ vi.mock("../computerFlow", () => ({
   supersedePendingLoginIntervention: h.supersedePendingLoginIntervention,
 }));
 
-import { parseAgentComputerInput, registrableDomain, runComputerAgentStep } from "../computerAgentTool";
+import {
+  deterministicComputerStepId,
+  parseAgentComputerInput,
+  registrableDomain,
+  runComputerAgentStep,
+} from "../computerAgentTool";
 import { FakeRunStore } from "@/lib/runs/fakeRunStore";
-import { setRunStoreForTests } from "@/lib/runs/runStore";
+import { appendRunEvent, setRunStoreForTests } from "@/lib/runs/runStore";
 import { ensureRunForStep, recordGateOpened } from "@/lib/runs/runRecorder";
+import { claimRunOwnership, getRunOwner } from "@/lib/runs/runOwner";
 
 let runStore: FakeRunStore;
 
@@ -634,5 +640,226 @@ describe("sessão cai/sem sessão com login conhecido — gate manual nomeado (r
     ];
     expect(String(request.reason)).toContain("da Kiwify");
     expect(String(request.reason)).not.toContain("dashboard");
+  });
+});
+
+describe("passo idempotente (PR-2 F9)", () => {
+  const NAV = JSON.stringify({
+    kind: "navigate",
+    url: "https://portal.test/produtos",
+    objective: "ver produtos",
+  });
+
+  function navOk() {
+    h.ensureSession.mockResolvedValue(fakeSession());
+    h.executeAction.mockResolvedValue({
+      pageUrl: "https://portal.test/produtos",
+      pageTitle: "Produtos",
+      isLogin: false,
+    });
+  }
+
+  async function stepEvents() {
+    const run = await runStore.findActiveRunForConversation("conv-1");
+    if (!run) throw new Error("run não nasceu");
+    const events = await runStore.listEvents(run.id);
+    return {
+      run,
+      started: events.filter((e) => e.type === "tool_started"),
+      finished: events.filter((e) => e.type === "tool_finished"),
+    };
+  }
+
+  it("stepSeq duplicado depois do finished → resultado registrado, ação NÃO executa 2x", async () => {
+    navOk();
+    const first = await runComputerAgentStep({ ...BASE, input: NAV, stepSeq: 3 });
+    const second = await runComputerAgentStep({ ...BASE, input: NAV, stepSeq: 3 });
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    expect(JSON.parse(second.ok ? second.output : "")).toMatchObject({
+      status: "ACTION_OK",
+      pageUrl: "https://portal.test/produtos",
+      pageTitle: "Produtos",
+      duplicate: true,
+    });
+    expect(h.executeAction).toHaveBeenCalledTimes(1);
+    const { started, finished } = await stepEvents();
+    expect(started).toHaveLength(1);
+    expect(finished).toHaveLength(1);
+    // stepId determinístico da identidade, gravado como correlation.
+    expect(started[0]!.correlationId).toBe(
+      deterministicComputerStepId({
+        runId: started[0]!.runId,
+        epoch: started[0]!.epoch,
+        tool: "computer",
+        action: { kind: "navigate", url: "https://portal.test/produtos" },
+        occurrence: "seq:3",
+      })
+    );
+  });
+
+  it("repetido legítimo com stepSeq novo executa de novo (args idênticos)", async () => {
+    navOk();
+    const first = await runComputerAgentStep({ ...BASE, input: NAV, stepSeq: 3 });
+    const second = await runComputerAgentStep({ ...BASE, input: NAV, stepSeq: 4 });
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    expect(JSON.parse(second.ok ? second.output : "")).not.toMatchObject({ duplicate: true });
+    expect(h.executeAction).toHaveBeenCalledTimes(2);
+    const { started, finished } = await stepEvents();
+    expect(started).toHaveLength(2);
+    expect(finished).toHaveLength(2);
+    expect(started[0]!.correlationId).not.toBe(started[1]!.correlationId);
+  });
+
+  it("sem stepSeq: repetido legítimo em sequência executa (occurrence sobe pelo finished)", async () => {
+    navOk();
+    const first = await runComputerAgentStep({ ...BASE, input: NAV });
+    const second = await runComputerAgentStep({ ...BASE, input: NAV });
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    expect(h.executeAction).toHaveBeenCalledTimes(2);
+    const { started } = await stepEvents();
+    expect(started.map((e) => e.payload.stepOccurrence)).toEqual(["occ:0", "occ:1"]);
+  });
+
+  it("sem stepSeq: duplicado concorrente em voo → STEP_IN_FLIGHT, clique/ação uma vez só", async () => {
+    h.ensureSession.mockResolvedValue(fakeSession());
+    let release!: (value: unknown) => void;
+    h.executeAction.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        })
+    );
+    const firstPromise = runComputerAgentStep({ ...BASE, input: NAV });
+    // Espera o primeiro passo estar em voo (tool_started gravado e
+    // ação pendurada) antes de disparar o duplicado.
+    await vi.waitFor(() => expect(h.executeAction).toHaveBeenCalledTimes(1));
+    const second = await runComputerAgentStep({ ...BASE, input: NAV });
+    expect(second).toMatchObject({ ok: false, error: "STEP_IN_FLIGHT" });
+    release({
+      pageUrl: "https://portal.test/produtos",
+      pageTitle: "Produtos",
+      isLogin: false,
+    });
+    const first = await firstPromise;
+    expect(first.ok).toBe(true);
+    expect(h.executeAction).toHaveBeenCalledTimes(1);
+    const { started, finished } = await stepEvents();
+    expect(started).toHaveLength(1);
+    expect(finished).toHaveLength(1);
+  });
+
+  it("tool_started existente sem finished (pré-semeado) → STEP_IN_FLIGHT, nada executa", async () => {
+    navOk();
+    const run = await ensureRunForStep({
+      userId: "user-1",
+      botId: null,
+      conversationId: "conv-1",
+      objective: "ver produtos",
+      explicitNewRequest: true,
+      store: runStore,
+    });
+    const stepId = deterministicComputerStepId({
+      runId: run.id,
+      epoch: run.epoch,
+      tool: "computer",
+      action: { kind: "navigate", url: "https://portal.test/produtos" },
+      occurrence: "seq:7",
+    });
+    await appendRunEvent(runStore, {
+      runId: run.id,
+      epoch: run.epoch,
+      type: "tool_started",
+      actor: "tool",
+      correlationId: stepId,
+      idempotencyKey: `${stepId}:tool_started`,
+      payload: { tool: "computer", actionKind: "navigate" },
+    });
+    const result = await runComputerAgentStep({ ...BASE, input: NAV, stepSeq: 7 });
+    expect(result).toMatchObject({ ok: false, error: "STEP_IN_FLIGHT" });
+    expect(h.executeAction).not.toHaveBeenCalled();
+  });
+
+  it("tool_finished com output no payload → duplicado devolve o output registrado", async () => {
+    navOk();
+    const run = await ensureRunForStep({
+      userId: "user-1",
+      botId: null,
+      conversationId: "conv-1",
+      objective: "ver produtos",
+      explicitNewRequest: true,
+      store: runStore,
+    });
+    const stepId = deterministicComputerStepId({
+      runId: run.id,
+      epoch: run.epoch,
+      tool: "computer",
+      action: { kind: "navigate", url: "https://portal.test/produtos" },
+      occurrence: "seq:9",
+    });
+    await appendRunEvent(runStore, {
+      runId: run.id,
+      epoch: run.epoch,
+      type: "tool_started",
+      actor: "tool",
+      correlationId: stepId,
+      idempotencyKey: `${stepId}:tool_started`,
+      payload: { tool: "computer", actionKind: "navigate" },
+    });
+    await appendRunEvent(runStore, {
+      runId: run.id,
+      epoch: run.epoch,
+      type: "tool_finished",
+      actor: "tool",
+      correlationId: stepId,
+      idempotencyKey: `${stepId}:tool_finished`,
+      payload: {
+        tool: "computer",
+        actionKind: "navigate",
+        ok: true,
+        status: "ACTION_OK",
+        output: JSON.stringify({ status: "ACTION_OK", pageTitle: "Registrado" }),
+      },
+    });
+    const result = await runComputerAgentStep({ ...BASE, input: NAV, stepSeq: 9 });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(result.ok ? result.output : "")).toMatchObject({
+      status: "ACTION_OK",
+      pageTitle: "Registrado",
+      duplicate: true,
+    });
+    expect(h.executeAction).not.toHaveBeenCalled();
+  });
+
+  it("dono de outro worker com lease vigente → RUN_OWNED_BY_OTHER, nada executa nem registra passo", async () => {
+    navOk();
+    const run = await ensureRunForStep({
+      userId: "user-1",
+      botId: null,
+      conversationId: "conv-1",
+      objective: "ver produtos",
+      explicitNewRequest: true,
+      store: runStore,
+    });
+    await claimRunOwnership(runStore, run.id, "worker-outro-processo", new Date());
+    const result = await runComputerAgentStep({ ...BASE, input: NAV, stepSeq: 1 });
+    expect(result).toMatchObject({ ok: false, error: "RUN_OWNED_BY_OTHER" });
+    expect(h.executeAction).not.toHaveBeenCalled();
+    const events = await runStore.listEvents(run.id);
+    expect(events.filter((e) => e.type === "tool_started")).toHaveLength(0);
+    // Dono continua sendo o outro worker (claim não roubou o lease).
+    expect(getRunOwner((await runStore.getRun(run.id))!)?.workerId).toBe(
+      "worker-outro-processo"
+    );
+  });
+
+  it("passo vencedor grava o dono do processo no run", async () => {
+    navOk();
+    const result = await runComputerAgentStep({ ...BASE, input: NAV, stepSeq: 1 });
+    expect(result.ok).toBe(true);
+    const { run } = await stepEvents();
+    expect(getRunOwner(run)?.workerId).toMatch(/^worker:\d+:/);
   });
 });

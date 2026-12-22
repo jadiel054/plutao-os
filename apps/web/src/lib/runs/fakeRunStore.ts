@@ -22,7 +22,20 @@ import type {
   RunEventRecord,
   RunRecord,
   RunStorePort,
+  UpdateRunBudgetCasInput,
 } from "./runStore";
+
+/** Igualdade jsonb do PG é semântica (ordem de chave não importa). */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
 
 function uniqueError(index: string): Error {
   return new Error(
@@ -329,6 +342,27 @@ export class FakeRunStore implements RunStorePort {
       this.runs.set(run.id,run);
       this.events.push({id:c.firstEvent.id,runId:run.id,epoch:1,seq:1,type:"plan_updated",actor:c.firstEvent.actor,correlationId:c.firstEvent.correlationId,idempotencyKey:c.firstEvent.idempotencyKey,payload:c.firstEvent.payload,createdAt:now});
       return {committed:true as const,run:{...run}};
+    });
+  }
+
+  async updateRunBudgetCas(
+    input: UpdateRunBudgetCasInput
+  ): Promise<{ updated: true } | { updated: false; reason: "conflict" }> {
+    // Serializado como o lock de linha do UPDATE real; CAS em
+    // epoch/last_seq/budget, sem tocar status/updated_at (igual ao PG).
+    return this.serialized(() => {
+      this.maybeFailWrite();
+      const run = this.runs.get(input.runId);
+      if (
+        !run ||
+        run.epoch !== input.expectedEpoch ||
+        run.lastSeq !== input.expectedLastSeq ||
+        canonicalJson(run.budget) !== canonicalJson(input.expectedBudget)
+      ) {
+        return { updated: false as const, reason: "conflict" as const };
+      }
+      run.budget = input.budget;
+      return { updated: true as const };
     });
   }
 }

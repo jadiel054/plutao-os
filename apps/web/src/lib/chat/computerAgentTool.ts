@@ -19,21 +19,30 @@
  *    após o login ele continua usando a SESSÃO autenticada (cookies vivem
  *    no navegador, não no agente).
  */
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
 import {
   conversationStoppedAfter,
   ensureRunForStep,
   gateKindForIntervention,
   recordBlockedByGate,
-  recordToolFinished,
-  recordToolStarted,
   runFenceState,
   RunFencedError,
   RUN_STEER_MESSAGE,
   RUN_STOPPED_MESSAGE,
   type RunRecord,
 } from "@/lib/runs/runRecorder";
+import {
+  appendRunEvent,
+  getRunStore,
+  type RunEventRecord,
+} from "@/lib/runs/runStore";
+import { RunTransitionError, StaleRunEpochError } from "@plutao/domain";
+import {
+  claimRunOwnership,
+  getProcessWorkerId,
+  startRunOwnershipHeartbeat,
+} from "@/lib/runs/runOwner";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import {
   ComputerProviderError,
@@ -183,6 +192,165 @@ export function parseAgentComputerInput(raw: string): ParsedAgentComputerInput |
   return null;
 }
 
+/**
+ * PASSO IDEMPOTENTE (PR-2 F9): stepId determinístico, não randomUUID.
+ *
+ * O loop (buildRunner/dispatcher) NÃO passa contador de passo hoje —
+ * conferido: dispatchChatBuildTool e o dispatcher chamam sem seq. Por
+ * isso a identidade do passo é derivada do estado durável:
+ *
+ *   stepId = hash(runId + epoch + tool + args normalizados + occurrence)
+ *
+ * - `occurrence` automática = nº de tool_finished JÁ registrados com
+ *   os mesmos args neste run/época (sondagem por idempotencyKey
+ *   `<stepId>:tool_finished`, occ 0,1,2…). Repetido legítimo em
+ *   sequência (clicar "próximo" de novo, reler a tela) tem o finished
+ *   anterior no log → occurrence sobe → stepId novo → executa.
+ * - Duplicado concorrente/em voo (mesmos args, finished ainda não
+ *   existe) deriva o MESMO stepId → o claim tool_started por
+ *   idempotencyKey perde a corrida → STEP_IN_FLIGHT, sem duplicar o
+ *   clique. Base lastSeq sozinha não servia: duplicado que chega
+ *   depois do tool_started leria lastSeq novo e executaria de novo.
+ * - `stepSeq` explícito do chamador (contador do loop, quando ele
+ *   passar a mandar) substitui a occurrence: retry com o mesmo
+ *   stepSeq depois do finished devolve o resultado registrado sem
+ *   reexecutar; stepSeq novo é passo novo mesmo com args idênticos.
+ * - Limite honesto: sem stepSeq, retry sequencial DEPOIS do finished
+ *   é indistinguível de repetido legítimo e executa (occurrence nova).
+ *   Quem precisa de exactly-once pós-conclusão manda stepSeq.
+ *
+ * Args = só a AÇÃO (objective/currentStep/nextAction são metadado do
+ * modelo e não mudam o efeito físico; incluí-los deixaria o modelo
+ * duplicar o clique reformulando o objetivo). Texto digitado entra só
+ * no hash — nunca gravado no payload do log.
+ */
+export function normalizeComputerActionArgs(
+  action: ParsedAgentComputerInput["action"]
+): Record<string, unknown> {
+  const label =
+    "label" in action && action.label
+      ? action.label.trim().toLowerCase().replace(/\s+/g, " ")
+      : undefined;
+  switch (action.kind) {
+    case "navigate":
+      return { kind: action.kind, url: action.url.trim() };
+    case "click":
+      return {
+        kind: action.kind,
+        ...(action.index !== undefined ? { index: action.index } : {}),
+        ...(label ? { label } : {}),
+      };
+    case "type":
+      return {
+        kind: action.kind,
+        ...(action.index !== undefined ? { index: action.index } : {}),
+        ...(label ? { label } : {}),
+        text: action.text,
+        submit: action.submit === true,
+      };
+    case "scroll":
+      return {
+        kind: action.kind,
+        x: action.x,
+        y: action.y,
+        deltaX: action.deltaX,
+        deltaY: action.deltaY,
+      };
+    default:
+      return { kind: action.kind };
+  }
+}
+
+function stableStringify(value: Record<string, unknown>): string {
+  return JSON.stringify(
+    Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+  );
+}
+
+export function computerStepArgsHash(
+  action: ParsedAgentComputerInput["action"]
+): string {
+  return createHash("sha256")
+    .update(stableStringify(normalizeComputerActionArgs(action)))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+export function deterministicComputerStepId(input: {
+  runId: string;
+  epoch: number;
+  tool: string;
+  action: ParsedAgentComputerInput["action"];
+  /** "occ:<n>" automática ou "seq:<n>" explícita do chamador. */
+  occurrence: string;
+}): string {
+  const digest = createHash("sha256")
+    .update(
+      [
+        input.runId,
+        String(input.epoch),
+        input.tool,
+        computerStepArgsHash(input.action),
+        input.occurrence,
+      ].join("\0")
+    )
+    .digest("hex")
+    .slice(0, 32);
+  return `step_${digest}`;
+}
+
+/**
+ * Resultado já registrado de um passo duplicado (tool_finished com a
+ * mesma chave): devolve o payload gravado sem reexecutar a ação. O
+ * output completo não é gravado no log (página pode ser grande/
+ * sensível; payload trunca em 500) — se um dia estiver no payload,
+ * ele volta; senão o resultado é remontado de status/pageUrl/título.
+ */
+function recordedStepResult(tool: ToolName, finished: RunEventRecord): ToolResult {
+  const payload = finished.payload ?? {};
+  if (payload.ok === false) {
+    return toolFailure(
+      tool,
+      typeof payload.error === "string" && payload.error ? payload.error : "ACTION_FAILED",
+      "Este passo já foi executado e falhou com esse resultado registrado — não repeti a ação. Para tentar de novo de propósito, avance o passo (novo stepSeq/ocorrência)."
+    );
+  }
+  const recordedOutput =
+    typeof payload.output === "string" && payload.output
+      ? payload.output
+      : typeof payload.result === "string" && payload.result
+        ? payload.result
+        : null;
+  if (recordedOutput) {
+    try {
+      const parsed = JSON.parse(recordedOutput) as Record<string, unknown>;
+      return {
+        ok: true,
+        tool,
+        input: "",
+        output: JSON.stringify({ ...parsed, duplicate: true }),
+        durationMs: 0,
+      };
+    } catch {
+      return { ok: true, tool, input: "", output: recordedOutput, durationMs: 0 };
+    }
+  }
+  return {
+    ok: true,
+    tool,
+    input: "",
+    output: JSON.stringify({
+      status: typeof payload.status === "string" && payload.status ? payload.status : "ACTION_OK",
+      pageUrl: typeof payload.pageUrl === "string" ? payload.pageUrl : null,
+      pageTitle: typeof payload.pageTitle === "string" ? payload.pageTitle : null,
+      duplicate: true,
+      detail:
+        "passo idêntico já executado neste run — devolvi o resultado registrado sem repetir a ação no navegador.",
+    }),
+    durationMs: 0,
+  };
+}
+
 const lastSnapshotBySession = new Map<string, PageSnapshot>();
 const SNAPSHOT_CACHE_MAX = 50;
 
@@ -315,6 +483,19 @@ export async function runComputerAgentStep(opts: {
   botId?: string | null;
   /** Início do fluxo: stop/steer posteriores barram este passo tardio. */
   flowStartedAtMs?: number;
+  /**
+   * Contador de passo do loop, quando o chamador tiver um (F9): retry
+   * com o mesmo stepSeq é o MESMO passo (resultado registrado, sem
+   * reexecutar); stepSeq novo é passo novo. Ausente = occurrence
+   * derivada dos tool_finished do run (ver deterministicComputerStepId).
+   */
+  stepSeq?: number;
+  /**
+   * Worker dono do lease (PR-2): ausente = worker deste processo
+   * (pid+uuid). Loop/retomada do mesmo processo compartilham o dono;
+   * outro processo com lease vigente barra o passo duplicado.
+   */
+  workerId?: string;
 }): Promise<ToolResult> {
   const tool: ToolName = opts.tool ?? "computer";
   if (!opts.conversationId) {
@@ -657,28 +838,133 @@ export async function runComputerAgentStep(opts: {
         );
   }
 
-  // FATIA A: run vigente + tool_started registrados ANTES de qualquer
-  // ação no navegador. Falha de registro = falha fechada: nenhum
-  // comando é executado sem o estado gravado (migration 0057 precisa
-  // estar aplicada antes deste código ir a produção).
-  const stepId = randomUUID();
+  // FATIA A + F9: run vigente + claim tool_started registrados ANTES
+  // de qualquer ação no navegador. Falha de registro = falha fechada:
+  // nenhum comando é executado sem o estado gravado. O claim vai por
+  // appendRunEvent direto (não recordToolStarted) porque só ele
+  // devolve `duplicate` — é o que separa quem executa de quem chegou
+  // duplicado na mesma identidade de passo.
+  const explicitStepSeq =
+    typeof opts.stepSeq === "number" &&
+    Number.isInteger(opts.stepSeq) &&
+    opts.stepSeq >= 0
+      ? opts.stepSeq
+      : null;
   let run: RunRecord;
+  let stepId = "";
+  let stepOccurrence = "";
+  // Heartbeat do dono durante o passo; limpo no finally da execução.
+  let stopOwnershipHeartbeat: (() => void) | null = null;
   try {
     run = await ensureRunForStep({
       userId: opts.userId,
       botId,
       conversationId: opts.conversationId,
       objective: parsed.objective?.trim() || "tarefa no navegador remoto",
-      explicitNewRequest: parsed.explicitNewRequest === true,
+      // stepSeq identifica passo DESTE run: retry dele nunca supersede
+      // o próprio run como "pedido novo".
+      explicitNewRequest:
+        parsed.explicitNewRequest === true && explicitStepSeq === null,
       flowStartedAtMs: opts.flowStartedAtMs,
     });
-    run = await recordToolStarted(run, {
-      stepId,
-      actionKind: parsed.action.kind,
-      objective: parsed.objective,
-      currentStep: parsed.currentStep,
-      pageUrl: parsed.action.kind === "navigate" ? parsed.action.url : null,
+    const store = getRunStore();
+    const stepIdFor = (occurrence: string) =>
+      deterministicComputerStepId({
+        runId: run.id,
+        epoch: run.epoch,
+        tool,
+        action: parsed.action,
+        occurrence,
+      });
+    if (explicitStepSeq !== null) {
+      stepOccurrence = `seq:${explicitStepSeq}`;
+      stepId = stepIdFor(stepOccurrence);
+      const finished = await store.getEventByIdempotencyKey(
+        run.id,
+        `${stepId}:tool_finished`
+      );
+      if (finished) {
+        await ephemeralRef.current?.close().catch(() => undefined);
+        return recordedStepResult(tool, finished);
+      }
+    } else {
+      // Occurrence automática: primeira occ sem tool_finished. Passo
+      // idêntico já concluído sobe a occurrence (repetido legítimo
+      // executa); em voo mantém a occ e cai no claim duplicado abaixo.
+      let occurrence = 0;
+      for (;;) {
+        stepOccurrence = `occ:${occurrence}`;
+        stepId = stepIdFor(stepOccurrence);
+        const finished = await store.getEventByIdempotencyKey(
+          run.id,
+          `${stepId}:tool_finished`
+        );
+        if (!finished) break;
+        occurrence += 1;
+        if (occurrence > 10_000) {
+          throw new Error("occurrence de passo idêntico estourou o limite de sondagem");
+        }
+      }
+    }
+    // DONO DO RUN (PR-2): claim do lease ANTES de executar. Outro
+    // worker com lease vigente = execução duplicada em outra
+    // instância — não executa, não registra tool_started. Resultado
+    // já registrado (stepSeq duplicado) voltou acima sem precisar do
+    // lease: devolver o registrado não é executar de novo.
+    const workerId = opts.workerId ?? getProcessWorkerId();
+    const ownership = await claimRunOwnership(store, run.id, workerId, new Date());
+    if (!ownership.claimed) {
+      await ephemeralRef.current?.close().catch(() => undefined);
+      return ownership.reason === "owned_by_other"
+        ? toolFailure(
+            tool,
+            "RUN_OWNED_BY_OTHER",
+            "Esta tarefa já está sendo executada por outro processo — não executei o passo duplicado. Confira o andamento dela antes de repetir."
+          )
+        : toolFailure(
+            tool,
+            "RUN_STATE_UNAVAILABLE",
+            "Não consegui assumir a execução desta tarefa agora — nenhuma ação executada; tente de novo."
+          );
+    }
+    run = ownership.run;
+    const claim = await appendRunEvent(store, {
+      runId: run.id,
+      epoch: run.epoch,
+      type: "tool_started",
+      actor: "tool",
+      correlationId: stepId,
+      idempotencyKey: `${stepId}:tool_started`,
+      payload: {
+        tool: "computer",
+        actionKind: parsed.action.kind,
+        objective: parsed.objective,
+        currentStep: parsed.currentStep,
+        pageUrl:
+          parsed.action.kind === "navigate" ? parsed.action.url : undefined,
+        stepArgsHash: computerStepArgsHash(parsed.action),
+        stepOccurrence,
+      },
     });
+    run = claim.run;
+    if (claim.duplicate) {
+      await ephemeralRef.current?.close().catch(() => undefined);
+      // Corrida fechou entre a sondagem e o claim: se já terminou,
+      // devolve o registrado; senão é passo em voo — não duplicar o
+      // clique/digitação, erro retomável para o loop conferir depois.
+      const finished = await store
+        .getEventByIdempotencyKey(run.id, `${stepId}:tool_finished`)
+        .catch(() => null);
+      if (finished) return recordedStepResult(tool, finished);
+      return toolFailure(
+        tool,
+        "STEP_IN_FLIGHT",
+        "Um passo idêntico já está em execução neste run — não dupliquei a ação no navegador. Confira a tela/resultado dele antes de repetir; se for um passo novo de propósito, avance o contador do loop."
+      );
+    }
+    // Passo vencedor: heartbeat renova o lease durante a ação (passo
+    // longo não vira órfão); stop no finally da execução, sempre.
+    stopOwnershipHeartbeat = startRunOwnershipHeartbeat(store, run.id, workerId);
   } catch (err) {
     await ephemeralRef.current?.close().catch(() => undefined);
     if (err instanceof RunFencedError) {
@@ -705,16 +991,43 @@ export async function runComputerAgentStep(opts: {
     pageTitle?: string | null;
   }): Promise<ToolResult | null> => {
     try {
-      const finished = await recordToolFinished(run, {
-        stepId,
-        actionKind: parsed.action.kind,
-        ...input,
-      });
-      run = finished.run;
-      if (finished.discarded) {
+      // Mesmo contrato do recordToolFinished (fencing descarta saída
+      // tardia), com stepArgsHash/occurrence no payload para a
+      // sondagem de occurrence e o resultado registrado do duplicado.
+      let discarded = false;
+      try {
+        const appended = await appendRunEvent(getRunStore(), {
+          runId: run.id,
+          epoch: run.epoch,
+          type: "tool_finished",
+          actor: "tool",
+          correlationId: stepId,
+          idempotencyKey: `${stepId}:tool_finished`,
+          payload: {
+            tool: "computer",
+            actionKind: parsed.action.kind,
+            ok: input.ok,
+            status: input.status,
+            error: input.error,
+            pageUrl: input.pageUrl ?? undefined,
+            pageTitle: input.pageTitle ?? undefined,
+            stepArgsHash: computerStepArgsHash(parsed.action),
+            stepOccurrence,
+          },
+        });
+        run = appended.run;
+      } catch (err) {
+        if (err instanceof StaleRunEpochError || err instanceof RunTransitionError) {
+          discarded = true;
+          run = (await getRunStore().getRun(run.id)) ?? run;
+        } else {
+          throw err;
+        }
+      }
+      if (discarded) {
         // Saída tardia descartada pelo fencing: nomeia stop/steer e
         // NUNCA segue para gate/checkpoint/intervenção.
-        return finished.run.status === "stopped"
+        return run.status === "stopped"
           ? toolFailure(tool, "STOPPED_BY_USER", RUN_STOPPED_MESSAGE)
           : toolFailure(tool, "STEER_REDIRECTED", RUN_STEER_MESSAGE);
       }
@@ -1278,6 +1591,7 @@ export async function runComputerAgentStep(opts: {
       error instanceof Error ? error.message : "falha ao executar ação no navegador remoto"
     );
   } finally {
+    stopOwnershipHeartbeat?.();
     await ephemeralRef.current?.close().catch(() => undefined);
   }
 }
