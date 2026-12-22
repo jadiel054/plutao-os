@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { asc, eq } from "drizzle-orm";
-import { conversations, messages } from "@plutao/db";
+import { conversations, messages, type Db } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { extractGateIdsFromMessages, lookupGatesForUser, reconstructMessagesGateStatus } from "@/lib/chat/gateLookup";
@@ -78,6 +78,38 @@ const MAX_LOCAL_CONTENT = 24_000;
  * mantendo compatibilidade com o histórico cloud (mesma tabela/messages).
  * Idempotência: metadata.clientMessageId — reenvio/retry não duplica.
  */
+type QueryHost = Pick<Db, "insert" | "update">;
+
+/**
+ * Executa insert+update atomicamente em ambos os drivers:
+ * Neon HTTP usa db.batch (transação do endpoint HTTP); drivers com
+ * transação interativa, como node-postgres nos testes, usam transaction.
+ */
+async function runAtomic(
+  db: Db,
+  build: (host: QueryHost) => Array<PromiseLike<unknown>>
+): Promise<unknown[]> {
+  const httpDb = db as Db & {
+    batch?: (queries: Array<PromiseLike<unknown>>) => Promise<unknown[]>;
+  };
+  const isNeonHttp =
+    typeof httpDb.batch === "function" &&
+    (db as unknown as { session?: { constructor?: { name?: string } } }).session
+      ?.constructor?.name !== "NodePgSession";
+
+  if (isNeonHttp && httpDb.batch) {
+    return httpDb.batch(build(db));
+  }
+
+  return db.transaction(async (tx) => {
+    const results: unknown[] = [];
+    for (const query of build(tx as unknown as QueryHost)) {
+      results.push(await query);
+    }
+    return results;
+  });
+}
+
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -137,23 +169,21 @@ export async function POST(
       metadata: { origin: "local", model: localModel, ...(clientMessageId ? { clientMessageId } : {}) },
       createdAt: new Date(now.getTime() + 10),
     });
-    // Idempotência ATÔMICA: índice único parcial (migration 0034) sobre
-    // (conversation_id, role, metadata->>clientMessageId). A corrida de duas
-    // requisições simultâneas é resolvida pelo banco (ON CONFLICT DO NOTHING),
-    // e o par user+assistant é gravado em UMA transação.
-    const inserted = await db.transaction(async (tx) => {
-      const rows = await tx
+    // Idempotência ATÔMICA: o índice único parcial (migration 0034) resolve
+    // corridas no banco. Neon HTTP não suporta transaction interativa:
+    // nesse driver, insert + update precisam ir no batch transacional do Neon.
+    const insertedResults = await runAtomic(db, (host) => [
+      host
         .insert(messages)
         .values(values)
         .onConflictDoNothing()
-        .returning({ id: messages.id });
-      await tx
-      .update(conversations)
-      .set({ updatedAt: new Date() })
-      .where(eq(conversations.id, id));
-      return rows;
-    });
-
+        .returning({ id: messages.id }),
+      host
+        .update(conversations)
+        .set({ updatedAt: new Date() })
+        .where(eq(conversations.id, id)),
+    ]);
+    const inserted = insertedResults[0] as Array<{ id: string }>;
     const persisted = inserted.length > 0;
     return NextResponse.json({ persisted, duplicate: !persisted && values.length > 0 });
   } catch (err) {
