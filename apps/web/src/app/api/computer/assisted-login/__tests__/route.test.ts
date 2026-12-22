@@ -145,7 +145,12 @@ describe("POST /api/computer/assisted-login (Fatia B)", () => {
     );
     const resumeArg = h.resumeAfterHumanReturn.mock.calls[0]?.[0] as {
       context: string;
+      runId?: string | null;
+      gateId?: string | null;
     };
+    // PR-2: identidade do gate resolvido atravessa para o claim estável.
+    expect(resumeArg.runId).toBe(run.id);
+    expect(resumeArg.gateId).toBe(gate.id);
     expect(resumeArg.context).toContain("ver produtos na Kiwify");
     expect(resumeArg.context).not.toContain("Mercado Livre");
   });

@@ -132,6 +132,10 @@ export async function POST(request: Request) {
         ? `Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original: ${objective}. Leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.`
         : "Login feito com sucesso. Continue agora, sem esperar novo pedido, a tarefa original desta conversa até concluir: leia a tela autenticada (kind read), identifique botões/campos, clique/digite/role/navegue e conclua com evidência.",
       botId,
+      // Identidade desta devolução (PR-2): gate resolvido acima vira
+      // o claim estável resume:<gateId> da retomada.
+      runId: gateResolution.run?.id ?? null,
+      gateId: gateResolution.gate?.id ?? null,
     }).catch(() => null);
     return NextResponse.json({
       ok: true,

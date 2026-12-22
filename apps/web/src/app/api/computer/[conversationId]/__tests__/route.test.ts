@@ -171,7 +171,9 @@ describe("POST release gateOutcome", () => {
       runId: run.id,
       expectedGateId: gate.id,
     });
-    expect(h.resumeAfterHumanReturn).toHaveBeenCalled();
+    expect(h.resumeAfterHumanReturn).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: run.id, gateId: gate.id })
+    );
   });
 
   it("gateOutcome inválido → 400, nada muda", async () => {

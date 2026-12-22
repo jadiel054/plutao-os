@@ -391,7 +391,7 @@ export function BotConversation({
       }
       queueRef.current = queueRef.current.filter((queued) => queued.id !== next.id);
       setQueue(queueRef.current);
-      await send(next.text, next.conversationId, { alreadyPersisted: Boolean(serverId), artifacts: next.artifacts });
+      await send(next.text, next.conversationId, { alreadyPersisted: Boolean(serverId), artifacts: next.artifacts, clientId: next.id });
     } finally {
       dispatchingRef.current = false;
     }
@@ -469,7 +469,7 @@ export function BotConversation({
           ? "Redirecionei para a sua mensagem nova — a tarefa anterior ficou no histórico e a espera de login continua aberta no card seguro."
           : "Redirecionei para a sua mensagem nova — a tarefa anterior ficou registrada no histórico."
       );
-      await send(item.text, item.conversationId, { alreadyPersisted: Boolean(serverId), artifacts: item.artifacts });
+      await send(item.text, item.conversationId, { alreadyPersisted: Boolean(serverId), artifacts: item.artifacts, clientId: item.id });
     } finally {
       dispatchingRef.current = false;
       sendNowInFlightRef.current.delete(item.id);
@@ -501,7 +501,7 @@ export function BotConversation({
   async function send(
     rawText?: string,
     originConversationId?: string | null,
-    opts: { alreadyPersisted?: boolean; artifacts?: ArtifactRef[] } = {}
+    opts: { alreadyPersisted?: boolean; artifacts?: ArtifactRef[]; clientId?: string } = {}
   ) {
     const raw = (rawText ?? draftRef.current).trim();
     if (!raw && !(opts.artifacts?.length || pendingArtifacts.length)) return;
@@ -571,6 +571,10 @@ export function BotConversation({
         id = createData.conversation.id;
         setConversationId(id);
       }
+      // Turno idempotente (PR-2): clientId do corpo = o da
+      // pré-gravação. Direto é o id da mensagem nova; fila/steer já
+      // pré-gravados é o id do item (opts.clientId).
+      const turnClientId = opts.alreadyPersisted ? opts.clientId : userMsg.id;
       // Mensagem gravada no histórico ANTES de executar: abort/stop/
       // steer não apagam mais a tarefa da conversa.
       if (!opts.alreadyPersisted && id) {
@@ -598,6 +602,7 @@ export function BotConversation({
           botId,
           stream: true,
           artifactIds: artifacts.map((a) => a.id),
+          clientId: turnClientId ?? null,
         }),
       });
 

@@ -351,6 +351,10 @@ export async function POST(
           context,
           contextConversationId,
           botId,
+          // Identidade desta devolução (PR-2): o gate resolvido na
+          // devolução vira o claim estável resume:<gateId>.
+          runId: gateResolution.run?.id ?? null,
+          gateId: gateResolution.gate?.id ?? null,
         });
         if (!resume.resumed) {
           console.error(
