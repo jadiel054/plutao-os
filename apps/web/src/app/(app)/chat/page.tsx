@@ -700,7 +700,7 @@ function ChatPageInner() {
           nextMsg.artifacts ?? [],
           nextMsg.context?.history,
           nextMsg.context,
-          { alreadyPersisted: Boolean(serverId) }
+          { alreadyPersisted: Boolean(serverId), clientId: nextMsg.id }
         );
         return;
       }
@@ -1695,7 +1695,7 @@ function ChatPageInner() {
     activeArtifacts: ArtifactRef[],
     overrideMessages?: Message[],
     sendContext?: QuickSendContext,
-    opts: { alreadyPersisted?: boolean } = {}
+    opts: { alreadyPersisted?: boolean; clientId?: string } = {}
   ) {
     // Turno marca execução SINCRONAMENTE: Enter durante a criação da
     // conversa/pré-gravação enfileira, nunca abre turno/conversa nova.
@@ -1733,6 +1733,7 @@ function ChatPageInner() {
       setMessages(newMessages);
     }
 
+    const turnClientId = opts.clientId ?? (!opts.alreadyPersisted && !overrideMessages ? newMessages[newMessages.length - 1]?.id : undefined);
     inputMessageRef.current = "";
     setInputMessage("");
     setPendingArtifacts([]);
@@ -1937,7 +1938,7 @@ function ChatPageInner() {
         const persisted = await prePersistUserMessage({
           conversationId: resolvedConversationId,
           text,
-          clientId: newMessages[newMessages.length - 1]?.id ?? crypto.randomUUID(),
+          clientId: turnClientId ?? crypto.randomUUID(),
         });
         if (!persisted) {
           addToast(
@@ -1965,6 +1966,7 @@ function ChatPageInner() {
           modelId: selectedCloudModelId,
           effort,
           stream: true,
+          clientId: turnClientId ?? null,
         }),
         signal: controller.signal,
       });
@@ -2560,7 +2562,7 @@ function ChatPageInner() {
       targetItem.artifacts ?? [],
       targetItem.context?.history,
       targetItem.context,
-      { alreadyPersisted: Boolean(serverId) }
+      { alreadyPersisted: Boolean(serverId), clientId: targetItem.id }
     );
   }
 
