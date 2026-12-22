@@ -16,7 +16,8 @@ export async function persistMessagePair(
   conversationId: string | null,
   userText: string,
   assistantText: string,
-  metadata?: Record<string, unknown>
+  metadata?: Record<string, unknown>,
+  opts?: { clientId?: string | null }
 ) {
   if (!conversationId) return;
   try {
@@ -24,45 +25,89 @@ export async function persistMessagePair(
     const safeUserText = sanitizeText(userText);
     // Escrita já nasce limpa: evidência/JSON de tool nunca grava cru.
     const safeAssistantText = sanitizeAssistantHistoryContent(sanitizeText(assistantText));
+    const clientId = opts?.clientId?.trim() ? opts.clientId.trim().slice(0, 128) : null;
     // A mensagem do usuário já foi gravada ANTES da execução (claim da
-    // fila = queueState "delivered", histórico desde o início do
-    // turno): o par consome essa linha (→ "paired") e grava só o
-    // assistente — sem duplicar o texto no histórico. Sem linha
-    // entregue (convidado/legado/falha de pré-gravação), par normal.
+    // fila = queueState "delivered"; claim do turno = paired/executing,
+    // histórico desde o início do turno): o par consome essa linha
+    // (→ paired/paired) e grava só o assistente — sem duplicar o texto
+    // no histórico. Com clientId a identidade manda (não o conteúdo);
+    // sem ele, legado por conteúdo+delivered. Sem linha pré-gravada
+    // (convidado/legado/falha de pré-gravação), par normal — e com
+    // clientId a linha do usuário já nasce paired com ele, para o
+    // retry do turno cair em duplicate em vez de reexecutar.
     let deliveredId: string | null = null;
     if (typeof (db as { select?: unknown }).select === "function") {
-      const delivered = await db
-        .select({ id: messagesTable.id })
-        .from(messagesTable)
-        .where(
-          and(
-            eq(messagesTable.conversationId, conversationId),
-            eq(messagesTable.role, "user"),
-            eq(messagesTable.content, safeUserText),
-            sql`${messagesTable.metadata}->>'queueState' = 'delivered'`
+      if (clientId) {
+        const rows = await db
+          .select({ id: messagesTable.id, metadata: messagesTable.metadata })
+          .from(messagesTable)
+          .where(
+            and(
+              eq(messagesTable.conversationId, conversationId),
+              eq(messagesTable.role, "user"),
+              sql`${messagesTable.metadata}->>'clientId' = ${clientId}`
+            )
           )
-        )
-        .orderBy(asc(messagesTable.createdAt))
-        .limit(1)
-        .catch(() => []);
-      deliveredId = delivered[0]?.id ?? null;
+          .orderBy(asc(messagesTable.createdAt))
+          .limit(1)
+          .catch(() => []);
+        const row = rows[0];
+        if (row) {
+          const rowMetadata =
+            row.metadata && typeof row.metadata === "object"
+              ? (row.metadata as Record<string, unknown>)
+              : {};
+          const alreadyPaired =
+            rowMetadata.turnState === "paired" ||
+            (rowMetadata.queueState === "paired" && !rowMetadata.turnState);
+          if (alreadyPaired) {
+            // Par já gravado para este clientId: persistir de novo
+            // duplicaria o assistente. Idempotente: nada a fazer.
+            return;
+          }
+          deliveredId = row.id;
+        }
+      } else {
+        const delivered = await db
+          .select({ id: messagesTable.id })
+          .from(messagesTable)
+          .where(
+            and(
+              eq(messagesTable.conversationId, conversationId),
+              eq(messagesTable.role, "user"),
+              eq(messagesTable.content, safeUserText),
+              sql`${messagesTable.metadata}->>'queueState' = 'delivered'`
+            )
+          )
+          .orderBy(asc(messagesTable.createdAt))
+          .limit(1)
+          .catch(() => []);
+        deliveredId = delivered[0]?.id ?? null;
+      }
     }
     if (deliveredId) {
-      // Consumo atômico: só quem virar delivered→paired pula o user.
+      // Consumo atômico: só quem virar delivered/executing→paired pula
+      // o user. Com clientId, perder a corrida = outro persist já
+      // gravou o assistente — não duplicar.
       const consumed = await db
         .update(messagesTable)
         .set({
-          metadata: sql`jsonb_set(coalesce(${messagesTable.metadata}, '{}'::jsonb), '{queueState}', '"paired"'::jsonb)`,
+          metadata: sql`jsonb_set(jsonb_set(coalesce(${messagesTable.metadata}, '{}'::jsonb), '{queueState}', '"paired"'::jsonb), '{turnState}', '"paired"'::jsonb)`,
         })
         .where(
           and(
             eq(messagesTable.id, deliveredId),
-            sql`${messagesTable.metadata}->>'queueState' = 'delivered'`
+            clientId
+              ? sql`(${messagesTable.metadata}->>'queueState' in ('queued', 'delivered') or ${messagesTable.metadata}->>'turnState' in ('executing', 'released'))`
+              : sql`${messagesTable.metadata}->>'queueState' = 'delivered'`
           )
         )
         .returning({ id: messagesTable.id })
         .catch(() => []);
-      if (consumed.length === 0) deliveredId = null;
+      if (consumed.length === 0) {
+        if (clientId) return;
+        deliveredId = null;
+      }
     }
     if (deliveredId) {
       await db.insert(messagesTable).values({
@@ -78,6 +123,15 @@ export async function persistMessagePair(
           conversationId,
           role: "user",
           content: safeUserText,
+          ...(clientId
+            ? {
+                metadata: {
+                  clientId,
+                  queueState: "paired",
+                  turnState: "paired",
+                },
+              }
+            : {}),
           createdAt: now,
         },
         {
