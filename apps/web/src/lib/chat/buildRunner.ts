@@ -43,6 +43,10 @@ import {
   type RunIdentity,
 } from "@/lib/runs/runRecorder";
 import { getRunStore } from "@/lib/runs/runStore";
+import {
+  getProcessWorkerId,
+  startRunOwnershipHeartbeat,
+} from "@/lib/runs/runOwner";
 import { isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import { runGithub } from "@/lib/runtime/tools/github";
 import { runVercel } from "@/lib/runtime/tools/vercel";
@@ -166,6 +170,12 @@ export type PersistedChatBuildState = {
   pendingGate?: { gateId: string; provider: string; capability: string } | null;
   /** Fatias de orçamento já consumidas neste objetivo (browser). */
   browserSlices?: number;
+  /**
+   * Próximo stepSeq do passo de computador (PR-2 F9): monotônico
+   * entre fatias do mesmo objetivo — passo da fatia seguinte nunca
+   * reusa a identidade de um passo já concluído da anterior.
+   */
+  computerStepSeq?: number;
 };
 
 /** GATE_PENDING do guard de escrita: nada executou; o build PAUSA aqui. */
@@ -384,6 +394,8 @@ export async function dispatchChatBuildTool(opts: {
   harnessExplicitNewRequest?: boolean;
   /** Início do fluxo: stop/steer posteriores barram o passo tardio. */
   flowStartedAtMs?: number;
+  /** Contador monotônico do loop p/ o passo de computador (PR-2 F9). */
+  stepSeq?: number;
 }): Promise<ToolResult> {
   const executionId = opts.conversationId || "chat";
   switch (opts.name) {
@@ -404,6 +416,7 @@ export async function dispatchChatBuildTool(opts: {
         tool: opts.name,
         botId: opts.botId,
         flowStartedAtMs: opts.flowStartedAtMs,
+        stepSeq: opts.stepSeq,
       });
     case "github":
     case "vercel": {
@@ -743,6 +756,14 @@ export async function runChatBuildFlow(opts: {
 
   let finalText = "";
   let iterations = opts.initialState?.iterations ?? 0;
+  // stepSeq do passo de computador (PR-2 F9): contador monotônico
+  // deste turno/objetivo. A base por início do fluxo separa turnos
+  // novos no mesmo run (passo igual em turno novo executa, não volta
+  // resultado velho); entre fatias, o continuationState carrega o
+  // próximo valor e a sequência nunca reusa identidade concluída.
+  let nextComputerStepSeqValue =
+    opts.initialState?.computerStepSeq ?? startedAt * 1000;
+  const nextComputerStepSeq = () => nextComputerStepSeqValue++;
   let pausedForHuman = false;
   let waitingGate: { gateId: string; provider: string; capability: string } | null = null;
   let nudgedEmptyResponse = false;
@@ -777,6 +798,9 @@ export async function runChatBuildFlow(opts: {
     } as ChatBuildSkip;
   }
 
+  // Stop do heartbeat do dono: declarado fora do try para o finally
+  // limpar em qualquer saída (retorno antecipado inclusive).
+  let stopOwnershipHeartbeat: (() => void) | null = null;
   try {
   // F2: sandbox em memória não sobrevive à troca de instância serverless —
   // restaura os arquivos entregues (artifacts) antes de criar/continuar,
@@ -825,10 +849,20 @@ export async function runChatBuildFlow(opts: {
   // F2: identidade do run DESTE fluxo, capturada no primeiro passo de
   // navegador; desfecho/observação/takeover só escrevem nela.
   let runIdentity: RunIdentity | null = null;
+  // Heartbeat do dono durante o loop (PR-2): chamada longa ao modelo
+  // entre passos não deixa o lease vencer nem o run virar órfão.
+  // Começa quando o run deste fluxo é conhecido; stop no finally.
   const captureRunIdentity = async () => {
     if (runIdentity || !loopConversationId) return;
     const active = await getRunStore().findActiveRunForConversation(loopConversationId).catch(() => null);
-    if (active) runIdentity = { runId: active.id, epoch: active.epoch };
+    if (active) {
+      runIdentity = { runId: active.id, epoch: active.epoch };
+      stopOwnershipHeartbeat = startRunOwnershipHeartbeat(
+        getRunStore(),
+        active.id,
+        getProcessWorkerId()
+      );
+    }
   };
   let redirectedByUser = false;
   const checkStoppedByUser = async (): Promise<boolean> => {
@@ -893,6 +927,7 @@ export async function runChatBuildFlow(opts: {
         botId: opts.botId,
         flowStartedAtMs: startedAt,
         harnessExplicitNewRequest: !opts.resumeLivePage,
+        stepSeq: nextComputerStepSeq(),
       });
       await captureRunIdentity();
       const stepResult: BuildStep = { tool: "computer", ok: result.ok, detail: stepDetail(result) };
@@ -948,6 +983,7 @@ export async function runChatBuildFlow(opts: {
           conversationId: loopConversationId,
           botId: opts.botId,
           flowStartedAtMs: startedAt,
+          stepSeq: nextComputerStepSeq(),
         });
         await captureRunIdentity();
         const clickStep: BuildStep = { tool: "computer", ok: clickResult.ok, detail: stepDetail(clickResult) };
@@ -1220,6 +1256,10 @@ export async function runChatBuildFlow(opts: {
       conversationId: opts.conversationId,
       botId: opts.botId,
       flowStartedAtMs: startedAt,
+      // Só o passo de computador consome o contador (dispatch ignora
+      // nas outras tools); cada proposta nova é um passo novo.
+      stepSeq:
+        step.toolProposal.name === "computer" ? nextComputerStepSeq() : undefined,
     });
     if (step.toolProposal.name === "computer") await captureRunIdentity();
 
@@ -1601,6 +1641,7 @@ export async function runChatBuildFlow(opts: {
             toolContextMessages: toolContextMessages.slice(-12),
             pendingGate: waitingGate,
             browserSlices: browserSlices + 1,
+            computerStepSeq: nextComputerStepSeqValue,
           } as PersistedChatBuildState,
         }
       : {}),
@@ -1622,6 +1663,9 @@ export async function runChatBuildFlow(opts: {
         : ""),
   };
   } finally {
+    // Atribuição acontece no closure captureRunIdentity; o cast evita
+    // o narrowing para null do fluxo linear.
+    (stopOwnershipHeartbeat as (() => void) | null)?.();
     if (opts.conversationId) releaseConversationBuild(opts.conversationId);
   }
 }
