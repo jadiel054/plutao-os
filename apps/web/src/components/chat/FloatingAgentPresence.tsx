@@ -100,7 +100,7 @@ const IDENTITY_GRACE_MS = 1600;
 
 export function FloatingAgentPresence({ agentName, agentAvatar, bot, presence, compact = false }: Props) {
   const minimized = compact || !presence.active;
-  const incoming: PresenceIdentity = bot?.name?.trim()
+  const incoming: PresenceIdentity = typeof bot?.name === "string" && bot.name.trim()
     ? { name: bot.name.trim(), isBot: true }
     : { name: agentName, isBot: false };
   // Identidade estável: poll que perde o bot por um instante não

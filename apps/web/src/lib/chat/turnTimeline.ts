@@ -50,12 +50,12 @@ export function appendReasoningStep(
   steps: readonly TimelineStep[],
   step: ReasoningStepItem
 ): TimelineStep[] {
-  const text = step.text?.trim();
+  const text = typeof step.text === "string" ? step.text.trim() : "";
   if (!text) return [...steps];
   const duplicate = steps.some(
     (s) =>
       s.type === "reasoning" &&
-      ((step.id && s.reasoning.id === step.id) || s.reasoning.text.trim() === text)
+      ((step.id && s.reasoning.id === step.id) || typeof s.reasoning.text === "string" && s.reasoning.text.trim() === text)
   );
   if (duplicate) return [...steps];
   return [...steps, { type: "reasoning", reasoning: { ...step, text } }];
@@ -141,6 +141,95 @@ function isStructuredStep(value: unknown): value is TimelineStep {
   return step.type === "artifact";
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function strOr(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim() ? value : fallback;
+}
+
+/**
+ * Fronteira de leitura do histórico: `metadata` é jsonb arbitrário e
+ * mensagem legada de conversa de bot pode trazer steps/trace fora da
+ * forma atual (não-array, entrada null, toolCall sem capability,
+ * summaryOutput não-string). Copiar cru para o estado derrubava o
+ * render inteiro do /chat?bot= (crash reproduzido em produção).
+ * Aqui só entra passo bem-formado; campo faltante ganha padrão seguro
+ * e o resto é descartado — nunca lança.
+ */
+export function normalizeLoadedToolCall(value: unknown, index: number): ToolCallItem | null {
+  const tc = asRecord(value);
+  if (!tc) return null;
+  return {
+    id: strOr(tc.id, `tool-${index}`),
+    provider: strOr(tc.provider, "computer"),
+    capability: strOr(tc.capability, "browser_step"),
+    status: normalizeToolStatus(tc.status),
+    ...(typeof tc.summaryInput === "string" ? { summaryInput: tc.summaryInput } : {}),
+    ...(typeof tc.summaryOutput === "string" ? { summaryOutput: tc.summaryOutput } : {}),
+    ...(tc.fullInput !== undefined ? { fullInput: tc.fullInput } : {}),
+    ...(tc.fullOutput !== undefined ? { fullOutput: tc.fullOutput } : {}),
+    ...(typeof tc.durationMs === "number" ? { durationMs: tc.durationMs } : {}),
+    ...(typeof tc.gateId === "string" ? { gateId: tc.gateId } : {}),
+  };
+}
+
+export function normalizeLoadedSteps(value: unknown): TimelineStep[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const steps: TimelineStep[] = [];
+  value.forEach((raw, index) => {
+    const step = asRecord(raw);
+    if (!step) return;
+    if (step.type === "reasoning") {
+      const reasoning = asRecord(step.reasoning);
+      if (reasoning && typeof reasoning.text === "string" && reasoning.text.trim()) {
+        steps.push({
+          type: "reasoning",
+          reasoning: {
+            id: strOr(reasoning.id, `reasoning-${index}`),
+            index: typeof reasoning.index === "number" ? reasoning.index : index,
+            text: reasoning.text,
+          },
+        });
+      }
+      return;
+    }
+    if (step.type === "tool_call") {
+      const toolCall = normalizeLoadedToolCall(step.toolCall, index);
+      if (toolCall) steps.push({ type: "tool_call", toolCall });
+      return;
+    }
+    if (step.type === "artifact") {
+      const artifact = asRecord(step.artifact);
+      if (artifact && typeof artifact.id === "string") {
+        steps.push({
+          type: "artifact",
+          artifact: {
+            id: artifact.id,
+            name: strOr(artifact.name, "arquivo"),
+            type: strOr(artifact.type, "application/octet-stream"),
+          },
+        });
+      }
+    }
+  });
+  return steps.length > 0 ? steps : undefined;
+}
+
+export function normalizeLoadedTrace(
+  value: unknown
+): { toolCalls?: ToolCallItem[] } | undefined {
+  const trace = asRecord(value);
+  if (!trace || !Array.isArray(trace.toolCalls)) return undefined;
+  const toolCalls = trace.toolCalls
+    .map((tc, index) => normalizeLoadedToolCall(tc, index))
+    .filter((tc): tc is ToolCallItem => tc !== null);
+  return toolCalls.length > 0 ? { toolCalls } : undefined;
+}
+
 /**
  * Merge do evento `done`: o que já foi exibido ao vivo é a base.
  * - steps string[] (detalhes reais do navegador) entram deduplicados;
@@ -189,16 +278,16 @@ export function mergeDoneSteps(
 export function deriveTimelineReasoning(
   steps: readonly TimelineStep[] | undefined
 ): ReasoningStepItem[] {
-  if (!steps) return [];
+  if (!Array.isArray(steps)) return [];
   const seen = new Set<string>();
   const timeline: ReasoningStepItem[] = [];
   for (const step of steps) {
     let item: ReasoningStepItem | null = null;
-    if (step.type === "reasoning" && step.reasoning.text.trim()) {
+    if (step?.type === "reasoning" && typeof step.reasoning?.text === "string" && step.reasoning.text.trim()) {
       item = { ...step.reasoning, text: humanizeActivityText(step.reasoning.text) };
-    } else if (step.type === "tool_call") {
+    } else if (step?.type === "tool_call" && step.toolCall) {
       const observation =
-        step.toolCall.summaryOutput?.trim() ||
+        (typeof step.toolCall.summaryOutput === "string" ? step.toolCall.summaryOutput.trim() : "") ||
         (typeof step.toolCall.fullOutput === "string"
           ? step.toolCall.fullOutput.trim()
           : "");

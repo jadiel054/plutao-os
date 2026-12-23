@@ -92,6 +92,8 @@ import { resolveBotDeepLinkConversation } from "@/lib/chat/botDeepLink";
 import {
   appendReasoningStep,
   mergeDoneSteps,
+  normalizeLoadedSteps,
+  normalizeLoadedTrace,
   upsertToolResult,
 } from "@/lib/chat/turnTimeline";
 import {
@@ -1067,13 +1069,15 @@ function ChatPageInner() {
             metadata?: { steps?: StructuredStep[]; trace?: unknown };
           }) => ({
             id: m.id,
-            role: m.role as "user" | "assistant",
-            content: m.content,
+            role: m.role === "user" ? "user" : "assistant",
+            content: typeof m.content === "string" ? m.content : "",
             timestamp: m.createdAt
               ? new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
               : "",
-            steps: m.metadata?.steps,
-            trace: m.metadata?.trace as { toolCalls?: ToolCallItem[] } | undefined,
+            // metadata é jsonb arbitrário: normalizar na fronteira —
+            // passo legado malformado não derruba o chat do bot.
+            steps: normalizeLoadedSteps(m.metadata?.steps),
+            trace: normalizeLoadedTrace(m.metadata?.trace),
           }));
           messagesRef.current = loaded;
           setMessages(loaded);
@@ -1453,7 +1457,9 @@ function ChatPageInner() {
 
   useEffect(() => {
     if (userEmail && messages.length > 0) {
-      localStorage.setItem(`plutao_chat_${userEmail}`, JSON.stringify(messages));
+      try {
+        localStorage.setItem(`plutao_chat_${userEmail}`, JSON.stringify(messages));
+      } catch { /* histórico pesado/quota: cache local é conveniência, nunca crash */ }
     }
   }, [messages, userEmail]);
 
@@ -2767,7 +2773,7 @@ function ChatPageInner() {
     (activeConversation?.botId
       ? {
           id: activeConversation.botId,
-          name: activeConversation.botName?.trim() || "Bot",
+          name: (typeof activeConversation.botName === "string" ? activeConversation.botName.trim() : "") || "Bot",
           description: null,
           avatar: activeConversation.botAvatar ?? null,
           model: null,

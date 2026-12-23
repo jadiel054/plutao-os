@@ -43,7 +43,7 @@ export function formatPayload(value: unknown): string {
 }
 
 function humanOperation(provider: string, capability: string): string {
-  const cleanCap = capability.replace(/^(github|vercel)\./, "");
+  const cleanCap = (typeof capability === "string" ? capability : "").replace(/^(github|vercel)\./, "");
   const map: Record<string, string> = {
     repo_get: "Obter repositório",
     repos_list: "Listar repositórios",
@@ -63,7 +63,7 @@ function humanOperation(provider: string, capability: string): string {
     actions_list: "Listar actions",
   };
 
-  return map[cleanCap] ?? map[capability] ?? humanizeToolName(cleanCap || capability);
+  return map[cleanCap] ?? humanizeToolName(cleanCap || "operação");
 }
 
 function statusLabel(status: ToolCallItem["status"]): string {

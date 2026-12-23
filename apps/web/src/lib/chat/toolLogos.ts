@@ -15,7 +15,7 @@ export function toolLogoFor(provider: string): ToolLogoId {
 }
 
 export function providerDisplayName(provider: string): string {
-  const p = (provider || "").trim();
+  const p = (typeof provider === "string" ? provider : "").trim();
   if (!p) return "Conector";
   switch (toolLogoFor(p)) {
     case "github": return "GitHub";
