@@ -23,6 +23,7 @@
     "@vercel/queue": "^0.8.0",
     "drizzle-orm": "0.45.3",
     "exceljs": "^4.4.0",
+    "geist": "^1.10.0",
     "ipaddr.js": "^2.5.0",
     "kokoro-js": "^1.2.1",
     "mcp-handler": "^2.0.0",
