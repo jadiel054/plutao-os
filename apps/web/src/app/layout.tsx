@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { GeistSans } from "geist/font/sans";
+import { GeistMono } from "geist/font/mono";
 import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { ViewModeBootstrap } from "@/components/ViewModeBootstrap";
@@ -10,15 +11,10 @@ import { FontScaleBootstrap } from "@/components/FontScaleBootstrap";
 import { AppSplash } from "@/components/AppSplash";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+// Fonte local (pacote geist): build sem buscar Google Fonts na rede,
+// que derrubava o CI de forma intermitente.
+const geistSans = GeistSans;
+const geistMono = GeistMono;
 
 const APP_URL = process.env.APP_URL?.replace(/\/$/, "") || "https://plutao-os.vercel.app";
 
