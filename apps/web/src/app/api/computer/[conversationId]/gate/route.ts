@@ -60,7 +60,7 @@ async function authorize(conversationId: string) {
       ),
     };
   }
-  return { user, response: null };
+  return { user, response: null, conversationBotId: check.conversation?.botId ?? null };
 }
 
 function botIdParam(req: NextRequest): string | null {
@@ -84,7 +84,7 @@ export async function GET(
   try {
     const resolution = await resolvePendingGate({
       conversationId,
-      botId: botIdParam(req),
+      botId: botIdParam(req) ?? auth.conversationBotId ?? null,
       userId: auth.user.id,
     });
     return NextResponse.json(pendingGateToDto(resolution));
@@ -128,7 +128,7 @@ export async function POST(
     botIdParam(req) ??
     (typeof body.botId === "string" && body.botId.trim()
       ? body.botId.trim()
-      : null);
+      : (auth.conversationBotId ?? null));
 
   try {
     const result = await cancelPendingGate({

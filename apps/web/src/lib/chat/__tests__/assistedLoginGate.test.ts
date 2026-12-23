@@ -16,7 +16,7 @@ vi.mock("@/lib/bots/botVault", () => ({
   siteLoginAccountHash: (u: string) => `hash:${u.trim().toLowerCase()}`,
 }));
 vi.mock("@/lib/bots/botMandate", () => ({
-  hasActiveBotMandateForBot: h.hasMandate,
+  assistedLoginMandateCovers: h.hasMandate,
 }));
 
 import { attemptAssistedLogin } from "../assistedLogin";
@@ -133,5 +133,52 @@ describe("attemptAssistedLogin — gate", () => {
     );
     expect(fill).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(out)).not.toContain("segredo");
+  });
+});
+
+describe("attemptAssistedLogin — mandato escopado (PR-4)", () => {
+  it("mandato fora do escopo (covers=false) → ask_card sem decifrar", async () => {
+    h.peek.mockResolvedValue([peek("a", "a***m")]);
+    h.hasMandate.mockResolvedValue(false);
+    const out = await attemptAssistedLogin({
+      userId: "u1", botId: "bot-1", session: session(),
+      pageUrl: "https://kiwify.com.br/login",
+    });
+    expect(out.status).toBe("ask_card");
+    expect(h.hasMandate).toHaveBeenCalledWith(expect.objectContaining({
+      credentialId: "a", pageUrl: "https://kiwify.com.br/login",
+    }));
+    expect(h.findForUse).not.toHaveBeenCalled();
+  });
+
+  it("mandato cobre origem+conta → loga sozinho sem card", async () => {
+    h.peek.mockResolvedValue([peek("a", "a***m")]);
+    h.hasMandate.mockResolvedValue(true);
+    h.findForUse.mockResolvedValue({
+      id: "a", origin: "https://kiwify.com.br", label: "kiwify.com.br",
+      username: "a@exemplo.com", password: "segredo", method: "email_password",
+    });
+    const out = await attemptAssistedLogin({
+      userId: "u1", botId: "bot-1", session: session(),
+      pageUrl: "https://kiwify.com.br/login",
+    });
+    expect(out.status).toBe("logged_in");
+  });
+
+  it("email/código com consentimento preenche email e pede código", async () => {
+    h.peek.mockResolvedValue([peek("a", "a***m", "email_code")]);
+    h.findForUse.mockResolvedValue({
+      id: "a", origin: "https://kiwify.com.br", label: "kiwify.com.br",
+      username: "a@exemplo.com", password: "", method: "email_code",
+    });
+    const fillEmail = vi.fn(async () => ({ filled: true, submitted: true }));
+    const sess = { ...session(), fillEmailForm: fillEmail } as unknown as ComputerSession;
+    const out = await attemptAssistedLogin({
+      userId: "u1", botId: "bot-1", session: sess,
+      pageUrl: "https://kiwify.com.br/login", consentNow: true,
+    });
+    expect(out.status).toBe("email_code");
+    expect(fillEmail).toHaveBeenCalledWith("a@exemplo.com");
+    expect(out.detail).toContain("código");
   });
 });

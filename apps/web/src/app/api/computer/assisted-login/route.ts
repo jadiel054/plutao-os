@@ -23,19 +23,22 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ ok: false, message: "Não autorizado" }, { status: 401 });
   const body = (await request.json().catch(() => ({}))) as {
     conversationId?: unknown; botId?: unknown; credentialId?: unknown; username?: unknown;
+    consent?: unknown; gateId?: unknown;
   };
   const conversationId = typeof body.conversationId === "string" ? body.conversationId : "";
-  const botId = typeof body.botId === "string" && body.botId ? body.botId : null;
+  const requestedBotId = typeof body.botId === "string" && body.botId ? body.botId : null;
   if (!conversationId) {
     return NextResponse.json({ ok: false, message: "Conversa ausente." }, { status: 400 });
   }
   const rows = await getDb()
-    .select({ id: conversations.id })
+    .select({ id: conversations.id, botId: conversations.botId })
     .from(conversations)
     .where(and(eq(conversations.id, conversationId), eq(conversations.userId, user.id)))
     .limit(1)
     .catch(() => []);
   if (!rows[0]) return NextResponse.json({ ok: false, message: "Conversa não encontrada." }, { status: 404 });
+  // PR-4: botId sempre — corpo ou bot dono da conversa.
+  const botId = requestedBotId ?? rows[0].botId ?? null;
 
   // Fatia B: gate por identidade ANTES de qualquer login assistido.
   // Gate manual_login pendente (ex.: Mercado Livre) recusa o assistido
@@ -83,12 +86,28 @@ export async function POST(request: Request) {
     if (!pageUrl || pageUrl === "about:blank") {
       return NextResponse.json({ ok: false, status: "no_page", message: "Nenhuma página de login aberta; login guardado no cofre." });
     }
+    // PR-4: consentimento NÃO é sempre verdadeiro. Só vale o sim
+    // explícito do card seguro para ESTE gate pendente, na MESMA
+    // origem da página aberta. Sem isso, só mandato escopado autoriza.
+    const consentNow =
+      body.consent === true &&
+      typeof body.gateId === "string" &&
+      gateResolution.gate !== null &&
+      body.gateId === gateResolution.gate.id &&
+      gateResolution.gate.origin !== null &&
+      (() => {
+        try {
+          return new URL(pageUrl).origin === new URL(gateResolution.gate.origin).origin;
+        } catch {
+          return false;
+        }
+      })();
     const outcome = await attemptAssistedLogin({
       userId: user.id,
       botId,
       session,
       pageUrl,
-      consentNow: true,
+      consentNow,
       credentialId: typeof body.credentialId === "string" ? body.credentialId : null,
       username: typeof body.username === "string" ? body.username : null,
     });

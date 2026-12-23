@@ -542,3 +542,36 @@ export async function hasBotSiteLogin(
     throw error;
   }
 }
+
+/** Todos os logins de site do bot (peek mascarado) — base do mandato PR-4. */
+export async function peekAllBotSiteLogins(
+  userId: string,
+  botId: string
+): Promise<BotSiteLoginPeek[]> {
+  try {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(botCredentials)
+      .where(and(eq(botCredentials.userId, userId), eq(botCredentials.botId, botId)))
+      .orderBy(desc(botCredentials.updatedAt));
+    return rows.filter(isSiteLoginRow).flatMap((row) => {
+      const origin = row.site ? normalizeSiteOrigin(row.site) : null;
+      if (!origin) return [];
+      return [{
+        id: row.id,
+        origin,
+        label: row.label,
+        usernameMasked: row.usernameMasked,
+        method: rowMetadata(row).method === "email_code" ? "email_code" as const : "email_password" as const,
+        accountHash:
+          typeof rowMetadata(row).accountHash === "string"
+            ? (rowMetadata(row).accountHash as string)
+            : null,
+      }];
+    });
+  } catch (error) {
+    if (isMissingTableError(error)) return [];
+    throw error;
+  }
+}

@@ -1241,6 +1241,8 @@ function VaultPanel({ bot }: { bot: BotDetail }) {
         </ul>
       )}
 
+      <AssistedLoginMandatePanel bot={bot} credentials={credentials ?? []} />
+
       <form
         className="mt-4 space-y-2"
         onSubmit={(event) => {
@@ -1253,7 +1255,7 @@ function VaultPanel({ bot }: { bot: BotDetail }) {
           className={fieldClass}
           value={site}
           onChange={(event) => setSite(event.target.value)}
-          placeholder="Site (ex.: mercadolivre.com.br)"
+          placeholder="Site (ex.: dashboard.kiwify.com.br)"
           autoComplete="off"
           inputMode="url"
         />
@@ -1287,6 +1289,157 @@ function VaultPanel({ bot }: { bot: BotDetail }) {
           {saving ? "Guardando…" : "Guardar no cofre"}
         </button>
       </form>
+    </div>
+  );
+}
+
+/**
+ * Mandato de login assistido (PR-4): o dono concede ao bot reusar
+ * SOMENTE as contas marcadas (origem+conta), sem card a cada login.
+ * Fora do escopo, revogado ou plataforma manual → card/manual.
+ * Toque (app/APK e navegador mobile) e clique (desktop) no mesmo
+ * controle, alvos de 44px.
+ */
+function AssistedLoginMandatePanel({
+  bot,
+  credentials,
+}: {
+  bot: BotDetail;
+  credentials: BotCredentialRecord[];
+}) {
+  const siteLogins = credentials.filter((c) => c.purpose === "site_login");
+  const [grantedIds, setGrantedIds] = useState<string[] | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/bots/${encodeURIComponent(bot.id)}/mandate`, {
+        cache: "no-store",
+      });
+      const body = await res.json().catch(() => null);
+      const grants = body?.mandate?.assistedLogin?.grants;
+      const ids = Array.isArray(grants)
+        ? grants.map((g: { credentialId?: unknown }) => g.credentialId).filter((v: unknown): v is string => typeof v === "string")
+        : [];
+      setGrantedIds(ids);
+      setSelected(ids);
+    } catch {
+      setGrantedIds([]);
+    }
+  }, [bot.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function grant() {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/bots/${encodeURIComponent(bot.id)}/mandate`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credentialIds: selected }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.message || "Não consegui conceder o mandato agora.");
+      setFeedback("Mandato concedido só para as contas marcadas. Fora delas, o card volta a perguntar.");
+      await load();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Não consegui conceder o mandato agora.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke() {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/bots/${encodeURIComponent(bot.id)}/mandate`, {
+        method: "DELETE",
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.message || "Não consegui revogar agora.");
+      setFeedback("Mandato revogado — o card volta a pedir confirmação a cada login.");
+      await load();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Não consegui revogar agora.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 rounded-xl border border-[var(--border)] px-3 py-3" data-testid="assisted-login-mandate">
+      <p className="text-xs font-medium text-[var(--text-primary)]">Mandato de login automático</p>
+      <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+        Marque as contas que o {bot.name} pode reusar sozinho, sem card a cada login.
+        Só vale para o site e a conta marcados — outro site ou outra conta pergunta de novo.
+        Plataforma de login manual nunca entra aqui.
+      </p>
+      {grantedIds === null ? (
+        <p className="mt-2 text-xs text-[var(--text-muted)]">Carregando o mandato…</p>
+      ) : siteLogins.length === 0 ? (
+        <p className="mt-2 text-xs text-[var(--text-secondary)]">
+          Guarde um login de site abaixo para poder conceder o mandato.
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-1">
+          {siteLogins.map((credential) => {
+            const checked = selected.includes(credential.id);
+            return (
+              <li key={credential.id}>
+                <label className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] px-3 py-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setSelected((current) =>
+                        checked ? current.filter((id) => id !== credential.id) : [...current, credential.id]
+                      )
+                    }
+                    className="h-5 w-5 shrink-0"
+                  />
+                  <span>
+                    <span className="font-medium text-[var(--text-primary)]">{credential.label}</span>
+                    <span className="block text-[var(--text-secondary)]">
+                      {credential.site}
+                      {credential.usernameMasked ? ` · ${credential.usernameMasked}` : ""}
+                      {grantedIds.includes(credential.id) ? " · mandato ativo" : ""}
+                    </span>
+                  </span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {feedback ? (
+        <p className="mt-2 text-xs text-[var(--text-secondary)]" role="status">{feedback}</p>
+      ) : null}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy || selected.length === 0}
+          onClick={() => void grant()}
+          className="min-h-[44px] rounded-xl border border-[var(--border)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] disabled:opacity-50"
+        >
+          Conceder mandato
+        </button>
+        {(grantedIds?.length ?? 0) > 0 ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void revoke()}
+            className="min-h-[44px] rounded-xl border border-[var(--border)] px-4 py-2 text-sm text-[var(--text-secondary)] disabled:opacity-50"
+          >
+            Revogar mandato
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }

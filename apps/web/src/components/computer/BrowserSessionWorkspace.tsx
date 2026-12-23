@@ -34,11 +34,14 @@ import {
 import { InteractiveBrowserScreen } from "./InteractiveBrowserScreen";
 import { AgentHandoffBalloon } from "./AgentHandoffBalloon";
 import { assertPublicHttpUrl } from "@/lib/computer/urlGuard";
+import { usePendingGate } from "@/components/chat/usePendingGate";
 import { WORKSPACE_STATUS_LABELS } from "@/lib/computer/workspace";
 import { formatRemaining, plainComputerError } from "@/lib/computer/sessionPhase";
 
 type Props = {
   conversationId: string;
+  /** Bot dono da conversa/sessão (gate/takeover por identidade). */
+  botId?: string | null;
   /**
    * Conversa selecionada no seletor de contexto. null = "Nova conversa
    * Navegador" (sem seleção): passar ao agente abre o balão perguntando,
@@ -61,7 +64,7 @@ type Status =
 
 const MAX_EVIDENCES = 10;
 
-export function BrowserSessionWorkspace({ conversationId, selectedContextId, onNotify, onClosed }: Props) {
+export function BrowserSessionWorkspace({ conversationId, botId, selectedContextId, onNotify, onClosed }: Props) {
   const [status, setStatus] = useState<Status>("offline");
   const [controller, setController] = useState<"agent" | "human">("agent");
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +79,8 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
     title: null,
   });
   const [balloonOpen, setBalloonOpen] = useState(false);
+  const { dto: gateDto } = usePendingGate(conversationId, botId ?? null);
+  const gatePending = Boolean(gateDto?.gate);
   const [url, setUrl] = useState("https://");
   const [busy, setBusy] = useState(false);
   const [navigating, setNavigating] = useState(false);
@@ -410,6 +415,10 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "release",
+            botId: botId ?? undefined,
+            // Com espera pendente, devolver aqui NUNCA resolve em
+            // silêncio: mantém o gate (card decide), igual ao card.
+            ...(gatePending && !instruction ? { gateOutcome: "keep" } : {}),
             context: instruction || undefined,
             ...(selectedContextId !== undefined
               ? { contextConversationId: selectedContextId }
@@ -448,6 +457,12 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
           // esta tela (antes a resposta esperava modelo+navegador).
           onNotify("Controle com o agente — ele está retomando a tarefa", "success", "Navegador");
           void persistEvidence("controle passado ao agente e retomada iniciada no servidor", "agent");
+        } else if (resume?.reason === "gate_kept") {
+          onNotify(
+            "Controle devolvido, mas o login continua esperando você no card — a tarefa não retomou.",
+            "warning",
+            "Navegador"
+          );
         } else if (resume?.reason === "needs_instruction") {
           setBalloonOpen(true);
         } else {
@@ -465,7 +480,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         setBusy(false);
       }
     },
-    [conversationId, loadStatus, onNotify, persistEvidence, selectedContextId]
+    [botId, conversationId, gatePending, loadStatus, onNotify, persistEvidence, selectedContextId]
   );
 
   const changeControl = useCallback(
@@ -479,7 +494,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action }),
+          body: JSON.stringify({ action, botId: botId ?? undefined }),
         });
         const data = (await res.json().catch(() => ({}))) as { controller?: "agent" | "human"; message?: string };
         if (!res.ok) {
@@ -495,7 +510,7 @@ export function BrowserSessionWorkspace({ conversationId, selectedContextId, onN
         setBusy(false);
       }
     },
-    [conversationId, loadStatus, onNotify, releaseToAgent]
+    [botId, conversationId, loadStatus, onNotify, releaseToAgent]
   );
 
   const navigate = useCallback(async () => {

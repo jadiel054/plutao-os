@@ -12,6 +12,8 @@ const h = vi.hoisted(() => ({
   resolveHumanIntervention: vi.fn(),
   resumeAfterHumanReturn: vi.fn(),
   emitted: [] as Array<{ state: string; detail?: string }>,
+  cas: { ok: true, controller: "human" } as { ok: boolean; controller: string; reason?: string },
+  pageUrl: "https://dashboard.kiwify.com.br/produtos",
 }));
 
 vi.mock("next/server", async (importOriginal) => {
@@ -56,8 +58,18 @@ vi.mock("@/lib/computer/sessionManager", () => ({
   computerSessions: {
     activeFor: () => null,
     durableControllerState: async () => "agent",
-    takeHumanControl: async () => ({ ok: true, controller: "human" }),
-    releaseToAgent: async () => ({ ok: true, controller: "agent" }),
+    takeHumanControl: async () => h.cas,
+    releaseToAgent: async () => (h.cas.ok ? { ok: true, controller: "agent" } : h.cas),
+    attachForAction: async () => ({
+      refreshPageInfo: async () => ({ pageUrl: h.pageUrl, pageTitle: "Kiwify" }),
+      detectLoginDom: async () => ({
+        visiblePasswordInputs: h.pageUrl.includes("/login") ? 1 : 0,
+        visibleUsernameInputs: h.pageUrl.includes("/login") ? 1 : 0,
+        visibleCodeInputs: 0,
+        hasSubmit: true,
+      }),
+      close: async () => undefined,
+    }),
   },
 }));
 
@@ -120,6 +132,8 @@ beforeEach(() => {
   h.resolveHumanIntervention.mockResolvedValue(null);
   h.resumeAfterHumanReturn.mockReset();
   h.resumeAfterHumanReturn.mockResolvedValue({ resumed: true, reason: "resumed" });
+  h.cas = { ok: true, controller: "human" };
+  h.pageUrl = "https://dashboard.kiwify.com.br/produtos";
 });
 
 describe("POST release gateOutcome", () => {
@@ -185,5 +199,32 @@ describe("POST release gateOutcome", () => {
     expect(res.status).toBe(400);
     expect((await store.getGate(gate.id))?.status).toBe("pending");
     expect(h.resumeAfterHumanReturn).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST takeover/release sem sessão (PR-4)", () => {
+  it("takeover sem sessão → 409 nomeado, sem evento fantasma", async () => {
+    h.cas = { ok: false, controller: "agent", reason: "SESSION_NOT_FOUND" };
+    const res = await POST(postReq({ action: "takeover" }), params);
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toBe("SESSION_NOT_FOUND");
+    expect(h.emitted).toHaveLength(0);
+  });
+
+  it("resolved ainda na tela de login → espera mantida, não retoma", async () => {
+    const { gate } = await seedGateInTakeover();
+    h.pageUrl = "https://dashboard.kiwify.com.br/login";
+    const res = await POST(
+      postReq({ action: "release", gateOutcome: "resolved" }),
+      params
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.gateOutcome).toBe("keep");
+    expect(body.resume.reason).toBe("gate_kept");
+    expect(h.resolveHumanIntervention).not.toHaveBeenCalled();
+    expect(h.resumeAfterHumanReturn).not.toHaveBeenCalled();
+    expect((await store.getGate(gate.id))?.status).toBe("pending");
   });
 });

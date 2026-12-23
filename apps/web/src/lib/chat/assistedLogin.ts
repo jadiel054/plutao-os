@@ -12,14 +12,12 @@ import {
   peekBotSiteLogins,
   siteLoginAccountHash,
 } from "@/lib/bots/botVault";
-import { hasActiveBotMandateForBot } from "@/lib/bots/botMandate";
-import { ASSISTED_LOGIN_CAPABILITY } from "@/lib/bots/botMandateView";
+import { assistedLoginMandateCovers } from "@/lib/bots/botMandate";
 import {
   decideAssistedLogin,
-  classifyDomLogin,
   isAutomatedLoginForbiddenHost,
 } from "@/lib/computer/loginDetect";
-import { isLoginScreen } from "@/lib/computer/urlGuard";
+import { verifyLoggedIn } from "./verifyLoggedIn";
 import type { ComputerSession } from "@/lib/computer/provider";
 
 export type AssistedLoginOutcome =
@@ -70,8 +68,16 @@ export async function attemptAssistedLogin(opts: {
       detail: `há ${peeks.length} contas guardadas para este site (${accounts}) — escolha qual usar no card seguro; nenhuma foi usada`,
     };
   }
-  const hasMandate = peeks.length > 0
-    ? await hasActiveBotMandateForBot(opts.userId, opts.botId, ASSISTED_LOGIN_CAPABILITY).catch(() => false)
+  // PR-4: mandato só vale dentro do escopo concedido (origem+conta
+  // exatas). Mandato genérico de outro site/conta não autoriza nada.
+  const hasMandate = selected
+    ? await assistedLoginMandateCovers({
+        userId: opts.userId,
+        botId: opts.botId,
+        pageUrl: opts.pageUrl,
+        credentialId: selected.id,
+        accountHash: selected.accountHash,
+      }).catch(() => false)
     : false;
   const decision = decideAssistedLogin({
     pageUrl: opts.pageUrl,
@@ -80,6 +86,25 @@ export async function attemptAssistedLogin(opts: {
     hasMandate,
     consentNow: opts.consentNow,
   });
+  if (decision.action === "email_code" && opts.consentNow && selected && opts.session.fillEmailForm) {
+    // PR-4: email/código não é beco — com o sim do card, preenche o
+    // email guardado e submete para disparar o código; o código em si
+    // nunca é guardado nem digitado pelo agente (humano digita).
+    const login = await findBotSiteLoginForUse(
+      opts.userId, opts.botId, opts.pageUrl,
+      opts.username ?? null, opts.credentialId ?? selected.id
+    ).catch(() => null);
+    if (login?.username) {
+      const filled = await opts.session.fillEmailForm(login.username).catch(() => null);
+      if (filled?.filled) {
+        return {
+          status: "email_code",
+          pageUrl: opts.pageUrl,
+          detail: "preenchi seu email e pedi o código — confira sua caixa de entrada, assuma o navegador e digite o código; depois devolva o controle que eu continuo",
+        };
+      }
+    }
+  }
   if (decision.action !== "fill") {
     return { status: decision.action, pageUrl: opts.pageUrl, detail: decision.reason };
   }
@@ -99,14 +124,19 @@ export async function attemptAssistedLogin(opts: {
     };
   }
   const filled = await opts.session.fillLoginForm(login.username, login.password).catch(() => null);
-  if (!filled?.filled) {
-    return { status: "still_login", pageUrl: opts.pageUrl, detail: "não achei o formulário de login para preencher — card seguro/login manual" };
+  if (!filled?.filled || !filled.submitted) {
+    return { status: "still_login", pageUrl: opts.pageUrl, detail: "não achei o formulário de login para preencher e enviar — card seguro/login manual" };
   }
-  const info = opts.session.refreshPageInfo ? await opts.session.refreshPageInfo().catch(() => null) : null;
-  const dom = opts.session.detectLoginDom ? await opts.session.detectLoginDom().catch(() => null) : null;
-  const still = isLoginScreen(info?.pageUrl ?? opts.pageUrl, info?.pageTitle) ||
-    (dom ? classifyDomLogin(dom) : false);
-  return still
-    ? { status: "still_login", pageUrl: info?.pageUrl ?? opts.pageUrl, detail: "preenchi com o cofre, mas a tela de login continua (senha recusada, captcha ou código?) — intervenção humana" }
-    : { status: "logged_in", pageUrl: info?.pageUrl ?? opts.pageUrl, detail: `login feito com o cofre (${decision.reason}); sessão autenticada viva no navegador` };
+  // PR-4: verificação fail-closed — leitura inconclusiva não vira sucesso.
+  const verification = await verifyLoggedIn(opts.session, opts.pageUrl);
+  return verification.verified
+    ? { status: "logged_in", pageUrl: verification.pageUrl, detail: `login feito com o cofre (${decision.reason}); sessão autenticada viva no navegador` }
+    : {
+        status: "still_login",
+        pageUrl: verification.pageUrl ?? opts.pageUrl,
+        detail:
+          verification.reason === "unreadable"
+            ? "preenchi com o cofre, mas não consegui confirmar a saída da tela de login — a espera continua aberta"
+            : "preenchi com o cofre, mas a tela de login continua (senha recusada, captcha ou código?) — intervenção humana",
+      };
 }

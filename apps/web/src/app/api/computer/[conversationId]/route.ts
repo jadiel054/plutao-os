@@ -16,6 +16,7 @@ import type { DurableControllerState } from "@/lib/computer/sessionManager";
 import { PersistenceUnavailableError } from "@/lib/computer/store";
 import { recordTakeoverForConversation } from "@/lib/runs/runRecorder";
 import { pendingGateToDto, resolvePendingGate } from "@/lib/runs/gateView";
+import { verifyLoggedIn } from "@/lib/chat/verifyLoggedIn";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -157,10 +158,12 @@ export async function POST(
       { status: 400 }
     );
   }
+  // PR-4: botId sempre — corpo ou bot dono da conversa (principal,
+  // sala e tela do navegador resolvem o mesmo gate/run).
   const botId =
     typeof body.botId === "string" && body.botId.trim()
       ? body.botId.trim()
-      : null;
+      : (check.conversation?.botId ?? null);
   let gateOutcome: "resolved" | "keep" =
     body.action === "release" && body.gateOutcome === "keep"
       ? "keep"
@@ -211,7 +214,22 @@ export async function POST(
     if (error instanceof PersistenceUnavailableError) return persistenceUnavailable();
     throw error;
   }
-  if (!cas.ok && cas.reason !== "SESSION_NOT_FOUND") {
+  if (!cas.ok && cas.reason === "SESSION_NOT_FOUND") {
+    // PR-4: sem sessão real não há controle para assumir/devolver —
+    // sucesso fantasma por evento acabou; recusa nomeada.
+    return NextResponse.json(
+      {
+        error: "SESSION_NOT_FOUND",
+        message:
+          body.action === "takeover"
+            ? "Nenhum navegador ativo nesta conversa para assumir — peça ao agente para abrir o site primeiro."
+            : "Nenhum navegador ativo nesta conversa para devolver — nada foi retomado.",
+        controller: cas.controller,
+      },
+      { status: 409 }
+    );
+  }
+  if (!cas.ok) {
     const inflight = cas.reason === "ACTION_INFLIGHT";
     return NextResponse.json(
       {
@@ -227,8 +245,7 @@ export async function POST(
     );
   }
 
-  const controller =
-    cas.ok || cas.reason === "SESSION_NOT_FOUND"
+  const controller = cas.ok
       ? body.action === "takeover"
         ? await takeComputerControl(conversationId)
         : await releaseComputerControl(conversationId)
@@ -311,6 +328,33 @@ export async function POST(
         },
         checkpoint: { saved: false, reason: "gate_kept" },
       });
+    }
+    // PR-4: devolução "resolvida" de gate de login só fecha a espera
+    // com verificação real da tela. Ainda em login/inconclusivo =
+    // espera mantida (equivalente ao keep), sem queimar a retomada.
+    const gateKind = gateResolution.gate?.kind;
+    if (gateKind === "login_password" || gateKind === "login_code" || gateKind === "manual_login") {
+      const attached = await computerSessions.attachForAction(conversationId, user.id).catch(() => null);
+      const verification = attached
+        ? await verifyLoggedIn(attached, gateResolution.gate?.origin ?? "about:blank").catch(() => null)
+        : null;
+      if (attached) await attached.close().catch(() => undefined);
+      if (!verification?.verified) {
+        const dto = pendingGateToDto(gateResolution);
+        return NextResponse.json({
+          controller,
+          gateOutcome: "keep",
+          gate: dto.gate,
+          run: dto.run,
+          resume: {
+            resumed: false,
+            reason: "gate_kept",
+            detail:
+              "Controle devolvido, mas a tela ainda está no login (ou não deu para confirmar) — a espera continua aberta no card.",
+          },
+          checkpoint: { saved: false, reason: "login_not_verified" },
+        });
+      }
     }
     // Devolução com contexto OPCIONAL: persiste o resultado da intervenção
     // no checkpoint durável e RETOMA a tarefa automaticamente — sem exigir

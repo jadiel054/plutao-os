@@ -53,7 +53,7 @@ type Workspace = {
   persistence?: { available: boolean; message: string };
 };
 
-type ConversationOption = { id: string; title: string };
+type ConversationOption = { id: string; title: string; botId: string | null };
 
 const DEDICATED = "";
 
@@ -187,10 +187,10 @@ export default function NavigatorPage() {
         const meData = (await me.json()) as { user?: { email?: string } };
         if (!cancelled) setUserEmail(meData.user?.email ?? "");
         if (convRes?.ok) {
-          const convData = (await convRes.json()) as { conversations?: Array<{ id: string; title: string }> };
+          const convData = (await convRes.json()) as { conversations?: Array<{ id: string; title: string; botId?: string | null }> };
           if (!cancelled) {
             setConversations(
-              (convData.conversations ?? []).slice(0, 50).map((c) => ({ id: c.id, title: c.title }))
+              (convData.conversations ?? []).slice(0, 50).map((c) => ({ id: c.id, title: c.title, botId: c.botId ?? null }))
             );
           }
         }
@@ -225,7 +225,7 @@ export default function NavigatorPage() {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "takeover" }),
+            body: JSON.stringify({ action: "takeover", botId: conversations.find((c) => c.id === targetConversationId)?.botId ?? undefined }),
           }
         );
         addToast(
@@ -254,7 +254,7 @@ export default function NavigatorPage() {
           return;
         }
         conversationId = convData.conversation.id;
-        setConversations((prev) => [{ id: conversationId, title: "Navegador" }, ...prev]);
+        setConversations((prev) => [{ id: conversationId, title: "Navegador", botId: null }, ...prev]);
         setTargetConversationId(conversationId);
       }
 
@@ -271,7 +271,7 @@ export default function NavigatorPage() {
       const control = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "takeover" }),
+        body: JSON.stringify({ action: "takeover", botId: conversations.find((c) => c.id === conversationId)?.botId ?? undefined }),
       });
       if (!control.ok) {
         addToast(
@@ -302,7 +302,7 @@ export default function NavigatorPage() {
     } finally {
       setOpening(false);
     }
-  }, [addToast, initialUrl, loadWorkspace, targetConversationId, workspace]);
+  }, [addToast, conversations, initialUrl, loadWorkspace, targetConversationId, workspace]);
 
   if (loading && !activeConversationId) {
     return (
@@ -364,11 +364,12 @@ export default function NavigatorPage() {
             <BrowserSessionWorkspace
               key={activeConversationId}
               conversationId={activeConversationId}
+              botId={conversations.find((c) => c.id === activeConversationId)?.botId ?? null}
               selectedContextId={targetConversationId || null}
               onNotify={addToast}
               onClosed={() => void loadWorkspace()}
             />
-            <SecureCredentialCard conversationId={activeConversationId} />
+            <SecureCredentialCard conversationId={activeConversationId} preferredBotId={conversations.find((c) => c.id === activeConversationId)?.botId ?? null} />
           </>
         ) : null}
 

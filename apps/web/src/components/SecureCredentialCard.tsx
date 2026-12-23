@@ -49,6 +49,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [accounts, setAccounts] = useState<SavedAccount[]>([]);
+  const [allowReuse, setAllowReuse] = useState(false);
   // Manual = gate manual_login OU host proibido (defesa #338: mesmo
   // que o backend abra o kind errado, Mercado Livre nunca oferece
   // método/cofre). Login direto no navegador, sem guardar senha.
@@ -197,7 +198,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         const loginRes = await fetch("/api/computer/assisted-login", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ conversationId, botId, credentialId: account.id }),
+          body: JSON.stringify({ conversationId, botId, credentialId: account.id, consent: true, gateId: state.gateId }),
         }).catch(() => null);
         const loginData = loginRes
           ? ((await loginRes.json().catch(() => ({}))) as { ok?: boolean; message?: string })
@@ -215,7 +216,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         setBusy(false);
       }
     },
-    [botId, conversationId, refresh]
+    [botId, conversationId, refresh, state.gateId]
   );
 
   const cancelWait = useCallback(async () => {
@@ -269,7 +270,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         message?: string;
-        credential?: { label?: string; usernameMasked?: string | null };
+        credential?: { id?: string; label?: string; usernameMasked?: string | null };
       };
       if (res.ok && data.ok) {
         // O valor sai da tela na hora; fica só a identificação.
@@ -277,15 +278,41 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
         setSaved(true);
         const savedMsg =
           `Guardado com segurança: ${data.credential?.label ?? state.host} (${data.credential?.usernameMasked ?? "conta identificada"}). `;
+        if (allowReuse && method === "email_password" && data.credential?.id) {
+          // Opt-in explícito: mandato só para este site+conta (merge
+          // com concessões existentes, nunca apaga as outras).
+          try {
+            const current = await fetch(`/api/bots/${encodeURIComponent(botId)}/mandate`, { cache: "no-store" })
+              .then((r) => r.json().catch(() => null)).catch(() => null);
+            const existingIds: string[] = Array.isArray(current?.mandate?.assistedLogin?.grants)
+              ? current.mandate.assistedLogin.grants.map((g: { credentialId?: unknown }) => g.credentialId).filter((v: unknown): v is string => typeof v === "string")
+              : [];
+            await fetch(`/api/bots/${encodeURIComponent(botId)}/mandate`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ credentialIds: [...new Set([...existingIds, data.credential.id])] }),
+            }).catch(() => null);
+          } catch { /* mandato é opt-in; login segue sem ele */ }
+        }
         if (method === "email_code") {
-          setFeedback(savedMsg + "O código chega no seu email quando for entrar — ele nunca fica guardado.");
+          setFeedback(savedMsg + "Pedindo o código para o seu email…");
+          const loginRes = await fetch("/api/computer/assisted-login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ conversationId, botId, username, consent: true, gateId: state.gateId }),
+          }).catch(() => null);
+          const loginData = loginRes
+            ? ((await loginRes.json().catch(() => ({}))) as { ok?: boolean; message?: string })
+            : {};
+          setFeedback(savedMsg + (humanizeActivityText(loginData.message) ||
+            "O código chega no seu email — assuma o navegador e digite o código; ele nunca fica guardado."));
         } else {
           // F6: salvar no card é o consentimento — loga e continua daí.
           setFeedback(savedMsg + "Entrando com a conta guardada e continuando a tarefa…");
           const loginRes = await fetch("/api/computer/assisted-login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ conversationId, botId, username }),
+            body: JSON.stringify({ conversationId, botId, username, consent: true, gateId: state.gateId }),
           }).catch(() => null);
           const loginData = loginRes
             ? ((await loginRes.json().catch(() => ({}))) as { ok?: boolean; message?: string })
@@ -305,7 +332,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
     } finally {
       setBusy(false);
     }
-  }, [method, state.origin, state.host, username, password, botId, conversationId, refresh]);
+  }, [method, state.origin, state.host, state.gateId, username, password, botId, conversationId, refresh, allowReuse]);
 
   if (!state.visible) {
     // Devolver o controle fecha o gate e a retomada pode abrir outro
@@ -493,6 +520,19 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
                   Escolha o bot da conta acima para guardar.
                 </p>
               )}
+              {method === "email_password" ? (
+                <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-[var(--border)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={allowReuse}
+                    onChange={(e) => setAllowReuse(e.target.checked)}
+                    className="h-5 w-5 shrink-0"
+                    data-testid="credential-allow-reuse"
+                  />
+                  Permitir que o bot entre sozinho neste site com esta conta da próxima vez
+                  (você pode revogar quando quiser nas permissões do bot)
+                </label>
+              ) : null}
               <button
                 type="button"
                 disabled={busy || bots.length === 0 || !botId}
