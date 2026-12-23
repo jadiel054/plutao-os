@@ -3,6 +3,8 @@ import {
   appendReasoningStep,
   deriveTimelineReasoning,
   mergeDoneSteps,
+  normalizeLoadedSteps,
+  normalizeLoadedTrace,
   upsertToolResult,
   type TimelineStep,
 } from "../turnTimeline";
@@ -93,5 +95,50 @@ describe("turnTimeline — eventos reais action/observation", () => {
       "Vou abrir a Kiwify.",
       "Tela de login da Kiwify lida.",
     ]);
+  });
+
+  it("histórico legado malformado do bot não derruba o chat (crash /chat?bot=)", () => {
+    // Formas que lançavam no render: steps não-array, entrada null,
+    // toolCall sem capability, summaryOutput/reasoning não-string.
+    expect(normalizeLoadedSteps({ lixo: true })).toBeUndefined();
+    expect(normalizeLoadedSteps("texto")).toBeUndefined();
+    expect(normalizeLoadedSteps([null, { type: "tool_call", toolCall: null }])).toBeUndefined();
+    const steps = normalizeLoadedSteps([
+      { type: "reasoning", reasoning: { text: 42 } },
+      { type: "tool_call", toolCall: { id: "t1", summaryOutput: { cru: true } } },
+      { type: "reasoning", reasoning: { id: "r1", index: 0, text: "Li a tela." } },
+    ]);
+    expect(steps).toHaveLength(2);
+    const tool = steps?.[0];
+    if (tool?.type === "tool_call") {
+      expect(tool.toolCall.capability).toBe("browser_step");
+      expect(tool.toolCall.provider).toBe("computer");
+      expect(tool.toolCall.summaryOutput).toBeUndefined();
+    }
+    expect(() => deriveTimelineReasoning(steps)).not.toThrow();
+    expect(normalizeLoadedTrace({ toolCalls: "x" })).toBeUndefined();
+    expect(normalizeLoadedTrace({ toolCalls: [null, { capability: 7 }] })?.toolCalls).toHaveLength(1);
+  });
+
+  it("passo bem-formado que já passava continua intacto", () => {
+    const steps = normalizeLoadedSteps([
+      {
+        type: "tool_call",
+        toolCall: {
+          id: "b1",
+          provider: "computer",
+          capability: "browser.open",
+          status: "success",
+          summaryOutput: "Tela lida.",
+        },
+      },
+    ]);
+    const tool = steps?.[0];
+    expect(tool?.type).toBe("tool_call");
+    if (tool?.type === "tool_call") {
+      expect(tool.toolCall.capability).toBe("browser.open");
+      expect(tool.toolCall.status).toBe("ok");
+      expect(tool.toolCall.summaryOutput).toBe("Tela lida.");
+    }
   });
 });

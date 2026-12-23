@@ -58,7 +58,7 @@ export function BotAvatar({
       : state === "waiting"
         ? "plutao-avatar--waiting"
         : "plutao-avatar-live";
-  const glyph = avatar?.trim() || botInitials(name) || BOT_AVATAR_FALLBACK;
+  const glyph = (typeof avatar === "string" ? avatar.trim() : "") || botInitials(name) || BOT_AVATAR_FALLBACK;
   const isEmoji = Array.from(glyph).length <= 2 && /\p{Extended_Pictographic}/u.test(glyph);
 
   if (avatarUrl) {
