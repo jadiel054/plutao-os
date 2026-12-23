@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 /**
  * Fronteira de erro do chat: uma mensagem/card malformado nunca vira
  * a tela crua de crash do navegador — mostra saída em pt-BR com
@@ -28,12 +30,12 @@ export default function ChatError({
         >
           Tentar de novo
         </button>
-        <a
+        <Link
           href="/bots"
           className="flex min-h-11 items-center rounded-xl border border-[var(--border)] px-5 text-sm text-[var(--text-primary)]"
         >
           Voltar aos bots
-        </a>
+        </Link>
       </div>
     </main>
   );
