@@ -178,7 +178,7 @@ export function shouldAttemptModelFallback(err: unknown): boolean {
   if (isTransientCloudFailure(err)) return true;
   const anyErr = err as { code?: unknown; httpStatus?: unknown; http_status?: unknown; status?: unknown } | null;
   const code = typeof anyErr?.code === "string" ? anyErr.code : "";
-  if (code === "MODEL_STREAM_ERROR" || code === "MODEL_EMPTY_LENGTH" || code === "MODEL_STREAM_NO_BODY") {
+  if (code === "MODEL_STREAM_ERROR" || code === "MODEL_EMPTY_LENGTH" || code === "MODEL_STREAM_NO_BODY" || code === "MODEL_TIMEOUT" || code === "MODEL_CIRCUIT_OPEN") {
     return true;
   }
   const message = err instanceof Error ? err.message : String(err ?? "");

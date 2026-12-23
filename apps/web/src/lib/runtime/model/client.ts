@@ -1,4 +1,9 @@
 import type { ModelConfig, ModelMessage, ModelProviderId, ModelStepResult, ModelToolProposal } from "./types";
+import {
+  effectiveMaxCompletionTokens,
+  fitMessagesToBudget,
+  routeInputTokenBudget,
+} from "./budget";
 
 /**
  * Modelos de raciocínio da Groq (gpt-oss-20b/120b): os tokens de
@@ -21,7 +26,122 @@ export type CompletionOptions = {
   maxCompletionTokens?: number;
   reasoningEffort?: "low" | "medium" | "high";
   signal?: AbortSignal;
+  /** Timeout da chamada (não-stream: total; stream: inatividade). */
+  timeoutMs?: number;
+  /** Interno: reinicia o timeout de inatividade do stream. */
+  poke?: () => void;
 };
+
+export const MODEL_CALL_TIMEOUT_MS = 90_000;
+export const MODEL_STREAM_IDLE_TIMEOUT_MS = 60_000;
+
+/**
+ * Circuit-breaker por rota (base+modelo), em memória da instância:
+ * 3 falhas seguidas abrem o circuito por 60s e a chamada seguinte
+ * falha rápido com MODEL_CIRCUIT_OPEN (elegível a contingência) em
+ * vez de pagar a latência da rota morta a cada envio/fila/retry.
+ * Sucesso fecha. Serverless: cada instância tem o seu — é proteção
+ * de latência, não fonte de verdade.
+ */
+const CIRCUIT_FAILURE_THRESHOLD = 3;
+const CIRCUIT_COOLDOWN_MS = 60_000;
+const circuitState = new Map<string, { failures: number; openUntil: number }>();
+
+export function resetModelCircuitBreaker(): void {
+  circuitState.clear();
+}
+
+function circuitKey(config: ModelConfig): string {
+  return `${config.baseUrl}\0${config.model}`;
+}
+
+function assertCircuitClosed(config: ModelConfig): void {
+  const state = circuitState.get(circuitKey(config));
+  if (state && state.openUntil > Date.now()) {
+    throw new ModelStreamError(
+      `circuito aberto para ${config.model} após falhas seguidas; contingência deve assumir`,
+      "MODEL_CIRCUIT_OPEN"
+    );
+  }
+}
+
+function recordRouteSuccess(config: ModelConfig): void {
+  circuitState.delete(circuitKey(config));
+}
+
+function recordRouteFailure(config: ModelConfig): void {
+  const key = circuitKey(config);
+  const state = circuitState.get(key) ?? { failures: 0, openUntil: 0 };
+  state.failures += 1;
+  if (state.failures >= CIRCUIT_FAILURE_THRESHOLD) {
+    state.openUntil = Date.now() + CIRCUIT_COOLDOWN_MS;
+    state.failures = 0;
+    console.warn(
+      `[model-path] circuito aberto por ${CIRCUIT_COOLDOWN_MS / 1000}s: ${config.provider}:${config.model}@${config.baseUrl}`
+    );
+  }
+  circuitState.set(key, state);
+}
+
+/** Payload ajustado ao orçamento da rota + log nomeado sem conteúdo/chave. */
+function prepareMessages(
+  config: ModelConfig,
+  messages: ModelMessage[],
+  options?: CompletionOptions
+): ModelMessage[] {
+  const budget = routeInputTokenBudget(config, options?.maxCompletionTokens);
+  const fit = fitMessagesToBudget(messages, budget);
+  if (fit.reduced) {
+    console.warn(
+      `[model-path] payload reduzido para a rota ${config.provider}:${config.model}: ~${fit.originalTokens} -> ~${fit.fittedTokens} tokens (orçamento ${fit.budgetTokens})`
+    );
+  }
+  return fit.messages;
+}
+
+type TimeoutHandle = {
+  signal: AbortSignal;
+  timedOut: () => boolean;
+  /** Stream: reinicia o relógio de inatividade a cada chunk. */
+  poke: () => void;
+  dispose: () => void;
+};
+
+function withTimeout(callerSignal: AbortSignal | undefined, timeoutMs: number): TimeoutHandle {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const arm = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    if (typeof timer === "object" && "unref" in timer) timer.unref();
+  };
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort();
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  arm();
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    poke: arm,
+    dispose: () => {
+      if (timer) clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+    },
+  };
+}
+
+function timeoutError(config: ModelConfig, timeoutMs: number): ModelStreamError {
+  return new ModelStreamError(
+    `modelo ${config.model} não respondeu em ${Math.round(timeoutMs / 1000)}s (timeout da rota)`,
+    "MODEL_TIMEOUT"
+  );
+}
 
 /**
  * Parâmetros de conclusão por modelo (só o teto/raciocínio mudam).
@@ -33,15 +153,22 @@ export type CompletionOptions = {
 export function completionParamsForModel(
   model: string,
   maxCompletionTokens?: number,
-  reasoningEffort: "low" | "medium" | "high" = "low"
+  reasoningEffort: "low" | "medium" | "high" = "low",
+  config?: Pick<ModelConfig, "baseUrl" | "model">
 ): Record<string, unknown> {
+  // Na Groq o teto de conclusão é limitado para entrada+conclusão
+  // caber nos 8.000 TPM (budget.ts) — pedir 4.096 de conclusão com
+  // payload grande era parte do estouro provado em produção.
+  const effective = config
+    ? effectiveMaxCompletionTokens(config, maxCompletionTokens)
+    : maxCompletionTokens;
   if (isGptOssModel(model)) {
     return {
-      max_completion_tokens: maxCompletionTokens ?? GPT_OSS_MAX_COMPLETION_TOKENS,
+      max_completion_tokens: effective ?? GPT_OSS_MAX_COMPLETION_TOKENS,
       reasoning_effort: reasoningEffort,
     };
   }
-  return { max_tokens: maxCompletionTokens ?? 1024 };
+  return { max_tokens: effective ?? 1024 };
 }
 
 /**
@@ -139,7 +266,7 @@ function providerErrorFromPayload(parsed: unknown): ModelStreamError | null {
 /**
  * Chamadas de conversação em formato compatível.
  */
-export async function* streamChatCompletion(
+async function* streamChatCompletionInner(
   config: ModelConfig,
   messages: ModelMessage[],
   options?: CompletionOptions
@@ -156,7 +283,7 @@ export async function* streamChatCompletion(
       model: config.model,
       messages: sanitizeMessagesForProvider(messages),
       temperature: 0.2,
-      ...completionParamsForModel(config.model, options?.maxCompletionTokens, options?.reasoningEffort),
+      ...completionParamsForModel(config.model, options?.maxCompletionTokens, options?.reasoningEffort, config),
       stream: true,
     }),
   });
@@ -217,6 +344,7 @@ export async function* streamChatCompletion(
   try {
     while (true) {
       const { done, value } = await reader.read();
+      options?.poke?.();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
@@ -264,7 +392,7 @@ export async function* streamChatCompletion(
   };
 }
 
-export async function chatCompletion(
+async function chatCompletionInner(
   config: ModelConfig,
   messages: ModelMessage[],
   options?: CompletionOptions
@@ -281,7 +409,7 @@ export async function chatCompletion(
       model: config.model,
       messages: sanitizeMessagesForProvider(messages),
       temperature: 0.2,
-      ...completionParamsForModel(config.model, options?.maxCompletionTokens, options?.reasoningEffort),
+      ...completionParamsForModel(config.model, options?.maxCompletionTokens, options?.reasoningEffort, config),
     }),
   });
 
@@ -333,6 +461,77 @@ export async function chatCompletion(
     },
     latencyMs,
   };
+}
+
+
+/**
+ * Entrada única stream: circuit-breaker, orçamento por rota e
+ * timeout de inatividade valem para TODOS os caminhos. Timeout vira
+ * MODEL_TIMEOUT (elegível a contingência); abort do usuário relança
+ * como abort — stop não é falha de modelo.
+ */
+export async function* streamChatCompletion(
+  config: ModelConfig,
+  messages: ModelMessage[],
+  options?: CompletionOptions
+): AsyncGenerator<string, { provider: ModelProviderId; model: string; fullContent: string; latencyMs: number }, void> {
+  assertCircuitClosed(config);
+  const timeoutMs = options?.timeoutMs ?? MODEL_STREAM_IDLE_TIMEOUT_MS;
+  const timeout = withTimeout(options?.signal, timeoutMs);
+  try {
+    const fitted = prepareMessages(config, messages, options);
+    const generator = streamChatCompletionInner(config, fitted, {
+      ...options,
+      signal: timeout.signal,
+      poke: timeout.poke,
+    });
+    for (;;) {
+      const step = await generator.next();
+      if (step.done) {
+        recordRouteSuccess(config);
+        return step.value;
+      }
+      yield step.value;
+    }
+  } catch (err) {
+    if (timeout.timedOut()) {
+      recordRouteFailure(config);
+      throw timeoutError(config, timeoutMs);
+    }
+    if (!options?.signal?.aborted) recordRouteFailure(config);
+    throw err;
+  } finally {
+    timeout.dispose();
+  }
+}
+
+/** Entrada única não-stream: mesmo contrato do stream. */
+export async function chatCompletion(
+  config: ModelConfig,
+  messages: ModelMessage[],
+  options?: CompletionOptions
+): Promise<ModelStepResult> {
+  assertCircuitClosed(config);
+  const timeoutMs = options?.timeoutMs ?? MODEL_CALL_TIMEOUT_MS;
+  const timeout = withTimeout(options?.signal, timeoutMs);
+  try {
+    const fitted = prepareMessages(config, messages, options);
+    const result = await chatCompletionInner(config, fitted, {
+      ...options,
+      signal: timeout.signal,
+    });
+    recordRouteSuccess(config);
+    return result;
+  } catch (err) {
+    if (timeout.timedOut()) {
+      recordRouteFailure(config);
+      throw timeoutError(config, timeoutMs);
+    }
+    if (!options?.signal?.aborted) recordRouteFailure(config);
+    throw err;
+  } finally {
+    timeout.dispose();
+  }
 }
 
 /**

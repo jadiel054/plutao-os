@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { checkMcpRateLimit } from "@/lib/mcp/audit";
-import { streamChatCompletion } from "@/lib/runtime/model/client";
+import { streamModelWithContingency } from "@/lib/runtime/model/path";
 import { resolveCloudModelConfig } from "@/lib/runtime/model/resolveConfig";
 import {
   buildTalkMessages,
@@ -67,9 +67,18 @@ export async function POST(request: Request) {
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
-        for await (const delta of streamChatCompletion(resolved.config, messages, {
-          maxCompletionTokens: FREE_LIVE_MAX_COMPLETION_TOKENS,
-          signal: request.signal,
+        // Live grátis: contingência só para o irmão Groq (não gasta
+        // rota paga sem o usuário pedir), antes do primeiro delta.
+        const sibling = resolveCloudModelConfig("groq/openai/gpt-oss-120b");
+        for await (const delta of streamModelWithContingency({
+          primary: resolved.config,
+          messages,
+          pathLabel: "live",
+          fallbackConfigs: sibling.ok ? [sibling.config] : [],
+          options: {
+            maxCompletionTokens: FREE_LIVE_MAX_COMPLETION_TOKENS,
+            signal: request.signal,
+          },
         })) {
           controller.enqueue(encoder.encode(delta));
         }
@@ -82,8 +91,8 @@ export async function POST(request: Request) {
         controller.enqueue(
           encoder.encode(
             status === 429
-              ? "\n[[ERRO]] A franquia gratuita do modelo acabou por agora. Aguarde um minuto e tente de novo."
-              : "\n[[ERRO]] O modelo gratuito não respondeu agora. Tente de novo em instantes."
+              ? "\n[[ERRO]] O modelo atingiu o limite de uso deste momento. Aguarde cerca de um minuto e tente de novo. Se acontecer com frequência, os planos do Plutão oferecem limites maiores."
+              : "\n[[ERRO]] O modelo não respondeu agora. Tente de novo em instantes."
           )
         );
         controller.close();

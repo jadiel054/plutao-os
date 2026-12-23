@@ -17,6 +17,11 @@ import { desc, eq } from "drizzle-orm";
 import { conversations, messages } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getModelConfig } from "@/lib/runtime/model/config";
+import {
+  resolveUserBotCloudModelConfig,
+  resolveUserCloudModelConfig,
+} from "@/lib/runtime/model/resolveUserConfig";
+import { loadOwnedBot } from "@/lib/bots/context";
 import { computerSessions } from "@/lib/computer/sessionManager";
 import { emitComputerState } from "./computer";
 import {
@@ -391,7 +396,20 @@ export async function resumeAfterHumanReturn(opts: {
   const view = await computerSessions.durableView(opts.conversationId, opts.userId).catch(() => null);
   const browserNotice = browserSessionNotice(checkpoint, view?.status ?? null);
 
-  const modelConfig = getModelConfig();
+  // PR-3: retomada usa a mesma primária do chat (bot > preferência >
+  // global), não só a config global como antes.
+  const resumeBot = opts.botId
+    ? await loadOwnedBot(opts.botId, opts.userId, { includeArchived: true }).catch(() => null)
+    : null;
+  const botResolution = resumeBot?.model
+    ? await resolveUserBotCloudModelConfig(opts.userId, resumeBot.model).catch(() => null)
+    : null;
+  const userResolution =
+    botResolution?.ok
+      ? botResolution
+      : await resolveUserCloudModelConfig(opts.userId).catch(() => null);
+  const modelConfig =
+    (userResolution?.ok ? userResolution.config : null) ?? getModelConfig();
   if (!modelConfig) {
     return {
       resumed: false,

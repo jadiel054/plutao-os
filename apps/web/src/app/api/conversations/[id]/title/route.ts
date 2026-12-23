@@ -6,7 +6,7 @@ import { getAuthOrGuestUser } from "@/lib/auth/session";
 import { sanitizeTitle } from "@/lib/security/sanitize";
 import { applyGeneratedTitle } from "@/lib/chat/guardedTitleUpdate";
 import { getModelConfig } from "@/lib/runtime/model/config";
-import { chatCompletion } from "@/lib/runtime/model/client";
+import { callModelWithContingency } from "@/lib/runtime/model/path";
 
 export const runtime = "nodejs";
 
@@ -82,14 +82,19 @@ export async function POST(_req: NextRequest, ctx: Ctx) {
           firstUser.slice(0, 800),
           firstAssistant ? "Resumo da resposta: " + firstAssistant.slice(0, 400) : "",
         ].filter(Boolean).join("\n\n");
-        const result = await chatCompletion(modelConfig, [
+        const { result } = await callModelWithContingency({
+          primary: modelConfig,
+          pathLabel: "titulo",
+          requireContent: true,
+          messages: [
           {
             role: "system",
             content:
               "Gere um título curto (máximo 6 palavras, português do Brasil, sem aspas, sem ponto final, sem emojis) que resuma o assunto principal da conversa a seguir. Responda SOMENTE com o título.",
           },
           { role: "user", content: context },
-        ]);
+          ],
+        });
         const clean = sanitizeTitle(
           String(result.content || "")
             .trim()

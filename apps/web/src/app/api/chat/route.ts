@@ -10,13 +10,21 @@ import { loadConnectorRuntime, runConnectedConnectorTools, type ConnectorRuntime
 import { buildConnectedConnectorSummary } from "@/lib/chat/connectorSummary";
 import { detectSuggestedConnectors } from "@/lib/chat/suggestConnectors";
 import { buildFollowUps } from "@/lib/chat/buildFollowUps";
-import { getModelConfig } from "@/lib/runtime/model/config";
 import {
   pickFallbackConfigs,
-  resolveCloudModelConfig,
   shouldAttemptModelFallback,
 } from "@/lib/runtime/model/resolveConfig";
 import { chatCompletion, streamChatCompletion } from "@/lib/runtime/model/client";
+import {
+  callModelWithContingency,
+  resolvePrimaryModelConfig,
+} from "@/lib/runtime/model/path";
+import {
+  buildDailyLimitNotice,
+  buildPremiumLimitNotice,
+  isModelLimitError,
+  providerLimitChatMessage,
+} from "@/lib/chat/modelLimitMessage";
 import type { ModelConfig, ModelMessage, MultimodalContentPart } from "@/lib/runtime/model/types";
 import { VISION_CAPABLE_PROVIDERS, buildImageParts } from "@/lib/runtime/model/imageParts";
 import { extractSuggestedPlan } from "@/lib/missions/extractPlan";
@@ -622,6 +630,39 @@ export async function POST(req: NextRequest) {
     const autoFallbackEnabled =
       (userRecord?.preferences as { model?: { autoFallback?: boolean } } | null)?.model?.autoFallback !== false;
 
+    // PR-3 um caminho de modelo: a primária resolve UMA vez aqui —
+    // seletor > bot > preferência > global — e vale igual para texto,
+    // navegador e criação. Antes o navegador ignorava seletor/bot e
+    // usava só a config global (auditoria B, divergência comprovada).
+    const primaryCandidates = (() => {
+      const requested = findChatCloudModel(
+        typeof body.modelId === "string" ? body.modelId : null
+      );
+      const botModel = activeBot?.model
+        ? PRESET_MODELS.find((m) => m.id === activeBot.model)
+        : undefined;
+      const preferred = userRecord?.preferredModel
+        ? findChatCloudModel(userRecord.preferredModel)
+        : null;
+      const allowed = (tier: string | undefined) =>
+        planDef.models.includes(tier === "premium" ? "premium" : "economy");
+      return [
+        { modelId: requested?.id ?? null, source: "selector" as const, allowed: allowed(requested?.tier), tier: requested?.tier },
+        { modelId: botModel?.id ?? null, source: "bot" as const, allowed: allowed(botModel?.tier), tier: botModel?.tier },
+        { modelId: preferred?.id ?? null, source: "preference" as const, allowed: allowed(preferred?.tier), tier: preferred?.tier },
+      ];
+    })();
+    const primaryResolution = resolvePrimaryModelConfig({
+      candidates: primaryCandidates,
+    });
+    for (const warning of primaryResolution.warnings) {
+      console.warn("[chat] primária de modelo:", warning);
+    }
+    const primaryModelConfig = primaryResolution.config;
+    const isTargetModelPremium =
+      primaryCandidates.find((c) => c.source === primaryResolution.source)?.tier ===
+      "premium";
+
     // Manifesto de capacidades gerado do código (Fatia 1): a cada conversa,
     // compara com a última versão que o agente viu para este usuário;
     // mudou, sincroniza a memória na hora (sem agendamento) e injeta as
@@ -903,7 +944,7 @@ export async function POST(req: NextRequest) {
           userText: lastUserText,
           targetUrl: detectChatBrowserRequest(lastUserText)?.url ?? null,
           history: modelContextHistory.slice(-6),
-          modelConfig: getModelConfig(),
+          modelConfig: primaryModelConfig,
           mode: "browser",
           connectorBlock: connectorSummary,
           botId: activeBot?.id ?? null,
@@ -919,7 +960,7 @@ export async function POST(req: NextRequest) {
             conversationId: activeConversationId,
             userText: lastUserText,
             history: [],
-            modelConfig: getModelConfig(),
+            modelConfig: primaryModelConfig,
             mode: "browser",
             connectorBlock: connectorSummary,
             botId: activeBot?.id ?? null,
@@ -1069,73 +1110,15 @@ export async function POST(req: NextRequest) {
 
     const currentUsage = usageRows[0] ?? { messages: 0, premiumMessages: 0 };
 
-    // 3. Resolve preferred model & tier
-    let isTargetModelPremium = false;
-    let customModelConfig: ModelConfig | null = null;
-
-    if (userRecord?.preferredModel) {
-      // Catálogo do seletor do compositor (inclui Grok, fora do PRESET).
-      const preferred = findChatCloudModel(userRecord.preferredModel);
-      if (preferred) {
-        const isPremium = preferred.tier === "premium";
-        const isAllowedByPlan = planDef.models.includes(isPremium ? "premium" : "economy");
-        if (isAllowedByPlan) {
-          isTargetModelPremium = isPremium;
-          const resolved = resolveCloudModelConfig(preferred.id);
-          if (resolved.ok) {
-            customModelConfig = resolved.config;
-          } else {
-            console.warn("[chat] preferredModel sem rota/chave:", preferred.id, resolved.error);
-          }
-        }
-      }
-    }
-
-    // 3b. Modelo do bot (precede a preferência da conta, respeitando o plano).
-    // Sem rota/chave no ambiente, cai no modelo padrão sem quebrar a conversa.
-    if (activeBot?.model) {
-      const botModel = PRESET_MODELS.find((m) => m.id === activeBot.model);
-      if (botModel) {
-        const isPremium = botModel.tier === "premium";
-        if (planDef.models.includes(isPremium ? "premium" : "economy")) {
-          const resolved = resolveCloudModelConfig(botModel.id);
-          if (resolved.ok) {
-            customModelConfig = resolved.config;
-            isTargetModelPremium = isPremium;
-          } else {
-            console.warn("[chat] modelo do bot sem rota/chave:", botModel.id, resolved.error);
-          }
-        } else {
-          console.warn("[chat] modelo do bot não liberado no plano:", botModel.id);
-        }
-      }
-    }
-
-    // 3c. Modelo escolhido AGORA no seletor do compositor (body.modelId):
-    // escolha explícita do usuário precede bot e preferência salva — é o
-    // que faz o seletor valer também para convidado (sem conta p/ salvar).
-    // Id fora do catálogo é ignorado; sem chave/plano, cai no anterior.
-    const requestedModel = findChatCloudModel(
-      typeof body.modelId === "string" ? body.modelId : null
-    );
-    if (requestedModel) {
-      const isPremium = requestedModel.tier === "premium";
-      if (planDef.models.includes(isPremium ? "premium" : "economy")) {
-        const resolved = resolveCloudModelConfig(requestedModel.id);
-        if (resolved.ok) {
-          customModelConfig = resolved.config;
-          isTargetModelPremium = isPremium;
-        } else {
-          console.warn("[chat] modelo do seletor sem rota/chave:", requestedModel.id, resolved.error);
-        }
-      } else {
-        console.warn("[chat] modelo do seletor não liberado no plano:", requestedModel.id);
-      }
-    }
+    // 3. Primária já resolvida acima (PR-3), uma para todos os caminhos.
 
     // 4. Rate limits check
     if (planDef.cloudMessagesPerDay !== null && currentUsage.messages >= planDef.cloudMessagesPerDay) {
-      const limitMsg = `Sua sonda atingiu o limite da ${planDef.label} (${planDef.cloudMessagesPerDay} mensagens em nuvem hoje). As transmissões renovam amanhã — ou conheça Caronte para ir além.`;
+      const notice = buildDailyLimitNotice({
+        planLabel: planDef.label,
+        maxPerDay: planDef.cloudMessagesPerDay,
+      });
+      const limitMsg = notice.message;
       await finishTurnClaim("released");
       return NextResponse.json(
         {
@@ -1144,6 +1127,8 @@ export async function POST(req: NextRequest) {
           used: currentUsage.messages,
           max: planDef.cloudMessagesPerDay,
           renews: "amanhã",
+          title: notice.title,
+          action: notice.action,
           error: limitMsg,
           message: limitMsg,
         },
@@ -1152,7 +1137,11 @@ export async function POST(req: NextRequest) {
     }
 
     if (isTargetModelPremium && planDef.premiumPerDay !== null && currentUsage.premiumMessages >= planDef.premiumPerDay) {
-      const limitMsg = `Sua cota diária de modelos premium para o plano ${planDef.label} foi atingida (${planDef.premiumPerDay} mensagens). As transmissões renovam amanhã.`;
+      const notice = buildPremiumLimitNotice({
+        planLabel: planDef.label,
+        maxPerDay: planDef.premiumPerDay,
+      });
+      const limitMsg = notice.message;
       await finishTurnClaim("released");
       return NextResponse.json(
         {
@@ -1161,6 +1150,8 @@ export async function POST(req: NextRequest) {
           used: currentUsage.premiumMessages,
           max: planDef.premiumPerDay,
           renews: "amanhã",
+          title: notice.title,
+          action: notice.action,
           error: limitMsg,
           message: limitMsg,
         },
@@ -1261,7 +1252,7 @@ export async function POST(req: NextRequest) {
       botAllowsBuildFlow(activeBot) &&
       (chatIntent === "build" || (buildConfirmation && !autoMissionNotice))
     ) {
-      const buildModelConfig = customModelConfig ?? getModelConfig();
+      const buildModelConfig = primaryModelConfig;
       if (buildModelConfig) {
         try {
           // Ciclo de vida da criação no Chat: plano → aprovação inicial única
@@ -1451,19 +1442,10 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       );
     });
 
-    const geminiKey = process.env.GEMINI_API_KEY?.trim();
-    let effectiveModelConfig: ModelConfig | null = null;
-
-    if (hasImageOrBinary && geminiKey) {
-      effectiveModelConfig = {
-        provider: "gemini",
-        apiKey: geminiKey,
-        model: "gemini-3.1-flash-lite",
-        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-      };
-    } else {
-      effectiveModelConfig = customModelConfig || getModelConfig();
-    }
+    const effectiveModelConfig: ModelConfig | null = hasImageOrBinary
+      ? resolvePrimaryModelConfig({ candidates: primaryCandidates, hasImageOrBinary: true })
+          .config
+      : primaryModelConfig;
 
     if (!effectiveModelConfig) {
       const artNotice =
@@ -1502,9 +1484,11 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
     let systemPromptWithAnalysis = systemPromptFinal;
     if (effortConfig.preAnalysis && lastUserText.trim().length >= 12) {
       try {
-        const analysis = await chatCompletion(
-          effectiveModelConfig,
-          [
+        const { result: analysis } = await callModelWithContingency({
+          primary: effectiveModelConfig,
+          pathLabel: "chat-pre-analise",
+          autoFallback: autoFallbackEnabled,
+          messages: [
             {
               role: "system",
               content:
@@ -1512,11 +1496,11 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             },
             { role: "user", content: buildPreAnalysisPrompt(effortConfig, lastUserText) },
           ],
-          {
+          options: {
             maxCompletionTokens: effortConfig.preAnalysisTokens,
             reasoningEffort: effortConfig.reasoningEffort,
-          }
-        );
+          },
+        });
         const analysisText = analysis.content?.trim();
         if (analysisText) {
           preAnalysisStatus = "ran";
@@ -1672,7 +1656,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             // já gasta neste turno" é separada.
             let modelFallback = false;
             let modelFallbackChainSpent = false;
-            let streamModelFailure = false;
+            let streamModelFailureMessage = "";
 
             // Consome UM stream de modelo reinicializando todo o estado
             // do parser: raciocínio parcial da primária nunca se mistura
@@ -1769,7 +1753,9 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               modelFallback = true;
             }
             if (!streamAttempt.ok) {
-              streamModelFailure = true;
+              streamModelFailureMessage = isModelLimitError(streamAttempt.error)
+                ? providerLimitChatMessage(streamAttempt.error)
+                : MODEL_FAILURE_NAMED_MESSAGE;
               rawFullOutput = "";
               reasoningBuffer = "";
               console.error(
@@ -1809,7 +1795,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             // ==========================================
             // FASE 2 — EXECUÇÃO (Tools de conectores - APÓS RACIOCÍNIO)
             // ==========================================
-            const toolRunRes = streamModelFailure
+            const toolRunRes = streamModelFailureMessage
               ? ({
                   contextBlocks: [],
                   github: { executed: false },
@@ -1874,7 +1860,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
             // ==========================================
             // FASE 3 — RESPOSTA (Content Delta & Done)
             // ==========================================
-            let assistantContent = streamModelFailure ? MODEL_FAILURE_NAMED_MESSAGE : "";
+            let assistantContent = streamModelFailureMessage;
 
             // Anti-simulação: pedido de avatar sem escolha nunca vira
             // "avatar atualizado" do modelo — catálogo real + pergunta.
@@ -1986,7 +1972,9 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                     error: sanitizeError(fase3Attempt.error, "erro no modelo"),
                   }).catch(() => undefined);
                 }
-                rawStreamOutput = MODEL_FAILURE_NAMED_MESSAGE;
+                rawStreamOutput = isModelLimitError(fase3Attempt.error)
+                  ? providerLimitChatMessage(fase3Attempt.error)
+                  : MODEL_FAILURE_NAMED_MESSAGE;
               }
 
               let cleaned = rawStreamOutput;
@@ -2464,7 +2452,9 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       result = {
         provider: resultModelConfig.provider,
         model: resultModelConfig.model,
-        content: MODEL_FAILURE_NAMED_MESSAGE,
+        content: isModelLimitError(nonStreamAttempt.error)
+          ? providerLimitChatMessage(nonStreamAttempt.error)
+          : MODEL_FAILURE_NAMED_MESSAGE,
         toolProposal: null,
         latencyMs: 0,
       };

@@ -11,7 +11,7 @@ import { getOwnedConversation } from "@/lib/missions/ownership";
 import { createMissionRecord, MissionIdempotencyConflictError } from "@/lib/missions/createMissionRecord";
 import { parseMissionIntake } from "@/lib/missions/intake";
 import { getModelConfig } from "@/lib/runtime/model/config";
-import { chatCompletion } from "@/lib/runtime/model/client";
+import { callModelWithContingency } from "@/lib/runtime/model/path";
 import type { ModelMessage } from "@/lib/runtime/model/types";
 import { loadAgentIdentity, buildIdentityBlock } from "@/lib/agente/identity";
 import { redactSecrets } from "@/lib/security/credentials";
@@ -275,7 +275,12 @@ export async function toolSendMessage(userId: string, input: SendMessageToolInpu
       { role: "user", content },
     ];
 
-    const completion = await chatCompletion(modelConfig, modelMessages);
+    const { result: completion } = await callModelWithContingency({
+      primary: modelConfig,
+      messages: modelMessages,
+      pathLabel: "mcp",
+      requireContent: true,
+    });
     const assistant = sanitizeText(stripInventedToolCalls(completion.content.trim()) || "(sem resposta)");
 
     if (!conversationId) {
