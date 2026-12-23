@@ -109,7 +109,7 @@ export function ComputerInterventionCard({ conversationId, preferredBotId }: Pro
       const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "takeover" }),
+        body: JSON.stringify({ action: "takeover", botId: preferredBotId ?? undefined }),
       });
       if (res.ok) {
         const data = (await res.json()) as { controller?: string };

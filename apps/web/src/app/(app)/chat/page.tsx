@@ -3164,11 +3164,11 @@ function ChatPageInner() {
                       (chat principal e chat do bot, mesmo componente). */}
                   <SecureCredentialCard
                     conversationId={activeConversationId}
-                    preferredBotId={selectedBotId ?? activeConversation?.botId ?? null}
+                    preferredBotId={activeConversation?.botId ?? selectedBotId ?? null}
                   />
                   <ComputerInterventionCard
                     conversationId={activeConversationId}
-                    preferredBotId={selectedBotId ?? activeConversation?.botId ?? null}
+                    preferredBotId={activeConversation?.botId ?? selectedBotId ?? null}
                   />
                 </>
               ) : null;

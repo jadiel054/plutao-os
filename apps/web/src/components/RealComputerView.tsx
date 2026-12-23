@@ -96,7 +96,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
           body: JSON.stringify(
             action === "release" && gatePending
               ? { action, gateOutcome: "keep", botId: botId ?? undefined }
-              : { action }
+              : { action, botId: botId ?? undefined }
           ),
         });
         if (!res.ok) {

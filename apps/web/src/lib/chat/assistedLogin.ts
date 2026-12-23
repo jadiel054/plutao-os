@@ -15,10 +15,9 @@ import {
 import { assistedLoginMandateCovers } from "@/lib/bots/botMandate";
 import {
   decideAssistedLogin,
-  classifyDomLogin,
   isAutomatedLoginForbiddenHost,
 } from "@/lib/computer/loginDetect";
-import { isLoginScreen } from "@/lib/computer/urlGuard";
+import { verifyLoggedIn } from "./verifyLoggedIn";
 import type { ComputerSession } from "@/lib/computer/provider";
 
 export type AssistedLoginOutcome =
@@ -125,14 +124,19 @@ export async function attemptAssistedLogin(opts: {
     };
   }
   const filled = await opts.session.fillLoginForm(login.username, login.password).catch(() => null);
-  if (!filled?.filled) {
-    return { status: "still_login", pageUrl: opts.pageUrl, detail: "não achei o formulário de login para preencher — card seguro/login manual" };
+  if (!filled?.filled || !filled.submitted) {
+    return { status: "still_login", pageUrl: opts.pageUrl, detail: "não achei o formulário de login para preencher e enviar — card seguro/login manual" };
   }
-  const info = opts.session.refreshPageInfo ? await opts.session.refreshPageInfo().catch(() => null) : null;
-  const dom = opts.session.detectLoginDom ? await opts.session.detectLoginDom().catch(() => null) : null;
-  const still = isLoginScreen(info?.pageUrl ?? opts.pageUrl, info?.pageTitle) ||
-    (dom ? classifyDomLogin(dom) : false);
-  return still
-    ? { status: "still_login", pageUrl: info?.pageUrl ?? opts.pageUrl, detail: "preenchi com o cofre, mas a tela de login continua (senha recusada, captcha ou código?) — intervenção humana" }
-    : { status: "logged_in", pageUrl: info?.pageUrl ?? opts.pageUrl, detail: `login feito com o cofre (${decision.reason}); sessão autenticada viva no navegador` };
+  // PR-4: verificação fail-closed — leitura inconclusiva não vira sucesso.
+  const verification = await verifyLoggedIn(opts.session, opts.pageUrl);
+  return verification.verified
+    ? { status: "logged_in", pageUrl: verification.pageUrl, detail: `login feito com o cofre (${decision.reason}); sessão autenticada viva no navegador` }
+    : {
+        status: "still_login",
+        pageUrl: verification.pageUrl ?? opts.pageUrl,
+        detail:
+          verification.reason === "unreadable"
+            ? "preenchi com o cofre, mas não consegui confirmar a saída da tela de login — a espera continua aberta"
+            : "preenchi com o cofre, mas a tela de login continua (senha recusada, captcha ou código?) — intervenção humana",
+      };
 }

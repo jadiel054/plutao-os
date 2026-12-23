@@ -16,6 +16,7 @@ import type { DurableControllerState } from "@/lib/computer/sessionManager";
 import { PersistenceUnavailableError } from "@/lib/computer/store";
 import { recordTakeoverForConversation } from "@/lib/runs/runRecorder";
 import { pendingGateToDto, resolvePendingGate } from "@/lib/runs/gateView";
+import { verifyLoggedIn } from "@/lib/chat/verifyLoggedIn";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -327,6 +328,33 @@ export async function POST(
         },
         checkpoint: { saved: false, reason: "gate_kept" },
       });
+    }
+    // PR-4: devolução "resolvida" de gate de login só fecha a espera
+    // com verificação real da tela. Ainda em login/inconclusivo =
+    // espera mantida (equivalente ao keep), sem queimar a retomada.
+    const gateKind = gateResolution.gate?.kind;
+    if (gateKind === "login_password" || gateKind === "login_code" || gateKind === "manual_login") {
+      const attached = await computerSessions.attachForAction(conversationId, user.id).catch(() => null);
+      const verification = attached
+        ? await verifyLoggedIn(attached, gateResolution.gate?.origin ?? "about:blank").catch(() => null)
+        : null;
+      if (attached) await attached.close().catch(() => undefined);
+      if (!verification?.verified) {
+        const dto = pendingGateToDto(gateResolution);
+        return NextResponse.json({
+          controller,
+          gateOutcome: "keep",
+          gate: dto.gate,
+          run: dto.run,
+          resume: {
+            resumed: false,
+            reason: "gate_kept",
+            detail:
+              "Controle devolvido, mas a tela ainda está no login (ou não deu para confirmar) — a espera continua aberta no card.",
+          },
+          checkpoint: { saved: false, reason: "login_not_verified" },
+        });
+      }
     }
     // Devolução com contexto OPCIONAL: persiste o resultado da intervenção
     // no checkpoint durável e RETOMA a tarefa automaticamente — sem exigir
