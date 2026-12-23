@@ -828,6 +828,38 @@ class BrowserlessSession implements ComputerSession {
     return result;
   }
 
+  /** Preenche só o email e submete (dispara código de uso único). */
+  async fillEmailForm(email: string): Promise<{ filled: boolean; submitted: boolean }> {
+    if (!this.page) return { filled: false, submitted: false };
+    const result = await this.page.evaluate((u) => {
+      const visible = (el: Element) => {
+        const r = (el as HTMLElement).getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const inputs = [...document.querySelectorAll("input")].filter(visible) as HTMLInputElement[];
+      const field = inputs.find((i) => ["email", "text", "tel"].includes(i.type) && i.type !== "password");
+      if (!field) return { filled: false, submitted: false };
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      if (setter) setter.call(field, u); else field.value = u;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      const form = field.form;
+      const btn = (form ? [...form.querySelectorAll('button[type="submit"],input[type="submit"],button')] : [...document.querySelectorAll("button")])
+        .filter(visible)
+        .find((b) => /entrar|login|acessar|continuar|enviar|sign in|code|código/i.test((b as HTMLElement).innerText || (b as HTMLInputElement).value || ""));
+      let submitted = false;
+      if (btn) { (btn as HTMLElement).click(); submitted = true; }
+      else if (form) { form.requestSubmit(); submitted = true; }
+      return { filled: true, submitted };
+    }, email).catch(() => ({ filled: false, submitted: false }));
+    if (result.submitted) {
+      await this.page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => undefined);
+      await this.settlePageTitle().catch(() => undefined);
+    }
+    this.renewLease();
+    return result;
+  }
+
   /**
    * Coleta única (leitura/clique/digitação usam a MESMA ordem de
    * elementos, então o índice da leitura aponta para o mesmo nó).

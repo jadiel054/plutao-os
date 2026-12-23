@@ -15,8 +15,10 @@ import {
 import { countInstagramPublicationsToday } from "@/lib/bots/storeInstagramPublish";
 import { countYoutubePublicationsToday } from "@/lib/bots/storeYoutubePublish";
 
-function parseChannel(value: unknown): PublishChannel {
-  return value === "youtube" ? "youtube" : "instagram";
+function parseChannel(value: unknown): PublishChannel | null {
+  if (value === undefined || value === null || value === "instagram") return "instagram";
+  if (value === "youtube") return "youtube";
+  return null;
 }
 import { newRuntimeErrorReference, safeJsonResponse } from "@/lib/runtime/runtimeJobErrors";
 
@@ -87,6 +89,12 @@ export async function PUT(req: Request) {
     const user = await requireUser();
     const body = (await req.json().catch(() => null)) as { channel?: unknown } | null;
     const channel = parseChannel(body?.channel);
+    if (!channel) {
+      return safeJsonResponse(
+        { ok: false, code: "INVALID_CHANNEL", message: "Canal de mandato inválido.", retryable: false, reference },
+        400
+      );
+    }
     const constraints = parseInstagramPublishConstraints(body);
     const result =
       channel === "youtube"
@@ -124,6 +132,12 @@ export async function DELETE(req: Request) {
   try {
     const user = await requireUser();
     const channel = parseChannel(new URL(req.url).searchParams.get("channel"));
+    if (!channel) {
+      return safeJsonResponse(
+        { ok: false, code: "INVALID_CHANNEL", message: "Canal de mandato inválido.", retryable: false, reference },
+        400
+      );
+    }
     const revoked =
       channel === "youtube"
         ? await revokeYoutubeMandate(user.id)

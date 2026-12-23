@@ -74,6 +74,10 @@ function installFetch(
         return reply({ credentials: opts.credentials ?? [] });
       if (url.includes("/api/computer/assisted-login")) {
         assistedBodies.push(String(init?.body ?? ""));
+        // Email/código: dispara o código, gate continua pendente.
+        if (dto.gate?.kind === "login_code") {
+          return reply({ ok: false, status: "email_code", message: "preenchi seu email e pedi o código" });
+        }
         // Login assistido resolve o gate no backend.
         gateOpen = false;
         return reply({ ok: true, message: "Login feito com o cofre — tarefa retomada." });

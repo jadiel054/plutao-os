@@ -12,8 +12,7 @@ import {
   peekBotSiteLogins,
   siteLoginAccountHash,
 } from "@/lib/bots/botVault";
-import { hasActiveBotMandateForBot } from "@/lib/bots/botMandate";
-import { ASSISTED_LOGIN_CAPABILITY } from "@/lib/bots/botMandateView";
+import { assistedLoginMandateCovers } from "@/lib/bots/botMandate";
 import {
   decideAssistedLogin,
   classifyDomLogin,
@@ -70,8 +69,16 @@ export async function attemptAssistedLogin(opts: {
       detail: `há ${peeks.length} contas guardadas para este site (${accounts}) — escolha qual usar no card seguro; nenhuma foi usada`,
     };
   }
-  const hasMandate = peeks.length > 0
-    ? await hasActiveBotMandateForBot(opts.userId, opts.botId, ASSISTED_LOGIN_CAPABILITY).catch(() => false)
+  // PR-4: mandato só vale dentro do escopo concedido (origem+conta
+  // exatas). Mandato genérico de outro site/conta não autoriza nada.
+  const hasMandate = selected
+    ? await assistedLoginMandateCovers({
+        userId: opts.userId,
+        botId: opts.botId,
+        pageUrl: opts.pageUrl,
+        credentialId: selected.id,
+        accountHash: selected.accountHash,
+      }).catch(() => false)
     : false;
   const decision = decideAssistedLogin({
     pageUrl: opts.pageUrl,
@@ -80,6 +87,25 @@ export async function attemptAssistedLogin(opts: {
     hasMandate,
     consentNow: opts.consentNow,
   });
+  if (decision.action === "email_code" && opts.consentNow && selected && opts.session.fillEmailForm) {
+    // PR-4: email/código não é beco — com o sim do card, preenche o
+    // email guardado e submete para disparar o código; o código em si
+    // nunca é guardado nem digitado pelo agente (humano digita).
+    const login = await findBotSiteLoginForUse(
+      opts.userId, opts.botId, opts.pageUrl,
+      opts.username ?? null, opts.credentialId ?? selected.id
+    ).catch(() => null);
+    if (login?.username) {
+      const filled = await opts.session.fillEmailForm(login.username).catch(() => null);
+      if (filled?.filled) {
+        return {
+          status: "email_code",
+          pageUrl: opts.pageUrl,
+          detail: "preenchi seu email e pedi o código — confira sua caixa de entrada, assuma o navegador e digite o código; depois devolva o controle que eu continuo",
+        };
+      }
+    }
+  }
   if (decision.action !== "fill") {
     return { status: decision.action, pageUrl: opts.pageUrl, detail: decision.reason };
   }

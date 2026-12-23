@@ -16,9 +16,13 @@ import { botMandates } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { extractSqlState } from "@/lib/runtime/runtimeJobErrors";
 import {
+  ASSISTED_LOGIN_CAPABILITY,
   INSTAGRAM_PUBLISH_CAPABILITY,
   YOUTUBE_PUBLISH_CAPABILITY,
+  evaluateAssistedLoginMandate,
+  parseAssistedLoginConstraints,
   parseInstagramPublishConstraints,
+  type AssistedLoginConstraints,
   type BotMandateRecord,
   type InstagramPublishConstraints,
 } from "./botMandateView";
@@ -37,6 +41,7 @@ export function toBotMandateRecord(row: BotMandateRow): BotMandateRecord {
     id: row.id,
     capability: row.capability,
     constraints: parseInstagramPublishConstraints(row.constraints),
+    assistedLogin: parseAssistedLoginConstraints(row.constraints),
     grantedBy: row.grantedBy,
     expiresAt: row.expiresAt instanceof Date ? row.expiresAt.toISOString() : row.expiresAt,
     revokedAt: row.revokedAt instanceof Date ? row.revokedAt.toISOString() : row.revokedAt,
@@ -247,4 +252,135 @@ export async function hasActiveBotMandateForBot(
     if (isMissingTableError(error)) return false;
     throw error;
   }
+}
+
+/** Mandato ativo de QUALQUER bot (PR-4), não só o Bot Loja. */
+export async function getActiveMandateForBot(
+  userId: string,
+  botId: string,
+  capability: string
+): Promise<BotMandateListing> {
+  try {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(botMandates)
+      .where(
+        and(
+          eq(botMandates.userId, userId),
+          eq(botMandates.botId, botId),
+          eq(botMandates.capability, capability),
+          isNull(botMandates.revokedAt)
+        )
+      )
+      .orderBy(desc(botMandates.updatedAt))
+      .limit(1);
+    return { tableExists: true, mandate: rows[0] ? toBotMandateRecord(rows[0]) : null };
+  } catch (error) {
+    if (isMissingTableError(error)) return { tableExists: false, mandate: null };
+    throw error;
+  }
+}
+
+/** Concede/atualiza o escopo de login assistido de um bot (origem+conta). */
+export async function upsertAssistedLoginMandate(
+  userId: string,
+  botId: string,
+  constraints: AssistedLoginConstraints
+): Promise<UpsertBotMandateResult> {
+  const normalized = parseAssistedLoginConstraints(constraints);
+  try {
+    const db = getDb();
+    const existing = await db
+      .select()
+      .from(botMandates)
+      .where(
+        and(
+          eq(botMandates.userId, userId),
+          eq(botMandates.botId, botId),
+          eq(botMandates.capability, ASSISTED_LOGIN_CAPABILITY),
+          isNull(botMandates.revokedAt)
+        )
+      )
+      .limit(1);
+    if (existing[0]) {
+      const updated = await db
+        .update(botMandates)
+        .set({ constraints: normalized, updatedAt: new Date() })
+        .where(eq(botMandates.id, existing[0].id))
+        .returning();
+      return { ok: true, mandate: toBotMandateRecord(updated[0]) };
+    }
+    const inserted = await db
+      .insert(botMandates)
+      .values({
+        userId,
+        botId,
+        capability: ASSISTED_LOGIN_CAPABILITY,
+        constraints: normalized,
+        grantedBy: "jadiel",
+      })
+      .returning();
+    return { ok: true, mandate: toBotMandateRecord(inserted[0]) };
+  } catch (error) {
+    if (isMissingTableError(error)) {
+      return {
+        ok: false,
+        code: "TABLE_MISSING",
+        message: "Mandatos ainda não ativados neste servidor.",
+      };
+    }
+    throw error;
+  }
+}
+
+/** Revoga o mandato de login assistido do bot (histórico fica). */
+export async function revokeAssistedLoginMandate(
+  userId: string,
+  botId: string
+): Promise<boolean> {
+  try {
+    const db = getDb();
+    const updated = await db
+      .update(botMandates)
+      .set({ revokedAt: new Date(), updatedAt: new Date() })
+      .where(
+        and(
+          eq(botMandates.userId, userId),
+          eq(botMandates.botId, botId),
+          eq(botMandates.capability, ASSISTED_LOGIN_CAPABILITY),
+          isNull(botMandates.revokedAt)
+        )
+      )
+      .returning({ id: botMandates.id });
+    return updated.length > 0;
+  } catch (error) {
+    if (isMissingTableError(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * PR-4: o mandato do bot cobre ESTA origem+conta? Fail-closed:
+ * tabela ausente, mandato revogado/expirado, origem ou conta fora
+ * do escopo concedido → false (o card pergunta de novo).
+ */
+export async function assistedLoginMandateCovers(input: {
+  userId: string;
+  botId: string;
+  pageUrl: string;
+  credentialId: string | null;
+  accountHash: string | null;
+}): Promise<boolean> {
+  const listing = await getActiveMandateForBot(
+    input.userId,
+    input.botId,
+    ASSISTED_LOGIN_CAPABILITY
+  ).catch(() => ({ tableExists: false, mandate: null }) as BotMandateListing);
+  return evaluateAssistedLoginMandate({
+    mandate: listing.mandate,
+    pageUrl: input.pageUrl,
+    credentialId: input.credentialId,
+    accountHash: input.accountHash,
+  });
 }

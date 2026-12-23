@@ -157,10 +157,12 @@ export async function POST(
       { status: 400 }
     );
   }
+  // PR-4: botId sempre — corpo ou bot dono da conversa (principal,
+  // sala e tela do navegador resolvem o mesmo gate/run).
   const botId =
     typeof body.botId === "string" && body.botId.trim()
       ? body.botId.trim()
-      : null;
+      : (check.conversation?.botId ?? null);
   let gateOutcome: "resolved" | "keep" =
     body.action === "release" && body.gateOutcome === "keep"
       ? "keep"
@@ -211,7 +213,22 @@ export async function POST(
     if (error instanceof PersistenceUnavailableError) return persistenceUnavailable();
     throw error;
   }
-  if (!cas.ok && cas.reason !== "SESSION_NOT_FOUND") {
+  if (!cas.ok && cas.reason === "SESSION_NOT_FOUND") {
+    // PR-4: sem sessão real não há controle para assumir/devolver —
+    // sucesso fantasma por evento acabou; recusa nomeada.
+    return NextResponse.json(
+      {
+        error: "SESSION_NOT_FOUND",
+        message:
+          body.action === "takeover"
+            ? "Nenhum navegador ativo nesta conversa para assumir — peça ao agente para abrir o site primeiro."
+            : "Nenhum navegador ativo nesta conversa para devolver — nada foi retomado.",
+        controller: cas.controller,
+      },
+      { status: 409 }
+    );
+  }
+  if (!cas.ok) {
     const inflight = cas.reason === "ACTION_INFLIGHT";
     return NextResponse.json(
       {
@@ -227,8 +244,7 @@ export async function POST(
     );
   }
 
-  const controller =
-    cas.ok || cas.reason === "SESSION_NOT_FOUND"
+  const controller = cas.ok
       ? body.action === "takeover"
         ? await takeComputerControl(conversationId)
         : await releaseComputerControl(conversationId)

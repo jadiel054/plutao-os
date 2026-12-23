@@ -36,10 +36,98 @@ export type InstagramPublishConstraints = {
   accountUsername: string | null;
 };
 
+/**
+ * PR-4: escopo real do mandato de login assistido. Cada concessão
+ * nomeia UMA origem (scheme+host+porta) e UMA conta do cofre
+ * (credentialId + hash da conta, nunca usuário inteiro nem senha).
+ * Mandato sem concessão que case origem+conta NÃO autoriza reusar
+ * login nenhum — nem outro site, nem outra conta do mesmo site.
+ */
+export type AssistedLoginGrant = {
+  origin: string;
+  credentialId: string;
+  accountHash: string;
+  usernameMasked: string | null;
+  label: string;
+};
+
+export type AssistedLoginConstraints = {
+  grants: AssistedLoginGrant[];
+};
+
+/** Origem canônica de uma URL/origem, ou null se inválida. Pura. */
+export function normalizeLoginOrigin(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return url.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** Normaliza constraints de login assistido; malformado é descartado. Pura. */
+export function parseAssistedLoginConstraints(value: unknown): AssistedLoginConstraints {
+  const raw = asRecord(value) ?? {};
+  const grantsRaw = Array.isArray(raw.grants) ? raw.grants : [];
+  const grants: AssistedLoginGrant[] = [];
+  for (const item of grantsRaw) {
+    const grant = asRecord(item);
+    if (!grant) continue;
+    const origin = normalizeLoginOrigin(grant.origin);
+    const credentialId = typeof grant.credentialId === "string" ? grant.credentialId.trim() : "";
+    const accountHash = typeof grant.accountHash === "string" ? grant.accountHash.trim() : "";
+    if (!origin || !credentialId || !/^[a-f0-9]{64}$/i.test(accountHash)) continue;
+    if (grants.some((g) => g.origin === origin && g.credentialId === credentialId)) continue;
+    grants.push({
+      origin,
+      credentialId,
+      accountHash: accountHash.toLowerCase(),
+      usernameMasked:
+        typeof grant.usernameMasked === "string" && grant.usernameMasked.trim()
+          ? grant.usernameMasked.trim().slice(0, 120)
+          : null,
+      label:
+        typeof grant.label === "string" && grant.label.trim()
+          ? grant.label.trim().slice(0, 120)
+          : origin,
+    });
+  }
+  return { grants: grants.slice(0, 50) };
+}
+
+/**
+ * O mandato cobre ESTA origem+conta agora? Pura. Revogado/expirado,
+ * origem diferente ou conta diferente → não cobre (card pergunta).
+ */
+export function evaluateAssistedLoginMandate(input: {
+  mandate: Pick<BotMandateRecord, "revokedAt" | "expiresAt" | "assistedLogin"> | null;
+  pageUrl: string;
+  credentialId: string | null;
+  accountHash: string | null;
+  now?: Date;
+}): boolean {
+  const { mandate } = input;
+  if (!mandate || mandate.revokedAt) return false;
+  const now = input.now ?? new Date();
+  if (mandate.expiresAt && new Date(mandate.expiresAt) <= now) return false;
+  const origin = normalizeLoginOrigin(input.pageUrl);
+  if (!origin || !input.credentialId || !input.accountHash) return false;
+  return (mandate.assistedLogin?.grants ?? []).some(
+    (grant) =>
+      grant.origin === origin &&
+      grant.credentialId === input.credentialId &&
+      grant.accountHash === input.accountHash!.toLowerCase()
+  );
+}
+
 export type BotMandateRecord = {
   id: string;
   capability: string;
   constraints: InstagramPublishConstraints;
+  /** Escopo do login assistido (só na capability browser.assisted_login). */
+  assistedLogin?: AssistedLoginConstraints;
   grantedBy: string;
   expiresAt: string | null;
   revokedAt: string | null;
@@ -179,6 +267,7 @@ function parseMandateRecord(value: unknown, fallbackCapability: string): BotMand
     capability:
       typeof mandateRaw.capability === "string" ? mandateRaw.capability : fallbackCapability,
     constraints: parseInstagramPublishConstraints(mandateRaw.constraints),
+    assistedLogin: parseAssistedLoginConstraints(mandateRaw.assistedLogin ?? mandateRaw.constraints),
     grantedBy: typeof mandateRaw.grantedBy === "string" ? mandateRaw.grantedBy : "jadiel",
     expiresAt: typeof mandateRaw.expiresAt === "string" ? mandateRaw.expiresAt : null,
     revokedAt: typeof mandateRaw.revokedAt === "string" ? mandateRaw.revokedAt : null,

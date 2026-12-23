@@ -184,6 +184,8 @@ export type ComputerSession = {
    * Só o executor chama, com mandato/consentimento já conferidos.
    */
   fillLoginForm?(username: string, password: string): Promise<{ filled: boolean; submitted: boolean }>;
+  /** Etapa email/código: preenche só o email e submete para disparar o código. */
+  fillEmailForm?(email: string): Promise<{ filled: boolean; submitted: boolean }>;
   /**
    * Lê a tela como um humano: texto visível + elementos interativos
    * numerados (botões/links/campos). É o que permite conhecer o site

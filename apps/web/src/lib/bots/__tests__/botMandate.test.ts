@@ -5,6 +5,8 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_INSTAGRAM_DAILY_CAP,
+  evaluateAssistedLoginMandate,
+  parseAssistedLoginConstraints,
   evaluateInstagramMandate,
   evaluateYoutubeMandate,
   parseBotMandateBody,
@@ -161,5 +163,65 @@ describe("evaluateYoutubeMandate (F5)", () => {
     expect(legacy.youtubeMandate).toBeNull();
     expect(legacy.youtubePublishedToday).toBe(0);
     expect(legacy.hasYoutubeCredential).toBe(false);
+  });
+});
+
+describe("mandato login assistido escopado (PR-4)", () => {
+  const hash = "a".repeat(64);
+  const grant = {
+    origin: "https://dashboard.kiwify.com.br",
+    credentialId: "cred-1",
+    accountHash: hash,
+    usernameMasked: "j***m",
+    label: "Kiwify",
+  };
+  const record = {
+    revokedAt: null,
+    expiresAt: null,
+    assistedLogin: { grants: [grant] },
+  };
+  it("cobre origem+conta exatas (path diferente ok)", () => {
+    expect(evaluateAssistedLoginMandate({
+      mandate: record, pageUrl: "https://dashboard.kiwify.com.br/login?x=1",
+      credentialId: "cred-1", accountHash: hash,
+    })).toBe(true);
+  });
+  it("outra origem, outra conta ou outra credencial não cobre", () => {
+    expect(evaluateAssistedLoginMandate({
+      mandate: record, pageUrl: "https://www.kiwify.com.br/login",
+      credentialId: "cred-1", accountHash: hash,
+    })).toBe(false);
+    expect(evaluateAssistedLoginMandate({
+      mandate: record, pageUrl: "https://dashboard.kiwify.com.br/login",
+      credentialId: "cred-2", accountHash: hash,
+    })).toBe(false);
+    expect(evaluateAssistedLoginMandate({
+      mandate: record, pageUrl: "https://dashboard.kiwify.com.br/login",
+      credentialId: "cred-1", accountHash: "b".repeat(64),
+    })).toBe(false);
+  });
+  it("revogado/expirado/sem mandato não cobre", () => {
+    const base = {
+      pageUrl: "https://dashboard.kiwify.com.br/login",
+      credentialId: "cred-1", accountHash: hash,
+    };
+    expect(evaluateAssistedLoginMandate({ mandate: null, ...base })).toBe(false);
+    expect(evaluateAssistedLoginMandate({
+      mandate: { ...record, revokedAt: "2026-12-23T00:00:00Z" }, ...base,
+    })).toBe(false);
+    expect(evaluateAssistedLoginMandate({
+      mandate: { ...record, expiresAt: "2026-12-22T00:00:00Z" },
+      now: new Date("2026-12-23T00:00:00Z"), ...base,
+    })).toBe(false);
+  });
+  it("parse descarta grant malformada e deduplica", () => {
+    const parsed = parseAssistedLoginConstraints({
+      grants: [grant, grant, { origin: "não-url", credentialId: "x", accountHash: hash },
+        { origin: "https://x.com", credentialId: "y", accountHash: "curto" }],
+    });
+    expect(parsed.grants).toHaveLength(1);
+    expect(parseAssistedLoginConstraints(null).grants).toEqual([]);
+    // constraints de publicação não viram grant de login
+    expect(parseAssistedLoginConstraints({ maxPerDay: 3 }).grants).toEqual([]);
   });
 });
