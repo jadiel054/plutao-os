@@ -530,7 +530,7 @@ export function SecureCredentialCard({ conversationId, preferredBotId }: Props) 
                     data-testid="credential-allow-reuse"
                   />
                   Permitir que o bot entre sozinho neste site com esta conta da próxima vez
-                  (revogável na aba Cofre do bot)
+                  (você pode revogar quando quiser nas permissões do bot)
                 </label>
               ) : null}
               <button
