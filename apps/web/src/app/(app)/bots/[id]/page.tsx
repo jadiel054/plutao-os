@@ -118,8 +118,18 @@ export default function BotEditorPage() {
 
   const toggleTool = (toolId: string) => {
     if (!bot) return;
-    const has = bot.tools.includes(toolId);
-    update({ tools: has ? bot.tools.filter((id) => id !== toolId) : [...bot.tools, toolId] });
+    const has =
+      toolId === "computer" ? !bot.tools.includes("computer:off") : bot.tools.includes(toolId);
+    // Computador desligado grava marcador explícito (legado sem o id é ligado).
+    const tools =
+      toolId === "computer"
+        ? has
+          ? [...bot.tools.filter((id) => id !== "computer"), "computer:off"]
+          : [...bot.tools.filter((id) => id !== "computer:off"), "computer"]
+        : has
+          ? bot.tools.filter((id) => id !== toolId)
+          : [...bot.tools, toolId];
+    update({ tools });
   };
 
   const save = async () => {
@@ -515,7 +525,10 @@ export default function BotEditorPage() {
         >
           <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {BOT_TOOL_CATALOG.map((tool) => {
-              const enabled = bot.tools.includes(tool.id);
+              const enabled =
+                tool.id === "computer"
+                  ? !bot.tools.includes("computer:off")
+                  : bot.tools.includes(tool.id);
               return (
                 <li key={tool.id}>
                   <label

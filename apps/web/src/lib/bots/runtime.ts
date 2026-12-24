@@ -1,5 +1,5 @@
 import type { BotRecord } from "./context";
-import { normalizeBotToolIds } from "./constants";
+import { botAllowsComputer, normalizeBotToolIds } from "./constants";
 import { buildBotFilesBlock, type BotFileContextEntry } from "./botFiles";
 import { buildBotSkillsBlock, normalizeBotSkillSlugs, type EnabledBotSkill } from "./skills";
 import type { ToolName } from "@/lib/runtime/tools/types";
@@ -28,6 +28,7 @@ const TOOL_MAP: Record<string, ToolName[]> = {
   github: ["github"],
   vercel: ["vercel"],
   supabase: ["supabase"],
+  computer: ["computer"],
   telegram: ["telegram"],
   cloudflare: ["cloudflare"],
   render: ["render"],
@@ -70,6 +71,7 @@ export function runtimeToolsForBot(botTools: unknown): ToolName[] {
   for (const id of parseBotTools(botTools)) {
     for (const tool of TOOL_MAP[id] ?? []) tools.add(tool);
   }
+  if (botAllowsComputer(botTools)) tools.add("computer");
   return [...tools];
 }
 

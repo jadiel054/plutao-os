@@ -32,7 +32,7 @@ describe("durable bot runtime context", () => {
   });
 
   it("maps product-level bot tools to runtime tool names with export scope", () => {
-    expect(runtimeToolsForBot(["exports", "vercel", "process", "invalid"])).toEqual([
+    expect(runtimeToolsForBot(["exports", "vercel", "process", "invalid", "computer:off"])).toEqual([
       "process",
       "files.export_pdf",
       "files.export_xlsx",

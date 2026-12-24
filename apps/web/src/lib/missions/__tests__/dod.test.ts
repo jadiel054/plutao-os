@@ -142,3 +142,50 @@ describe("Definition of Done for execution evidence", () => {
     expect(withoutPath.checks.find((check) => check.id === "explicit_dod")?.passed).toBe(false);
   });
 });
+
+describe("DoD com evidência de efeito (PR-6)", () => {
+  it("model_step sozinho não fecha missão genérica", () => {
+    const result = verifyDefinitionOfDone({
+      objective: "Pesquisar concorrentes",
+      definitionOfDone: "Relatório entregue",
+      evidence: [{ type: "model_step", source: "model", content: "Pesquisei e entreguei." }],
+    });
+    expect(result.passed).toBe(false);
+  });
+
+  it("proposta de escrita do modelo não é efeito", () => {
+    const result = verifyDefinitionOfDone({
+      objective: "arquivo notes/x.txt com o texto exatamente: FOO",
+      definitionOfDone: "notes/x.txt",
+      evidence: [
+        {
+          type: "model_step",
+          source: "model",
+          content: '{"tool":"filesystem","input":"{\\"action\\":\\"write\\",\\"payload\\":{\\"path\\":\\"notes/x.txt\\",\\"content\\":\\"FOO\\"}}"}',
+        },
+      ],
+    });
+    expect(result.passed).toBe(false);
+    expect(result.checks.find((c) => c.id === "content_match")?.passed).toBe(false);
+  });
+
+  it("50% dos literais não basta; todos presentes passa", () => {
+    const half = verifyDefinitionOfDone({
+      objective: "Entregar relatório",
+      definitionOfDone: "exports/a.html; exports/b.html",
+      evidence: [
+        { type: "tool_result", source: "tool_dispatcher", content: 'tool:files.export_html → {"path":"exports/a.html","sizeBytes":10}' },
+      ],
+    });
+    expect(half.checks.find((c) => c.id === "explicit_dod")?.passed).toBe(false);
+    const full = verifyDefinitionOfDone({
+      objective: "Entregar relatório",
+      definitionOfDone: "exports/a.html; exports/b.html",
+      evidence: [
+        { type: "tool_result", source: "tool_dispatcher", content: 'tool:files.export_html → {"path":"exports/a.html","sizeBytes":10}' },
+        { type: "tool_result", source: "tool_dispatcher", content: 'tool:files.export_html → {"path":"exports/b.html","sizeBytes":10}' },
+      ],
+    });
+    expect(full.passed).toBe(true);
+  });
+});

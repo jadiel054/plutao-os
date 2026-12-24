@@ -94,26 +94,75 @@ export type AgentToolAvailability =
   | { executable: true; reason: string }
   | { executable: false; reason: string };
 
+/**
+ * Ferramentas com despacho real no chat (internalTools.ts). Fonte única
+ * da promessa "executo pelo chat": registrada/existe em outra superfície
+ * (conector, navegador, runtime de missão, UI, gate) NÃO entra aqui.
+ * Ao ligar despacho novo no chat, adicionar o nome aqui no mesmo PR.
+ */
+export const CHAT_EXECUTABLE_TOOL_NAMES: readonly string[] = [
+  "system.avatar.list",
+  "system.avatar.set",
+  "system.avatar.get",
+  "system.theme.list",
+  "system.theme.set",
+  "system.profile.get",
+  "memory.save",
+  "memory.search",
+  "system.capabilities.manifest",
+  "system.navigate",
+  // Abre card de aprovação no chat; criação só após o sim (gate real).
+  "system.bots.create",
+];
+
+/**
+ * Estado honesto de capacidade (PR-6): separa executor real no chat de
+ * existência em outra superfície, registro sem executor e indisponível.
+ * "Provado" nunca é declarado daqui — prova é bateria/aparelho.
+ */
+export type HonestToolState =
+  | "executor-chat"
+  | "outra-superficie"
+  | "registro-sem-executor"
+  | "indisponivel";
+
+export function resolveHonestToolState(
+  tool: AgentToolDefinition,
+  environment: AgentToolEnvironment
+): { state: HonestToolState; reason: string } {
+  if (tool.environment && !environment[tool.environment]) {
+    return {
+      state: "indisponivel",
+      reason: `aguardando ambiente: ${tool.environment} (acende sozinha ao migrar para VPS)`,
+    };
+  }
+  if (CHAT_EXECUTABLE_TOOL_NAMES.includes(tool.name)) {
+    return { state: "executor-chat", reason: "executor real no chat, com evidência" };
+  }
+  if (tool.state === "existe" && tool.executor !== "nenhum") {
+    return {
+      state: "outra-superficie",
+      reason: `existe via ${tool.executor} fora do despacho do chat — não prometer execução pelo chat`,
+    };
+  }
+  if (tool.state === "futuro-servidor") {
+    return {
+      state: "indisponivel",
+      reason: "ambiente presente; executor da fatia dela ainda é stub honesto declarado",
+    };
+  }
+  return {
+    state: "registro-sem-executor",
+    reason: `estado: ${tool.state} (registro sem executor ligado)`,
+  };
+}
+
 export function resolveAgentToolAvailability(
   tool: AgentToolDefinition,
   environment: AgentToolEnvironment
 ): AgentToolAvailability {
-  if (tool.environment && !environment[tool.environment]) {
-    return {
-      executable: false,
-      reason: `aguardando ambiente: ${tool.environment} (acende sozinha ao migrar para VPS)`,
-    };
-  }
-  if (tool.state === "existe" && tool.executor !== "nenhum") {
-    return { executable: true, reason: "ligada e executável" };
-  }
-  if (tool.state === "futuro-servidor" && tool.environment && environment[tool.environment]) {
-    return {
-      executable: false,
-      reason: "ambiente presente; executor da fatia dela ainda é stub honesto declarado",
-    };
-  }
-  return { executable: false, reason: `estado: ${tool.state} (sem executor ligado)` };
+  const honest = resolveHonestToolState(tool, environment);
+  return { executable: honest.state === "executor-chat", reason: honest.reason };
 }
 
 const NO_INPUT: Record<string, unknown> = {

@@ -13,7 +13,7 @@ import {
   BOT_LIMITS,
   DEFAULT_BOT_TOOLS,
   isBotStatus,
-  normalizeBotToolIds,
+  serializeBotToolIds,
   unknownBotToolIds,
   type BotStatus,
 } from "./constants";
@@ -128,7 +128,7 @@ function validateTools(raw: unknown): ValidationResult<string[]> {
       field: "tools",
     };
   }
-  return { ok: true, value: normalizeBotToolIds(raw) };
+  return { ok: true, value: serializeBotToolIds(raw) };
 }
 
 function validateModel(raw: unknown): ValidationResult<string | null> {

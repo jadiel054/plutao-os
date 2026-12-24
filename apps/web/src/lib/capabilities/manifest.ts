@@ -19,7 +19,11 @@
  *   catálogo) não aparece — por isso a regra do projeto é declarar
  *   capacidade nova na fonte, não só desenhar na tela.
  */
-import { AGENT_TOOL_REGISTRY, resolveAgentToolAvailability } from "@plutao/domain";
+import {
+  AGENT_TOOL_REGISTRY,
+  listChatExecutableAgentTools,
+  resolveHonestToolState,
+} from "@plutao/domain";
 import { detectToolEnvironment } from "@/lib/agent/tools/environment";
 import { SEARCHABLE_PAGES } from "@/lib/navigation/navModel";
 import { PERSONA_AVATARS, PERSONA_AVATAR_IDS } from "@/lib/preferences/personalization";
@@ -83,7 +87,7 @@ function buildEntries(): CapabilityManifestEntry[] {
   // executa; sem executor, o agente declara em vez de simular.
   const toolEnvironment = detectToolEnvironment();
   for (const tool of AGENT_TOOL_REGISTRY) {
-    const availability = resolveAgentToolAvailability(tool, toolEnvironment);
+    const honest = resolveHonestToolState(tool, toolEnvironment);
     entries.push({
       id: `ferramenta:${tool.name}`,
       label: tool.name,
@@ -92,7 +96,7 @@ function buildEntries(): CapabilityManifestEntry[] {
         (tool.environment
           ? ` · ambiente ${tool.environment}: ${toolEnvironment[tool.environment] ? "presente" : "ausente"}`
           : "") +
-        ` · ${availability.executable ? "executável" : availability.reason}`,
+        ` · capacidade: ${honest.state} (${honest.reason})`,
     });
   }
   for (const level of EFFORT_LEVELS) {
@@ -198,19 +202,23 @@ const CATEGORY_LABEL: Record<string, string> = {
  * demais estão desenhadas e entram por fatia — declarar, não simular.
  */
 export function buildCapabilitiesReply(): string {
-  const executable = AGENT_TOOL_REGISTRY.filter(
-    (t) => t.state === "existe" && t.executor !== "nenhum"
-  );
-  const pending = AGENT_TOOL_REGISTRY.filter((t) => t.state !== "existe");
-  const future = AGENT_TOOL_REGISTRY.filter((t) => t.state === "futuro-servidor");
   const environment = detectToolEnvironment();
+  const byState = (state: string) =>
+    AGENT_TOOL_REGISTRY.filter(
+      (t) => resolveHonestToolState(t, environment).state === state
+    );
+  const chat = listChatExecutableAgentTools();
+  const other = byState("outra-superficie");
+  const registry = byState("registro-sem-executor");
+  const unavailable = byState("indisponivel");
   const lines = [
-    `Hoje eu executo de verdade ${executable.length} ferramentas internas do sistema (registro gerado do código):`,
-    ...executable.map((t) => `- \`${t.name}\` — ${t.description}`),
+    `Pelo chat eu executo de verdade ${chat.length} ferramentas (despacho real, com evidência):`,
+    ...chat.map((t) => `- \`${t.name}\` — ${t.description}`),
     "",
-    `Outras ${pending.length} já estão desenhadas no catálogo completo de ${AGENT_TOOL_REGISTRY.length} ferramentas e entram por fatia — quando você pedir uma dessas, eu declaro o estado real em vez de fingir que fiz.`,
-    `Dessas, ${future.length} são de futuro com servidor: já registradas com condição de ambiente, acendem sozinhas quando o Plutão migrar para VPS (ambiente detectado hoje: servidor persistente ${environment["servidor-persistente"] ? "presente" : "ausente"}).`,
-    "Além disso, uso os conectores que você ligar (GitHub, Vercel, MCP…) com aprovação nas escritas.",
+    `Outras ${other.length} existem em outra superfície (conector, navegador, runtime de missão, tela ou card de aprovação) — não prometo executá-las pelo chat; quando o caminho for um conector, depende de ele estar conectado na sua conta e escrita pede aprovação.`,
+    `${registry.length} estão só no catálogo de ${AGENT_TOOL_REGISTRY.length} ferramentas, ainda sem executor — quando você pedir uma dessas, eu declaro o estado real em vez de fingir que fiz. Exemplo: gerar link de afiliado continua etapa manual sua no portal do Mercado Livre.`,
+    `${unavailable.length} estão indisponíveis neste ambiente (futuro com servidor: acendem quando o Plutão migrar para VPS; ambiente detectado hoje: servidor persistente ${environment["servidor-persistente"] ? "presente" : "ausente"}).`,
+    "Capacidade registrada não é capacidade provada: prova é teste real no seu aparelho.",
   ];
   return lines.join("\n");
 }
@@ -241,15 +249,19 @@ export function buildManifestSystemBlock(
     })
     .join("\n");
 
-  const executableTools = AGENT_TOOL_REGISTRY.filter(
-    (t) => t.state === "existe" && t.executor !== "nenhum"
-  )
+  const environment = detectToolEnvironment();
+  const countState = (state: string) =>
+    AGENT_TOOL_REGISTRY.filter(
+      (t) => resolveHonestToolState(t, environment).state === state
+    ).length;
+  const executableTools = listChatExecutableAgentTools()
     .map((t) => t.name)
     .join(", ");
   const lines = [
     `MANIFESTO DE CAPACIDADES (versão ${manifest.version}, gerado do código deste deploy — fonte da verdade do que existe):`,
     inventory,
-    `- Ferramentas internas executáveis pelo chat (o runtime executa e registra evidência): ${executableTools}. As demais do registro ainda não têm executor: declare o estado em vez de simular.`,
+    `- Executor real pelo chat (só estas; evidência registrada): ${executableTools}.`,
+    `- Capacidade honesta do catálogo de ${AGENT_TOOL_REGISTRY.length}: ${countState("executor-chat")} executor-chat, ${countState("outra-superficie")} em outra superfície (conector/navegador/runtime/tela/card — não prometer pelo chat; conector depende de conectado), ${countState("registro-sem-executor")} só registro sem executor, ${countState("indisponivel")} indisponíveis neste ambiente. Registrado não é provado: declare o estado em vez de simular.`,
     "- Perguntou o que você pode fazer ou pediu algo fora daqui: responda a partir deste inventário e declare o que não existe.",
   ];
 

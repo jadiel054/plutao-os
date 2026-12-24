@@ -3,7 +3,7 @@
  * conhecimento, modelo, memória, abertura) para um NOVO bot do mesmo dono.
  * Favorito/arquivo não são herdados: a cópia nasce ativa e fora dos favoritos.
  */
-import { BOT_KIND, BOT_LIMITS } from "./constants";
+import { BOT_KIND, BOT_LIMITS, serializeBotToolIds } from "./constants";
 import { parseBotKnowledge, parseBotTools, type BotRecord } from "./context";
 
 const COPY_SUFFIX = " (cópia)";
@@ -50,7 +50,7 @@ export function buildBotDuplicateValues(
     description: bot.description,
     avatar: bot.avatar,
     instructions: bot.instructions,
-    tools: parseBotTools(bot.tools),
+    tools: serializeBotToolIds(bot.tools),
     knowledge: parseBotKnowledge(bot.knowledge),
     model: bot.model,
     memoryEnabled: bot.memoryEnabled,

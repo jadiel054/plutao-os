@@ -5,7 +5,12 @@
  * Plutão). As demais categorias entram nas fatias seguintes; o
  * manifesto (#288) e o changelog são gerados deste registro.
  */
-import { SYSTEM_TOOLS, type AgentToolDefinition, type AgentToolState } from "./types";
+import {
+  SYSTEM_TOOLS,
+  CHAT_EXECUTABLE_TOOL_NAMES,
+  type AgentToolDefinition,
+  type AgentToolState,
+} from "./types";
 import { CATALOG_TOOLS } from "./catalog";
 
 export type {
@@ -18,7 +23,13 @@ export type {
   AgentToolRisk,
   AgentToolState,
 } from "./types";
-export { SYSTEM_TOOLS, resolveAgentToolAvailability } from "./types";
+export {
+  SYSTEM_TOOLS,
+  resolveAgentToolAvailability,
+  resolveHonestToolState,
+  CHAT_EXECUTABLE_TOOL_NAMES,
+} from "./types";
+export type { HonestToolState } from "./types";
 export { CATALOG_TOOLS } from "./catalog";
 
 /**
@@ -38,9 +49,18 @@ export function getAgentTool(name: string): AgentToolDefinition | null {
   return BY_NAME.get(name) ?? null;
 }
 
-/** Ferramentas ligadas de verdade (executor real). */
+/**
+ * Ferramentas marcadas existe com executor declarado em alguma
+ * superfície. NÃO é promessa de execução pelo chat — para isso use
+ * listChatExecutableAgentTools / resolveHonestToolState.
+ */
 export function listExecutableAgentTools(): AgentToolDefinition[] {
   return AGENT_TOOL_REGISTRY.filter((t) => t.state === "existe" && t.executor !== "nenhum");
+}
+
+/** Só as com despacho real no chat (manifesto honesto, PR-6). */
+export function listChatExecutableAgentTools(): AgentToolDefinition[] {
+  return AGENT_TOOL_REGISTRY.filter((t) => CHAT_EXECUTABLE_TOOL_NAMES.includes(t.name));
 }
 
 export function listAgentToolsByState(state: AgentToolState): AgentToolDefinition[] {

@@ -58,7 +58,7 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
     const jsonPart =
       arrowIdx >= 0 ? content.slice(arrowIdx + 1).trim() : content.trim();
     const obj = parseJsonLoose(jsonPart);
-    if (obj && typeof obj === "object" && obj !== null) {
+    if (type === "tool_result" && obj && typeof obj === "object" && obj !== null) {
       const o = obj as Record<string, unknown>;
       const path = typeof o.path === "string" ? o.path : undefined;
       const fileContent = typeof o.content === "string" ? o.content : undefined;
@@ -76,8 +76,9 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
           writes.push({ path });
         }
       }
-      // model tool proposal: {"tool":"filesystem","input":"{...}"}
-      if (o.tool === "filesystem" && typeof o.input === "string") {
+      // Proposta do modelo NÃO é efeito: só tool_result conta como
+      // write/read. Proposta em model_step anunciando escrita não fecha DoD.
+      if (type === "tool_result" && o.tool === "filesystem" && typeof o.input === "string") {
         const inner = parseJsonLoose(o.input) as Record<string, unknown> | null;
         if (inner && inner.action === "write") {
           const payload = (inner.payload ?? {}) as Record<string, unknown>;
@@ -98,9 +99,12 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
     }
 
     // input com action write embutido no texto
-    const writeMatch = content.match(
-      /"action"\s*:\s*"write"[\s\S]*?"path"\s*:\s*"([^"]+)"[\s\S]*?"content"\s*:\s*"((?:\\.|[^"\\])*)"/
-    );
+    const writeMatch =
+      type === "tool_result"
+        ? content.match(
+            /"action"\s*:\s*"write"[\s\S]*?"path"\s*:\s*"([^"]+)"[\s\S]*?"content"\s*:\s*"((?:\\.|[^"\\])*)"/
+          )
+        : null;
     if (writeMatch) {
       writes.push({
         path: writeMatch[1],
@@ -111,14 +115,14 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
     const pathSize = content.match(
       /"path"\s*:\s*"([^"]+)"[\s\S]*?"size"\s*:\s*(\d+)/
     );
-    if (pathSize && content.includes("filesystem")) {
+    if (type === "tool_result" && pathSize && content.includes("filesystem")) {
       writes.push({ path: pathSize[1], size: Number(pathSize[2]) });
     }
 
     const pathContent = content.match(
       /"path"\s*:\s*"([^"]+)"[\s\S]*?"content"\s*:\s*"((?:\\.|[^"\\])*)"/
     );
-    if (pathContent && content.includes("filesystem")) {
+    if (type === "tool_result" && pathContent && content.includes("filesystem")) {
       reads.push({
         path: pathContent[1],
         content: pathContent[2].replace(/\\n/g, "\n").replace(/\\"/g, '"'),
@@ -226,24 +230,24 @@ export function verifyDefinitionOfDone(input: {
         (r.path === hints.path || r.path.endsWith(hints.path!)) &&
         r.content === hints.content
     );
-    const writeIntent = facts.writes.some(
+    // Efeito confirmado: read-back exato, ou write-result com conteúdo
+    // exato e tamanho batendo. Intenção de escrita não confirma nada.
+    const writeConfirmed = facts.writes.some(
       (w) =>
         (w.path === hints.path || w.path.endsWith(hints.path!)) &&
-        (w.content === undefined || w.content === hints.content)
+        w.content === hints.content &&
+        (w.size === undefined || w.size === hints.content!.length)
     );
-    // Prefer read-back; aceita write com content se read ainda não parseou
-    const ok = contentHit || (writeIntent && facts.writes.some((w) => w.size === hints.content!.length));
     checks.push({
       id: "content_match",
       label: `Conteúdo esperado confirmado ("${hints.content}")`,
-      passed: contentHit || writeIntent,
+      passed: contentHit || writeConfirmed,
       detail: contentHit
         ? "confirmado via read"
-        : writeIntent
-          ? "write com path/content alinhado"
-          : "não confirmado",
+        : writeConfirmed
+          ? "write-result com conteúdo exato"
+          : "não confirmado por evidência de efeito",
     });
-    void ok;
   }
 
   if (dodText.length > 0) {
@@ -253,7 +257,10 @@ export function verifyDefinitionOfDone(input: {
       .split(/[\n;,|]+/)
       .map((t) => t.trim())
       .filter((t) => t.length >= 3);
-    const blob = input.evidence.map((e) => String(e.content ?? "")).join("\n");
+    const blob = input.evidence
+      .filter((e) => String(e.type ?? "").toLowerCase() === "tool_result")
+      .map((e) => String(e.content ?? ""))
+      .join("\n");
     const checkable = tokens
       .map((token) => ({ token, fragments: extractVerifiableFragments(token) }))
       .filter((item) => item.fragments.length > 0);
@@ -273,7 +280,7 @@ export function verifyDefinitionOfDone(input: {
       checks.push({
         id: "explicit_dod",
         label: "Definition of Done explícita refletida nas evidências",
-        passed: ratio >= 0.5,
+        passed: ratio === 1,
         detail: `literais ${matched}/${checkable.length}`,
       });
     }
@@ -283,9 +290,9 @@ export function verifyDefinitionOfDone(input: {
   if (!hints.path) {
     checks.push({
       id: "generic_tool_progress",
-      label: "Progresso de ferramenta ou model_step com efeito",
-      passed: facts.toolResults > 0 || facts.modelSteps > 0,
-      detail: `modelSteps≈${facts.modelSteps}`,
+      label: "Evidência de efeito de ferramenta (model_step sozinho não fecha)",
+      passed: facts.toolResults > 0,
+      detail: `toolResults≈${facts.toolResults}, modelSteps≈${facts.modelSteps} (modelo sozinho não fecha)`,
     });
   }
 
