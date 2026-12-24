@@ -3,6 +3,7 @@ import { getDb } from "@/lib/db";
 import { missions } from "@plutao/db";
 import { eq, and } from "drizzle-orm";
 import { parseEvidence, type EvidenceItem } from "@/lib/missions/ownership";
+import { classifyToolEvidence } from "@/lib/missions/evidenceTrust";
 import { sanitizeText } from "@/lib/security/sanitize";
 
 export type ToolCallTrace = {
@@ -485,9 +486,11 @@ Para escritas (repo_create / push_files / github.files.write / github.branches.c
         const prevEv = parseEvidence(rows[0].evidence);
         const evidenceItem: EvidenceItem = {
           id: trace.id,
-          type: res.ok ? "tool_result" : "tool_error",
+          type: classifyToolEvidence(res.ok, trace.output),
           content: sanitizeText(`tool:github capability:${action} → ${trace.output}`),
           source: "tool_dispatcher",
+          producer: "runtime_executor",
+          toolName: "github",
           taskId: null,
           missionId: opts.missionId,
           createdAt: timestamp,

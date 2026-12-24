@@ -40,6 +40,16 @@ describe("Software Factory — tool process", () => {
         expect(result.error).toContain("SOFTWARE_FACTORY_PROCESS_ENABLED");
       }
     });
+
+    it("permanece desabilitada em produção mesmo com opt-in legado", async () => {
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("SOFTWARE_FACTORY_PROCESS_ENABLED", "1");
+
+      expect(isProcessToolEnabled()).toBe(false);
+      const result = await runProcess('{"cmd":"node","args":["--version"]}', "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222");
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain("isolamento de sistema operacional");
+    });
   });
 
   describe("validação de comando", () => {

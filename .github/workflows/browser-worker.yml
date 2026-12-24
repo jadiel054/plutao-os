@@ -44,13 +44,11 @@
 #     apps/web/docs/M2_PERSISTENT_COMPUTER_FREE.md). Sem o segredo, a sessão
 #     não persiste e o bot coleta só páginas públicas (o relatório registra
 #     o motivo em `browserSession`). Para o Bot Loja v1 isso serve.
-#   - O TERMINAL também persiste o contexto (cwd + env + histórico) no Neon
-#     (tabela terminal_sessions, migration 0047, cifrada; o segredo do
-#     navegador serve de fallback — ver M2_PERSISTENT_COMPUTER_FREE.md). A
-#     tool `process` está habilitada neste worker
-#     (SOFTWARE_FACTORY_PROCESS_ENABLED=1): sem shell, só binários da
-#     allowlist, confinada à sandbox. Sem a migration 0047, cada comando
-#     nasce na raiz do workspace e a sessão só registra a falha.
+#   - O CONTEXTO do terminal (cwd + env + histórico) pode persistir no Neon
+#     (tabela terminal_sessions, migration 0047, cifrada; ver
+#     M2_PERSISTENT_COMPUTER_FREE.md). A execução `process` fica desabilitada
+#     neste worker enquanto não houver isolamento de sistema operacional:
+#     allowlist e `shell:false` não isolam código de agente do runner/segredos.
 #   - Nada persiste entre execuções (sem disco, sem sessão, sem fila local).
 #     O estado vive no Neon, igual na VM.
 #   - Máx. 6h por job; aqui o teto é 50 min. Agendamentos do Actions podem
@@ -231,9 +229,9 @@ jobs:
           # da run #13): o app chama o scraper em localhost durante a
           # rodada; sem o sidecar, cai para a coleta por navegador.
           PLUTAO_ML_SCRAPER_URL: "http://127.0.0.1:8000"
-          # M2 — terminal durável: habilita a tool `process` neste worker
-          # (sem shell, allowlist, sandbox). A sessão persiste no Neon.
-          SOFTWARE_FACTORY_PROCESS_ENABLED: "1"
+          # A tool `process` é intencionalmente desabilitada neste worker.
+          # Não habilitar código não confiável junto de DATABASE_URL/chaves
+          # até existir executor descartável com isolamento real.
         run: |
           set -euo pipefail
           mkdir -p browser-worker-out

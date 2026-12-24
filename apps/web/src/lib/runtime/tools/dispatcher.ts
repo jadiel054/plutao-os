@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { executions, missions } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { parseEvidence, type EvidenceItem } from "@/lib/missions/ownership";
+import { classifyToolEvidence } from "@/lib/missions/evidenceTrust";
 import { recordToolOnMissionPlan } from "@/lib/missions/planEvents";
 import { getOwnedExecution } from "@/lib/runtime/service";
 import { RECOVERABLE, type ExecutionStatus } from "@/lib/runtime/types";
@@ -464,13 +465,15 @@ export async function dispatchTool(opts: {
 
   const evidenceItem: EvidenceItem = {
     id: evidenceId,
-    type: result.ok ? "tool_result" : "tool_error",
+    type: classifyToolEvidence(result.ok, result.ok ? result.output : result.error),
     content: sanitizeText(
       result.ok
         ? `tool:${result.tool} → ${result.output}`
         : `tool:${result.tool} error: ${result.error}`
     ),
     source: "tool_dispatcher",
+    producer: "runtime_executor",
+    toolName: result.tool,
     taskId,
     missionId: execution.missionId,
     executionId: opts.executionId,

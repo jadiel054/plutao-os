@@ -42,10 +42,18 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   }
 
   try {
-    const body = await req.json();
-    const content = String(body.content ?? "").trim();
-    const type = String(body.type ?? "note").trim() || "note";
-    const source = String(body.source ?? "user").trim() || "user";
+    const payload: unknown = await req.json();
+    const body =
+      payload && typeof payload === "object" && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)
+        : {};
+    const content = typeof body.content === "string" ? body.content.trim() : "";
+    const type = typeof body.type === "string" ? body.type.trim() : "note";
+    const source = typeof body.source === "string" ? body.source.trim() : "user";
+
+    if (type !== "note" || source !== "user") {
+      return NextResponse.json({ error: "EVIDENCE_TYPE_NOT_ALLOWED" }, { status: 400 });
+    }
 
     if (content.length < 1) {
       return NextResponse.json({ error: "Conteúdo da evidência obrigatório" }, { status: 400 });
@@ -56,6 +64,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       type,
       content,
       source,
+      producer: "user",
       taskId,
       missionId: owned.missionId,
       createdAt: new Date().toISOString(),

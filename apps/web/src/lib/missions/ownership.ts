@@ -66,6 +66,10 @@ export type EvidenceItem = {
   type: string;
   content: string;
   source: string;
+  /** Set only by server-side executors; client notes use producer="user". */
+  producer?: string;
+  /** Structured tool identity for executor-produced evidence. */
+  toolName?: string;
   taskId: string | null;
   missionId: string;
   executionId?: string;
