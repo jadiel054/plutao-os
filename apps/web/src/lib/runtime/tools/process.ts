@@ -90,7 +90,10 @@ const COMMAND_DENYLIST = new Set([
 const SHELL_METACHAR = /[;&|`$\\]/;
 
 export function isProcessToolEnabled(): boolean {
-  return process.env.SOFTWARE_FACTORY_PROCESS_ENABLED === "1";
+  return (
+    process.env.NODE_ENV !== "production" &&
+    process.env.SOFTWARE_FACTORY_PROCESS_ENABLED === "1"
+  );
 }
 
 export type ProcessToolInput = {
@@ -220,8 +223,9 @@ export async function runProcess(
       ok: false,
       tool: "process",
       input,
-      error:
-        "process está desabilitado neste ambiente (SOFTWARE_FACTORY_PROCESS_ENABLED=1 é obrigatório). Fail-closed: nenhum comando foi executado.",
+      error: process.env.NODE_ENV === "production"
+        ? "process está desabilitado em produção até existir isolamento de sistema operacional. Fail-closed: nenhum comando foi executado."
+        : "process está desabilitado neste ambiente (SOFTWARE_FACTORY_PROCESS_ENABLED=1 é obrigatório). Fail-closed: nenhum comando foi executado.",
       durationMs: Date.now() - started,
     };
   }

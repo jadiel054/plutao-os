@@ -113,6 +113,8 @@ export async function appendTerminalEvidence(opts: {
     type: opts.status === "done" ? "tool_result" : "tool_error",
     content: sanitizeText(opts.content).slice(0, MAX_EVIDENCE),
     source: "artemis_poller",
+    producer: "runtime_executor",
+    toolName: opts.task.executor || "artemis",
     taskId: null,
     missionId: opts.task.missionId,
     executionId: opts.task.executionId ?? undefined,

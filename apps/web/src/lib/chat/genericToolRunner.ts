@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db";
 import { missions } from "@plutao/db";
 import { eq, and } from "drizzle-orm";
 import { parseEvidence, type EvidenceItem } from "@/lib/missions/ownership";
+import { classifyToolEvidence } from "@/lib/missions/evidenceTrust";
 import { sanitizeText } from "@/lib/security/sanitize";
 import type { ConnectorProviderId } from "@plutao/domain";
 
@@ -199,7 +200,7 @@ Pergunte objetivamente qual recurso o usuário deseja consultar, apresentando as
         const prevEv = parseEvidence(rows[0].evidence);
         const evidenceItem: EvidenceItem = {
           id: trace.id,
-          type: res.ok ? "tool_result" : "tool_error",
+          type: classifyToolEvidence(res.ok, trace.output),
           content: sanitizeText(`tool:${manifest.provider} capability:${capability.name} → ${trace.output}`),
           source: "tool_dispatcher",
           producer: "runtime_executor",

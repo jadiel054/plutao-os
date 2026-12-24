@@ -2,6 +2,7 @@ import { getDb } from "@/lib/db";
 import { missions } from "@plutao/db";
 import { eq, and } from "drizzle-orm";
 import { parseEvidence, type EvidenceItem } from "@/lib/missions/ownership";
+import { classifyToolEvidence } from "@/lib/missions/evidenceTrust";
 import { runExportTool, type ExportResult } from "@/lib/runtime/tools/export";
 import { sanitizeText } from "@/lib/security/sanitize";
 
@@ -177,7 +178,7 @@ export async function detectAndExecuteExportTool(opts: {
         const prevEv = parseEvidence(rows[0].evidence);
         const evidenceItem: EvidenceItem = {
           id: trace.id,
-          type: res.ok ? "tool_result" : "tool_error",
+          type: classifyToolEvidence(res.ok, trace.output),
           content: sanitizeText(`tool:${capability} → ${trace.output}`),
           source: "tool_dispatcher",
           producer: "runtime_executor",
