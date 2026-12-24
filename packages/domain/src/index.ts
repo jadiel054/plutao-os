@@ -289,12 +289,16 @@ export type {
   AgentToolExecutorKind,
   AgentToolRisk,
   AgentToolState,
+  HonestToolState,
 } from "./tools";
 export {
   AGENT_TOOL_REGISTRY,
   CATALOG_TOOLS,
   SYSTEM_TOOLS,
   resolveAgentToolAvailability,
+  resolveHonestToolState,
+  CHAT_EXECUTABLE_TOOL_NAMES,
+  listChatExecutableAgentTools,
   getAgentTool,
   listAgentToolsByState,
   listExecutableAgentTools,

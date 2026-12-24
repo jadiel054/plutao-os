@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { agents } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/session";
-import { BOT_KIND } from "@/lib/bots/constants";
+import { BOT_KIND, serializeBotToolIds } from "@/lib/bots/constants";
 import { createBotForUser } from "@/lib/bots/createBot";
 import { parseBotTools } from "@/lib/bots/context";
 import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
@@ -39,7 +39,7 @@ function toListItem(row: BotListRow) {
     avatarUrl: row.avatarUrl,
     handle: row.handle,
     autonomyLevel: row.autonomyLevel,
-    tools: parseBotTools(row.tools),
+    tools: serializeBotToolIds(row.tools),
     // Ferramentas reais (allowlist + executor do Bot Loja): /bots não
     // mostra "Somente conversa" para bot que executa de verdade.
     toolSummary: deriveBotToolSummary(row),

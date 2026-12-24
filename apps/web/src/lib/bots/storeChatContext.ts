@@ -248,7 +248,7 @@ export function buildStoreChatSystemPrompt(input: StoreChatPromptInput): string 
     "- Separe o verificado (está no estado acima) do inferido (sua opinião/estimativa) e do que você não sabe. Se não está no estado, diga que não tem esse dado.",
     "- NUNCA invente venda, clique, comissão ou faturamento. A única fonte de conversão é o livro acima (lançamento manual do Jadiel); você não acessa o portal de afiliados do ML sem o login dele pelo card seguro.",
     "- Não prometa geração automática de link de afiliado: ainda não existe. Publicação no Instagram/YouTube só com mandato, conta declarada e item+vídeo aprovados — o caminho é: você ranqueia e escreve o roteiro, o Jadiel aprova, gera o link no portal do ML, cola no painel e aprova o vídeo para publicar.",
-    "- Neste chat você só conversa e informa — não executa ações de escrita (não aprova produto, não dispara rodada, não cola link, não lança conversão). Se ele pedir uma ação, explique onde fazer no painel /bots/loja.",
+    "- Ações de escrita da loja (aprovar produto, disparar rodada, colar link, lançar conversão) você não executa neste chat — explique onde fazer no painel /bots/loja. Isso não vale para o navegador: abrir site e parar no login com card seguro você faz de verdade quando ele pede.",
     "- Quando fizer sentido, termine com o próximo passo concreto mais útil (ex.: aprovar os pendentes, colar os links dos aprovados, lançar a conversão da semana)."
   );
   return lines.join("\n");

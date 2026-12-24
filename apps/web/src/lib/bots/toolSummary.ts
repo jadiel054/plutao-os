@@ -10,7 +10,7 @@
  * executor entram nomeadas, sem fingir que estão na allowlist:
  * `allowlistLabels` continua sendo só o que o runtime libera.
  */
-import { botToolLabel, normalizeBotToolIds } from "./constants";
+import { botAllowsComputer, botToolLabel, normalizeBotToolIds } from "./constants";
 
 export type BotToolSummary = {
   /** Ferramentas da allowlist (rótulos), na ordem do catálogo. */
@@ -31,7 +31,8 @@ export type BotToolSummary = {
 export const STORE_BOT_EXECUTOR_LABELS: readonly string[] = [
   "Coleta Mercado Livre",
   "Roteiros e fila de vídeos",
-  "Publicação assistida",
+  "Publicação assistida (mandato + aprovação)",
+  "Link de afiliado: etapa manual sua",
 ];
 
 export function isStoreBotIdentity(bot: {
@@ -46,7 +47,11 @@ export function deriveBotToolSummary(bot: {
   handle?: string | null;
   tools?: unknown;
 }): BotToolSummary {
-  const allowlistLabels = normalizeBotToolIds(bot.tools).map(botToolLabel);
+  const allowlistIds = normalizeBotToolIds(bot.tools);
+  if (botAllowsComputer(bot.tools) && !allowlistIds.includes("computer")) {
+    allowlistIds.push("computer");
+  }
+  const allowlistLabels = allowlistIds.map(botToolLabel);
   const store = isStoreBotIdentity(bot);
   const executorLabels = store ? [...STORE_BOT_EXECUTOR_LABELS] : [];
   const labels = [...allowlistLabels];

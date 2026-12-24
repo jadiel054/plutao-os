@@ -77,8 +77,9 @@ import { isLoginScreen } from "@/lib/computer/urlGuard";
 import { gatePlatformLabel } from "@/lib/computer/sessionPhase";
 import { loginPlatformPhrase } from "./humanizeActivity";
 import { and, eq } from "drizzle-orm";
-import { conversations } from "@plutao/db";
+import { agents, conversations } from "@plutao/db";
 import { getDb } from "@/lib/db";
+import { botAllowsComputer } from "@/lib/bots/constants";
 
 /** Bot da conversa (cofre/mandato da F6); null no chat principal sem bot. */
 async function resolveConversationBotId(userId: string, conversationId: string): Promise<string | null> {
@@ -90,6 +91,25 @@ async function resolveConversationBotId(userId: string, conversationId: string):
       .limit(1);
     return rows[0]?.botId ?? null;
   } catch { return null; }
+}
+
+/**
+ * Allowlist do computador por bot (PR-6): desligar "Computador" no
+ * editor do bot bloqueia o navegador dele de verdade. Legado sem o id
+ * continua ligado (marcador computer:off é o desligamento explícito).
+ * Erro de leitura = fail-closed nomeado, nenhuma ação.
+ */
+async function resolveBotAllowsComputer(
+  userId: string,
+  botId: string
+): Promise<boolean> {
+  const rows = await getDb()
+    .select({ tools: agents.tools })
+    .from(agents)
+    .where(and(eq(agents.id, botId), eq(agents.userId, userId), eq(agents.kind, "bot")))
+    .limit(1);
+  if (!rows[0]) return false;
+  return botAllowsComputer(rows[0].tools);
 }
 
 type AgentComputerInput = Partial<{
@@ -511,6 +531,25 @@ export async function runComputerAgentStep(opts: {
   // sem bot segue genérico (botId null — política intacta).
   const botId =
     opts.botId ?? (await resolveConversationBotId(opts.userId, opts.conversationId));
+  if (botId) {
+    let allowed: boolean;
+    try {
+      allowed = await resolveBotAllowsComputer(opts.userId, botId);
+    } catch {
+      return toolFailure(
+        tool,
+        "COMPUTER_ALLOWLIST_UNAVAILABLE",
+        "Não consegui confirmar a permissão do computador deste bot — nenhuma ação executada; tente de novo."
+      );
+    }
+    if (!allowed) {
+      return toolFailure(
+        tool,
+        "COMPUTER_DISABLED_FOR_BOT",
+        "O computador (navegador) está desligado nas ferramentas deste bot. Ligue em Bots → editor do bot → Ferramentas → Computador para ele operar sites; nada foi executado."
+      );
+    }
+  }
   // Sessão viva DESTE bot pode estar vinculada a outra conversa dele (ex.:
   // ligada pela sala /escritorio/[id]): operar NELA, pela conversationId da
   // sessão — attach/ensure/reserva e o gate durável leem essa conversa.

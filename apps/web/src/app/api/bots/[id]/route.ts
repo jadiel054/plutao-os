@@ -6,6 +6,7 @@ import { getSessionUser } from "@/lib/auth/session";
 import { loadOwnedBot, parseBotKnowledge, parseBotTools } from "@/lib/bots/context";
 import { archivePatch, validateBotUpdate } from "@/lib/bots/validation";
 import { deriveBotToolSummary } from "@/lib/bots/toolSummary";
+import { serializeBotToolIds } from "@/lib/bots/constants";
 
 export const runtime = "nodejs";
 
@@ -350,7 +351,7 @@ function serializeBot<T extends { tools: unknown; knowledge: unknown }>(bot: T) 
   // "nenhuma ferramenta" no ambiente e "3 ferramentas" na lista).
   return {
     ...bot,
-    tools: parseBotTools(bot.tools),
+    tools: serializeBotToolIds(bot.tools),
     knowledge: parseBotKnowledge(bot.knowledge),
     toolSummary: deriveBotToolSummary(bot as { name?: string | null; handle?: string | null; tools?: unknown }),
   };

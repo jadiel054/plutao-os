@@ -937,7 +937,10 @@ function IntegrationsPanel({ bot }: { bot: BotDetail }) {
       {loading ? <p className="mt-2 text-[11px] text-[var(--text-muted)]">Carregando…</p> : null}
       <ul className="mt-3 space-y-1.5" data-testid="bot-integrations-list">
         {BOT_TOOL_CATALOG.map((tool) => {
-          const enabled = bot.tools.includes(tool.id);
+          const enabled =
+            tool.id === "computer"
+              ? !bot.tools.includes("computer:off")
+              : bot.tools.includes(tool.id);
           const connector = connectorForTool.get(tool.id);
           const integration = resolveIntegrationState(connector);
           const connected = integration.connected;

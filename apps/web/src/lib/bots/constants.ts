@@ -100,6 +100,13 @@ export const BOT_TOOL_CATALOG: readonly BotToolDefinition[] = [
     requiresConnector: true,
   },
   {
+    id: "computer",
+    label: "Computador (navegador do bot)",
+    description:
+      "Navegador próprio do bot: abre sites, para no login com card seguro e só reusa login sob mandato com escopo. Mercado Livre nunca automatiza sessão logada. Desligar aqui bloqueia o computador do bot.",
+    risk: "high",
+  },
+  {
     id: "telegram",
     label: "Telegram",
     description: "Envio de mensagens pelo bot do Telegram conectado.",
@@ -111,7 +118,28 @@ export const BOT_TOOL_CATALOG: readonly BotToolDefinition[] = [
 export const BOT_TOOL_IDS: readonly string[] = BOT_TOOL_CATALOG.map((tool) => tool.id);
 
 /** Ferramentas habilitadas por padrão em um bot novo (sem conector, sem terminal). */
-export const DEFAULT_BOT_TOOLS: readonly string[] = ["note", "filesystem", "exports"];
+export const DEFAULT_BOT_TOOLS: readonly string[] = [
+  "note",
+  "filesystem",
+  "exports",
+  "computer",
+];
+
+/**
+ * Marcador explícito de computador desligado (PR-6). Bots antigos não
+ * têm "computer" gravado porque a allowlist não incluía o computador —
+ * ausência é legado ligado, não desligamento. Só o marcador desliga,
+ * sem migration e sem quebrar sala/Bot Loja existentes.
+ */
+export const COMPUTER_OFF_MARKER = "computer:off";
+
+export function botAllowsComputer(raw: unknown): boolean {
+  // Legado é array sem o id; tipo corrompido é fail-closed.
+  if (!Array.isArray(raw)) return false;
+  return !raw.some(
+    (item) => typeof item === "string" && item.trim().toLowerCase() === COMPUTER_OFF_MARKER
+  );
+}
 
 export const BOT_LIMITS = {
   name: 60,
@@ -135,7 +163,11 @@ export function botToolLabel(id: string): string {
   return BOT_TOOL_CATALOG.find((tool) => tool.id === id)?.label ?? id;
 }
 
-/** Ids válidos (allowlist), na ordem do catálogo, sem duplicatas. */
+/**
+ * Ids válidos (allowlist), na ordem do catálogo, sem duplicatas.
+ * Não injeta "computer" em legado: ausência é legado ligado e quem
+ * decide é botAllowsComputer (marcador computer:off desliga).
+ */
 export function normalizeBotToolIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -144,7 +176,14 @@ export function normalizeBotToolIds(raw: unknown): string[] {
     const id = item.trim().toLowerCase();
     if (BOT_TOOL_IDS.includes(id)) seen.add(id);
   }
+  if (!botAllowsComputer(raw)) seen.delete("computer");
   return BOT_TOOL_IDS.filter((id) => seen.has(id));
+}
+
+/** Lista para gravar: preserva o marcador quando o computador está off. */
+export function serializeBotToolIds(raw: unknown): string[] {
+  const ids = normalizeBotToolIds(raw);
+  return botAllowsComputer(raw) ? ids : [...ids, COMPUTER_OFF_MARKER];
 }
 
 /** Ids presentes em `raw` que NÃO pertencem à allowlist (para recusar input). */
@@ -153,7 +192,9 @@ export function unknownBotToolIds(raw: unknown): string[] {
   return raw
     .filter((item): item is string => typeof item === "string")
     .map((item) => item.trim().toLowerCase())
-    .filter((id) => id.length > 0 && !BOT_TOOL_IDS.includes(id));
+    .filter(
+      (id) => id.length > 0 && id !== COMPUTER_OFF_MARKER && !BOT_TOOL_IDS.includes(id)
+    );
 }
 
 export function isBotStatus(value: unknown): value is BotStatus {

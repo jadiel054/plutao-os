@@ -43,3 +43,40 @@ describe("gate de ação destrutiva no navegador (reforço C)", () => {
     ).toBe(false);
   });
 });
+
+describe("gate destrutivo sem regex frágil (PR-6)", () => {
+  it("negação no objetivo nunca autoriza", () => {
+    for (const objective of [
+      "não pague nada, só liste",
+      "nunca exclua produtos",
+      "sem publicar, só prepare",
+      "não quero que você envie",
+    ]) {
+      const label = objective.includes("pague")
+        ? "Pagar"
+        : objective.includes("exclua")
+          ? "Excluir"
+          : objective.includes("publicar")
+            ? "Publicar"
+            : "Enviar";
+      const check = checkDestructiveAction({ label, objective });
+      expect(check.destructive).toBe(true);
+      expect(check.authorized).toBe(false);
+    }
+  });
+
+  it("sinônimos de efeito final param", () => {
+    for (const label of ["Confirmar pedido", "Assinar", "Concluir compra", "Ativar plano", "Apagar dados", "Revogar acesso"]) {
+      const check = checkDestructiveAction({ label, objective: "veja minha conta" });
+      expect(check.destructive).toBe(true);
+      expect(check.authorized).toBe(false);
+    }
+  });
+
+  it("afirmativo do mesmo tipo autoriza; genérico não", () => {
+    expect(checkDestructiveAction({ label: "Confirmar pedido", objective: "confirme o pedido" }).authorized).toBe(true);
+    expect(checkDestructiveAction({ label: "Confirmar pedido", objective: "quero confirmar pedido agora" }).authorized).toBe(true);
+    expect(checkDestructiveAction({ label: "Pagar", objective: "faça tudo que precisar" }).authorized).toBe(false);
+    expect(checkDestructiveAction({ label: "Publicar", objective: "não exclua nada, mas publique o produto" }).authorized).toBe(true);
+  });
+});
