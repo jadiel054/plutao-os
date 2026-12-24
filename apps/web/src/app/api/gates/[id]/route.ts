@@ -77,7 +77,8 @@ async function appendEvidence(
   content: string,
   type: "tool_result" | "tool_error" | "decision",
   executionId?: string | null,
-  writeGateId?: string | null
+  writeGateId?: string | null,
+  toolName?: string
 ) {
   if (!missionId) return;
   try {
@@ -103,6 +104,8 @@ async function appendEvidence(
       content: sanitizeText(content).slice(0, EVIDENCE_MAX),
       type,
       source: "write_gate",
+      ...(type === "tool_result" ? { producer: "runtime_executor" } : {}),
+      ...(toolName ? { toolName } : {}),
       taskId: null,
       missionId,
       executionId: executionId ?? undefined,
@@ -331,7 +334,8 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         : `gate aprovado mas falhou: system/bots.create → ${created.error}`,
       created.ok ? "tool_result" : "tool_error",
       gate.executionId,
-      gate.id
+      gate.id,
+      "system/bots.create"
     );
     if (!created.ok) {
       return NextResponse.json(
@@ -414,7 +418,8 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     `gate aprovado e executado: ${provider}/${capability}\n${result.output}`,
     "tool_result",
     gate.executionId,
-    gate.id
+    gate.id,
+    `${provider}/${capability}`
   );
 
   const releasedJob = gate.executionId

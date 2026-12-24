@@ -377,6 +377,8 @@ async function maybeAppendMissionEvidence(
       type: ok ? "tool_result" : "tool_error",
       content: sanitizeText(`tool:vercel capability:${trace.capability} → ${trace.output}`),
       source: "tool_dispatcher",
+      producer: "runtime_executor",
+      toolName: "vercel",
       taskId: null,
       missionId,
       createdAt: trace.timestamp,

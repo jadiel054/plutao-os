@@ -208,6 +208,8 @@ async function maybeAppendMissionEvidence(
       type: ok ? "tool_result" : "tool_error",
       content: sanitizeText(`tool:telegram capability:${trace.capability} → ${trace.output}`),
       source: "tool_dispatcher",
+      producer: "runtime_executor",
+      toolName: "telegram",
       taskId: null,
       missionId,
       createdAt: trace.timestamp,

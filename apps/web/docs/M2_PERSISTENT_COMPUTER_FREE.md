@@ -109,9 +109,10 @@ tratados como rascunho.
   comportamento legado não muda. `env` sem `session` é recusado na
   validação. O env da sessão é definido PELO AGENTE, nunca por segredos do
   servidor (o filho nasce com env limpo + env da sessão).
-- Workflow `browser-worker.yml`: `SOFTWARE_FACTORY_PROCESS_ENABLED=1` no env
-  do servidor (a tool só roda no worker, com armazenamento local; na Vercel
-  serverless ela continua recusada).
+- Workflow `browser-worker.yml`: a tool `process` permanece desabilitada.
+  A persistência do contexto de terminal está preparada, mas não habilita a
+  execução de código. Allowlist e `shell:false` não isolam código do runner e
+  seus segredos; só reativar após provisionar executor descartável isolado.
 
 **O que NÃO cobre (limite honesto desta fatia):**
 

@@ -330,6 +330,8 @@ async function maybeAppendMissionEvidence(
       type: ok ? "tool_result" : "tool_error",
       content: sanitizeText(`tool:cloudflare capability:${trace.capability} → ${trace.output}`),
       source: "tool_dispatcher",
+      producer: "runtime_executor",
+      toolName: "cloudflare",
       taskId: null,
       missionId,
       createdAt: trace.timestamp,

@@ -471,6 +471,8 @@ export async function dispatchTool(opts: {
         : `tool:${result.tool} error: ${result.error}`
     ),
     source: "tool_dispatcher",
+    producer: "runtime_executor",
+    toolName: result.tool,
     taskId,
     missionId: execution.missionId,
     executionId: opts.executionId,

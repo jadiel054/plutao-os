@@ -180,6 +180,8 @@ export async function detectAndExecuteExportTool(opts: {
           type: res.ok ? "tool_result" : "tool_error",
           content: sanitizeText(`tool:${capability} → ${trace.output}`),
           source: "tool_dispatcher",
+          producer: "runtime_executor",
+          toolName: capability,
           taskId: null,
           missionId: opts.missionId,
           createdAt: timestamp,

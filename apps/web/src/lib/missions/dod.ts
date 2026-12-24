@@ -2,6 +2,7 @@
  * Definition of Done — verificação determinística (V1).
  * COMPLETED só com evidência independente, nunca só por texto do modelo.
  */
+import { isTrustedToolResultEvidence } from "./evidenceTrust";
 
 export type DodCheck = {
   id: string;
@@ -21,6 +22,7 @@ type EvidenceLike = {
   type?: string;
   content?: string;
   source?: string;
+  producer?: string;
 };
 
 function parseJsonLoose(text: string): unknown {
@@ -47,9 +49,10 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
     const content = String(e.content ?? "");
     const type = String(e.type ?? "").toLowerCase();
     const source = String(e.source ?? "").toLowerCase();
+    const trustedToolResult = isTrustedToolResultEvidence(e);
 
     if (type.includes("model") || source.includes("model")) modelSteps++;
-    if (type === "tool_result") {
+    if (trustedToolResult) {
       toolResults++;
     }
 
@@ -58,7 +61,7 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
     const jsonPart =
       arrowIdx >= 0 ? content.slice(arrowIdx + 1).trim() : content.trim();
     const obj = parseJsonLoose(jsonPart);
-    if (type === "tool_result" && obj && typeof obj === "object" && obj !== null) {
+    if (trustedToolResult && obj && typeof obj === "object" && obj !== null) {
       const o = obj as Record<string, unknown>;
       const path = typeof o.path === "string" ? o.path : undefined;
       const fileContent = typeof o.content === "string" ? o.content : undefined;
@@ -100,7 +103,7 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
 
     // input com action write embutido no texto
     const writeMatch =
-      type === "tool_result"
+      trustedToolResult
         ? content.match(
             /"action"\s*:\s*"write"[\s\S]*?"path"\s*:\s*"([^"]+)"[\s\S]*?"content"\s*:\s*"((?:\\.|[^"\\])*)"/
           )
@@ -115,14 +118,14 @@ export function extractFilesystemFacts(evidence: EvidenceLike[]): {
     const pathSize = content.match(
       /"path"\s*:\s*"([^"]+)"[\s\S]*?"size"\s*:\s*(\d+)/
     );
-    if (type === "tool_result" && pathSize && content.includes("filesystem")) {
+    if (trustedToolResult && pathSize && content.includes("filesystem")) {
       writes.push({ path: pathSize[1], size: Number(pathSize[2]) });
     }
 
     const pathContent = content.match(
       /"path"\s*:\s*"([^"]+)"[\s\S]*?"content"\s*:\s*"((?:\\.|[^"\\])*)"/
     );
-    if (type === "tool_result" && pathContent && content.includes("filesystem")) {
+    if (trustedToolResult && pathContent && content.includes("filesystem")) {
       reads.push({
         path: pathContent[1],
         content: pathContent[2].replace(/\\n/g, "\n").replace(/\\"/g, '"'),
@@ -258,7 +261,7 @@ export function verifyDefinitionOfDone(input: {
       .map((t) => t.trim())
       .filter((t) => t.length >= 3);
     const blob = input.evidence
-      .filter((e) => String(e.type ?? "").toLowerCase() === "tool_result")
+      .filter(isTrustedToolResultEvidence)
       .map((e) => String(e.content ?? ""))
       .join("\n");
     const checkable = tokens

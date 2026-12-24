@@ -488,6 +488,8 @@ Para escritas (repo_create / push_files / github.files.write / github.branches.c
           type: res.ok ? "tool_result" : "tool_error",
           content: sanitizeText(`tool:github capability:${action} → ${trace.output}`),
           source: "tool_dispatcher",
+          producer: "runtime_executor",
+          toolName: "github",
           taskId: null,
           missionId: opts.missionId,
           createdAt: timestamp,

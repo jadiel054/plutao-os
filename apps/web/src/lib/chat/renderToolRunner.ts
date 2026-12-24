@@ -304,6 +304,8 @@ async function maybeAppendMissionEvidence(
       // H3 — evidência de missão nunca recebe output cru.
       content: sanitizeText(`tool:render capability:${trace.capability} → ${trace.output}`).slice(0, 2000),
       source: "tool_dispatcher",
+      producer: "runtime_executor",
+      toolName: "render",
       taskId: null,
       missionId,
       createdAt: trace.timestamp,

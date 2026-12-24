@@ -202,6 +202,8 @@ Pergunte objetivamente qual recurso o usuário deseja consultar, apresentando as
           type: res.ok ? "tool_result" : "tool_error",
           content: sanitizeText(`tool:${manifest.provider} capability:${capability.name} → ${trace.output}`),
           source: "tool_dispatcher",
+          producer: "runtime_executor",
+          toolName: manifest.provider,
           taskId: null,
           missionId: opts.missionId,
           createdAt: timestamp,
