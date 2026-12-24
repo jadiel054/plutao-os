@@ -17,6 +17,7 @@ const h = vi.hoisted(() => {
     reserve: vi.fn(),
     durableViewForBot: vi.fn(),
     conversationBotRows: [] as Array<{ botId: string | null }>,
+    agentToolRows: [{ tools: [] as string[] }] as Array<{ tools: unknown }>,
     executeAction: vi.fn(),
     getLatestCheckpoint: vi.fn(),
     saveComputerCheckpoint: vi.fn(),
@@ -40,13 +41,15 @@ vi.mock("@/lib/computer/sessionManager", () => ({
   },
 }));
 
-// Bot da conversa (resolveConversationBotId lê conversations.botId).
+// Bot da conversa (conversations.botId) e allowlist do computador
+// (agents.tools, PR-6): o shape do select distingue as duas leituras.
 vi.mock("@/lib/db", () => ({
   getDb: () => ({
-    select: () => ({
+    select: (shape: Record<string, unknown>) => ({
       from: () => ({
         where: () => ({
-          limit: async () => h.conversationBotRows,
+          limit: async () =>
+            "tools" in shape ? h.agentToolRows : h.conversationBotRows,
         }),
       }),
     }),
@@ -166,6 +169,8 @@ beforeEach(() => {
     controller: "agent",
   });
   h.conversationBotRows = [];
+  // Legado sem marcador: computador ligado (cenários que já passavam).
+  h.agentToolRows = [{ tools: [] }];
 });
 
 describe("parseAgentComputerInput — guard de URLs na borda (SSRF)", () => {
@@ -369,6 +374,19 @@ describe("runComputerAgentStep — sessão do bot (PR1 Sala do Bot)", () => {
       userId: "user-1",
       botId: "bot-explicito",
     });
+  });
+
+  it("computador desligado no bot (computer:off) bloqueia sem executar nada (PR-6)", async () => {
+    h.conversationBotRows = [{ botId: "bot-loja" }];
+    h.agentToolRows = [{ tools: ["computer:off"] }];
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "navigate", url: "https://kiwify.com.br/" }),
+    });
+    expect(result).toMatchObject({ ok: false, error: "COMPUTER_DISABLED_FOR_BOT" });
+    expect(h.reserve).not.toHaveBeenCalled();
+    expect(h.ensureSession).not.toHaveBeenCalled();
+    expect(h.executeAction).not.toHaveBeenCalled();
   });
 
   it("sessão viva do bot em outra conversa: opera nela (conversationId da sessão)", async () => {
