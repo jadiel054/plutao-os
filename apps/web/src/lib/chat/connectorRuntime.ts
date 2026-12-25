@@ -330,6 +330,8 @@ export async function runConnectedConnectorTools(opts: {
   userId: string;
   userText: string;
   missionId?: string | null;
+  /** Conversa do turno: delegação a bot nasce ligada a ela (subagente visível no chat). */
+  conversationId?: string | null;
   snapshot: ConnectorRuntimeSnapshot;
   /**
    * Allowlist de ferramentas (bots personalizados). null/undefined = sem
@@ -499,6 +501,7 @@ export async function runConnectedConnectorTools(opts: {
         text: userText,
         userId,
         missionId: missionId ?? null,
+        conversationId: opts.conversationId ?? null,
       });
       if ((bots.executed || bots.missingArgs) && bots.contextText) {
         contextBlocks.push(bots.contextText);

@@ -89,6 +89,8 @@ export async function detectAndExecuteBotsTool(opts: {
   text: string;
   userId: string;
   missionId?: string | null;
+  /** Conversa do chat principal: a delegação nasce ligada a ela (subagente visível). */
+  conversationId?: string | null;
 }): Promise<BotsToolExecutionResult> {
   const text = opts.text ?? "";
   if (!text.toLowerCase().includes("bot")) return { executed: false };
@@ -177,6 +179,7 @@ export async function detectAndExecuteBotsTool(opts: {
       objective,
       context: text.slice(0, 3000),
       parentMissionId: opts.missionId ?? null,
+      conversationId: opts.conversationId ?? null,
       idempotencyKey: randomUUID(),
     });
     if (!result.ok) {

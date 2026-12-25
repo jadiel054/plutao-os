@@ -65,6 +65,7 @@ import {
   useLiveState,
 } from "@/components/chat/ComposerVoiceButtons";
 import { FloatingAgentPresence } from "@/components/chat/FloatingAgentPresence";
+import { SubagentActivity } from "@/components/chat/SubagentActivity";
 import {
   BrowserSessionCard,
   useBrowserSessionPresence,
@@ -3183,6 +3184,11 @@ function ChatPageInner() {
                   router.push(`/navegador?conversa=${encodeURIComponent(activeConversationId)}`)
                 }
               />
+            ) : null}
+            {/* Subagentes ajudando nesta tarefa: só com delegação real
+                ligada a esta conversa; sem delegação, nada aparece. */}
+            {activeConversationId && !isGuest ? (
+              <SubagentActivity conversationId={activeConversationId} />
             ) : null}
             {sending && (!selectedLocalModel || selectedLocalModel === "cloud" || !localTokenReceived) && (
               <div className="flex items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/70 px-3 py-2 text-xs text-[var(--text-muted)]">
