@@ -103,6 +103,16 @@ describe("detectAndExecuteBotsTool", () => {
     expect(state.delegations[0].objective).toBe("preparar proposta comercial");
   });
 
+  it("delegação do chat carrega a conversa de origem (subagente visível nela)", async () => {
+    const result = await detectAndExecuteBotsTool({
+      text: 'Delegue ao bot "Vendas": preparar proposta comercial',
+      userId: "user-1",
+      conversationId: "conv-1",
+    });
+    expect(result.executed).toBe(true);
+    expect(state.delegations[0].conversationId).toBe("conv-1");
+  });
+
   it("pede argumentos faltantes em vez de inventar destino", async () => {
     const result = await detectAndExecuteBotsTool({
       text: "Delegue isso para um bot",

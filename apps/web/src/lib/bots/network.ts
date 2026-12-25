@@ -13,7 +13,7 @@
  */
 
 import { and, desc, eq, or, count, isNull } from "drizzle-orm";
-import { agents, botMessages, missions, runtimeJobs } from "@plutao/db";
+import { agents, botMessages, conversations, missions, runtimeJobs } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { sanitizeText } from "@/lib/security/sanitize";
 import { BOT_KIND, PRIMARY_AGENT_KIND } from "./constants";
@@ -304,6 +304,13 @@ export type DelegateToBotInput = {
   context?: unknown;
   /** Missão de origem (quando a delegação vem de dentro de outra missão). */
   parentMissionId?: string | null;
+  /**
+   * Conversa de onde a delegação partiu (chat principal): a missão
+   * delegada nasce ligada a ela para o subagente aparecer ajudando
+   * na própria conversa. Só liga se a conversa for do usuário;
+   * sem isto, herda a conversa da missão-pai, quando houver.
+   */
+  conversationId?: string | null;
   /** Responsabilidade definida pelo coordenador (0040, <= 120 chars). */
   delegationRole?: unknown;
   idempotencyKey: string;
@@ -361,6 +368,24 @@ export async function delegateTaskToBot(
   if (input.parentMissionId != null && !parent) {
     return { ok: false, code: "PARENT_MISSION_NOT_FOUND" };
   }
+  // Vínculo com a conversa de origem (subagente visível no chat):
+  // conversa explícita só liga com ownership confirmado; senão a
+  // filha herda a conversa da missão-pai. Nunca liga conversa alheia.
+  let linkedConversationId: string | null = parent?.conversationId ?? null;
+  if (input.conversationId) {
+    try {
+      const rows = await getDb()
+        .select({ id: conversations.id })
+        .from(conversations)
+        .where(
+          and(eq(conversations.id, input.conversationId), eq(conversations.userId, input.userId))
+        )
+        .limit(1);
+      linkedConversationId = rows[0]?.id ?? linkedConversationId;
+    } catch (err) {
+      console.error("[bots/network] vínculo com a conversa falhou (segue sem vínculo)", err);
+    }
+  }
   const parentDepth = parent ? parseDelegationDepth(parent.context) : 0;
   if (parentDepth >= NETWORK_LIMITS.maxDelegationDepth) {
     return { ok: false, code: "DEPTH_LIMIT_REACHED" };
@@ -405,7 +430,7 @@ export async function delegateTaskToBot(
       definitionOfDone:
         "Concluir o objetivo com resultados e evid\u00eancias verific\u00e1veis; se bloqueado, registrar exatamente o impedimento e o pr\u00f3ximo passo seguro.",
       creationSource: "cockpit",
-      conversationId: null,
+      conversationId: linkedConversationId,
       idempotencyKey: `bot:${bot.id}:${input.idempotencyKey}`,
       botId: bot.id,
       parentMissionId: parent?.id ?? null,
@@ -471,7 +496,13 @@ export async function delegateTaskToBot(
   }
 }
 
-type OwnedParentMission = { id: string; botId: string | null; botName: string | null; context: string | null };
+type OwnedParentMission = {
+  id: string;
+  botId: string | null;
+  botName: string | null;
+  context: string | null;
+  conversationId: string | null;
+};
 
 /**
  * Missão de origem da delegação — ownership obrigatório: missão inexistente ou
@@ -481,7 +512,12 @@ type OwnedParentMission = { id: string; botId: string | null; botName: string | 
 async function loadOwnedParentMission(userId: string, missionId: string): Promise<OwnedParentMission | null> {
   try {
     const rows = await getDb()
-      .select({ id: missions.id, botId: missions.botId, context: missions.context })
+      .select({
+        id: missions.id,
+        botId: missions.botId,
+        context: missions.context,
+        conversationId: missions.conversationId,
+      })
       .from(missions)
       .where(and(eq(missions.id, missionId), eq(missions.userId, userId)))
       .limit(1);
@@ -492,7 +528,13 @@ async function loadOwnedParentMission(userId: string, missionId: string): Promis
       const bot = await loadOwnedBot(row.botId, userId, { includeArchived: true });
       botName = bot?.name ?? null;
     }
-    return { id: row.id, botId: row.botId ?? null, botName, context: row.context ?? null };
+    return {
+      id: row.id,
+      botId: row.botId ?? null,
+      botName,
+      context: row.context ?? null,
+      conversationId: row.conversationId ?? null,
+    };
   } catch {
     return null;
   }

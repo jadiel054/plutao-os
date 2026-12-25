@@ -1806,6 +1806,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
                   userId: user.id,
                   userText: lastUserText,
                   missionId,
+                  conversationId: activeConversationId,
                   snapshot: connectorSnap,
                   // Bot só executa as ferramentas que ele permite (allowlist).
                   allowedTools: activeBotTools,
@@ -2332,6 +2333,7 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       userId: user.id,
       userText: lastUserText,
       missionId,
+      conversationId: activeConversationId,
       snapshot: connectorSnap,
       allowedTools: activeBotTools,
     });

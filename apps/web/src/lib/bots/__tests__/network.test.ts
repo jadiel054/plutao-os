@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   bots: {} as Record<string, Row>,
   botMessages: [] as Row[],
   missions: [] as Row[],
+  conversations: [] as Row[],
   missionCreations: [] as Array<{ userId: string; input: Row }>,
   enqueues: [] as Row[],
   wakes: [] as string[],
@@ -86,7 +87,8 @@ vi.mock("@plutao/db", () => ({
     kind: "kind",
     createdAt: "createdAt",
   },
-  missions: { __table: "missions", context: "context", id: "id", userId: "userId" },
+  missions: { __table: "missions", context: "context", id: "id", userId: "userId", botId: "botId", conversationId: "conversationId" },
+  conversations: { __table: "conversations", id: "id", userId: "userId" },
   runtimeJobs: { __table: "runtimeJobs" },
 }));
 
@@ -104,6 +106,7 @@ vi.mock("@/lib/db", () => {
   const storeOf = (table: { __table: string }): Row[] => {
     if (table.__table === "botMessages") return state.botMessages;
     if (table.__table === "missions") return state.missions;
+    if (table.__table === "conversations") return state.conversations;
     return [];
   };
   return {
@@ -152,6 +155,7 @@ beforeEach(() => {
   state.bots = {};
   state.botMessages = [];
   state.missions = [];
+  state.conversations = [];
   state.missionCreations = [];
   state.enqueues = [];
   state.wakes = [];
@@ -310,6 +314,52 @@ describe("delegateTaskToBot", () => {
     const delegation = state.botMessages.find((m) => m.kind === "delegation");
     expect(delegation?.recipientId).toBe("bot-1");
     expect(delegation?.body).toBe("Preparar relatório semanal");
+  });
+
+  it("delegação do chat nasce ligada à conversa do usuário (subagente visível)", async () => {
+    state.conversations.push({ id: "conv-1", userId: "user-1" });
+    const result = await delegateTaskToBot({
+      userId: "user-1",
+      botId: "bot-1",
+      objective: "Pesquisar preços para o chat",
+      conversationId: "conv-1",
+      idempotencyKey: "key-conv",
+    });
+    expect(result.ok).toBe(true);
+    expect(state.missionCreations[0].input.conversationId).toBe("conv-1");
+  });
+
+  it("conversa de outro usuário nunca é ligada à delegação", async () => {
+    state.conversations.push({ id: "conv-alheia", userId: "user-2" });
+    const result = await delegateTaskToBot({
+      userId: "user-1",
+      botId: "bot-1",
+      objective: "Pesquisar preços para o chat",
+      conversationId: "conv-alheia",
+      idempotencyKey: "key-alheia",
+    });
+    expect(result.ok).toBe(true);
+    expect(state.missionCreations[0].input.conversationId).toBeNull();
+  });
+
+  it("filha herda a conversa da missão-pai (delegação dentro de missão)", async () => {
+    state.missions.push({
+      id: "mission-pai",
+      userId: "user-1",
+      botId: null,
+      context: null,
+      conversationId: "conv-pai",
+    });
+    const result = await delegateTaskToBot({
+      userId: "user-1",
+      botId: "bot-1",
+      objective: "Parte especializada da tarefa",
+      parentMissionId: "mission-pai",
+      idempotencyKey: "key-filha",
+    });
+    expect(result.ok).toBe(true);
+    expect(state.missionCreations[0].input.conversationId).toBe("conv-pai");
+    expect(state.missionCreations[0].input.parentMissionId).toBe("mission-pai");
   });
 
   it("deduplicação não re-enfileira nem duplica mensagem de delegação", async () => {
