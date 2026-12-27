@@ -78,23 +78,41 @@ export function decideSimulation(opts: {
 }
 
 /** Trace do turno: o que rodou, o que foi afirmado, o que foi bloqueado. */
+/**
+ * Identidade honesta de quem respondeu o turno (Frente B). Persistida
+ * no trace da mensagem: sem ela, o fallback só existia no toast da hora
+ * e sumia no reload — ninguém sabia qual provider/model respondeu.
+ * Nomes `answeredModel`/`primaryModel` (não `model`) para atravessar a
+ * sanitização de histórico, que remove dumps internos `model` genéricos.
+ */
+export type TurnModelIdentity = {
+  provider: string;
+  answeredModel: string;
+  usedFallback: boolean;
+  primaryProvider: string;
+  primaryModel: string;
+};
+
 export type TurnTrace = {
   manifestVersion: string;
   toolsExecuted: string[];
   claimedActions: string[];
   simulationBlocked: boolean;
+  modelIdentity?: TurnModelIdentity;
 };
 
 export function buildTurnTrace(opts: {
   manifestVersion: string;
   executedEvidence: string[];
   decision: SimulationDecision;
+  modelIdentity?: TurnModelIdentity;
 }): TurnTrace {
   return {
     manifestVersion: opts.manifestVersion,
     toolsExecuted: opts.executedEvidence,
     claimedActions: opts.decision.claims,
     simulationBlocked: opts.decision.blocked,
+    ...(opts.modelIdentity ? { modelIdentity: opts.modelIdentity } : {}),
   };
 }
 

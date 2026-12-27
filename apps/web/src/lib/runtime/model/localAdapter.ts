@@ -83,7 +83,7 @@ export class LocalAdapter {
     return this.config.modelId;
   }
 
-  getProviderType(): "groq" | "local" {
+  getProviderType(): string {
     return "local";
   }
 

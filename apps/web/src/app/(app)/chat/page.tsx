@@ -2215,7 +2215,14 @@ function ChatPageInner() {
                   );
                 }
                 if (parsed.modelFallback) {
-                  addToast("Provedor principal indisponível, respondendo com modelo de contingência.", "warning");
+                  const answered =
+                    typeof parsed.model === "string" && parsed.model
+                      ? ` (${parsed.model})`
+                      : "";
+                  addToast(
+                    `Provedor principal indisponível — quem respondeu foi o modelo de contingência${answered}.`,
+                    "warning"
+                  );
                 }
                 if (Array.isArray(parsed.suggestedFollowUps) && parsed.suggestedFollowUps.length > 0) {
                   setSuggestedFollowUps(
