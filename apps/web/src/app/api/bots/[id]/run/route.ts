@@ -51,7 +51,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     // o toggle de privacidade do usuário — fatia 7 — e orçamento).
     const privacy = await getPrivacyPreferences(user.id);
     const memories: SerializedBotMemory[] = bot.memoryEnabled && privacy.memories
-      ? (await recallBotMemories(bot.id, user.id)).map((memory) => ({
+      ? (await recallBotMemories(bot.id, user.id, undefined, objective)).map((memory) => ({
           content: memory.content,
           kind: memory.kind,
         }))

@@ -74,6 +74,14 @@ export async function addBotMemory(
   if (!content) return { ok: false, code: "INVALID_CONTENT" };
   try {
     const db = getDb();
+    const existingRows = await db
+      .select()
+      .from(botMemories)
+      .where(and(eq(botMemories.botId, botId), eq(botMemories.userId, userId)));
+    const duplicate = (existingRows as BotMemoryRecord[]).find(
+      (m) => m.status === "active" && m.content.trim().toLowerCase() === content.toLowerCase()
+    );
+    if (duplicate) return { ok: true, memory: duplicate };
     const existing = await db
       .select({ id: botMemories.id })
       .from(botMemories)
@@ -135,16 +143,49 @@ export async function deleteBotMemory(botId: string, userId: string, memoryId: s
   }
 }
 
+const STOPWORDS = new Set("a o e de da do das dos em no na nos nas um uma uns umas para por com sem que se ao aos as os é ser foi como mais muito já não sim seu sua seus suas meu minha pelo pela isso esse essa este esta".split(" "));
+
+export function memoryTokens(text: string): Set<string> {
+  return new Set(
+    text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+      .split(/[^a-z0-9]+/).filter((t) => t.length > 2 && !STOPWORDS.has(t))
+  );
+}
+
 /**
- * Recupera as memórias ativas mais recentes dentro de um orçamento de
- * caracteres, para entrar no contexto do bot (prompt/missão).
+ * Memória profunda (fatia Telegram Dictator, sem migration/pgvector):
+ * relevância à tarefa atual vence recência pura — fato antigo pertinente
+ * não é expulso por ruído recente. Sem consulta, mantém recência.
+ * Confirmada pesa mais que inferida; desempate por recência.
+ */
+export function rankMemories<T extends { content: string; kind: string; createdAt: Date | null }>(
+  memories: T[], query?: string | null, now: Date = new Date()
+): T[] {
+  const q = query ? memoryTokens(query) : new Set<string>();
+  if (q.size === 0) return [...memories];
+  const score = (m: T) => {
+    const tokens = memoryTokens(m.content);
+    let hits = 0;
+    for (const t of q) if (tokens.has(t)) hits++;
+    const relevance = hits / q.size;
+    const ageDays = m.createdAt ? Math.max(0, (now.getTime() - m.createdAt.getTime()) / 86400000) : 365;
+    const recency = 1 / (1 + ageDays / 30);
+    return relevance * 10 + (m.kind === "confirmed" ? 0.5 : 0) + recency * 0.1;
+  };
+  return [...memories].sort((a, b) => score(b) - score(a));
+}
+
+/**
+ * Recupera memórias ativas dentro do orçamento, ranqueadas por relevância
+ * à consulta (objetivo/mensagem) quando houver; senão, mais recentes.
  */
 export async function recallBotMemories(
   botId: string,
   userId: string,
-  budgetChars: number = MEMORY_LIMITS.recallBudgetChars
+  budgetChars: number = MEMORY_LIMITS.recallBudgetChars,
+  query?: string | null
 ): Promise<Array<{ id: string; content: string; kind: string }>> {
-  const memories = await listBotMemories(botId, userId);
+  const memories = rankMemories(await listBotMemories(botId, userId), query);
   const picked: Array<{ id: string; content: string; kind: string }> = [];
   let budget = Math.max(0, budgetChars);
   for (const memory of memories) {

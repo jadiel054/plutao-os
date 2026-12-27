@@ -401,7 +401,7 @@ export async function delegateTaskToBot(
   let memories: SerializedBotMemory[] = [];
   if (bot.memoryEnabled) {
     try {
-      memories = (await recallBotMemories(bot.id, input.userId)).map((memory) => ({
+      memories = (await recallBotMemories(bot.id, input.userId, undefined, objective)).map((memory) => ({
         content: memory.content,
         kind: memory.kind,
       }));
@@ -766,7 +766,7 @@ export async function enqueueBotInboxProcessing(input: {
         ? message.subject.trim()
         : message.body.trim().split("\n")[0].slice(0, 160)) || "Processar mensagem interna";
     const memories: SerializedBotMemory[] = bot.memoryEnabled
-      ? (await recallBotMemories(bot.id, input.userId)).map((memory) => ({
+      ? (await recallBotMemories(bot.id, input.userId, undefined, `${message.subject ?? ""} ${message.body}`)).map((memory) => ({
           content: memory.content,
           kind: memory.kind,
         }))
