@@ -9,6 +9,11 @@ import {
   getCheckoutPlan,
   resolveStripePriceId,
 } from "@/lib/billing/plans";
+import {
+  checkoutIdempotencyKey,
+  customerIdempotencyKey,
+  hasBlockingSubscription,
+} from "@/lib/billing/guards";
 
 export const runtime = "nodejs";
 
@@ -79,16 +84,37 @@ export async function POST(req: NextRequest) {
 
     let customerId = row.stripeCustomerId;
     if (!customerId) {
-      const customer = await stripe.customers.create({
-        email: row.email,
-        name: row.name ?? undefined,
-        metadata: { userId: row.id },
-      });
+      const customer = await stripe.customers.create(
+        {
+          email: row.email,
+          name: row.name ?? undefined,
+          metadata: { userId: row.id },
+        },
+        { idempotencyKey: customerIdempotencyKey(row.id) },
+      );
       customerId = customer.id;
       await db
         .update(users)
         .set({ stripeCustomerId: customerId, updatedAt: new Date() })
         .where(eq(users.id, row.id));
+    }
+
+    // Anti-dupla-assinatura (C4): se o customer já tem assinatura
+    // ativa/trial/pendente no Stripe, não cria outra — mesmo que o webhook
+    // ainda não tenha gravado stripeSubscriptionId no banco.
+    const existing = await stripe.subscriptions.list({
+      customer: customerId,
+      status: "all",
+      limit: 20,
+    });
+    if (hasBlockingSubscription(existing.data)) {
+      return NextResponse.json(
+        {
+          error: "Você já tem uma assinatura ativa. Gerencie pelo portal de cobrança.",
+          code: "ALREADY_SUBSCRIBED",
+        },
+        { status: 409 },
+      );
     }
 
     const session = await stripe.checkout.sessions.create({
@@ -110,6 +136,13 @@ export async function POST(req: NextRequest) {
           planId: catalog.planId,
         },
       },
+    }, {
+      idempotencyKey: checkoutIdempotencyKey({
+        userId: row.id,
+        planSlug: catalog.slug,
+        priceId,
+        nowMs: Date.now(),
+      }),
     });
 
     if (!session.url) {
