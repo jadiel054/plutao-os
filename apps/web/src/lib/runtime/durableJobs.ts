@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
-import { executions, runtimeJobs } from "@plutao/db";
+import { executions, missions, runtimeJobs } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { sanitizeError } from "@/lib/security/sanitize";
 import { RECOVERED_EXPIRED_LEASE_ERROR, WAKE_PUBLISH_FAILED } from "./runtimeJobErrors";
@@ -113,10 +113,14 @@ async function wakePendingJob(job: { id: string; status: string | null }): Promi
   try {
     const result = await publishRuntimeWorkerWake("mission_enqueued");
     if (result === "failed") {
+      // CAS: só carimba se o job continua PENDING. Sem o predicado, um worker
+      // que reivindicou o job entre o enqueue e o publish receberia o marcador
+      // por cima do estado RUNNING (o claim limpa lastError; o carimbo tardio
+      // o reintroduziria num job saudável em execução).
       await getDb()
         .update(runtimeJobs)
         .set({ lastError: WAKE_PUBLISH_FAILED })
-        .where(eq(runtimeJobs.id, job.id));
+        .where(and(eq(runtimeJobs.id, job.id), eq(runtimeJobs.status, "PENDING")));
     }
   } catch {
     // O job já está persistido; o cron é o caminho de recuperação.
@@ -153,49 +157,79 @@ export async function enqueueMissionExecutionJob(opts: {
     requestId: opts.requestId ?? null,
   };
   const maxAttempts = Math.max(1, Math.min(200, Math.floor(opts.maxAttempts ?? RUNTIME_JOB_MAX_ATTEMPTS)));
-  const row = existing[0];
-  if (row) {
-    if (row.status === "SUCCEEDED" || row.status === "RUNNING" || row.status === "WAITING_APPROVAL") {
-      return { job: row, execution, created: false as const };
-    }
-    const [requeued] = await db
-      .update(runtimeJobs)
-      .set({
+  let row = existing[0];
+  if (!row) {
+    // Dois enqueues concorrentes da mesma execution: o índice único em
+    // execution_id faz o perdedor não inserir nada em vez de estourar
+    // unique-violation; ele relê a linha vencedora e segue o caminho de
+    // job existente abaixo.
+    const [job] = await db
+      .insert(runtimeJobs)
+      .values({
+        userId: opts.userId,
+        missionId: opts.missionId,
+        executionId: execution.id,
+        kind: "mission_execution",
         status: "PENDING",
         payload,
         maxAttempts,
-        attempts: 0,
         availableAt: new Date(),
-        lockedAt: null,
-        lockToken: null,
-        lastError: null,
-        completedAt: null,
         updatedAt: new Date(),
       })
-      .where(eq(runtimeJobs.id, row.id))
+      .onConflictDoNothing({ target: runtimeJobs.executionId })
       .returning();
-    const job = requeued ?? row;
-    await wakePendingJob(job);
-    return { job, execution, created: false as const };
+    if (job) {
+      await wakePendingJob(job);
+      return { job, execution, created: true as const };
+    }
+    const [raced] = await db
+      .select()
+      .from(runtimeJobs)
+      .where(eq(runtimeJobs.executionId, execution.id))
+      .limit(1);
+    if (!raced) throw new Error("JOB_NOT_CREATED");
+    row = raced;
   }
 
-  const [job] = await db
-    .insert(runtimeJobs)
-    .values({
-      userId: opts.userId,
-      missionId: opts.missionId,
-      executionId: execution.id,
-      kind: "mission_execution",
+  if (row.status === "SUCCEEDED" || row.status === "RUNNING" || row.status === "WAITING_APPROVAL") {
+    return { job: row, execution, created: false as const };
+  }
+  // CAS: só reenfileira se o job continua num estado reenfileirável. Sem o
+  // predicado, um worker que reivindicou o job (PENDING -> RUNNING) entre a
+  // leitura acima e este update teria o lock apagado e attempts zerado por
+  // baixo da execução em andamento — execução duplicada do mesmo job.
+  const [requeued] = await db
+    .update(runtimeJobs)
+    .set({
       status: "PENDING",
       payload,
       maxAttempts,
+      attempts: 0,
       availableAt: new Date(),
+      lockedAt: null,
+      lockToken: null,
+      lastError: null,
+      completedAt: null,
       updatedAt: new Date(),
     })
+    .where(
+      and(eq(runtimeJobs.id, row.id), inArray(runtimeJobs.status, ["PENDING", "FAILED", "CANCELLED"]))
+    )
     .returning();
-  if (!job) throw new Error("JOB_NOT_CREATED");
-  await wakePendingJob(job);
-  return { job, execution, created: true as const };
+  if (!requeued) {
+    // Perdeu a corrida: o estado atual (RUNNING/SUCCEEDED/WAITING_APPROVAL)
+    // é a verdade — devolve sem tocar.
+    const [current] = await db
+      .select()
+      .from(runtimeJobs)
+      .where(eq(runtimeJobs.id, row.id))
+      .limit(1);
+    const job = current ?? row;
+    await wakePendingJob(job);
+    return { job, execution, created: false as const };
+  }
+  await wakePendingJob(requeued);
+  return { job: requeued, execution, created: false as const };
 }
 
 /**
@@ -533,9 +567,54 @@ export async function cancelRuntimeJobForExecution(executionId: string, userId: 
 }
 
 /**
- * Corrige divergências terminais criadas por versões anteriores do worker.
- * Jobs ligados a executions não terminais voltam para PENDING; executions
- * FAILED/CANCELLED nunca deixam o job aparecer como SUCCEEDED.
+ * Decisão pura da reconciliação de um job TERMINAL contra execution + missão.
+ * Retorna o status que o job deveria ter, ou null quando já está consistente
+ * (ou quando não é terminal — job vivo nunca é tocado pela reconciliação).
+ *
+ * A regra é a mesma de `resolveRuntimeJobOutcome` (fonte única do worker):
+ * sucesso exige execution COMPLETED *e* missão COMPLETED. A versão anterior
+ * olhava só a execution: job FAILED/CANCELLED com execution COMPLETED e
+ * missão ainda VERIFYING/CORRECTING (DoD reprovado) era promovido a
+ * SUCCEEDED — falso-sucesso — e job SUCCEEDED com missão aberta nunca era
+ * corrigido. Job FAILED com execution/missão ainda abertas volta a PENDING
+ * (retomada: nenhum worker reivindica FAILED), exceto sem orçamento de
+ * tentativas — aí fica FAILED em vez de oscilar PENDING<->FAILED a cada
+ * passagem. Job CANCELLED só é promovido com prova completa (execution +
+ * missão COMPLETED); nunca é ressuscitado para PENDING, para não brigar
+ * com um stop do usuário ainda em propagação.
+ */
+export function resolveReconciledJobStatus(opts: {
+  jobStatus: string | null | undefined;
+  executionStatus: string | null | undefined;
+  missionStatus: string | null | undefined;
+  attempts?: number;
+  maxAttempts?: number;
+}): RuntimeJobStatus | null {
+  const job = String(opts.jobStatus ?? "").toUpperCase();
+  if (job !== "SUCCEEDED" && job !== "FAILED" && job !== "CANCELLED") return null;
+  const outcome = resolveRuntimeJobOutcome(null, opts.executionStatus, opts.missionStatus);
+  const desired: RuntimeJobStatus = outcome.action === "retry" ? "PENDING" : outcome.status;
+  if (desired === job) return null;
+  if (job === "CANCELLED" && desired !== "SUCCEEDED") return null;
+  if (
+    job === "FAILED" &&
+    desired === "PENDING" &&
+    typeof opts.attempts === "number" &&
+    typeof opts.maxAttempts === "number" &&
+    opts.attempts >= opts.maxAttempts
+  ) {
+    return null;
+  }
+  return desired;
+}
+
+/**
+ * Corrige divergências terminais criadas por versões anteriores do worker,
+ * julgando job × execution × missão (não só job × execution). O update é
+ * CAS completo: só age se job, execution e missão continuam exatamente nos
+ * estados lidos — uma transição concorrente (ex.: missão conclui entre a
+ * leitura e o update) aborta o reparo em vez de sobrescrever estado novo
+ * com decisão velha.
  */
 export async function reconcileRuntimeJobStates(limit = 100) {
   const db = getDb();
@@ -543,16 +622,48 @@ export async function reconcileRuntimeJobStates(limit = 100) {
     .select({
       jobId: runtimeJobs.id,
       jobStatus: runtimeJobs.status,
+      attempts: runtimeJobs.attempts,
+      maxAttempts: runtimeJobs.maxAttempts,
       executionId: runtimeJobs.executionId,
       executionStatus: executions.status,
+      missionStatus: missions.status,
     })
     .from(runtimeJobs)
     .innerJoin(executions, eq(runtimeJobs.executionId, executions.id))
+    .innerJoin(missions, eq(executions.missionId, missions.id))
     .where(
+      // Candidatos divergentes (superconjunto da decisão pura, que é o
+      // árbitro final): sem este filtro, o LIMIT seria consumido por jobs
+      // terminais saudáveis recentes e divergências antigas nunca chegariam.
       or(
-        and(eq(runtimeJobs.status, "SUCCEEDED"), sql`${executions.status} <> 'COMPLETED'`),
-        and(eq(runtimeJobs.status, "FAILED"), eq(executions.status, "COMPLETED")),
-        and(eq(runtimeJobs.status, "CANCELLED"), eq(executions.status, "COMPLETED"))
+        and(
+          eq(runtimeJobs.status, "SUCCEEDED"),
+          sql`NOT (${executions.status} = 'COMPLETED' AND ${missions.status} = 'COMPLETED')`
+        ),
+        and(
+          eq(runtimeJobs.status, "FAILED"),
+          or(
+            eq(missions.status, "CANCELLED"),
+            eq(executions.status, "CANCELLED"),
+            and(eq(executions.status, "COMPLETED"), eq(missions.status, "COMPLETED")),
+            and(
+              sql`${missions.status} NOT IN ('FAILED', 'INCONCLUSIVE', 'CANCELLED')`,
+              or(
+                sql`${executions.status} NOT IN ('FAILED', 'CANCELLED', 'COMPLETED')`,
+                and(
+                  eq(executions.status, "COMPLETED"),
+                  sql`${missions.status} NOT IN ('COMPLETED', 'VERIFYING', 'CORRECTING')`
+                )
+              ),
+              sql`${runtimeJobs.attempts} < ${runtimeJobs.maxAttempts}`
+            )
+          )
+        ),
+        and(
+          eq(runtimeJobs.status, "CANCELLED"),
+          eq(executions.status, "COMPLETED"),
+          eq(missions.status, "COMPLETED")
+        )
       )
     )
     .orderBy(desc(runtimeJobs.updatedAt))
@@ -560,15 +671,14 @@ export async function reconcileRuntimeJobStates(limit = 100) {
 
   const repaired: Array<{ jobId: string; executionId: string; from: string; to: RuntimeJobStatus }> = [];
   for (const row of rows) {
-    const executionStatus = String(row.executionStatus).toUpperCase();
-    const next: RuntimeJobStatus =
-      executionStatus === "COMPLETED"
-        ? "SUCCEEDED"
-        : executionStatus === "CANCELLED"
-          ? "CANCELLED"
-          : executionStatus === "FAILED"
-            ? "FAILED"
-            : "PENDING";
+    const next = resolveReconciledJobStatus({
+      jobStatus: row.jobStatus,
+      executionStatus: row.executionStatus,
+      missionStatus: row.missionStatus,
+      attempts: row.attempts,
+      maxAttempts: row.maxAttempts,
+    });
+    if (!next) continue;
     const updated = await db
       .update(runtimeJobs)
       .set({
@@ -580,7 +690,19 @@ export async function reconcileRuntimeJobStates(limit = 100) {
         completedAt: next === "PENDING" ? null : new Date(),
         updatedAt: new Date(),
       })
-      .where(and(eq(runtimeJobs.id, row.jobId), eq(runtimeJobs.status, row.jobStatus)))
+      .where(
+        and(
+          eq(runtimeJobs.id, row.jobId),
+          eq(runtimeJobs.status, row.jobStatus),
+          sql`EXISTS (
+            SELECT 1 FROM executions
+            JOIN missions ON missions.id = executions.mission_id
+            WHERE executions.id = ${runtimeJobs.executionId}
+              AND executions.status = ${row.executionStatus}
+              AND missions.status = ${row.missionStatus}
+          )`
+        )
+      )
       .returning({ id: runtimeJobs.id });
     if (updated[0]) {
       repaired.push({
@@ -693,12 +815,20 @@ export async function recoverStuckRuntimeJobs(
 
   for (const job of expired) {
     const decision = decideExpiredLeaseAction({ attempts: job.attempts, maxAttempts: job.maxAttempts });
-    // CAS: só age se o job continua RUNNING com o MESMO lock lido acima
-    // (um worker vivo que renovou o lease não é roubado).
+    // CAS completo: só age se o job continua RUNNING com o MESMO lock lido
+    // acima E o lease continua expirado no instante do update. Token igual
+    // sozinho não basta: renewRuntimeJobLease mantém o token e só move
+    // lockedAt — sem rechecar a expiração, um worker vivo que renovou o
+    // heartbeat entre a leitura e o update tinha o job roubado mesmo assim
+    // (duas execuções concorrentes do mesmo job).
     const guard = and(
       eq(runtimeJobs.id, job.id),
       eq(runtimeJobs.status, "RUNNING"),
-      job.lockToken ? eq(runtimeJobs.lockToken, job.lockToken) : isNull(runtimeJobs.lockToken)
+      job.lockToken ? eq(runtimeJobs.lockToken, job.lockToken) : isNull(runtimeJobs.lockToken),
+      or(
+        and(isNotNull(runtimeJobs.lockedAt), lt(runtimeJobs.lockedAt, staleBefore)),
+        and(isNull(runtimeJobs.lockedAt), lt(runtimeJobs.updatedAt, staleBefore))
+      )
     );
     const [updated] = await db
       .update(runtimeJobs)
