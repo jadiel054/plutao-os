@@ -1,9 +1,29 @@
 # CURRENT_STATE.md — Plutão
 
-**Última atualização:** 2026-12-15 — estado real conferido contra a `main`
-`65ab991` (merge da PR #292) e o código. PRs até **#292 mergeadas**;
-migrations aplicadas e verificadas em produção **até a 0056**
-(fonte da matriz: `packages/db/drizzle/PENDING_MIGRATIONS.md`).
+**Última atualização:** 2026-12-27 — conferido contra a `main` `d1895d2`
+(merge da PR #364) e o código (Frente C). A seção de 2026-12-15 abaixo é
+registro da época, não estado atual.
+
+## Estado atual (2026-12-27, main `d1895d2` / PR #364)
+
+| Área | Status | Evidência / observação |
+|------|--------|------------------------|
+| Allowlist de acesso | **IMPLEMENTED** (PR #364) | Só os dois e-mails seed ou linha em `access_allowlist`; guest/cadastro fechados, card "acesso ainda não liberado", fail-closed em todos os caminhos de entrada e na leitura de sessão. **NÃO VERIFICADO no aparelho do dono.** |
+| Sessão/magic hash + rate limit | **IMPLEMENTED** (PR #363) | Tokens hasheados, rate limit nos fluxos de login/código. |
+| Subagentes visíveis / evidência confiável / capacidade honesta | **IMPLEMENTED** (PRs #362, #361, #360) | 320 ferramentas classificadas honestamente (11 executam no chat na recontagem registrada). **Prova no aparelho pendente.** |
+| Baseline Drizzle `0000` + `0001_access_allowlist` | **RELATADO APLICADO, SEM READ-BACK** | Segundo o dono (2026-12-27, via ChatGPT), baseline+0001 foram aplicados em produção. **Nenhum read-back direto foi feito ainda** — não afirmar como verificado. Read-back somente-leitura: `npm run verify:ledger -w @plutao/db` (`packages/db/scripts/verify-migration-ledger.mjs`, transação READ ONLY, confere hash/timestamp do journal + tabelas/seed da 0001). Histórico antigo (`packages/db/drizzle/`, até 0059) segue arquivo não-executável: **nunca reconstruir/replay**. |
+| Migrations reais futuras | **BLOQUEADO ATÉ READ-BACK** | `npm run migrate -w @plutao/db` continua fail-closed de propósito. Só destravar depois do read-back acima conferir e com janela nomeada pelo dono. Adoção do baseline provada em Postgres real no CI (job `integration`, `baselineAdoption.pg.integration.test.ts`: recusa vazio/divergente, adota sem replay, 0001 pelo migrator real, reruns no-op). |
+| E2E autenticado | **IMPLEMENTED, NÃO EXECUTADO contra staging** | `e2e/auth-allowlist-staging.spec.ts` + `e2e/authenticated-cockpit.spec.ts`, guard fail-closed (`apps/web/src/lib/testing/stagingGuard.ts`): sem default de produção, produção recusada, sem skip silencioso. Workflow `e2e_authenticated.yml` exige `base_url` + confirmação `staging-nao-producao` + secrets. **Staging real ainda não existe** (ver bloqueio abaixo) — nenhum run verde contra staging até provisionar. |
+| Staging Postgres real | **NÃO PROVISIONADO — BLOQUEIO** | Não há ambiente de staging (URL, banco Neon branch/preview, usuário de teste liberado, secrets `PLUTAO_E2E_*`) no repo/CI. Provisionar exige decisão/acesso do dono (Neon branch + Vercel preview com envs próprias, nunca cópia das de produção sem autorização nomeada). Roteiro: `docs/STAGING_E2E.md`. |
+
+**Regra deste documento:** capacidade só é **VERIFICADA** com evidência de
+uso real; código na `main` = **IMPLEMENTED**; relato sem read-back =
+**RELATADO**, nunca verificado. O que não tem prova fica **NÃO
+VERIFICADO**, mesmo com PR mergeada e CI verde.
+
+---
+
+## Registro anterior (2026-12-15, main `65ab991` / PR #292)
 
 > **Correções a registros antigos deste documento** (o histórico abaixo é
 > mantido como registro da época, não como estado atual):
