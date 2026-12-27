@@ -106,11 +106,29 @@ d("baseline adoption (real PostgreSQL)", () => {
       expect(empty.stderr).toContain("fingerprint-mismatch");
       expect(await ledgerRows()).toEqual([]);
 
-      // 2. Fresh schema via the real Drizzle migrator (baseline DDL).
+      // 2. Fresh schema via the real Drizzle migrator, BASELINE ONLY: the
+      // production shape being simulated predates later migrations (e.g.
+      // 0001_access_allowlist), so truncate the journal to its first entry.
+      // Applying the whole folder would create post-baseline tables and the
+      // adoption fingerprint (0000 snapshot) would rightly refuse it.
       const db = drizzle(pool as unknown as NodePgClient);
-      await migrate(db, {
-        migrationsFolder: path.join(DB_PKG, "drizzle-baseline"),
-      });
+      const baselineOnly = fs.mkdtempSync(path.join(os.tmpdir(), "plutao-baseline-"));
+      try {
+        fs.cpSync(path.join(DB_PKG, "drizzle-baseline"), baselineOnly, {
+          recursive: true,
+        });
+        const j = JSON.parse(
+          fs.readFileSync(path.join(baselineOnly, "meta/_journal.json"), "utf8"),
+        );
+        j.entries = j.entries.slice(0, 1);
+        fs.writeFileSync(
+          path.join(baselineOnly, "meta/_journal.json"),
+          JSON.stringify(j, null, 2) + "\n",
+        );
+        await migrate(db, { migrationsFolder: baselineOnly });
+      } finally {
+        fs.rmSync(baselineOnly, { recursive: true, force: true });
+      }
       expect((await ledgerRows()).length).toBe(1);
 
       // 3. Existing-schema shape: schema present, ledger absent (production).
@@ -163,7 +181,9 @@ d("baseline adoption (real PostgreSQL)", () => {
       expect(again.stdout).toContain("already-adopted");
       expect((await ledgerRows()).length).toBe(1);
 
-      // 9. Second migration through the real Drizzle migrator.
+      // 9. Later migrations through the real Drizzle migrator: every journal
+      // entry after the baseline (0001_access_allowlist today) plus a
+      // synthetic smoke entry appended on top.
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "plutao-adopt-"));
       try {
         fs.cpSync(path.join(DB_PKG, "drizzle-baseline"), tmp, { recursive: true });
@@ -187,14 +207,20 @@ d("baseline adoption (real PostgreSQL)", () => {
           "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='public' AND table_name='baseline_smoke_probe'",
         );
         expect(probe.rows[0].n).toBe(1);
-        expect((await ledgerRows()).length).toBe(2);
+        // 0001 really applied on top of the adopted baseline, seed included.
+        const seed = await pool.query(
+          "SELECT count(*)::int AS n FROM public.access_allowlist",
+        );
+        expect(seed.rows[0].n).toBe(2);
+        // Ledger: adopted baseline + post-baseline entries + smoke.
+        expect((await ledgerRows()).length).toBe(idx + 1);
 
         // 10. Reruns after evolution are no-ops on both sides.
         await migrate(db, { migrationsFolder: tmp });
         const after = await runAdopt();
         expect(after.code).toBe(0);
         expect(after.stdout).toContain("already-adopted");
-        expect((await ledgerRows()).length).toBe(2);
+        expect((await ledgerRows()).length).toBe(idx + 1);
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
