@@ -12,10 +12,15 @@
   reload, logout) e `e2e/authenticated-cockpit.spec.ts` (login →
   Cockpit). Sem ambiente, **falham nomeando o que falta** — sem skip
   silencioso.
-- Workflow: `.github/workflows/e2e_authenticated.yml`
-  (`workflow_dispatch`), `base_url` obrigatória **sem default**,
-  confirmação explícita e secrets `PLUTAO_E2E_EMAIL` /
-  `PLUTAO_E2E_PASSWORD` obrigatórios.
+- Workflow: a versão fail-closed de
+  `.github/workflows/e2e_authenticated.yml` (`base_url` obrigatória
+  **sem default**, confirmação explícita, secrets obrigatórios) está
+  no commit local desta fatia, mas **não subiu**: o GitHub App da
+  integração não tem permissão `workflows` (403 verificado em
+  2026-12-27, push e update isolado). Com o workflow antigo + specs
+  novos, o run falha fechado (default de produção recusado pelo
+  guard; staging sem confirmação também) — seguro, porém inutilizável
+  até alguém com permissão `workflows` aplicar esse arquivo.
 - Migrations reais sem reconstruir histórico: baseline
   `packages/db/drizzle-baseline/0000_plutao_baseline.sql` +
   `0001_access_allowlist.sql` pelo migrator real do Drizzle (provado
