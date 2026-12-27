@@ -23,7 +23,9 @@ import {
   claimNextRuntimeJob,
   completeRuntimeJob,
   continueRuntimeJob,
+  enqueueMissionExecutionJob,
   reconcileRuntimeJobStates,
+  recoverStuckRuntimeJobs,
   releaseResolvedApprovalJobs,
   renewRuntimeJobLease,
   retryRuntimeJob,
@@ -45,7 +47,8 @@ let pool: Pool;
 
 const BOOTSTRAP = [
   'CREATE TABLE IF NOT EXISTS "users" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL);',
-  'CREATE TABLE IF NOT EXISTS "missions" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL, "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE cascade);',
+  'CREATE TABLE IF NOT EXISTS "missions" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL, "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE cascade, "status" text DEFAULT ' + Q('EXECUTING') + ' NOT NULL);',
+  'ALTER TABLE "missions" ADD COLUMN IF NOT EXISTS "status" text DEFAULT ' + Q('EXECUTING') + ' NOT NULL;',
   'CREATE TABLE IF NOT EXISTS "executions" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL, "mission_id" uuid NOT NULL REFERENCES "missions"("id") ON DELETE cascade, "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE cascade, "current_task_id" uuid, "status" text DEFAULT ' + Q('PENDING') + ' NOT NULL, "checkpoint" jsonb DEFAULT ' + Q('{}') + '::jsonb NOT NULL, "checkpoint_at" timestamp with time zone, "idempotency_key" text NOT NULL, "error" text, "started_at" timestamp with time zone, "updated_at" timestamp with time zone DEFAULT now() NOT NULL, "completed_at" timestamp with time zone, "created_at" timestamp with time zone DEFAULT now() NOT NULL);',
   'CREATE UNIQUE INDEX IF NOT EXISTS "executions_idempotency_key_uidx" ON "executions" ("idempotency_key");',
   'CREATE TABLE IF NOT EXISTS "runtime_jobs" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL, "user_id" uuid NOT NULL REFERENCES "users"("id") ON DELETE cascade, "mission_id" uuid NOT NULL REFERENCES "missions"("id") ON DELETE cascade, "execution_id" uuid NOT NULL REFERENCES "executions"("id") ON DELETE cascade UNIQUE, "kind" text NOT NULL DEFAULT ' + Q('mission_execution') + ', "status" text NOT NULL DEFAULT ' + Q('PENDING') + ', "payload" jsonb NOT NULL DEFAULT ' + Q('{}') + ', "attempts" integer NOT NULL DEFAULT 0, "max_attempts" integer NOT NULL DEFAULT 5, "available_at" timestamp with time zone NOT NULL DEFAULT now(), "locked_at" timestamp with time zone, "lock_token" text, "last_error" text, "created_at" timestamp with time zone NOT NULL DEFAULT now(), "updated_at" timestamp with time zone NOT NULL DEFAULT now(), "completed_at" timestamp with time zone);',
@@ -59,7 +62,7 @@ const SEED_JOB_SQL = [
   'SELECT m."id", m."user_id", ' + Q('RUNNING') + ', ' + Q('seed-') + ' || gen_random_uuid()::text FROM m',
   'RETURNING "id", "mission_id", "user_id")',
   'INSERT INTO "runtime_jobs" ("user_id", "mission_id", "execution_id")',
-  'SELECT e."user_id", e."mission_id", e."id" FROM e RETURNING "id", "execution_id", "user_id"',
+  'SELECT e."user_id", e."mission_id", e."id" FROM e RETURNING "id", "execution_id", "mission_id", "user_id"',
 ].join(" ");
 
 async function seedJob(overrides: Record<string, unknown> = {}) {
@@ -86,6 +89,18 @@ async function updateExecution(id: string, sets: Record<string, unknown>) {
     'UPDATE "executions" SET ' + setsSql + ' WHERE "id" = $' + (keys.length + 1),
     [...Object.values(sets), id]
   );
+}
+
+async function updateMission(id: string, status: string) {
+  await pool.query('UPDATE "missions" SET "status" = $1 WHERE "id" = $2', [status, id]);
+}
+
+async function jobRow(id: string) {
+  const res = await pool.query(
+    'SELECT "status", "attempts", "lock_token" FROM "runtime_jobs" WHERE "id" = $1',
+    [id]
+  );
+  return res.rows[0];
 }
 
 function staleLeaseSql() {
@@ -273,6 +288,7 @@ d("reconciliacao", () => {
   it("corrige job FAILED com execution COMPLETED para SUCCEEDED", async () => {
     const seeded = await seedJob({ status: "FAILED", last_error: "STATE_RECONCILED" });
     await updateExecution(seeded.execution_id, { status: "COMPLETED", completed_at: new Date() });
+    await updateMission(seeded.mission_id, "COMPLETED");
     const repaired = await reconcileRuntimeJobStates(100);
     const item = repaired.find((r) => r.jobId === seeded.id);
     expect(item?.to).toBe("SUCCEEDED");
@@ -281,7 +297,126 @@ d("reconciliacao", () => {
   it("job SUCCEEDED com execution COMPLETED permanece integro", async () => {
     const seeded = await seedJob({ status: "SUCCEEDED", completed_at: new Date() });
     await updateExecution(seeded.execution_id, { status: "COMPLETED", completed_at: new Date() });
+    await updateMission(seeded.mission_id, "COMPLETED");
     const repaired = await reconcileRuntimeJobStates(100);
     expect(repaired.find((r) => r.jobId === seeded.id)).toBeUndefined();
+  });
+});
+
+d("reconciliacao job x execution x missao", () => {
+  it("FAILED com execution COMPLETED e missao VERIFYING NAO vira SUCCEEDED", async () => {
+    const seeded = await seedJob({ status: "FAILED", last_error: "MISSION_DOD_NOT_PASSED" });
+    await updateExecution(seeded.execution_id, { status: "COMPLETED", completed_at: new Date() });
+    await updateMission(seeded.mission_id, "VERIFYING");
+    const repaired = await reconcileRuntimeJobStates(100);
+    expect(repaired.find((r) => r.jobId === seeded.id)).toBeUndefined();
+    expect((await jobRow(seeded.id)).status).toBe("FAILED");
+  });
+
+  it("SUCCEEDED com execution COMPLETED e missao VERIFYING e corrigido para FAILED", async () => {
+    const seeded = await seedJob({ status: "SUCCEEDED", completed_at: new Date() });
+    await updateExecution(seeded.execution_id, { status: "COMPLETED", completed_at: new Date() });
+    await updateMission(seeded.mission_id, "VERIFYING");
+    const repaired = await reconcileRuntimeJobStates(100);
+    expect(repaired.find((r) => r.jobId === seeded.id)?.to).toBe("FAILED");
+    expect((await jobRow(seeded.id)).status).toBe("FAILED");
+  });
+
+  it("FAILED com execution e missao abertas volta a PENDING (retomada)", async () => {
+    const seeded = await seedJob({ status: "FAILED", attempts: 1, max_attempts: 5 });
+    await updateExecution(seeded.execution_id, { status: "RUNNING" });
+    await updateMission(seeded.mission_id, "EXECUTING");
+    const repaired = await reconcileRuntimeJobStates(100);
+    expect(repaired.find((r) => r.jobId === seeded.id)?.to).toBe("PENDING");
+    expect((await jobRow(seeded.id)).status).toBe("PENDING");
+  });
+
+  it("FAILED sem orcamento de tentativas nao oscila: permanece FAILED", async () => {
+    const seeded = await seedJob({ status: "FAILED", attempts: 5, max_attempts: 5 });
+    await updateExecution(seeded.execution_id, { status: "RUNNING" });
+    await updateMission(seeded.mission_id, "EXECUTING");
+    const repaired = await reconcileRuntimeJobStates(100);
+    expect(repaired.find((r) => r.jobId === seeded.id)).toBeUndefined();
+    expect((await jobRow(seeded.id)).status).toBe("FAILED");
+  });
+
+  it("CANCELLED com execution aberta nao e ressuscitado", async () => {
+    const seeded = await seedJob({ status: "CANCELLED", completed_at: new Date() });
+    await updateExecution(seeded.execution_id, { status: "RUNNING" });
+    await updateMission(seeded.mission_id, "EXECUTING");
+    const repaired = await reconcileRuntimeJobStates(100);
+    expect(repaired.find((r) => r.jobId === seeded.id)).toBeUndefined();
+    expect((await jobRow(seeded.id)).status).toBe("CANCELLED");
+  });
+});
+
+d("recuperacao de lease expirado (CAS)", () => {
+  it("lease expirado sem renovacao volta a PENDING com attempts incrementado", async () => {
+    const seeded = await seedJob();
+    const claimed = (await claimNextRuntimeJob())!;
+    await pool.query(staleLeaseSql(), [seeded.id]);
+    const result = await recoverStuckRuntimeJobs();
+    expect(result.recovered.map((r) => r.jobId)).toContain(seeded.id);
+    const row = await jobRow(seeded.id);
+    expect(row.status).toBe("PENDING");
+    expect(row.attempts).toBe(claimed.attempts + 1);
+    expect(row.lock_token).toBeNull();
+  });
+
+  it("heartbeat que renova entre a leitura e o update nao tem o job roubado", async () => {
+    const seeded = await seedJob();
+    const claimed = (await claimNextRuntimeJob())!;
+    await pool.query(staleLeaseSql(), [seeded.id]);
+
+    // Transacao concorrente renova o lease (mesmo token, locked_at novo) e
+    // segura o lock da linha: a recuperacao le o lease expirado, bloqueia no
+    // update e, ao desbloquear, o CAS recheca a expiracao e desiste.
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query('UPDATE "runtime_jobs" SET "locked_at" = now() WHERE "id" = $1', [seeded.id]);
+      const recovery = recoverStuckRuntimeJobs();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await client.query("COMMIT");
+      const result = await recovery;
+      expect(result.items.find((r) => r.jobId === seeded.id)).toBeUndefined();
+    } finally {
+      client.release();
+    }
+    const row = await jobRow(seeded.id);
+    expect(row.status).toBe("RUNNING");
+    expect(row.lock_token).toBe(claimed.lockToken);
+    expect(row.attempts).toBe(claimed.attempts);
+  });
+});
+
+d("enqueue CAS", () => {
+  it("enqueue sobre job RUNNING nao apaga lock nem zera attempts", async () => {
+    const seeded = await seedJob();
+    await updateExecution(seeded.execution_id, { status: "PENDING" });
+    const claimed = (await claimNextRuntimeJob())!;
+    const result = await enqueueMissionExecutionJob({
+      missionId: seeded.mission_id,
+      userId: seeded.user_id,
+    });
+    expect(result.created).toBe(false);
+    expect(result.job.id).toBe(seeded.id);
+    const row = await jobRow(seeded.id);
+    expect(row.status).toBe("RUNNING");
+    expect(row.lock_token).toBe(claimed.lockToken);
+    expect(row.attempts).toBe(claimed.attempts);
+  });
+
+  it("enqueue sobre job FAILED reenfileira PENDING com attempts zerado", async () => {
+    const seeded = await seedJob({ status: "FAILED", attempts: 3, completed_at: new Date() });
+    await updateExecution(seeded.execution_id, { status: "PENDING" });
+    const result = await enqueueMissionExecutionJob({
+      missionId: seeded.mission_id,
+      userId: seeded.user_id,
+    });
+    expect(result.created).toBe(false);
+    const row = await jobRow(seeded.id);
+    expect(row.status).toBe("PENDING");
+    expect(row.attempts).toBe(0);
   });
 });

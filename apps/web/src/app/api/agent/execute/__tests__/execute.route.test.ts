@@ -101,8 +101,8 @@ const createMockDb = () => ({
     return queryState;
   },
   insert: (_table: any) => ({
-    values: (val: any) => ({
-      returning: async () => {
+    values: (val: any) => {
+      const returning = async () => {
         const row = { id: `id-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...val };
         const tableName = _table?._?.name || _table?.name || "";
         if (tableName.includes("missions")) {
@@ -120,8 +120,12 @@ const createMockDb = () => ({
           else if (val.capability) mockWriteGates.push(row);
         }
         return [row];
-      },
-    }),
+      };
+      return {
+        returning,
+        onConflictDoNothing: () => ({ returning }),
+      };
+    },
   }),
   update: (_table: any) => ({
     set: (val: any) => ({

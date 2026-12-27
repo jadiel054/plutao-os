@@ -10,6 +10,8 @@ const { dbState, queueExecutionMock, wakeMock } = vi.hoisted(() => ({
     requeuedRows: [] as Array<{ id: string; status: string }>,
     // Patches passados para update().set(...) — inclui o marcador de falha do wake.
     updatePatches: [] as Array<Record<string, unknown>>,
+    // Fila opcional de resultados de select (cenários de corrida com releitura).
+    selectQueue: [] as Array<Array<{ id: string; status: string }>>,
   },
   queueExecutionMock: vi.fn(async () => ({
     execution: { id: "exec-1" },
@@ -23,9 +25,12 @@ vi.mock("@/lib/db", () => {
   selectChain.select = vi.fn(() => selectChain);
   selectChain.from = vi.fn(() => selectChain);
   selectChain.where = vi.fn(() => selectChain);
-  selectChain.limit = vi.fn(() => Promise.resolve(dbState.existingRows));
+  selectChain.limit = vi.fn(() =>
+    Promise.resolve(dbState.selectQueue.length > 0 ? dbState.selectQueue.shift() : dbState.existingRows)
+  );
   const insertChain: Record<string, unknown> = {};
   insertChain.values = vi.fn(() => insertChain);
+  insertChain.onConflictDoNothing = vi.fn(() => insertChain);
   insertChain.returning = vi.fn(() => Promise.resolve(dbState.insertedRows));
   const updateChain: Record<string, unknown> = {};
   updateChain.set = vi.fn((patch: Record<string, unknown>) => {
@@ -60,6 +65,7 @@ beforeEach(() => {
   dbState.insertedRows = [];
   dbState.requeuedRows = [];
   dbState.updatePatches = [];
+  dbState.selectQueue = [];
   wakeMock.mockResolvedValue("published" as never);
   queueExecutionMock.mockResolvedValue({
     execution: { id: "exec-1" },
@@ -111,6 +117,37 @@ describe("enqueueMissionExecutionJob publica o wake do worker", () => {
 
     expect(result.job.id).toBe("job-novo");
     expect(dbState.updatePatches).toContainEqual({ lastError: "WAKE_PUBLISH_FAILED" });
+  });
+
+  it("requeue que perde a corrida para um claim devolve o job RUNNING sem wake nem clobber", async () => {
+    // Leitura vê PENDING; o CAS do requeue não bate (worker reivindicou no
+    // meio); a releitura mostra RUNNING — enqueue não toca no lock alheio.
+    dbState.selectQueue = [
+      [{ id: "job-corrida", status: "PENDING" }],
+      [{ id: "job-corrida", status: "RUNNING" }],
+    ];
+    dbState.requeuedRows = [];
+
+    const result = await enqueueMissionExecutionJob(OPTS);
+
+    expect(result.job).toMatchObject({ id: "job-corrida", status: "RUNNING" });
+    expect(result.created).toBe(false);
+    expect(wakeMock).not.toHaveBeenCalled();
+  });
+
+  it("insert que perde a corrida (onConflictDoNothing) relê o job vencedor e reenfileira", async () => {
+    dbState.selectQueue = [
+      [],
+      [{ id: "job-vencedor", status: "FAILED" }],
+    ];
+    dbState.insertedRows = [];
+    dbState.requeuedRows = [{ id: "job-vencedor", status: "PENDING" }];
+
+    const result = await enqueueMissionExecutionJob(OPTS);
+
+    expect(result.job).toMatchObject({ id: "job-vencedor", status: "PENDING" });
+    expect(result.created).toBe(false);
+    expect(wakeMock).toHaveBeenCalledOnce();
   });
 
   it("não marca lastError quando o publish funciona", async () => {
