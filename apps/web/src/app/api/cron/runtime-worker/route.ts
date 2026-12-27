@@ -30,6 +30,7 @@ import { publishRuntimeWorkerWake } from "@/lib/runtime/workerQueue";
 import { CHAT_BUILD_JOB_KIND } from "@/lib/chat/buildJobs";
 import { processChatBuildJob } from "@/lib/chat/chatBuildJobRunner";
 import { persistBotMissionReport } from "@/lib/bots/report";
+import { materializeDueBotSchedules } from "@/lib/bots/botScheduleMaterializer";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -89,6 +90,18 @@ export async function POST(req: NextRequest) {
   const recovery = await recoverStuckRuntimeJobs().catch((error) => {
     console.error(
       "[runtime-worker] stuck-job recovery failed:",
+      error instanceof Error ? error.message : "unknown"
+    );
+    return null;
+  });
+
+  // Agenda por bot (Frente B): materializa slots devidos (07/13/19
+  // America/Sao_Paulo configurável, teto 3/dia/bot) como missões na
+  // mesma fila durável, deduplicadas pela idempotencyKey do slot.
+  // Best-effort: falha aqui nunca impede o dreno de jobs saudáveis.
+  const scheduled = await materializeDueBotSchedules().catch((error) => {
+    console.error(
+      "[runtime-worker] bot schedule materialization failed:",
       error instanceof Error ? error.message : "unknown"
     );
     return null;
@@ -444,6 +457,14 @@ export async function POST(req: NextRequest) {
           recovered: recovery.recovered.length,
           failed: recovery.failed.length,
           stalePending: recovery.stalePending,
+        }
+      : null,
+    scheduled: scheduled
+      ? {
+          checked: scheduled.checked,
+          created: scheduled.created.length,
+          deduplicated: scheduled.deduplicated.length,
+          skipped: scheduled.skipped,
         }
       : null,
     processed,

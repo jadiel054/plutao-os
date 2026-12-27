@@ -7,9 +7,12 @@
  * - Integração com LocalProvider para modo offline
  * - Tool dispatch automático
  *
- * Proveniência em evidence: sempre `model:plutao-primary` (decisão de produto —
- * mesmo espírito do system_status MCP). Provider/model reais ficam só no checkpoint
- * interno (lastModel) para recuperação operacional, não na trilha visível.
+ * Proveniência em evidence: `source` segue o label neutro
+ * `model:plutao-primary`, mas o metadata da evidência e o checkpoint
+ * (`lastModel`) registram quem RESPONDEU de fato — provider/model da
+ * contingência quando ela assumiu, com `usedFallback` e a primária
+ * tentada (Frente B: fallback visível, nunca silencioso nem registrado
+ * como se a primária tivesse respondido).
  */
 
 import { randomUUID } from "node:crypto";
@@ -45,7 +48,14 @@ type CheckpointShape = {
   evidenceId?: string;
   completedTaskIds?: string[];
   toolCalls?: string[];
-  lastModel?: { provider: string; model: string; evidenceId: string };
+  lastModel?: {
+    provider: string;
+    model: string;
+    evidenceId: string;
+    usedFallback?: boolean;
+    primaryProvider?: string;
+    primaryModel?: string;
+  };
   modelMode?: ModelMode;
   localModelId?: string;
   localModelStatus?: "idle" | "loading" | "loaded" | "error";
@@ -64,14 +74,15 @@ async function getModelProvider(mode: ModelMode, cloudConfig?: ModelConfig): Pro
     if (cloudConfig && provider.getProviderType() !== "local") {
       const { callModelWithContingency } = await import("./path");
       return {
-        getProviderType: () => "groq",
+        getProviderType: () => cloudConfig.provider,
         getModelId: () => cloudConfig.model,
         callModel: async (messages: ModelMessage[]): Promise<ModelStepResult> => {
-          const { result: res, config: answeredConfig } = await callModelWithContingency({
-            primary: cloudConfig,
-            messages,
-            pathLabel: "missao",
-          });
+          const { result: res, config: answeredConfig, usedFallback } =
+            await callModelWithContingency({
+              primary: cloudConfig,
+              messages,
+              pathLabel: "missao",
+            });
           return {
             provider: answeredConfig.provider,
             model: answeredConfig.model,
@@ -79,6 +90,9 @@ async function getModelProvider(mode: ModelMode, cloudConfig?: ModelConfig): Pro
             toolProposal: res.toolProposal,
             usage: res.usage,
             latencyMs: res.latencyMs,
+            usedFallback,
+            primaryProvider: cloudConfig.provider,
+            primaryModel: cloudConfig.model,
           };
         },
       };
@@ -287,7 +301,7 @@ export async function runModelStep(
   ];
 
   let modelResult: ModelStepResult;
-  let providerType: "groq" | "local";
+  let providerType: string;
   let modelId: string;
 
   try {
@@ -353,9 +367,19 @@ export async function runModelStep(
     taskId: execution.currentTaskId,
     missionId: execution.missionId,
     executionId,
-    ...(cp.missionGraphRuntime?.activeNodeId
-      ? { metadata: { missionNodeId: cp.missionGraphRuntime.activeNodeId, graphVersion: 2 } }
-      : {}),
+    metadata: {
+      ...(cp.missionGraphRuntime?.activeNodeId
+        ? { missionNodeId: cp.missionGraphRuntime.activeNodeId, graphVersion: 2 }
+        : {}),
+      // Quem respondeu de fato (contingência inclusive) + primária tentada.
+      provider: modelResult.provider,
+      model: modelResult.model,
+      usedFallback: modelResult.usedFallback === true,
+      ...(modelResult.primaryProvider
+        ? { primaryProvider: modelResult.primaryProvider }
+        : {}),
+      ...(modelResult.primaryModel ? { primaryModel: modelResult.primaryModel } : {}),
+    },
     createdAt: now.toISOString(),
   };
 
@@ -373,9 +397,16 @@ export async function runModelStep(
     note: "model step (plutao-primary)",
     evidenceId,
     lastModel: {
-      provider: providerType,
-      model: modelId,
+      // providerType/modelId já são de quem respondeu (modelCall.ts);
+      // usados aqui só como fallback se o resultado não trouxer identidade.
+      provider: modelResult.provider ?? providerType,
+      model: modelResult.model ?? modelId,
       evidenceId,
+      usedFallback: modelResult.usedFallback === true,
+      ...(modelResult.primaryProvider
+        ? { primaryProvider: modelResult.primaryProvider }
+        : {}),
+      ...(modelResult.primaryModel ? { primaryModel: modelResult.primaryModel } : {}),
     },
     modelMode: effectiveMode,
     localModelId: providerType === "local" ? modelId : undefined,

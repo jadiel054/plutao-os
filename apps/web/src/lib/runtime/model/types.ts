@@ -14,9 +14,29 @@ export type ModelToolProposal = {
   input: string;
 };
 
+/**
+ * Identidade honesta de quem respondeu (Frente B): `provider`/`model`
+ * são SEMPRE os da rota que de fato respondeu — nunca os da primária
+ * configurada quando a contingência assumiu. `usedFallback` +
+ * `primaryProvider`/`primaryModel` registram a troca, para o fallback
+ * ser visível (toast/trace/evidência), não silencioso.
+ */
+export type ModelAnswerIdentity = {
+  provider: string;
+  model: string;
+  usedFallback: boolean;
+  primaryProvider: string;
+  primaryModel: string;
+};
+
 export type ModelStepResult = {
   provider: ModelProviderId;
   model: string;
+  /** true quando quem respondeu foi a contingência, não a primária. */
+  usedFallback?: boolean;
+  /** Rota primária tentada antes (presente quando há contingência). */
+  primaryProvider?: string;
+  primaryModel?: string;
   /** Free-text reasoning / reply from the model */
   content: string;
   /** If model proposed a tool call we recognized */

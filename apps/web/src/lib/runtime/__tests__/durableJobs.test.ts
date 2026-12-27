@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { resolveRuntimeJobOutcome, retryRuntimeJob } from "../durableJobs";
+import { resolveReconciledJobStatus, resolveRuntimeJobOutcome, retryRuntimeJob } from "../durableJobs";
 import * as dbModule from "@/lib/db";
 
 describe("runtime job state machine", () => {
@@ -70,6 +70,87 @@ describe("runtime job state machine", () => {
       status: "PENDING",
       reason: "EXECUTION_COMPLETED_MISSION_OPEN",
     });
+  });
+});
+
+describe("resolveReconciledJobStatus (reconciliação job × execution × missão)", () => {
+  const base = { attempts: 1, maxAttempts: 5 };
+
+  it("NÃO promove FAILED a SUCCEEDED quando a missão ficou VERIFYING/CORRECTING (falso-sucesso antigo)", () => {
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "FAILED", executionStatus: "COMPLETED", missionStatus: "VERIFYING" })
+    ).toBeNull();
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "FAILED", executionStatus: "COMPLETED", missionStatus: "CORRECTING" })
+    ).toBeNull();
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "CANCELLED", executionStatus: "COMPLETED", missionStatus: "VERIFYING" })
+    ).toBeNull();
+  });
+
+  it("corrige SUCCEEDED sem prova completa: missão aberta ou execution não terminal", () => {
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "SUCCEEDED", executionStatus: "COMPLETED", missionStatus: "VERIFYING" })
+    ).toBe("FAILED");
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "SUCCEEDED", executionStatus: "COMPLETED", missionStatus: "EXECUTING" })
+    ).toBe("PENDING");
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "SUCCEEDED", executionStatus: "RUNNING", missionStatus: "EXECUTING" })
+    ).toBe("PENDING");
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "SUCCEEDED", executionStatus: "FAILED", missionStatus: "FAILED" })
+    ).toBe("FAILED");
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "SUCCEEDED", executionStatus: "COMPLETED", missionStatus: "CANCELLED" })
+    ).toBe("CANCELLED");
+  });
+
+  it("promove a SUCCEEDED só com execution E missão COMPLETED", () => {
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "FAILED", executionStatus: "COMPLETED", missionStatus: "COMPLETED" })
+    ).toBe("SUCCEEDED");
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "CANCELLED", executionStatus: "COMPLETED", missionStatus: "COMPLETED" })
+    ).toBe("SUCCEEDED");
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "SUCCEEDED", executionStatus: "COMPLETED", missionStatus: "COMPLETED" })
+    ).toBeNull();
+  });
+
+  it("FAILED com execution/missão abertas volta a PENDING (retomada), salvo orçamento esgotado", () => {
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "FAILED", executionStatus: "RUNNING", missionStatus: "EXECUTING" })
+    ).toBe("PENDING");
+    expect(
+      resolveReconciledJobStatus({
+        jobStatus: "FAILED",
+        executionStatus: "RUNNING",
+        missionStatus: "EXECUTING",
+        attempts: 5,
+        maxAttempts: 5,
+      })
+    ).toBeNull();
+  });
+
+  it("nunca ressuscita CANCELLED para PENDING nem toca job não terminal", () => {
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "CANCELLED", executionStatus: "RUNNING", missionStatus: "EXECUTING" })
+    ).toBeNull();
+    for (const jobStatus of ["PENDING", "RUNNING", "WAITING_APPROVAL"]) {
+      expect(
+        resolveReconciledJobStatus({ ...base, jobStatus, executionStatus: "COMPLETED", missionStatus: "COMPLETED" })
+      ).toBeNull();
+    }
+  });
+
+  it("FAILED consistente permanece: execution FAILED ou missão FAILED/INCONCLUSIVE", () => {
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "FAILED", executionStatus: "FAILED", missionStatus: "EXECUTING" })
+    ).toBeNull();
+    expect(
+      resolveReconciledJobStatus({ ...base, jobStatus: "FAILED", executionStatus: "COMPLETED", missionStatus: "INCONCLUSIVE" })
+    ).toBeNull();
   });
 });
 

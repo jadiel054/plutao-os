@@ -48,7 +48,7 @@ export interface IModelProvider {
   getModelId(): string;
   
   /** Obtém provider type */
-  getProviderType(): "groq" | "local";
+  getProviderType(): string;
   
   /** Libera recursos */
   dispose?(): Promise<void>;
@@ -78,8 +78,11 @@ export class GroqProvider implements IModelProvider {
     return this.modelId;
   }
 
-  getProviderType(): "groq" | "local" {
-    return "groq";
+  getProviderType(): string {
+    // Provedor CONFIGURADO (primária). Antes era "groq" fixo mesmo com
+    // rota xai/gemini — registro desonesto. Quem respondeu de fato vai
+    // no resultado de callModel (contingência inclusive).
+    return this.config?.provider ?? "groq";
   }
 
   async callModel(messages: ModelMessage[]): Promise<ModelStepResult> {
@@ -89,7 +92,7 @@ export class GroqProvider implements IModelProvider {
       throw new Error("MODEL_NOT_CONFIGURED");
     }
 
-    const { result, config: answeredConfig } = await callModelWithContingency({
+    const { result, config: answeredConfig, usedFallback } = await callModelWithContingency({
       primary: config,
       messages,
       pathLabel: "missao-provider",
@@ -102,6 +105,9 @@ export class GroqProvider implements IModelProvider {
       toolProposal: result.toolProposal,
       usage: result.usage,
       latencyMs: result.latencyMs,
+      usedFallback,
+      primaryProvider: config.provider,
+      primaryModel: config.model,
     };
   }
 }
@@ -229,7 +235,7 @@ export class ModelProviderFactory {
   /**
    * Obtém tipo do provedor atual
    */
-  static async getCurrentProviderType(): Promise<"groq" | "local"> {
+  static async getCurrentProviderType(): Promise<string> {
     const provider = await this.getProvider();
     return provider.getProviderType();
   }

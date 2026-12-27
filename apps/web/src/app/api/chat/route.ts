@@ -2136,6 +2136,15 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               manifestVersion: capabilityManifest.version,
               executedEvidence,
               decision: simulationDecision,
+              // Quem respondeu de fato (contingência inclusive) fica
+              // gravado no trace — fallback visível também no reload.
+              modelIdentity: {
+                provider: streamModelConfig.provider,
+                answeredModel: streamModelConfig.model,
+                usedFallback: modelFallback,
+                primaryProvider: effectiveModelConfig!.provider,
+                primaryModel: effectiveModelConfig!.model,
+              },
             });
 
             if (requestAborted()) return;
@@ -2288,6 +2297,8 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
               provider: streamModelConfig.provider,
               model: streamModelConfig.model,
               modelFallback,
+              primaryProvider: effectiveModelConfig!.provider,
+              primaryModel: effectiveModelConfig!.model,
               guestSession: updatedGuestSession,
               conversationId: activeConversationId,
               bot: activeBot ? toBotSummary(activeBot) : null,
@@ -2584,6 +2595,13 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       manifestVersion: capabilityManifest.version,
       executedEvidence,
       decision: simulationDecision,
+      modelIdentity: {
+        provider: resultModelConfig.provider,
+        answeredModel: resultModelConfig.model,
+        usedFallback: modelFallback,
+        primaryProvider: effectiveModelConfig.provider,
+        primaryModel: effectiveModelConfig.model,
+      },
     });
 
     const suggestedPlan = isExplicitMissionRequest(lastUserText)
@@ -2737,6 +2755,8 @@ ${buildEffortSystemBlock(effortConfig)}${autoMissionNotice}${buildNotice}${
       provider: resultModelConfig.provider,
       model: resultModelConfig.model,
       modelFallback,
+      primaryProvider: effectiveModelConfig.provider,
+      primaryModel: effectiveModelConfig.model,
       guestSession: updatedGuestSession,
       conversationId: activeConversationId,
       bot: activeBot ? toBotSummary(activeBot) : null,
