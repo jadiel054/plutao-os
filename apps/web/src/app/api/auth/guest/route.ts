@@ -1,21 +1,19 @@
-import { NextRequest, NextResponse } from "next/server";
-import { createGuestSession, GuestRateLimitError } from "@/lib/auth/guest";
+import { NextResponse } from "next/server";
+import {
+  ACCESS_NOT_ALLOWED_CODE,
+  ACCESS_NOT_ALLOWED_MESSAGE,
+} from "@/lib/auth/access";
 
 export const runtime = "nodejs";
 
-export async function POST(req: NextRequest) {
-  const forwardedFor = req.headers.get("x-forwarded-for");
-  const ip = forwardedFor ? forwardedFor.split(",")[0].trim() : req.headers.get("x-real-ip") || "127.0.0.1";
-  const userAgent = req.headers.get("user-agent") || null;
-
-  try {
-    const guestSession = await createGuestSession({ ip, userAgent });
-    return NextResponse.json({ success: true, guestSession }, { status: 200 });
-  } catch (err) {
-    if (err instanceof GuestRateLimitError) {
-      return NextResponse.json({ error: err.message }, { status: 429 });
-    }
-    console.error("[POST /api/auth/guest]", err);
-    return NextResponse.json({ error: "Erro interno ao criar sessão de convidado." }, { status: 500 });
-  }
+/**
+ * Acesso só por allowlist: sessão de convidado não existe mais.
+ * A rota continua respondendo (403) para clientes antigos não quebrarem
+ * com 404 — e nenhuma sessão guest nova é criada.
+ */
+export async function POST() {
+  return NextResponse.json(
+    { error: ACCESS_NOT_ALLOWED_MESSAGE, code: ACCESS_NOT_ALLOWED_CODE },
+    { status: 403 }
+  );
 }

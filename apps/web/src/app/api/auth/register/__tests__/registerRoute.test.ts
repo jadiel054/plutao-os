@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   createSession: vi.fn(),
   setSessionCookie: vi.fn(),
   handleGuestMigrationOnAuth: vi.fn(),
+  isEmailAllowed: vi.fn(),
+  recordAccessRequest: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({ getDb: mocks.getDb }));
@@ -15,6 +17,13 @@ vi.mock("@/lib/auth/cookies", () => ({
 }));
 vi.mock("@/lib/auth/guest", () => ({
   handleGuestMigrationOnAuth: mocks.handleGuestMigrationOnAuth,
+}));
+vi.mock("@/lib/auth/access", () => ({
+  ACCESS_NOT_ALLOWED_CODE: "ACCESS_NOT_ALLOWED",
+  ACCESS_NOT_ALLOWED_MESSAGE:
+    "Seu acesso ainda não foi liberado. Você será notificado por e-mail quando liberarmos.",
+  isEmailAllowed: mocks.isEmailAllowed,
+  recordAccessRequest: mocks.recordAccessRequest,
 }));
 
 import { POST } from "../route";
@@ -36,6 +45,8 @@ const baseBody = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.isEmailAllowed.mockResolvedValue(true);
+  mocks.recordAccessRequest.mockResolvedValue(true);
   vi.spyOn(console, "error").mockImplementation(() => {});
   // Falha controlada após a validação: prova que a requisição chegou ao banco.
   mocks.getDb.mockImplementation(() => {

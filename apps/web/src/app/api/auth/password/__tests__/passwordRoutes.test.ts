@@ -4,6 +4,8 @@ import { NextRequest } from "next/server";
 const mocks = vi.hoisted(() => ({
   requestPasswordReset: vi.fn(),
   resetPassword: vi.fn(),
+  isEmailAllowed: vi.fn(),
+  recordAccessRequest: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/passwordReset", async (importOriginal) => {
@@ -15,6 +17,11 @@ vi.mock("@/lib/auth/passwordReset", async (importOriginal) => {
     resetPassword: mocks.resetPassword,
   };
 });
+
+vi.mock("@/lib/auth/access", () => ({
+  isEmailAllowed: mocks.isEmailAllowed,
+  recordAccessRequest: mocks.recordAccessRequest,
+}));
 
 import {
   PASSWORD_RESET_GENERIC_MESSAGE,
@@ -38,6 +45,8 @@ function jsonRequest(path: string, body: unknown, ip = "203.0.113.20") {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.isEmailAllowed.mockResolvedValue(true);
+  mocks.recordAccessRequest.mockResolvedValue(true);
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 

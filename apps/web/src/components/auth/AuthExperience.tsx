@@ -4,8 +4,9 @@
  * Nova home/login (protótipo aprovado pelo Jadiel em 2026-12-14):
  * fluxo único sem abas, Google em destaque com etiqueta de último
  * acesso, email com rótulos flutuantes, código por e-mail padrão banco
- * e feedback animado de erro/sucesso. Métodos existentes (Google,
- * GitHub, senha, magic link, convidado) continuam funcionando.
+ * e feedback animado de erro/sucesso. Acesso só por allowlist: sem
+ * criar conta e sem convidado; quem não foi liberado vê o card de
+ * acesso ainda não liberado.
  */
 
 import Link from "next/link";
@@ -28,14 +29,16 @@ import {
   rememberLastAccessMethod,
 } from "@/lib/auth/lastAccess";
 
-type Mode = "enter" | "register" | "code" | "new-password";
-type CodePurpose = "confirm" | "login" | "recover";
+type Mode = "enter" | "code" | "new-password";
+type CodePurpose = "login" | "recover";
 
 const CODE_TITLES: Record<CodePurpose, string> = {
-  confirm: "Confirme seu e-mail",
   login: "Código de acesso",
   recover: "Recuperar conta",
 };
+
+export const ACCESS_NOT_ALLOWED_TEXT =
+  "Seu acesso ainda não foi liberado. Você será notificado por e-mail quando liberarmos.";
 
 function LastAccessBadge() {
   return (
@@ -59,18 +62,22 @@ function passwordStrength(password: string): { score: number; label: string } {
 export function AuthExperience({
   initialMode = "enter",
   nextPath = "/chat",
+  initialError = null,
 }: {
-  initialMode?: "enter" | "register" | "recover";
+  initialMode?: "enter" | "recover";
   nextPath?: string;
+  /** `?error=` da URL (ex.: AccessNotAllowed vindo de OAuth/magic/mobile). */
+  initialError?: string | null;
 }) {
   const router = useRouter();
-  const [mode, setMode] = useState<Mode>(initialMode === "register" ? "register" : "enter");
+  const [mode, setMode] = useState<Mode>("enter");
   const [recoverIntent, setRecoverIntent] = useState(initialMode === "recover");
-  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [accessNotAllowed, setAccessNotAllowed] = useState(
+    initialError === "AccessNotAllowed"
+  );
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -89,15 +96,23 @@ export function AuthExperience({
   }, []);
 
   const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-  const fillProgress =
-    mode === "register"
-      ? (emailValid ? 0.4 : 0) + (password.length >= 8 ? 0.4 : 0) + (termsAccepted ? 0.2 : 0)
-      : (emailValid ? 0.5 : 0) + (password.length >= 8 ? 0.5 : 0);
+  const fillProgress = (emailValid ? 0.5 : 0) + (password.length >= 8 ? 0.5 : 0);
   const strength = passwordStrength(password);
 
   function fail(text: string) {
     setError(text);
     setShakeKey((k) => k + 1);
+  }
+
+  /** Resposta 403 da allowlist vira o card, não erro genérico. */
+  function failFromResponse(data: { code?: unknown; error?: unknown }, fallback: string) {
+    if (data.code === "ACCESS_NOT_ALLOWED") {
+      setError(null);
+      setAccessNotAllowed(true);
+      setShakeKey((k) => k + 1);
+      return;
+    }
+    fail(typeof data.error === "string" ? data.error : fallback);
   }
 
   function goAfterAuth(method: LastAccessMethod, realEmail?: string) {
@@ -119,27 +134,6 @@ export function AuthExperience({
     await openOAuthInSystemBrowser(url.toString());
   }
 
-  async function onGuest() {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await fetch("/api/auth/guest", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        fail(data.error || "Falha ao iniciar sessão como convidado.");
-        return;
-      }
-      goAfterAuth("guest");
-    } catch {
-      fail("Erro de conexão. Tente novamente.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
   async function requestCode(purpose: CodePurpose) {
     if (!emailValid) {
       fail("Informe seu e-mail para receber o código.");
@@ -156,7 +150,7 @@ export function AuthExperience({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        fail(data.error ?? "Falha ao enviar o código.");
+        failFromResponse(data, "Falha ao enviar o código.");
         return;
       }
       setCodePurpose(purpose);
@@ -187,7 +181,7 @@ export function AuthExperience({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        fail(data.error ?? "Falha ao solicitar link de acesso.");
+        failFromResponse(data, "Falha ao solicitar link de acesso.");
         return;
       }
       setMessage(data.message || "Link enviado com sucesso!");
@@ -202,37 +196,9 @@ export function AuthExperience({
     e.preventDefault();
     setError(null);
     setMessage(null);
+    setAccessNotAllowed(false);
     setLoading(true);
     try {
-      if (mode === "register") {
-        const res = await fetch("/api/auth/register", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: name || null,
-            email: email.trim(),
-            password,
-            termsAccepted,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          fail(data.error ?? "Falha no cadastro.");
-          return;
-        }
-        if (data.needsConfirmation) {
-          setCodePurpose("confirm");
-          setDigits(["", "", "", "", "", ""]);
-          setCodeState("idle");
-          setMode("code");
-          setMessage("Enviamos um código de 6 dígitos para confirmar seu e-mail.");
-          window.setTimeout(() => digitRefs.current[0]?.focus(), 60);
-          return;
-        }
-        goAfterAuth("email", data.user?.email ?? email.trim());
-        return;
-      }
-
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -240,7 +206,7 @@ export function AuthExperience({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        fail(data.error ?? "Falha no login.");
+        failFromResponse(data, "Falha no login.");
         return;
       }
       goAfterAuth("email", data.user?.email ?? email.trim());
@@ -263,7 +229,7 @@ export function AuthExperience({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setCodeState("error");
-        fail(data.error ?? "Código inválido.");
+        failFromResponse(data, "Código inválido.");
         window.setTimeout(() => {
           setDigits(["", "", "", "", "", ""]);
           setCodeState("idle");
@@ -346,7 +312,7 @@ export function AuthExperience({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        fail(data.error ?? "Falha ao redefinir a senha.");
+        failFromResponse(data, "Falha ao redefinir a senha.");
         return;
       }
       goAfterAuth("code", data.user?.email ?? email.trim());
@@ -371,13 +337,11 @@ export function AuthExperience({
               <BrandMark size={56} />
             </div>
             <h1 className="text-2xl font-semibold tracking-tight">
-              {mode === "register"
-                ? "Criar conta no Plutão"
-                : mode === "code"
-                  ? CODE_TITLES[codePurpose]
-                  : mode === "new-password"
-                    ? "Nova senha"
-                    : "Entrar no Plutão"}
+              {mode === "code"
+                ? CODE_TITLES[codePurpose]
+                : mode === "new-password"
+                  ? "Nova senha"
+                  : "Entrar no Plutão"}
             </h1>
             <p className="text-sm text-[var(--text-muted)]">
               Seu sistema operacional autônomo pessoal.
@@ -422,7 +386,7 @@ export function AuthExperience({
                 <button
                   type="button"
                   onClick={() => {
-                    setMode(codePurpose === "confirm" ? "register" : "enter");
+                    setMode("enter");
                     setError(null);
                   }}
                   className="min-h-11 px-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -506,22 +470,6 @@ export function AuthExperience({
                 className="space-y-4 plutao-stagger-in"
                 style={{ animationDelay: "80ms" }}
               >
-                {mode === "register" && (
-                  <div className="relative">
-                    <input
-                      id="auth-name"
-                      type="text"
-                      autoComplete="name"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder=" "
-                      className={inputClass}
-                    />
-                    <label htmlFor="auth-name" className={labelClass}>
-                      Nome
-                    </label>
-                  </div>
-                )}
                 <div className="relative" key={`email-${shakeKey}`}>
                   <input
                     id="auth-email"
@@ -544,11 +492,11 @@ export function AuthExperience({
                     type={showPassword ? "text" : "password"}
                     required
                     minLength={8}
-                    autoComplete={mode === "register" ? "new-password" : "current-password"}
+                    autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder=" "
-                    className={`${inputClass} pr-12 ${error && mode === "enter" ? "plutao-shake" : ""}`}
+                    className={`${inputClass} pr-12 ${error ? "plutao-shake" : ""}`}
                   />
                   <label htmlFor="auth-password" className={labelClass}>
                     Senha
@@ -561,7 +509,7 @@ export function AuthExperience({
                   >
                     {showPassword ? "◉" : "◎"}
                   </button>
-                  {error && mode === "enter" && password.length > 0 && (
+                  {error && password.length > 0 && (
                     <div aria-hidden="true" className="pointer-events-none absolute -bottom-1 left-4 flex gap-1.5">
                       {password.slice(0, 12).split("").map((_, i) => (
                         <span
@@ -574,104 +522,58 @@ export function AuthExperience({
                   )}
                 </div>
 
-                {mode === "register" && password.length > 0 && (
-                  <StrengthBar score={strength.score} label={strength.label} />
-                )}
-
-                {mode === "register" && (
-                  <label className="flex min-h-11 items-center gap-3 text-sm text-[var(--text-secondary)]">
-                    <input
-                      type="checkbox"
-                      required
-                      checked={termsAccepted}
-                      onChange={(e) => setTermsAccepted(e.target.checked)}
-                      className="h-5 w-5 accent-[var(--selo)]"
-                    />
-                    <span>
-                      Li e aceito os{" "}
-                      <Link href="/legal/termos" target="_blank" className="text-[var(--selo)] hover:underline">
-                        Termos de Uso
-                      </Link>{" "}
-                      e a{" "}
-                      <Link href="/legal/privacidade" target="_blank" className="text-[var(--selo)] hover:underline">
-                        Política de Privacidade
-                      </Link>
-                      .
-                    </span>
-                  </label>
-                )}
-
                 <div className="relative">
-                  {lastAccess === "email" && mode === "enter" && <LastAccessBadge />}
+                  {lastAccess === "email" && <LastAccessBadge />}
                   <SubmitButton loading={loading} succeeded={succeeded} progress={fillProgress}>
-                    {mode === "register" ? "Criar conta" : "Entrar"}
+                    Entrar
                   </SubmitButton>
                 </div>
               </form>
 
               <div className="space-y-1 text-center text-sm plutao-stagger-in" style={{ animationDelay: "120ms" }}>
-                {mode === "enter" && (
-                  <>
-                    <div className="relative inline-block">
-                      {lastAccess === "code" && <LastAccessBadge />}
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => void requestCode(recoverIntent ? "recover" : "login")}
-                        className="min-h-11 px-3 font-medium text-[var(--selo)] hover:underline disabled:opacity-50"
-                      >
-                        {recoverIntent ? "Recuperar com código por e-mail" : "Entrar com código por e-mail"}
-                      </button>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center">
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => void onMagicLink()}
-                        className="min-h-11 px-3 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                      >
-                        Entrar com magic link
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRecoverIntent((v) => !v)}
-                        className="min-h-11 px-3 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      >
-                        {recoverIntent ? "Voltar ao acesso" : "Esqueci minha senha"}
-                      </button>
-                    </div>
-                  </>
-                )}
-                <p className="text-[var(--text-secondary)]">
-                  {mode === "register" ? "Já tem conta? " : "Não tem conta? "}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode(mode === "register" ? "enter" : "register");
-                      setError(null);
-                      setMessage(null);
-                    }}
-                    className="min-h-11 px-1 font-medium text-[var(--selo)] hover:underline"
-                  >
-                    {mode === "register" ? "Entrar" : "Criar conta"}
-                  </button>
-                </p>
-                <div className="relative">
-                  {lastAccess === "guest" && <LastAccessBadge />}
+                <div className="relative inline-block">
+                  {lastAccess === "code" && <LastAccessBadge />}
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={() => void onGuest()}
-                    className="plutao-press min-h-11 w-full rounded-xl border border-dashed border-[var(--border)] px-4 py-2.5 text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                    onClick={() => void requestCode(recoverIntent ? "recover" : "login")}
+                    className="min-h-11 px-3 font-medium text-[var(--selo)] hover:underline disabled:opacity-50"
                   >
-                    Explorar como convidado
+                    {recoverIntent ? "Recuperar com código por e-mail" : "Entrar com código por e-mail"}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center justify-center">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void onMagicLink()}
+                    className="min-h-11 px-3 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    Entrar com magic link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRecoverIntent((v) => !v)}
+                    className="min-h-11 px-3 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    {recoverIntent ? "Voltar ao acesso" : "Esqueci minha senha"}
                   </button>
                 </div>
               </div>
             </>
           )}
 
-          {error && (
+          {accessNotAllowed && (
+            <div
+              className="rounded-xl bg-[var(--surface)] p-4 text-center ring-1 ring-[var(--selo)]/60 plutao-stagger-in"
+              role="alert"
+            >
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                {ACCESS_NOT_ALLOWED_TEXT}
+              </p>
+            </div>
+          )}
+          {error && !accessNotAllowed && (
             <div
               className="rounded-xl bg-[var(--surface)] p-3 text-center text-sm text-[var(--danger)] ring-1 ring-[var(--danger)]/40"
               role="alert"
@@ -679,7 +581,7 @@ export function AuthExperience({
               {error}
             </div>
           )}
-          {message && !error && (
+          {message && !error && !accessNotAllowed && (
             <div
               className="rounded-xl bg-[var(--surface)] p-3 text-center text-sm text-[var(--text-secondary)] ring-1 ring-[var(--border)]"
               role="status"

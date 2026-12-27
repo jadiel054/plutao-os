@@ -1,7 +1,6 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import { AuthExperience } from "@/components/auth/AuthExperience";
-
+/** Acesso só por allowlist: não há cadastro público. */
 export default function RegisterPage() {
-  return <AuthExperience initialMode="register" />;
+  redirect("/login");
 }

@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const accessMocks = vi.hoisted(() => ({ isEmailAllowed: vi.fn() }));
+
+vi.mock("../access", () => ({ isEmailAllowed: accessMocks.isEmailAllowed }));
+
 const state = {
   selectQueue: [] as unknown[][],
   inserted: [] as Record<string, unknown>[],
@@ -68,6 +72,7 @@ describe("token de sessão guardado como hash", () => {
     state.updated = [];
     state.deleted = 0;
     state.cookieToken = null;
+    accessMocks.isEmailAllowed.mockResolvedValue(true);
   });
 
   it("hash é determinístico, com prefixo, e não contém o token", () => {
@@ -119,6 +124,14 @@ describe("token de sessão guardado como hash", () => {
     state.selectQueue = [[], []];
     expect(await getSessionUser()).toBeNull();
     expect(state.updated).toHaveLength(0);
+  });
+
+  it("sessão aberta de e-mail fora da allowlist não autentica", async () => {
+    accessMocks.isEmailAllowed.mockResolvedValue(false);
+    state.cookieToken = "token-novo";
+    state.selectQueue = [[ROW]];
+    expect(await getSessionUser()).toBeNull();
+    expect(accessMocks.isEmailAllowed).toHaveBeenCalledWith(ROW.email);
   });
 
   it("destroySession apaga pela forma hash ou legada", async () => {

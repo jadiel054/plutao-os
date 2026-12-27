@@ -3,8 +3,9 @@ import { cookies } from "next/headers";
 import { eq, and, gt, or } from "drizzle-orm";
 import { sessions, users } from "@plutao/db";
 import { getDb } from "@/lib/db";
-import { GUEST_COOKIE, getGuestSessionByToken, GuestSessionInfo } from "./guest";
+import type { GuestSessionInfo } from "./guest";
 import { hashStoredToken, storedTokenLookupValues } from "./tokenHash";
+import { isEmailAllowed } from "./access";
 
 /** Hash persistido na coluna `sessions.token` (nunca o token em claro). */
 export function hashSessionToken(token: string): string {
@@ -115,12 +116,16 @@ export async function getSessionUser(): Promise<{
   try {
     const [hashed, legacy] = storedTokenLookupValues("session", token);
     const user = await fetchByStoredToken(hashed);
-    if (user) return user;
+    // Allowlist vale também para sessão já aberta: fora da lista, a
+    // sessão não autentica (fail-closed). Dev token acima fica fora de
+    // produção e não passa por aqui.
+    if (user) return (await isEmailAllowed(user.email)) ? user : null;
 
     // Sessão anterior ao hash (token em claro na coluna): continua válida
     // e é migrada para hash neste uso, sem deslogar ninguém.
     const legacyUser = await fetchByStoredToken(legacy);
     if (!legacyUser) return null;
+    if (!(await isEmailAllowed(legacyUser.email))) return null;
     try {
       await db
         .update(sessions)
@@ -147,23 +152,9 @@ export async function getAuthOrGuestUser(): Promise<{
   if (user) {
     return { ...user, isGuest: false };
   }
-  const jar = await cookies();
-  const token = jar.get(GUEST_COOKIE)?.value;
-  if (!token) {
-    return null;
-  }
-  const guest = await getGuestSessionByToken(token);
-  if (!guest) {
-    return null;
-  }
-  return {
-    id: guest.userId,
-    email: "guest@plutao.ai",
-    name: "Convidado",
-    avatarUrl: null,
-    isGuest: true,
-    guestSession: guest,
-  };
+  // Acesso só por allowlist: sem fallback de convidado. Cookie guest
+  // antigo não autentica mais nada.
+  return null;
 }
 
 export async function requireUser() {

@@ -9,6 +9,12 @@ import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
 import { CONSENT_POLICY_VERSION } from "@/lib/consent";
 import { getClientIp } from "@/lib/auth/clientIp";
 import { requestEmailCode } from "@/lib/auth/emailCode";
+import {
+  ACCESS_NOT_ALLOWED_CODE,
+  ACCESS_NOT_ALLOWED_MESSAGE,
+  isEmailAllowed,
+  recordAccessRequest,
+} from "@/lib/auth/access";
 
 export const runtime = "nodejs";
 
@@ -45,6 +51,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "As senhas não conferem" },
         { status: 400 }
+      );
+    }
+
+    // Allowlist antes de qualquer insert/reenvio: sem liberação, nada é
+    // criado — só o pedido de acesso fica registrado.
+    if (!(await isEmailAllowed(email))) {
+      await recordAccessRequest({
+        email,
+        name,
+        source: "register",
+        ip: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      return NextResponse.json(
+        { error: ACCESS_NOT_ALLOWED_MESSAGE, code: ACCESS_NOT_ALLOWED_CODE },
+        { status: 403 }
       );
     }
 

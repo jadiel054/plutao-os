@@ -3,6 +3,8 @@ import { getOrCreateUserByEmail } from "@/lib/auth/social";
 import { createSession } from "@/lib/auth/session";
 import { setSessionCookie } from "@/lib/auth/cookies";
 import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
+import { isEmailAllowed, recordAccessRequest } from "@/lib/auth/access";
+import { getClientIp } from "@/lib/auth/clientIp";
 
 export const runtime = "nodejs";
 
@@ -64,6 +66,22 @@ export async function GET(req: NextRequest) {
 
     if (!email) {
       return NextResponse.redirect(`${baseUrl}/login?error=NoEmailProvided`);
+    }
+
+    // Allowlist antes de criar/vincular usuário ou sessão.
+    if (!(await isEmailAllowed(email))) {
+      await recordAccessRequest({
+        email,
+        name,
+        source: "google",
+        ip: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      const denied = NextResponse.redirect(`${baseUrl}/login?error=AccessNotAllowed`);
+      denied.cookies.delete("google_oauth_state");
+      denied.cookies.delete("google_oauth_next");
+      denied.cookies.delete("google_oauth_mobile");
+      return denied;
     }
 
     // 3. Link or create user, ensure waitlist inclusion

@@ -1,10 +1,12 @@
 import { and, eq, gt, or } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
-import { sessions } from "@plutao/db";
+import { sessions, users } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { createSession } from "@/lib/auth/session";
 import { setSessionCookie } from "@/lib/auth/cookies";
 import { storedTokenLookupValues } from "@/lib/auth/tokenHash";
+import { isEmailAllowed, recordAccessRequest } from "@/lib/auth/access";
+import { getClientIp } from "@/lib/auth/clientIp";
 
 export const runtime = "nodejs";
 
@@ -28,8 +30,9 @@ export async function GET(req: NextRequest) {
     const db = getDb();
     const [hashed, legacy] = storedTokenLookupValues("session", handoffToken);
     const rows = await db
-      .select({ id: sessions.id, userId: sessions.userId })
+      .select({ id: sessions.id, userId: sessions.userId, email: users.email })
       .from(sessions)
+      .innerJoin(users, eq(sessions.userId, users.id))
       .where(
         and(
           or(eq(sessions.token, hashed), eq(sessions.token, legacy)),
@@ -40,6 +43,19 @@ export async function GET(req: NextRequest) {
     const session = rows[0];
     if (!session) {
       return NextResponse.redirect(`${baseUrl}/login?error=MobileOAuthTokenExpired`);
+    }
+
+    // Allowlist no handoff mobile: token de quem não foi liberado é
+    // consumido (apagado) e nenhuma sessão nova nasce.
+    if (!(await isEmailAllowed(session.email))) {
+      await recordAccessRequest({
+        email: session.email,
+        source: "mobile",
+        ip: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      await db.delete(sessions).where(eq(sessions.id, session.id));
+      return NextResponse.redirect(`${baseUrl}/login?error=AccessNotAllowed`);
     }
 
     await db.delete(sessions).where(eq(sessions.id, session.id));

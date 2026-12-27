@@ -8,6 +8,12 @@ import { setSessionCookie } from "@/lib/auth/cookies";
 import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
 import { getClientIp } from "@/lib/auth/clientIp";
 import { AUTH_RATE_LIMIT_MESSAGE, consumeAuthRateLimit } from "@/lib/auth/rateLimit";
+import {
+  ACCESS_NOT_ALLOWED_CODE,
+  ACCESS_NOT_ALLOWED_MESSAGE,
+  isEmailAllowed,
+  recordAccessRequest,
+} from "@/lib/auth/access";
 
 /** Hash válido descartável: iguala o tempo de resposta quando a conta não existe. */
 const DUMMY_PASSWORD_HASH = `scrypt$16384$8$1$${"00".repeat(16)}$${"00".repeat(64)}`;
@@ -46,6 +52,21 @@ export async function POST(req: NextRequest) {
     const passwordOk = verifyPassword(password, user?.passwordHash ?? DUMMY_PASSWORD_HASH);
     if (!user || !user.passwordHash || !passwordOk) {
       return NextResponse.json({ error: "E-mail ou senha inválidos" }, { status: 401 });
+    }
+
+    // Allowlist depois da senha conferida: quem acerta a senha mas não foi
+    // liberado recebe o aviso (e vira pedido), sem sessão.
+    if (!(await isEmailAllowed(user.email))) {
+      await recordAccessRequest({
+        email: user.email,
+        source: "login",
+        ip: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      return NextResponse.json(
+        { error: ACCESS_NOT_ALLOWED_MESSAGE, code: ACCESS_NOT_ALLOWED_CODE },
+        { status: 403 }
+      );
     }
 
     await handleGuestMigrationOnAuth(req, user.id);

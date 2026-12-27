@@ -7,6 +7,7 @@ import {
   PASSWORD_RESET_RATE_LIMIT_MESSAGE,
   requestPasswordReset,
 } from "@/lib/auth/passwordReset";
+import { isEmailAllowed, recordAccessRequest } from "@/lib/auth/access";
 
 export const runtime = "nodejs";
 
@@ -30,6 +31,18 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    // Allowlist silenciosa: sem liberação nenhum código sai, a resposta
+    // genérica é a mesma e o pedido de acesso fica registrado.
+    if (!(await isEmailAllowed(email))) {
+      await recordAccessRequest({
+        email,
+        source: "password",
+        ip: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      return NextResponse.json({ message: PASSWORD_RESET_GENERIC_MESSAGE });
+    }
+
     const result = await requestPasswordReset({
       email,
       ip: getClientIp(req),

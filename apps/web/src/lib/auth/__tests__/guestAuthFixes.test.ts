@@ -118,7 +118,7 @@ describe("Correções do Bug Crítico de Sessão Guest", () => {
     expect(mockUsersDb.length).toBe(0);
   });
 
-  it("2. Sessão guest nasce via createGuestSession; leituras reusam a mesma sessão", async () => {
+  it("2. Allowlist: cookie guest antigo não autentica mais (sem fallback)", async () => {
     const created = await createGuestSession({ ip: "127.0.0.1" });
     expect(created.id).toBeDefined();
     expect(mockGuestSessionsDb.length).toBe(1);
@@ -126,13 +126,12 @@ describe("Correções do Bug Crítico de Sessão Guest", () => {
 
     mockCookieToken = created.token;
 
-    const read1 = await getAuthOrGuestUser();
-    expect(read1).not.toBeNull();
-    expect(read1?.isGuest).toBe(true);
-    expect(read1?.guestSession?.id).toBe(created.id);
-
-    const read2 = await getAuthOrGuestUser();
-    expect(read2?.guestSession?.id).toBe(created.id);
+    // A sessão guest até existe no banco, mas getAuthOrGuestUser não a
+    // aceita mais: acesso só por allowlist.
+    expect(await getAuthOrGuestUser()).toBeNull();
+    expect(await getAuthOrGuestUser()).toBeNull();
+    const guest = await getGuestSessionByToken(created.token);
+    expect(guest?.id).toBe(created.id);
     expect(mockGuestSessionsDb.length).toBe(1);
     expect(mockUsersDb.length).toBe(1);
   });
@@ -159,9 +158,9 @@ describe("Correções do Bug Crítico de Sessão Guest", () => {
       sessionInDb.firstMessageAt = twoMinAgo;
     }
 
-    const userMe = await getAuthOrGuestUser();
-    expect(userMe?.guestSession?.messagesRemaining).toBe(8);
-    expect(userMe?.guestSession?.secondsRemaining).toBeLessThanOrEqual(780);
-    expect(userMe?.guestSession?.secondsRemaining).toBeGreaterThan(770);
+    const guest = await getGuestSessionByToken(created.token);
+    expect(guest?.messagesRemaining).toBe(8);
+    expect(guest?.secondsRemaining).toBeLessThanOrEqual(780);
+    expect(guest?.secondsRemaining).toBeGreaterThan(770);
   });
 });
