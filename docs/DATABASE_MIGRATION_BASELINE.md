@@ -1,5 +1,14 @@
 # Drizzle migration baseline adoption — Plutão
 
+> **Atualização 2026-12-27 (Frente C):** segundo o dono (via ChatGPT),
+> o baseline `0000` e a `0001_access_allowlist` foram aplicados em
+> produção. **Isso ainda não tem read-back direto** — o estado
+> verificado abaixo (2026-12-21, sem ledger) só muda com a saída de
+> `npm run verify:ledger -w @plutao/db` (somente leitura; ver
+> `docs/STAGING_E2E.md`) registrada aqui/`docs/CURRENT_STATE.md`.
+> Até lá: relato ≠ verificação, `migrate` segue bloqueado, histórico
+> antigo nunca é reconstruído/replayado.
+
 ## Current verified production state (2026-12-21)
 
 - Neon project: `fragrant-boat-15398274`, production branch `br-snowy-rice-acm6pp70`, database `plutao`.

@@ -1,70 +1,35 @@
-import { test, expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { requireStagingE2EEnv } from "../apps/web/src/lib/testing/stagingGuard";
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+/**
+ * Smoke autenticado do Cockpit em STAGING (Frente C).
+ *
+ * Reescrito em 2026-12-27: a versão anterior apontava para produção por
+ * padrão no workflow, pulava em silêncio sem credencial e usava
+ * seletores que não existem mais (#login-email / "Entrar com e-mail" /
+ * formulário de missão do Cockpit). Agora: fail-closed sem ambiente de
+ * staging, produção recusada pelo guard, seletores atuais da tela de
+ * login (#auth-email/#auth-password, botão "Entrar").
+ */
 
-test("usuário autenticado cria e abre uma missão no Cockpit", async ({ page }) => {
-  const email = process.env.E2E_EMAIL;
-  const password = process.env.E2E_PASSWORD;
-  test.skip(!email || !password, "E2E_EMAIL e E2E_PASSWORD não configurados");
+const stagingEnv = requireStagingE2EEnv();
 
-  const objective = `E2E smoke ${Date.now()}`;
-  const objectivePattern = new RegExp(escapeRegExp(objective));
-  let missionId: string | null = null;
+test("usuário liberado entra e abre o Cockpit em staging", async ({ page }) => {
+  const { email, password } = stagingEnv;
 
-  try {
-    // --- Login (ids estáveis do formulário de senha) ---
-    await page.goto("/login");
-    const emailInput = page.locator("#login-email");
-    const passwordInput = page.locator("#login-password");
-    await expect(emailInput).toBeVisible({ timeout: 15_000 });
-    await expect(passwordInput).toBeVisible({ timeout: 15_000 });
-    await emailInput.fill(email!);
-    await passwordInput.fill(password!);
-    await page.getByRole("button", { name: "Entrar com e-mail" }).click();
-    await expect(page).toHaveURL(/\/cockpit/, { timeout: 20_000 });
+  await page.goto("/login?next=/cockpit");
+  await expect(page.locator("#auth-email")).toBeVisible({ timeout: 15_000 });
+  await page.locator("#auth-email").fill(email);
+  await page.locator("#auth-password").fill(password);
+  await page.getByRole("button", { name: "Entrar", exact: true }).click();
 
-    // --- Criar missão e esperar aparecer na lista ---
-    const objectiveField = page.getByPlaceholder("Descreva o objetivo principal da missão...");
-    await expect(objectiveField).toBeVisible({ timeout: 15_000 });
-    await objectiveField.fill(objective);
+  await expect(page).toHaveURL(/\/cockpit/, { timeout: 20_000 });
+  await expect(
+    page.getByRole("heading", { name: "Cockpit de Operações" }),
+  ).toBeVisible({ timeout: 20_000 });
 
-    const createButton = page.getByRole("button", { name: "Criar Missão" });
-    await expect(createButton).toBeEnabled();
-    await createButton.click();
+  const me = await page.request.get("/api/auth/me");
+  expect(me.status()).toBe(200);
 
-    // Card da lista é um <button> cujo nome acessível inclui o objetivo.
-    const missionRowButton = page.getByRole("button", { name: objectivePattern });
-    await expect(missionRowButton).toBeVisible({ timeout: 25_000 });
-
-    // --- Abrir detalhe e validar painéis ---
-    await missionRowButton.click();
-
-    // openMission: vários fetches em paralelo.
-    const lifecycleHeading = page.getByText("CICLO DE VIDA DA MISSÃO");
-    await expect(lifecycleHeading).toBeVisible({ timeout: 25_000 });
-
-    // Asserts separados: .or() + toBeVisible falha em strict mode quando ambos existem.
-    await expect(page.getByText("TIMELINE DA MISSÃO")).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText("EVIDÊNCIAS DA MISSÃO")).toBeVisible({ timeout: 15_000 });
-
-    // Status no cabeçalho do ciclo (missão recém-criada).
-    await expect(
-      lifecycleHeading.locator("..").getByText(/CREATED|UNDERSTANDING|PLANNING/),
-    ).toBeVisible({ timeout: 10_000 });
-
-    const missions = await page.request.get("/api/missions");
-    if (missions.ok()) {
-      const data = await missions.json();
-      const created = (data.missions ?? []).find(
-        (mission: { objective?: string; id?: string }) => mission.objective === objective,
-      );
-      missionId = created?.id ?? null;
-    }
-  } finally {
-    if (missionId) {
-      await page.request.delete(`/api/missions/${missionId}`);
-    }
-  }
+  await page.request.post("/api/auth/logout");
 });
