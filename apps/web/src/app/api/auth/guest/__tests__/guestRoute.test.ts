@@ -1,60 +1,15 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { POST } from "../route";
-import { NextRequest } from "next/server";
 
-vi.mock("@/lib/auth/guest", () => ({
-  createGuestSession: vi.fn().mockImplementation(async (opts: { ip?: string }) => {
-    if (opts.ip === "10.0.0.99") {
-      const { GuestRateLimitError } = await import("@/lib/auth/guest");
-      throw new GuestRateLimitError("Limite excedido de IP");
-    }
-    return {
-      id: "gst_session_123",
-      token: "gst_token_123",
-      userId: "user_guest_123",
-      messageCount: 0,
-      firstMessageAt: null,
-      expiresAt: new Date(),
-      isLimitReached: false,
-      messagesRemaining: 10,
-      secondsRemaining: 900,
-    };
-  }),
-  GuestRateLimitError: class GuestRateLimitError extends Error {
-    constructor(msg: string) {
-      super(msg);
-      this.name = "GuestRateLimitError";
-    }
-  },
-}));
-
-describe("POST /api/auth/guest", () => {
-  it("deve criar uma sessão de convidado e retornar HTTP 200", async () => {
-    const req = new NextRequest("http://localhost:3000/api/auth/guest", {
-      method: "POST",
-    });
-
-    const res = await POST(req);
-    expect(res.status).toBe(200);
-
+describe("POST /api/auth/guest — allowlist", () => {
+  it("não cria sessão de convidado: 403 ACCESS_NOT_ALLOWED", async () => {
+    const res = await POST();
+    expect(res.status).toBe(403);
     const data = await res.json();
-    expect(data.success).toBe(true);
-    expect(data.guestSession).toBeDefined();
-    expect(data.guestSession.id).toBe("gst_session_123");
-  });
-
-  it("deve retornar HTTP 429 se o rate limit por IP for excedido", async () => {
-    const req = new NextRequest("http://localhost:3000/api/auth/guest", {
-      method: "POST",
-      headers: {
-        "x-forwarded-for": "10.0.0.99",
-      },
-    });
-
-    const res = await POST(req);
-    expect(res.status).toBe(429);
-
-    const data = await res.json();
-    expect(data.error).toBe("Limite excedido de IP");
+    expect(data.code).toBe("ACCESS_NOT_ALLOWED");
+    expect(data.error).toBe(
+      "Seu acesso ainda não foi liberado. Você será notificado por e-mail quando liberarmos."
+    );
+    expect(data.guestSession).toBeUndefined();
   });
 });

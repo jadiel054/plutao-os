@@ -5,6 +5,7 @@ import { magicLinkTokens } from "@plutao/db";
 import { getClientIp } from "@/lib/auth/clientIp";
 import { AUTH_RATE_LIMIT_MESSAGE, consumeAuthRateLimit } from "@/lib/auth/rateLimit";
 import { hashStoredToken } from "@/lib/auth/tokenHash";
+import { isEmailAllowed, recordAccessRequest } from "@/lib/auth/access";
 
 export const runtime = "nodejs";
 
@@ -33,6 +34,20 @@ export async function POST(req: NextRequest) {
         { error: AUTH_RATE_LIMIT_MESSAGE },
         { status: 429, headers: { "Retry-After": String(decision.retryAfterSeconds) } }
       );
+    }
+
+    // Allowlist silenciosa: sem liberação nenhum link é criado/enviado,
+    // mas a resposta é idêntica à de sucesso e o pedido fica registrado.
+    if (!(await isEmailAllowed(email))) {
+      await recordAccessRequest({
+        email,
+        source: "magic-link",
+        ip: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      return NextResponse.json({
+        message: "Se o e-mail estiver correto, um link de acesso foi enviado para sua caixa de entrada.",
+      });
     }
 
     const token = randomBytes(32).toString("hex");

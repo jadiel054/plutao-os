@@ -9,6 +9,12 @@ import { setSessionCookie } from "@/lib/auth/cookies";
 import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
 import { getClientIp } from "@/lib/auth/clientIp";
 import { AUTH_RATE_LIMIT_MESSAGE, consumeAuthRateLimit } from "@/lib/auth/rateLimit";
+import {
+  ACCESS_NOT_ALLOWED_CODE,
+  ACCESS_NOT_ALLOWED_MESSAGE,
+  isEmailAllowed,
+  recordAccessRequest,
+} from "@/lib/auth/access";
 
 export const runtime = "nodejs";
 
@@ -67,6 +73,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: ERROR_COPY[result.reason] },
         { status: result.reason === "unavailable" ? 503 : 401 }
+      );
+    }
+    // Allowlist com o código já conferido, antes de needsNewPassword e
+    // de qualquer sessão/mudança de senha.
+    if (!(await isEmailAllowed(result.email || email))) {
+      await recordAccessRequest({
+        email: result.email || email,
+        source: "email-code",
+        ip: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      return NextResponse.json(
+        { error: ACCESS_NOT_ALLOWED_MESSAGE, code: ACCESS_NOT_ALLOWED_CODE },
+        { status: 403 }
       );
     }
     if (intermediate) {

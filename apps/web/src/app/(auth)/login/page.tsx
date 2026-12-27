@@ -11,7 +11,13 @@ function safeNextPath(raw: string | null): string {
 
 function LoginContent() {
   const searchParams = useSearchParams();
-  return <AuthExperience initialMode="enter" nextPath={safeNextPath(searchParams.get("next"))} />;
+  return (
+    <AuthExperience
+      initialMode="enter"
+      nextPath={safeNextPath(searchParams.get("next"))}
+      initialError={searchParams.get("error")}
+    />
+  );
 }
 
 export default function LoginPage() {

@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   selectRows: [] as unknown[],
   selectCalls: 0,
   inserted: [] as Record<string, unknown>[],
+  isEmailAllowed: vi.fn(),
+  recordAccessRequest: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/rateLimit", () => ({
@@ -21,6 +23,13 @@ vi.mock("@/lib/auth/rateLimit", () => ({
     "Muitas tentativas em pouco tempo. Aguarde alguns minutos antes de tentar novamente.",
 }));
 vi.mock("@/lib/auth/session", () => ({ createSession: mocks.createSession }));
+vi.mock("@/lib/auth/access", () => ({
+  ACCESS_NOT_ALLOWED_CODE: "ACCESS_NOT_ALLOWED",
+  ACCESS_NOT_ALLOWED_MESSAGE:
+    "Seu acesso ainda não foi liberado. Você será notificado por e-mail quando liberarmos.",
+  isEmailAllowed: mocks.isEmailAllowed,
+  recordAccessRequest: mocks.recordAccessRequest,
+}));
 vi.mock("@/lib/auth/cookies", () => ({ setSessionCookie: mocks.setSessionCookie }));
 vi.mock("@/lib/auth/guest", () => ({
   handleGuestMigrationOnAuth: vi.fn(async () => false),
@@ -92,6 +101,8 @@ describe("rate limit nas rotas de login/código/magic", () => {
       token: "session-token",
       expiresAt: new Date(Date.now() + 60_000),
     });
+    mocks.isEmailAllowed.mockResolvedValue(true);
+    mocks.recordAccessRequest.mockResolvedValue(true);
     mocks.selectRows = [];
     mocks.selectCalls = 0;
     mocks.inserted = [];

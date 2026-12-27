@@ -9,6 +9,7 @@ import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
 import { getClientIp } from "@/lib/auth/clientIp";
 import { consumeAuthRateLimit } from "@/lib/auth/rateLimit";
 import { storedTokenLookupValues } from "@/lib/auth/tokenHash";
+import { isEmailAllowed, recordAccessRequest } from "@/lib/auth/access";
 
 export const runtime = "nodejs";
 
@@ -57,6 +58,17 @@ export async function GET(req: NextRequest) {
 
     if (!tokenRow) {
       return NextResponse.redirect(`${baseUrl}/login?error=TokenExpiredOrUsed`);
+    }
+
+    // Allowlist antes de consumir o token e de criar usuário/sessão.
+    if (!(await isEmailAllowed(tokenRow.email))) {
+      await recordAccessRequest({
+        email: tokenRow.email,
+        source: "magic-link",
+        ip: getClientIp(req),
+        userAgent: req.headers.get("user-agent"),
+      });
+      return NextResponse.redirect(`${baseUrl}/login?error=AccessNotAllowed`);
     }
 
     // Mark token as used

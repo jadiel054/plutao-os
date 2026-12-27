@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { getSessionUser } from "@/lib/auth/session";
 import { BrandLockup, BrandMark } from "@/components/BrandMark";
-import { GuestButton } from "@/components/GuestButton";
 
 export default async function Home() {
   const user = await getSessionUser();
@@ -35,14 +34,11 @@ export default async function Home() {
               </>
             ) : (
               <>
-                <Link href="/login" className="px-3 py-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
-                  Entrar
-                </Link>
                 <Link
-                  href="/register"
+                  href="/login"
                   className="rounded-full bg-[var(--selo)] text-[var(--base)] px-4 py-1.5 font-medium hover:bg-[var(--nucleo)] transition-colors"
                 >
-                  Criar conta
+                  Entrar
                 </Link>
               </>
             )}
@@ -86,18 +82,11 @@ export default async function Home() {
             ) : (
               <>
                 <Link
-                  href="/register"
+                  href="/login"
                   className="plutao-press rounded-2xl bg-[var(--selo)] text-[var(--base)] font-semibold px-6 py-3.5 text-base hover:bg-[var(--nucleo)] transition-all shadow-lg shadow-[var(--selo)]/10"
                 >
-                  Começar
+                  Entrar
                 </Link>
-                <Link
-                  href="/login"
-                  className="rounded-2xl border border-[var(--border)] px-6 py-3.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--selo)]/40 transition-all"
-                >
-                  Já tenho conta
-                </Link>
-                <GuestButton />
               </>
             )}
           </div>

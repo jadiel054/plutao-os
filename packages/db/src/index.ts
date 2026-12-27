@@ -5,6 +5,7 @@ export * from "./schema-events";
 export * from "./schema-runs";
 export * from "./schema-rate-limit";
 export * from "./schema-artemis";
+export * from "./schema-access";
 export { createDb, checkDatabaseConnection, type Db } from "./client";
 
 // Storage Abstraction - import and re-export StorageBackend type
