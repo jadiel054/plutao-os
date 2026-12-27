@@ -7,6 +7,8 @@ import { hashPassword } from "@/lib/auth/password";
 import { createSession } from "@/lib/auth/session";
 import { setSessionCookie } from "@/lib/auth/cookies";
 import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
+import { getClientIp } from "@/lib/auth/clientIp";
+import { AUTH_RATE_LIMIT_MESSAGE, consumeAuthRateLimit } from "@/lib/auth/rateLimit";
 
 export const runtime = "nodejs";
 
@@ -35,6 +37,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "Senha deve ter no mínimo 8 caracteres" },
         { status: 400 }
+      );
+    }
+
+    // Rate limit por IP+conta antes de conferir o código: 429 genérico,
+    // idêntico exista ou não a conta (tentativas por código seguem em emailCode).
+    const decision = await consumeAuthRateLimit({
+      action: "email-code-verify",
+      email,
+      ip: getClientIp(req),
+    });
+    if (!decision.allowed) {
+      return NextResponse.json(
+        { error: AUTH_RATE_LIMIT_MESSAGE },
+        { status: 429, headers: { "Retry-After": String(decision.retryAfterSeconds) } }
       );
     }
 

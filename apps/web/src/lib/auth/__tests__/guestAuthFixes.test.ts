@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { hashStoredToken } from "../tokenHash";
 
 const mockGuestSessionsDb: Array<{
   id: string;
@@ -46,9 +47,23 @@ vi.mock("@/lib/db", () => ({
           }
           return {
             limit: () => {
-              return mockGuestSessionsDb.filter((gs) => gs.token === mockCookieToken);
+              // Banco guarda só o hash; legado em claro também é aceito.
+              return mockGuestSessionsDb.filter(
+                (gs) =>
+                  mockCookieToken !== null &&
+                  (gs.token === hashStoredToken("guest", mockCookieToken) ||
+                    gs.token === mockCookieToken)
+              );
             },
           };
+        },
+      }),
+    }),
+    update: () => ({
+      set: (val: Record<string, unknown>) => ({
+        where: async () => {
+          const row = mockGuestSessionsDb.find((gs) => gs.token === mockCookieToken);
+          if (row && typeof val.token === "string") row.token = val.token;
         },
       }),
     }),
@@ -135,7 +150,10 @@ describe("Correções do Bug Crítico de Sessão Guest", () => {
     mockCookieToken = created.token;
 
     const twoMinAgo = new Date(Date.now() - 120 * 1000);
-    const sessionInDb = mockGuestSessionsDb.find((s) => s.token === created.token);
+    const sessionInDb = mockGuestSessionsDb[0];
+    // Só o hash fica persistido — nunca o token do cookie em claro.
+    expect(sessionInDb?.token).not.toBe(created.token);
+    expect(sessionInDb?.token).toMatch(/^sha256:[a-f0-9]{64}$/);
     if (sessionInDb) {
       sessionInDb.messageCount = 2;
       sessionInDb.firstMessageAt = twoMinAgo;

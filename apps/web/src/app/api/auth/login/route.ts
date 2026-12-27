@@ -6,6 +6,11 @@ import { verifyPassword } from "@/lib/auth/password";
 import { createSession } from "@/lib/auth/session";
 import { setSessionCookie } from "@/lib/auth/cookies";
 import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
+import { getClientIp } from "@/lib/auth/clientIp";
+import { AUTH_RATE_LIMIT_MESSAGE, consumeAuthRateLimit } from "@/lib/auth/rateLimit";
+
+/** Hash válido descartável: iguala o tempo de resposta quando a conta não existe. */
+const DUMMY_PASSWORD_HASH = `scrypt$16384$8$1$${"00".repeat(16)}$${"00".repeat(64)}`;
 
 export const runtime = "nodejs";
 
@@ -19,10 +24,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Credenciais obrigatórias" }, { status: 400 });
     }
 
+    // Rate limit por IP+conta antes de consultar a conta: 429 idêntico
+    // exista ou não o e-mail.
+    const decision = await consumeAuthRateLimit({
+      action: "login-password",
+      email,
+      ip: getClientIp(req),
+    });
+    if (!decision.allowed) {
+      return NextResponse.json(
+        { error: AUTH_RATE_LIMIT_MESSAGE },
+        { status: 429, headers: { "Retry-After": String(decision.retryAfterSeconds) } }
+      );
+    }
+
     const db = getDb();
     const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
     const user = rows[0];
-    if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+    // verifyPassword roda mesmo sem conta/hash (contra hash descartável)
+    // para não vazar existência pelo tempo de resposta.
+    const passwordOk = verifyPassword(password, user?.passwordHash ?? DUMMY_PASSWORD_HASH);
+    if (!user || !user.passwordHash || !passwordOk) {
       return NextResponse.json({ error: "E-mail ou senha inválidos" }, { status: 401 });
     }
 

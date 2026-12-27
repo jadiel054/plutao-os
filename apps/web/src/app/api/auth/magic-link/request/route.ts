@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import { getDb } from "@/lib/db";
 import { magicLinkTokens } from "@plutao/db";
+import { getClientIp } from "@/lib/auth/clientIp";
+import { AUTH_RATE_LIMIT_MESSAGE, consumeAuthRateLimit } from "@/lib/auth/rateLimit";
+import { hashStoredToken } from "@/lib/auth/tokenHash";
 
 export const runtime = "nodejs";
 
@@ -18,6 +21,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "E-mail inválido" }, { status: 400 });
     }
 
+    // Rate limit por IP+conta antes de gravar/enviar: 429 genérico,
+    // idêntico exista ou não a conta, e nenhum e-mail sai no limite.
+    const decision = await consumeAuthRateLimit({
+      action: "magic-link-request",
+      email,
+      ip: getClientIp(req),
+    });
+    if (!decision.allowed) {
+      return NextResponse.json(
+        { error: AUTH_RATE_LIMIT_MESSAGE },
+        { status: 429, headers: { "Retry-After": String(decision.retryAfterSeconds) } }
+      );
+    }
+
     const token = randomBytes(32).toString("hex");
     const now = new Date();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
@@ -25,7 +42,8 @@ export async function POST(req: NextRequest) {
     const db = getDb();
     await db.insert(magicLinkTokens).values({
       email,
-      token,
+      // Só o hash persiste; o token em claro só vai no link do e-mail.
+      token: hashStoredToken("magic-link", token),
       expiresAt,
       createdAt: now,
     });

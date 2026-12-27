@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { eq, and, gt, isNull } from "drizzle-orm";
+import { eq, and, gt, isNull, or } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { magicLinkTokens } from "@plutao/db";
 import { getOrCreateUserByEmail } from "@/lib/auth/social";
 import { createSession } from "@/lib/auth/session";
 import { setSessionCookie } from "@/lib/auth/cookies";
 import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
+import { getClientIp } from "@/lib/auth/clientIp";
+import { consumeAuthRateLimit } from "@/lib/auth/rateLimit";
+import { storedTokenLookupValues } from "@/lib/auth/tokenHash";
 
 export const runtime = "nodejs";
 
@@ -18,6 +21,18 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    // Conta desconhecida até ler o token: rate limit por IP, com o mesmo
+    // redirect genérico de token inválido/expirado.
+    const decision = await consumeAuthRateLimit({
+      action: "magic-link-verify",
+      ip: getClientIp(req),
+    });
+    if (!decision.allowed) {
+      const res = NextResponse.redirect(`${baseUrl}/login?error=TokenExpiredOrUsed`);
+      res.headers.set("Retry-After", String(decision.retryAfterSeconds));
+      return res;
+    }
+
     const db = getDb();
     const now = new Date();
 
@@ -26,7 +41,12 @@ export async function GET(req: NextRequest) {
       .from(magicLinkTokens)
       .where(
         and(
-          eq(magicLinkTokens.token, token),
+          // Hash atual ou legado em claro (links emitidos antes do hash,
+          // que expiram em 15 min).
+          or(
+            eq(magicLinkTokens.token, storedTokenLookupValues("magic-link", token)[0]),
+            eq(magicLinkTokens.token, storedTokenLookupValues("magic-link", token)[1])
+          ),
           isNull(magicLinkTokens.usedAt),
           gt(magicLinkTokens.expiresAt, now)
         )
