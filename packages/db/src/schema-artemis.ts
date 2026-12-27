@@ -61,6 +61,7 @@ export const artemisTasks = pgTable(
     index("artemis_tasks_status_idx").on(t.status),
     index("artemis_tasks_device_status_idx").on(t.deviceSerial, t.status),
     index("artemis_tasks_executor_status_idx").on(t.executor, t.status),
+    index("artemis_tasks_gate_id_idx").on(t.gateId),
     check(
       "artemis_tasks_status_check",
       sql`${t.status} IN ('pending', 'running', 'done', 'failed', 'timeout', 'cancelled')`

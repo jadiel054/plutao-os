@@ -67,7 +67,6 @@ export const consentRecords = pgTable(
   (t) => [
     index("consent_records_scope_idx").on(t.scope),
     index("consent_records_user_scope_idx").on(t.userId, t.scope),
-    index("consent_records_user_id_idx").on(t.userId),
   ]
 );
 
@@ -156,7 +155,6 @@ export const usageCounters = pgTable(
   },
   (t) => [
     uniqueIndex("usage_counters_user_day_uidx").on(t.userId, t.day),
-    index("usage_counters_user_id_idx").on(t.userId),
   ]
 );
 
@@ -194,27 +192,35 @@ export const sessions = pgTable(
   (t) => [index("sessions_user_id_idx").on(t.userId)]
 );
 
-export const passwordResetTokens = pgTable("password_reset_tokens", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  userId: uuid("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  token: text("token").notNull().unique("password_reset_tokens_token_key"),
-  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-  usedAt: timestamp("used_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const passwordResetTokens = pgTable(
+  "password_reset_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    token: text("token").notNull().unique("password_reset_tokens_token_key"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("password_reset_tokens_user_id_idx").on(t.userId)]
+);
 
-export const projects = pgTable("projects", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  userId: uuid("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  description: text("description"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const projects = pgTable(
+  "projects",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("projects_user_id_idx").on(t.userId)]
+);
 
 /**
  * `agents` guarda duas coisas diferentes (migration 0036, aditiva):
@@ -323,6 +329,7 @@ export const missions = pgTable(
   },
   (t) => [
     index("missions_user_id_idx").on(t.userId),
+    index("missions_project_id_idx").on(t.projectId),
     index("missions_status_idx").on(t.status),
     uniqueIndex("missions_user_idempotency_uidx").on(t.userId, t.idempotencyKey),
     index("missions_conversation_id_idx").on(t.conversationId),
@@ -447,7 +454,6 @@ export const connectors = pgTable(
   },
   (t) => [
     uniqueIndex("connectors_user_provider_uidx").on(t.userId, t.provider),
-    index("connectors_user_id_idx").on(t.userId),
     index("connectors_status_idx").on(t.status),
   ]
 );
@@ -476,6 +482,7 @@ export const guestSessions = pgTable(
     index("guest_sessions_user_id_idx").on(t.userId),
     index("guest_sessions_ip_idx").on(t.ip),
     index("guest_sessions_created_at_idx").on(t.createdAt),
+    index("guest_sessions_converted_user_id_idx").on(t.convertedUserId),
   ]
 );
 
@@ -501,6 +508,7 @@ export const conversations = pgTable(
   (t) => [
     index("conversations_user_updated_idx").on(t.userId, t.updatedAt.desc().nullsFirst()),
     index("conversations_bot_id_idx").on(t.botId),
+    index("conversations_project_id_idx").on(t.projectId),
   ]
 );
 
@@ -788,7 +796,6 @@ export const agentExperiences = pgTable(
   },
   (t) => [
     index("agent_experiences_user_subject_idx").on(t.userId, t.subject),
-    index("agent_experiences_user_id_idx").on(t.userId),
   ]
 );
 
@@ -1364,6 +1371,7 @@ export const botCredentials = pgTable(
   },
   (table) => [
     index("bot_credentials_user_bot_idx").on(table.userId, table.botId),
+    index("bot_credentials_bot_id_idx").on(table.botId),
     uniqueIndex("bot_credentials_user_bot_purpose_uidx")
       .on(table.userId, table.botId, table.purpose)
       .where(sql`"purpose" <> 'generic'`),
@@ -1410,6 +1418,7 @@ export const botMandates = pgTable(
   },
   (table) => [
     index("bot_mandates_user_bot_idx").on(table.userId, table.botId),
+    index("bot_mandates_bot_id_idx").on(table.botId),
     uniqueIndex("bot_mandates_user_bot_capability_active_uidx")
       .on(table.userId, table.botId, table.capability)
       .where(sql`"revoked_at" IS NULL`),

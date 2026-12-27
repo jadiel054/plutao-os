@@ -10,11 +10,12 @@ import { describe, expect, it } from "vitest";
 import { compareLedger, expectedLedgerEntries } from "../../scripts/verify-migration-ledger.mjs";
 
 describe("verify-migration-ledger", () => {
-  it("espera baseline + allowlist do journal commitado, com hash real", () => {
+  it("espera baseline + allowlist + índices do journal commitado, com hash real", () => {
     const expected = expectedLedgerEntries();
     expect(expected.map((e: { tag: string }) => e.tag)).toEqual([
       "0000_plutao_baseline",
       "0001_access_allowlist",
+      "0002_indices_fk_redundantes",
     ]);
     for (const entry of expected) {
       expect(entry.hash).toMatch(/^[0-9a-f]{64}$/);
@@ -30,7 +31,11 @@ describe("verify-migration-ledger", () => {
     }));
     expect(compareLedger(expected, rows)).toMatchObject({
       ok: true,
-      matched: ["0000_plutao_baseline", "0001_access_allowlist"],
+      matched: [
+        "0000_plutao_baseline",
+        "0001_access_allowlist",
+        "0002_indices_fk_redundantes",
+      ],
       extraRows: 0,
     });
     expect(
@@ -46,6 +51,7 @@ describe("verify-migration-ledger", () => {
     ]);
     expect(short.ok).toBe(false);
     expect(short.problems.join(" ")).toContain("0001_access_allowlist");
+    expect(short.problems.join(" ")).toContain("0002_indices_fk_redundantes");
     const wrongHash = compareLedger(expected, [
       { hash: "0".repeat(64), created_at: expected[0].when },
       { hash: expected[1].hash, created_at: expected[1].when },
