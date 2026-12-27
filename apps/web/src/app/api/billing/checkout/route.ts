@@ -1,3 +1,4 @@
+import { reportServerError } from "@/lib/observability/errorReporter";
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { users } from "@plutao/db";
@@ -28,7 +29,7 @@ export async function POST(req: NextRequest) {
         { status: 401 }
       );
     }
-    console.error("[POST /api/billing/checkout auth]", err);
+    reportServerError("billing.checkout.auth", err);
     return NextResponse.json({ error: "Erro de autenticação." }, { status: 500 });
   }
 
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest) {
     try {
       priceId = resolveStripePriceId(planSlug);
     } catch (e) {
-      console.error("[checkout] price env missing", e);
+      reportServerError("billing.checkout.price_env", e);
       return NextResponse.json(
         { error: "Billing ainda não configurado neste ambiente." },
         { status: 503 }
@@ -154,7 +155,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ url: session.url });
   } catch (err) {
-    console.error("[POST /api/billing/checkout]", err);
+    reportServerError("billing.checkout", err);
     return NextResponse.json(
       { error: "Falha ao iniciar checkout." },
       { status: 500 }

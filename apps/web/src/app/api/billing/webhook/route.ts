@@ -7,6 +7,7 @@ import { planIdFromStripePriceId } from "@/lib/billing/plans";
 import { planFieldForBillingEvent } from "@/lib/billing/entitlement";
 import { decideSubscriptionEvent } from "@/lib/billing/guards";
 import type Stripe from "stripe";
+import { reportServerError } from "@/lib/observability/errorReporter";
 
 export const runtime = "nodejs";
 
@@ -84,7 +85,7 @@ export async function POST(req: NextRequest) {
     const stripe = getStripe();
     event = stripe.webhooks.constructEvent(rawBody, sig, webhookSecret);
   } catch (err) {
-    console.error("[billing/webhook] assinatura inválida", err);
+    reportServerError("billing.webhook.signature", err, { severity: "warn" });
     return NextResponse.json({ error: "Assinatura inválida." }, { status: 400 });
   }
 
@@ -107,7 +108,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true, duplicate: true });
     }
   } catch (err) {
-    console.error("[billing/webhook] idempotency claim", err);
+    reportServerError("billing.webhook.claim", err);
     return NextResponse.json({ error: "Falha ao verificar evento." }, { status: 500 });
   }
 
@@ -246,10 +247,11 @@ export async function POST(req: NextRequest) {
 
       case "invoice.payment_failed": {
         const invoice = event.data.object as Stripe.Invoice;
-        console.warn("[billing/webhook] payment_failed", {
-          customer: invoice.customer,
-          subscription: invoice.subscription,
-          attempt: invoice.attempt_count,
+        // Pagamento falho deixa de ser invisível (auditoria C8/M6):
+        // warn estruturado contável, sem identificador de cliente no log.
+        reportServerError("billing.webhook.payment_failed", new Error("invoice.payment_failed"), {
+          severity: "warn",
+          context: { attempt: invoice.attempt_count ?? null },
         });
         break;
       }
@@ -258,7 +260,7 @@ export async function POST(req: NextRequest) {
         break;
     }
   } catch (err) {
-    console.error("[billing/webhook] process error", event.type, err);
+    reportServerError("billing.webhook.process", err, { context: { eventType: event.type } });
     // Apaga o claim: Stripe reenvia e reprocessamos de verdade.
     await db
       .delete(billingEvents)

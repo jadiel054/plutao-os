@@ -8,6 +8,7 @@ import { setSessionCookie } from "@/lib/auth/cookies";
 import { handleGuestMigrationOnAuth } from "@/lib/auth/guest";
 import { getClientIp } from "@/lib/auth/clientIp";
 import { AUTH_RATE_LIMIT_MESSAGE, consumeAuthRateLimit } from "@/lib/auth/rateLimit";
+import { reportServerError } from "@/lib/observability/errorReporter";
 import {
   ACCESS_NOT_ALLOWED_CODE,
   ACCESS_NOT_ALLOWED_MESSAGE,
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest) {
       user: { id: user.id, email: user.email, name: user.name },
     });
   } catch (e) {
-    console.error("[auth/login]", e);
+    reportServerError("auth.login", e);
     return NextResponse.json({ error: "Falha no login" }, { status: 500 });
   }
 }
