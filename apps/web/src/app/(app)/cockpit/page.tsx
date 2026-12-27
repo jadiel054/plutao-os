@@ -6,6 +6,7 @@ import { Header } from "@/components/Header";
 import { ToastContainer, ToastMessage, ToastType } from "@/components/Toast";
 import { CockpitAgentFab } from "@/components/CockpitAgentFab";
 import { CockpitComputerInterventionPanel } from "@/components/CockpitComputerInterventionPanel";
+import { ApprovalHistory } from "@/components/ApprovalHistory";
 import { runAutonomousMission } from "@/lib/cockpit/runAutonomousMission";
 import { formatModelLabel } from "@/lib/runtime/model/label";
 import { createMissionIntake } from "@/lib/missions/intakeClient";
@@ -320,6 +321,8 @@ export default function CockpitPage() {
             </ul>
           )}
         </section>
+
+        <ApprovalHistory />
 
         {error && <p className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 text-sm text-[var(--danger)]">{error}</p>}
       </main>
