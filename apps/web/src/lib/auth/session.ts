@@ -1,9 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
-import { eq, and, gt } from "drizzle-orm";
+import { eq, and, gt, or } from "drizzle-orm";
 import { sessions, users } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { GUEST_COOKIE, getGuestSessionByToken, GuestSessionInfo } from "./guest";
+import { hashStoredToken, storedTokenLookupValues } from "./tokenHash";
+
+/** Hash persistido na coluna `sessions.token` (nunca o token em claro). */
+export function hashSessionToken(token: string): string {
+  return hashStoredToken("session", token);
+}
 
 export const SESSION_COOKIE = "plutao_session";
 const SESSION_DAYS = 30;
@@ -25,7 +31,8 @@ export async function createSession(opts: {
   // Neon HTTP + Drizzle: do not rely on ORM defaultNow() for NOT NULL columns.
   await db.insert(sessions).values({
     userId: opts.userId,
-    token,
+    // Só o hash vai ao banco; o token em claro só existe no cookie.
+    token: hashSessionToken(token),
     expiresAt,
     createdAt: now,
     userAgent: opts.userAgent ?? null,
@@ -37,7 +44,10 @@ export async function createSession(opts: {
 
 export async function destroySession(token: string): Promise<void> {
   const db = getDb();
-  await db.delete(sessions).where(eq(sessions.token, token));
+  const [hashed, legacy] = storedTokenLookupValues("session", token);
+  await db
+    .delete(sessions)
+    .where(or(eq(sessions.token, hashed), eq(sessions.token, legacy)));
 }
 
 export async function getSessionUser(): Promise<{
@@ -56,23 +66,24 @@ export async function getSessionUser(): Promise<{
 
   const db = getDb();
   const now = new Date();
-  const baseQuery = () =>
-    db
-      .select({
-        userId: users.id,
-        email: users.email,
-        name: users.name,
-        expiresAt: sessions.expiresAt,
-      })
-      .from(sessions)
-      .innerJoin(users, eq(sessions.userId, users.id))
-      .where(and(eq(sessions.token, token), gt(sessions.expiresAt, now)))
-      .limit(1);
-  try {
-    // Foto de perfil (0056). Antes da migration a coluna não existe: a
-    // leitura com foto falha e caímos para a leitura sem foto — a sessão
-    // nunca quebra por causa da foto.
+
+  const fetchByStoredToken = async (storedToken: string) => {
+    const baseQuery = () =>
+      db
+        .select({
+          userId: users.id,
+          email: users.email,
+          name: users.name,
+          expiresAt: sessions.expiresAt,
+        })
+        .from(sessions)
+        .innerJoin(users, eq(sessions.userId, users.id))
+        .where(and(eq(sessions.token, storedToken), gt(sessions.expiresAt, now)))
+        .limit(1);
     try {
+      // Foto de perfil (0056). Antes da migration a coluna não existe: a
+      // leitura com foto falha e caímos para a leitura sem foto — a sessão
+      // nunca quebra por causa da foto.
       const rows = await db
         .select({
           userId: users.id,
@@ -83,17 +94,42 @@ export async function getSessionUser(): Promise<{
         })
         .from(sessions)
         .innerJoin(users, eq(sessions.userId, users.id))
-        .where(and(eq(sessions.token, token), gt(sessions.expiresAt, now)))
+        .where(and(eq(sessions.token, storedToken), gt(sessions.expiresAt, now)))
         .limit(1);
       const row = rows[0];
       if (!row) return null;
-      return { id: row.userId, email: row.email, name: row.name, avatarUrl: row.avatarUrl ?? null };
+      return {
+        id: row.userId,
+        email: row.email,
+        name: row.name,
+        avatarUrl: row.avatarUrl ?? null,
+      };
     } catch {
       const rows = await baseQuery();
       const row = rows[0];
       if (!row) return null;
       return { id: row.userId, email: row.email, name: row.name, avatarUrl: null };
     }
+  };
+
+  try {
+    const [hashed, legacy] = storedTokenLookupValues("session", token);
+    const user = await fetchByStoredToken(hashed);
+    if (user) return user;
+
+    // Sessão anterior ao hash (token em claro na coluna): continua válida
+    // e é migrada para hash neste uso, sem deslogar ninguém.
+    const legacyUser = await fetchByStoredToken(legacy);
+    if (!legacyUser) return null;
+    try {
+      await db
+        .update(sessions)
+        .set({ token: hashed })
+        .where(eq(sessions.token, legacy));
+    } catch {
+      // Upgrade é oportunista: falhar nele não invalida a sessão.
+    }
+    return legacyUser;
   } catch {
     return null;
   }

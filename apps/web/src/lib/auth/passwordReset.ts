@@ -1,12 +1,20 @@
 import { createHash, randomInt } from "node:crypto";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
+import { passwordResetTokens, sessions, users, type Db } from "@plutao/db";
 import {
-  passwordResetTokens,
-  rateLimitBuckets,
-  sessions,
-  users,
-  type Db,
-} from "@plutao/db";
+  FixedWindowRateLimiter,
+  PostgresFixedWindowRateLimiter,
+  hashRateLimitKey,
+  type RateLimiter,
+} from "@/lib/auth/rateLimit";
+
+export {
+  FixedWindowRateLimiter,
+  PostgresFixedWindowRateLimiter,
+  type RateLimitDecision,
+  type RateLimitRule,
+  type RateLimiter,
+} from "@/lib/auth/rateLimit";
 import { getDb } from "@/lib/db";
 import { hashPassword } from "@/lib/auth/password";
 import { sendTransactionalEmail } from "@/lib/email";
@@ -78,124 +86,6 @@ export function hashResetCode(email: string, code: string): string {
   return createHash("sha256")
     .update(`${normalizeEmail(email)}:${code}:${resetPepper()}`, "utf8")
     .digest("hex");
-}
-
-function hashRateLimitKey(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
-}
-
-export type RateLimitRule = { limit: number; windowMs: number };
-
-export type RateLimitDecision = {
-  allowed: boolean;
-  retryAfterSeconds: number;
-};
-
-export interface RateLimiter {
-  consume(
-    entries: Array<{ key: string; rule: RateLimitRule }>,
-    nowMs: number
-  ): Promise<RateLimitDecision>;
-}
-
-/**
- * Janela fixa em memória. Ver docs/AUTH_RECOVERY.md para limitações em
- * ambientes serverless com múltiplas instâncias.
- */
-export class FixedWindowRateLimiter implements RateLimiter {
-  private buckets = new Map<string, number[]>();
-
-  async consume(
-    entries: Array<{ key: string; rule: RateLimitRule }>,
-    nowMs: number
-  ): Promise<RateLimitDecision> {
-    let retryAfterMs = 0;
-
-    for (const { key, rule } of entries) {
-      const windowStart = nowMs - rule.windowMs;
-      const hits = (this.buckets.get(key) ?? []).filter((t) => t > windowStart);
-      this.buckets.set(key, hits);
-
-      if (hits.length >= rule.limit) {
-        const oldest = hits[hits.length - rule.limit] ?? hits[0];
-        retryAfterMs = Math.max(
-          retryAfterMs,
-          oldest + rule.windowMs - nowMs
-        );
-      }
-    }
-
-    if (retryAfterMs > 0) {
-      return {
-        allowed: false,
-        retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)),
-      };
-    }
-
-    for (const { key } of entries) {
-      const hits = this.buckets.get(key) ?? [];
-      hits.push(nowMs);
-      this.buckets.set(key, hits);
-    }
-
-    return { allowed: true, retryAfterSeconds: 0 };
-  }
-
-  reset(): void {
-    this.buckets.clear();
-  }
-}
-
-/**
- * Janela fixa persistida em `rate_limit_buckets` (mesma tabela usada pelo MCP).
- * Cada incremento é atômico no Neon, então o limite vale entre instâncias.
- */
-export class PostgresFixedWindowRateLimiter implements RateLimiter {
-  constructor(private readonly db: Db) {}
-
-  async consume(
-    entries: Array<{ key: string; rule: RateLimitRule }>,
-    nowMs: number
-  ): Promise<RateLimitDecision> {
-    let retryAfterMs = 0;
-
-    for (const { key, rule } of entries) {
-      const now = new Date(nowMs);
-      const windowStart = new Date(nowMs - rule.windowMs);
-      const rows = await this.db
-        .insert(rateLimitBuckets)
-        .values({ key, windowStartedAt: now, hits: 1, updatedAt: now })
-        .onConflictDoUpdate({
-          target: rateLimitBuckets.key,
-          set: {
-            windowStartedAt: sql`CASE WHEN ${rateLimitBuckets.windowStartedAt} <= ${windowStart} THEN ${now} ELSE ${rateLimitBuckets.windowStartedAt} END`,
-            hits: sql`CASE WHEN ${rateLimitBuckets.windowStartedAt} <= ${windowStart} THEN 1 ELSE ${rateLimitBuckets.hits} + 1 END`,
-            updatedAt: now,
-          },
-        })
-        .returning({
-          windowStartedAt: rateLimitBuckets.windowStartedAt,
-          hits: rateLimitBuckets.hits,
-        });
-
-      const bucket = rows[0];
-      if (bucket && bucket.hits > rule.limit) {
-        retryAfterMs = Math.max(
-          retryAfterMs,
-          bucket.windowStartedAt.getTime() + rule.windowMs - nowMs
-        );
-      }
-    }
-
-    if (retryAfterMs > 0) {
-      return {
-        allowed: false,
-        retryAfterSeconds: Math.max(1, Math.ceil(retryAfterMs / 1000)),
-      };
-    }
-
-    return { allowed: true, retryAfterSeconds: 0 };
-  }
 }
 
 /** Fallback em memória, usado em testes e por chamadas que injetam dependências. */

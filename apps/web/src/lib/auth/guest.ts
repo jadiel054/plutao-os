@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { eq, and, gte, sql } from "drizzle-orm";
 import { guestSessions, users, missions, artifacts, auditEvents, conversations } from "@plutao/db";
 import { getDb } from "@/lib/db";
+import { hashStoredToken, storedTokenLookupValues } from "./tokenHash";
 
 export const GUEST_COOKIE = "plutao_guest_session";
 export const GUEST_MAX_MESSAGES = 10;
@@ -38,19 +39,37 @@ export async function getGuestSessionByToken(token: string): Promise<GuestSessio
   if (!token) return null;
   try {
     const db = getDb();
-    const rows = await db
-      .select({
-        id: guestSessions.id,
-        token: guestSessions.token,
-        userId: guestSessions.userId,
-        messageCount: guestSessions.messageCount,
-        firstMessageAt: guestSessions.firstMessageAt,
-        expiresAt: guestSessions.expiresAt,
-        convertedUserId: guestSessions.convertedUserId,
-      })
-      .from(guestSessions)
-      .where(eq(guestSessions.token, token))
-      .limit(1);
+    // Coluna guarda só o hash; linhas legadas em claro são aceitas e
+    // migradas para hash neste uso (sem quebrar a sessão guest aberta).
+    const [hashed, legacy] = storedTokenLookupValues("guest", token);
+    const fetchByStoredToken = (storedToken: string) =>
+      db
+        .select({
+          id: guestSessions.id,
+          token: guestSessions.token,
+          userId: guestSessions.userId,
+          messageCount: guestSessions.messageCount,
+          firstMessageAt: guestSessions.firstMessageAt,
+          expiresAt: guestSessions.expiresAt,
+          convertedUserId: guestSessions.convertedUserId,
+        })
+        .from(guestSessions)
+        .where(eq(guestSessions.token, storedToken))
+        .limit(1);
+    let rows = await fetchByStoredToken(hashed);
+    if (!rows[0]) {
+      rows = await fetchByStoredToken(legacy);
+      if (rows[0]) {
+        try {
+          await db
+            .update(guestSessions)
+            .set({ token: hashed })
+            .where(eq(guestSessions.token, legacy));
+        } catch {
+          // Upgrade oportunista: falhar nele não invalida a sessão.
+        }
+      }
+    }
 
     const gs = rows[0];
     if (!gs || gs.convertedUserId) return null;
@@ -75,7 +94,8 @@ export async function getGuestSessionByToken(token: string): Promise<GuestSessio
 
     return {
       id: gs.id,
-      token: gs.token,
+      // Token em claro é o do cookie/cliente; o banco só tem o hash.
+      token,
       userId: gs.userId,
       messageCount: gs.messageCount,
       firstMessageAt: gs.firstMessageAt,
@@ -136,7 +156,7 @@ export async function createGuestSession(opts: {
   const sessionRows = await db
     .insert(guestSessions)
     .values({
-      token,
+      token: hashStoredToken("guest", token),
       userId: guestUserId,
       ip,
       userAgent: opts.userAgent ?? null,

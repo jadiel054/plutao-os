@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getClientIp } from "@/lib/auth/clientIp";
 import { isEmailCodePurpose, requestEmailCode } from "@/lib/auth/emailCode";
+import { AUTH_RATE_LIMIT_MESSAGE, consumeAuthRateLimit } from "@/lib/auth/rateLimit";
 
 export const runtime = "nodejs";
 
@@ -16,6 +17,20 @@ export async function POST(req: NextRequest) {
 
     if (!isValidEmail(email) || !isEmailCodePurpose(purpose)) {
       return NextResponse.json({ error: "Dados inválidos" }, { status: 400 });
+    }
+
+    // Rate limit por IP+conta antes de consultar existência: 429 genérico.
+    // O limite interno de códigos enviados (emailCode) segue como 2ª camada.
+    const decision = await consumeAuthRateLimit({
+      action: "email-code-request",
+      email,
+      ip: getClientIp(req),
+    });
+    if (!decision.allowed) {
+      return NextResponse.json(
+        { error: AUTH_RATE_LIMIT_MESSAGE },
+        { status: 429, headers: { "Retry-After": String(decision.retryAfterSeconds) } }
+      );
     }
 
     const result = await requestEmailCode({ email, purpose, ip: getClientIp(req) });
