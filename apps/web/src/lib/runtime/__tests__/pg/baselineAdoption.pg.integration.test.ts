@@ -212,6 +212,40 @@ d("baseline adoption (real PostgreSQL)", () => {
           "SELECT count(*)::int AS n FROM public.access_allowlist",
         );
         expect(seed.rows[0].n).toBe(2);
+        // 0002_indices_fk_redundantes really applied on top of
+        // baseline+0001: created FK indexes exist in the catalog, the
+        // strict-prefix redundants are gone, and the bot_* user_id
+        // indexes (not a prefix of the bot_id index) survive.
+        const idxRows = await pool.query(
+          "SELECT indexname FROM pg_indexes WHERE schemaname='public'",
+        );
+        const indexNames = new Set(idxRows.rows.map((r) => r.indexname));
+        for (const name of [
+          "projects_user_id_idx",
+          "missions_project_id_idx",
+          "conversations_project_id_idx",
+          "password_reset_tokens_user_id_idx",
+          "mcp_auth_codes_user_id_idx",
+          "artemis_tasks_gate_id_idx",
+          "conversation_events_artifact_id_idx",
+          "guest_sessions_converted_user_id_idx",
+          "bot_credentials_bot_id_idx",
+          "bot_mandates_bot_id_idx",
+          "bot_workspace_files_user_id_idx",
+          "bot_memories_user_id_idx",
+          "bot_files_user_id_idx",
+          "bot_skills_user_id_idx",
+        ]) {
+          expect(indexNames.has(name), name).toBe(true);
+        }
+        for (const name of [
+          "consent_records_user_id_idx",
+          "usage_counters_user_id_idx",
+          "connectors_user_id_idx",
+          "agent_experiences_user_id_idx",
+        ]) {
+          expect(indexNames.has(name), name).toBe(false);
+        }
         // Ledger: adopted baseline + post-baseline entries + smoke.
         expect((await ledgerRows()).length).toBe(idx + 1);
 

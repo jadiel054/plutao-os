@@ -53,6 +53,7 @@ export const conversationEvents = pgTable(
     unique("conversation_events_conversation_id_seq_uidx").on(t.conversationId, t.seq),
     index("conversation_events_conversation_created_idx").on(t.conversationId, t.createdAt),
     index("conversation_events_conversation_seq_idx").on(t.conversationId, t.seq),
+    index("conversation_events_artifact_id_idx").on(t.artifactId),
   ]
 );
 

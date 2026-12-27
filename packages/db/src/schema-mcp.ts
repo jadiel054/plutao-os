@@ -91,5 +91,6 @@ export const mcpAuthCodes = pgTable(
   (t) => [
     index("mcp_auth_codes_grant_id_idx").on(t.grantId),
     index("mcp_auth_codes_expires_at_idx").on(t.expiresAt),
+    index("mcp_auth_codes_user_id_idx").on(t.userId),
   ]
 );
