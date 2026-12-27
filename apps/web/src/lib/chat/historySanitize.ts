@@ -200,6 +200,12 @@ const PRESERVE_KEYS = new Set([
   "clientMessageId",
   "status",
   "provider",
+  // Identidade honesta do turno (trace.modelIdentity, Frente B):
+  // quem respondeu + primária tentada sobrevivem ao reload.
+  "answeredModel",
+  "primaryProvider",
+  "primaryModel",
+  "usedFallback",
   "capability",
   "kind",
   "type",

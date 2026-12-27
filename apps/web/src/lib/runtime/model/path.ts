@@ -165,7 +165,21 @@ export async function callModelWithContingency(opts: {
           `[model-path:${opts.pathLabel}] contingência respondeu: ${routeLabel(attempt.config)}`
         );
       }
-      return { result, usedFallback: !attempt.isPrimary, config: attempt.config };
+      // Identidade honesta: o resultado carrega quem respondeu de fato
+      // e, havendo troca, qual era a primária — nenhum chamador precisa
+      // (nem pode) registrar a primária como se ela tivesse respondido.
+      return {
+        result: {
+          ...result,
+          provider: attempt.config.provider,
+          model: attempt.config.model,
+          usedFallback: !attempt.isPrimary,
+          primaryProvider: opts.primary.provider,
+          primaryModel: opts.primary.model,
+        },
+        usedFallback: !attempt.isPrimary,
+        config: attempt.config,
+      };
     } catch (err) {
       if (isAbortError(err, opts.options?.signal)) throw err;
       lastError = err;
@@ -193,7 +207,11 @@ export async function* streamModelWithContingency(opts: {
   autoFallback?: boolean;
   pathLabel: string;
   fallbackConfigs?: ModelConfig[];
-}): AsyncGenerator<string, { config: ModelConfig; usedFallback: boolean }, void> {
+}): AsyncGenerator<
+  string,
+  { config: ModelConfig; usedFallback: boolean; primaryConfig: ModelConfig },
+  void
+> {
   const candidates =
     opts.autoFallback === false
       ? []
@@ -210,7 +228,11 @@ export async function* streamModelWithContingency(opts: {
       for (;;) {
         const step = await generator.next();
         if (step.done) {
-          return { config: attempt.config, usedFallback: !attempt.isPrimary };
+          return {
+            config: attempt.config,
+            usedFallback: !attempt.isPrimary,
+            primaryConfig: opts.primary,
+          };
         }
         emitted = true;
         yield step.value;

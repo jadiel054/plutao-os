@@ -178,13 +178,16 @@ import type { ModelMessage, ModelStepResult } from "./types";
 
 export type ModelProviderLike = {
   callModel: (messages: ModelMessage[]) => Promise<ModelStepResult>;
-  getProviderType: () => "groq" | "local";
+  /** Provedor CONFIGURADO (primária) — não necessariamente quem respondeu. */
+  getProviderType: () => string;
+  /** Modelo CONFIGURADO (primária) — não necessariamente quem respondeu. */
   getModelId: () => string;
 };
 
 export type CallModelWithRetryResult = {
   result: ModelStepResult;
-  providerType: "groq" | "local";
+  /** Quem RESPONDEU de fato (contingência inclusive), nunca a primária por engano. */
+  providerType: string;
   modelId: string;
   attempts: number;
 };
@@ -265,8 +268,10 @@ export async function callModelWithRetry(
           ...result,
           latencyMs: result.latencyMs ?? Date.now() - startTime,
         },
-        providerType: provider.getProviderType(),
-        modelId: provider.getModelId(),
+        // Identidade de quem respondeu: se a contingência assumiu,
+        // provider/model são os dela (result), não os configurados.
+        providerType: result.provider,
+        modelId: result.model,
         attempts: attempt,
       };
     } catch (e) {

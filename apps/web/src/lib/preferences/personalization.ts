@@ -17,6 +17,12 @@
 
 import { isPaletteId } from "./palettes";
 import { isEffortLevel, type EffortLevel } from "@/lib/chat/effort";
+import {
+  sanitizeBotSchedulesMap,
+  type BotSchedulesMap,
+} from "@/lib/bots/botSchedule";
+
+export type { BotSchedulesMap };
 
 export type { EffortLevel };
 
@@ -473,6 +479,12 @@ export function normalizeStoredPreferences(raw: unknown): Loose {
     }
   }
 
+  if ("botSchedules" in stored) {
+    // Agenda por bot (Frente B): entrada corrompida some na leitura,
+    // nunca quebra preferências nem o materializador do worker.
+    out.botSchedules = sanitizeBotSchedulesMap(stored.botSchedules);
+  }
+
   return out;
 }
 
@@ -492,6 +504,8 @@ export type PreferencePatch = {
   autonomyMode?: "standard" | "elevated" | "full";
   /** Memória gravada pelo chat (memory.save): substituição atômica da lista. */
   agentMemory?: AgentMemoryEntry[];
+  /** Agenda por bot (Frente B): merge por botId, nunca apaga outros bots. */
+  botSchedules?: BotSchedulesMap;
 };
 
 export type AgentMemoryEntry = {
@@ -551,6 +565,10 @@ export function mergePreferencePatch(current: unknown, patch: PreferencePatch): 
   if (patch.effort) next.effort = patch.effort;
   if (typeof patch.onboarding_seen === "boolean") next.onboarding_seen = patch.onboarding_seen;
   if (patch.autonomyMode) next.autonomyMode = patch.autonomyMode;
+  if (patch.botSchedules) {
+    const previous = sanitizeBotSchedulesMap(base.botSchedules);
+    next.botSchedules = { ...previous, ...sanitizeBotSchedulesMap(patch.botSchedules) };
+  }
   if (patch.agentMemory) {
     next.agentMemory = patch.agentMemory
       .filter(
