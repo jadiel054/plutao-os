@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { users, billingEvents } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { getStripe } from "@/lib/billing/stripe";
 import { planIdFromStripePriceId } from "@/lib/billing/plans";
 import { planFieldForBillingEvent } from "@/lib/billing/entitlement";
+import { decideSubscriptionEvent } from "@/lib/billing/guards";
 import type Stripe from "stripe";
 
 export const runtime = "nodejs";
@@ -29,6 +30,38 @@ async function updateBillingIdentity(
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
+}
+
+/** Último evento de assinatura já aplicado ao usuário (created do Stripe, seg). */
+async function lastAppliedCreatedSec(
+  db: ReturnType<typeof getDb>,
+  userId: string,
+  excludeEventId: string,
+): Promise<number | null> {
+  const rows = await db
+    .select({
+      created: sql<number | null>`max((${billingEvents.payload}->>'created')::bigint)`,
+    })
+    .from(billingEvents)
+    .where(
+      sql`${billingEvents.stripeEventId} <> ${excludeEventId}
+        and ${billingEvents.type} in ('checkout.session.completed','customer.subscription.updated','customer.subscription.deleted')
+        and coalesce(${billingEvents.payload}->'data'->'object'->'metadata'->>'userId', ${billingEvents.payload}->'data'->'object'->>'client_reference_id') = ${userId}`,
+    );
+  const v = rows[0]?.created;
+  return v === null || v === undefined ? null : Number(v);
+}
+
+async function currentSubscriptionId(
+  db: ReturnType<typeof getDb>,
+  userId: string,
+): Promise<string | null> {
+  const rows = await db
+    .select({ stripeSubscriptionId: users.stripeSubscriptionId })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return rows[0]?.stripeSubscriptionId ?? null;
 }
 
 export async function POST(req: NextRequest) {
@@ -57,22 +90,24 @@ export async function POST(req: NextRequest) {
 
   const db = getDb();
 
-  // Idempotência: pre-check antes de processar.
-  // Duplicata → 200 sem reprocessar.
-  // Processamento só grava o evento no final; falha → 500 SEM gravar
-  // para o retry do Stripe reprocessar de verdade.
+  // Idempotência atômica (C2): claim insert-first com unique. Duas entregas
+  // simultâneas: só uma processa. Falha no processamento apaga o claim e
+  // responde 500 para o retry do Stripe reprocessar de verdade.
   try {
-    const existing = await db
-      .select({ id: billingEvents.id })
-      .from(billingEvents)
-      .where(eq(billingEvents.stripeEventId, event.id))
-      .limit(1);
-
-    if (existing.length > 0) {
+    const claimed = await db
+      .insert(billingEvents)
+      .values({
+        stripeEventId: event.id,
+        type: event.type,
+        payload: event as unknown as Record<string, unknown>,
+      })
+      .onConflictDoNothing({ target: billingEvents.stripeEventId })
+      .returning({ id: billingEvents.id });
+    if (claimed.length === 0) {
       return NextResponse.json({ received: true, duplicate: true });
     }
   } catch (err) {
-    console.error("[billing/webhook] idempotency pre-check", err);
+    console.error("[billing/webhook] idempotency claim", err);
     return NextResponse.json({ error: "Falha ao verificar evento." }, { status: 500 });
   }
 
@@ -110,6 +145,19 @@ export async function POST(req: NextRequest) {
           }
         }
 
+        if (subscriptionId) {
+          const decision = decideSubscriptionEvent({
+            currentSubscriptionId: await currentSubscriptionId(db, userId),
+            eventSubscriptionId: subscriptionId,
+            grantsPlan: true,
+            eventCreatedSec: event.created,
+            lastAppliedCreatedSec: await lastAppliedCreatedSec(db, userId, event.id),
+          });
+          if (!decision.apply) {
+            console.warn("[billing/webhook] checkout ignorado", decision.reason, session.id);
+            break;
+          }
+        }
         await updateBillingIdentity(db, userId, {
           plan: planId as Parameters<typeof planFieldForBillingEvent>[0],
           ...(customerId ? { stripeCustomerId: customerId } : {}),
@@ -142,6 +190,17 @@ export async function POST(req: NextRequest) {
         const active = sub.status === "active" || sub.status === "trialing";
         const planId =
           active && priceId ? planIdFromStripePriceId(priceId) : "orbita_livre";
+        const decision = decideSubscriptionEvent({
+          currentSubscriptionId: await currentSubscriptionId(db, targetUserId),
+          eventSubscriptionId: sub.id,
+          grantsPlan: active,
+          eventCreatedSec: event.created,
+          lastAppliedCreatedSec: await lastAppliedCreatedSec(db, targetUserId, event.id),
+        });
+        if (!decision.apply) {
+          console.warn("[billing/webhook] updated ignorado", decision.reason, sub.id);
+          break;
+        }
 
         await updateBillingIdentity(db, targetUserId, {
           plan: planId,
@@ -166,6 +225,17 @@ export async function POST(req: NextRequest) {
           targetUserId = found[0]?.id;
         }
         if (!targetUserId) break;
+        const decision = decideSubscriptionEvent({
+          currentSubscriptionId: await currentSubscriptionId(db, targetUserId),
+          eventSubscriptionId: sub.id,
+          grantsPlan: false,
+          eventCreatedSec: event.created,
+          lastAppliedCreatedSec: await lastAppliedCreatedSec(db, targetUserId, event.id),
+        });
+        if (!decision.apply) {
+          console.warn("[billing/webhook] deleted ignorado", decision.reason, sub.id);
+          break;
+        }
 
         await updateBillingIdentity(db, targetUserId, {
           plan: "orbita_livre",
@@ -189,28 +259,12 @@ export async function POST(req: NextRequest) {
     }
   } catch (err) {
     console.error("[billing/webhook] process error", event.type, err);
-    // Não grava o evento: Stripe reenvia e reprocessamos.
+    // Apaga o claim: Stripe reenvia e reprocessamos de verdade.
+    await db
+      .delete(billingEvents)
+      .where(eq(billingEvents.stripeEventId, event.id))
+      .catch(() => undefined);
     return NextResponse.json({ error: "Falha ao processar evento." }, { status: 500 });
-  }
-
-  // Só grava após processamento bem-sucedido.
-  try {
-    await db.insert(billingEvents).values({
-      stripeEventId: event.id,
-      type: event.type,
-      payload: event as unknown as Record<string, unknown>,
-    });
-  } catch (err) {
-    // Race: outro worker pode ter inserido entre o pre-check e aqui.
-    // Se UNIQUE violou, tratar como duplicata já processada.
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("unique") || msg.includes("duplicate") || msg.includes("billing_events_stripe_event_id")) {
-      return NextResponse.json({ received: true, duplicate: true });
-    }
-    console.error("[billing/webhook] insert after process", err);
-    // Processamento já ocorreu; devolver 200 para não reprocessar side-effects.
-    // O evento ficará sem registro até próximo ciclo manual se necessário.
-    return NextResponse.json({ received: true, recorded: false });
   }
 
   return NextResponse.json({ received: true });
