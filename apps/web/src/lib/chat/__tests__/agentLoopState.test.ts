@@ -199,3 +199,19 @@ describe("DoD restos 349 — login não conclui com JSON/sem gate", () => {
     ).toBe("complete");
   });
 });
+
+describe("Shopee parada prematura 2026-12-28", () => {
+  const snap = '[1] button "Português (BR)" [2] button "English" [3] link "Entre" [4] button "Aceitar cookies" captcha';
+  it("palavra captcha solta na home não é desafio", () => {
+    expect(detectHumanChallenge({ text: snap, pageUrl: "https://shopee.com.br/", pageTitle: "Shopee Brasil" })).toBeNull();
+  });
+  it("idioma/home continua até login real, sem card", () => {
+    const ev = evaluateBrowserObjective({ objective: "abra a Shopee e faça login", finalText: "Parei esperando você captcha", evidence: { pageUrl: "https://shopee.com.br/", pageTitle: "Shopee Brasil", snapshotText: snap, successfulSteps: 2, gateOpened: true } });
+    expect(ev.decision).toBe("continue");
+  });
+  it("captcha visível e login real param", () => {
+    expect(detectHumanChallenge({ text: "Confirme que você não é um robô" })).toContain("captcha");
+    const ev = evaluateBrowserObjective({ objective: "abra a Shopee e faça login", finalText: "aguardando", evidence: { pageUrl: "https://shopee.com.br/buyer/login", snapshotText: '[1] input "Email" campo de senha', successfulSteps: 3, gateOpened: true } });
+    expect(ev.decision).toBe("waiting_login");
+  });
+});
