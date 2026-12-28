@@ -15,7 +15,12 @@ import { BotAvatarLibraryGrid } from "@/components/bots/robotAvatars";
 import { BotEnvironment } from "@/components/bots/BotEnvironment";
 import { BotFilesSection } from "@/components/bots/BotFilesSection";
 import { BotSkillsSection } from "@/components/bots/BotSkillsSection";
-import { BOT_LIMITS, BOT_TOOL_CATALOG } from "@/lib/bots/constants";
+import {
+  BOT_LIMITS,
+  BOT_TOOL_CATALOG,
+  LIGHT_BOT_DEFAULT_MAX_STEPS,
+  LIGHT_BOT_MAX_STEPS,
+} from "@/lib/bots/constants";
 import { displayBotHandle } from "@/lib/bots/handle";
 import {
   cloudModelOptions,
@@ -80,6 +85,13 @@ export default function BotEditorPage() {
   const [lastMission, setLastMission] = useState<{ id: string; status: string } | null>(null);
   const [view, setView] = useState<"ambiente" | "personalizacao">("ambiente");
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  // Perfil leve serverless: config própria (preferences), salva à parte
+  // do formulário do bot — ligar/desligar vale no próximo passo.
+  const [lightProfile, setLightProfile] = useState<{ enabled: boolean; maxSteps: number }>({
+    enabled: false,
+    maxSteps: LIGHT_BOT_DEFAULT_MAX_STEPS,
+  });
+  const [lightSaving, setLightSaving] = useState(false);
 
   const notify = useCallback((message: string, type: Toast["type"] = "info") => {
     const id = crypto.randomUUID();
@@ -108,6 +120,50 @@ export default function BotEditorPage() {
   useEffect(() => {
     void loadBot();
   }, [loadBot]);
+
+  useEffect(() => {
+    if (!botId) return;
+    let cancelled = false;
+    void fetchJson<{ profile: { enabled: boolean; maxSteps: number } }>(
+      `/api/bots/${encodeURIComponent(botId)}/light`
+    )
+      .then((data) => {
+        if (!cancelled && data.profile) setLightProfile(data.profile);
+      })
+      .catch(() => {
+        // Sem leitura, mantém o padrão desligado exibido; salvar
+        // continua possível e o servidor valida.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [botId]);
+
+  const saveLightProfile = async (next: { enabled: boolean; maxSteps: number }) => {
+    if (!bot || lightSaving) return;
+    setLightSaving(true);
+    try {
+      const data = await fetchJson<{ profile: { enabled: boolean; maxSteps: number } }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/light`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(next),
+        }
+      );
+      setLightProfile(data.profile);
+      notify(
+        data.profile.enabled
+          ? "Perfil leve ligado — vale já no próximo passo do bot"
+          : "Perfil leve desligado",
+        "success"
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Falha ao salvar perfil leve.", "error");
+    } finally {
+      setLightSaving(false);
+    }
+  };
 
   const modelOptions = useMemo(() => cloudModelOptions(), []);
 
@@ -560,6 +616,56 @@ export default function BotEditorPage() {
               );
             })}
           </ul>
+        </Section>
+
+        <Section
+          title="Bot leve (serverless)"
+          hint="Execução na fila durável gratuita existente (Vercel/Actions + Neon), sem serviço novo. Ligado, o bot perde computador/navegador, terminal, arquivos, exportações e conectores — mesmo marcados acima — e ganha um teto de passos de modelo por execução. A agenda 07/13/19 continua valendo quando ligada."
+        >
+          <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--base)]/40 p-3">
+            <input
+              type="checkbox"
+              checked={lightProfile.enabled}
+              disabled={lightSaving || bot.status !== "active" || bot.isArchived}
+              onChange={(e) =>
+                void saveLightProfile({ ...lightProfile, enabled: e.target.checked })
+              }
+              className="mt-0.5 h-4 w-4 accent-[var(--selo)]"
+              data-testid="bot-light-toggle"
+            />
+            <span className="min-w-0">
+              <span className="block text-xs font-semibold text-[var(--text-primary)]">
+                Perfil leve {lightProfile.enabled ? "ligado" : "desligado"}
+              </span>
+              <span className="mt-0.5 block text-[11px] text-[var(--text-muted)]">
+                Só raciocínio e notas de trabalho (se já habilitadas). Se o objetivo exigir
+                ferramenta fora do perfil, o bot registra o bloqueio em vez de simular.
+                {bot.status !== "active" || bot.isArchived
+                  ? " Ative o bot para ligar o perfil leve."
+                  : ""}
+              </span>
+            </span>
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Teto de passos de modelo por execução (1 a {LIGHT_BOT_MAX_STEPS})
+            </span>
+            <select
+              value={lightProfile.maxSteps}
+              disabled={lightSaving}
+              onChange={(e) =>
+                void saveLightProfile({ ...lightProfile, maxSteps: Number(e.target.value) })
+              }
+              className={fieldClass}
+              data-testid="bot-light-max-steps"
+            >
+              {Array.from({ length: LIGHT_BOT_MAX_STEPS }, (_, i) => i + 1).map((n) => (
+                <option key={n} value={n}>
+                  {n} passos
+                </option>
+              ))}
+            </select>
+          </label>
         </Section>
 
         <Section

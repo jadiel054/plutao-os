@@ -17,7 +17,7 @@
 
 import { randomUUID } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
-import { executions, missions, tasks } from "@plutao/db";
+import { executions, missions, tasks, users } from "@plutao/db";
 import { getDb } from "@/lib/db";
 import { parseEvidence, type EvidenceItem } from "@/lib/missions/ownership";
 import { getOwnedExecution } from "@/lib/runtime/service";
@@ -33,6 +33,12 @@ import { sanitizeText } from "@/lib/security/sanitize";
 import { loadAgentIdentity } from "@/lib/agente/identity";
 import { resolveSpecialistPolicy } from "@/lib/missions/specialistProfiles";
 import { buildDurableBotPrompt, parseBotMissionContext, runtimeToolsForBot } from "@/lib/bots/runtime";
+import {
+  defaultLightBotProfile,
+  lightBotProfileFromPreferences,
+  lightBotStepBudgetExceeded,
+  type LightBotProfile,
+} from "@/lib/bots/lightBot";
 import type { ToolName } from "@/lib/runtime/tools/types";
 import type { ModelConfig, ModelMessage, ModelStepResult } from "./types";
 import type { ModelMode } from "@plutao/domain";
@@ -57,6 +63,8 @@ type CheckpointShape = {
     primaryModel?: string;
   };
   modelMode?: ModelMode;
+  /** Perfil leve: passos de modelo já gastos nesta execução. */
+  lightBotSteps?: number;
   localModelId?: string;
   localModelStatus?: "idle" | "loading" | "loaded" | "error";
   missionGraphRuntime?: { activeNodeId?: string | null; [key: string]: unknown };
@@ -150,7 +158,44 @@ export async function runModelStep(
   if (!mission) return { error: "NOT_FOUND" as const };
   const botMissionContext = parseBotMissionContext(mission.context);
   const durableBot = botMissionContext.bot;
-  const botAllowedTools = durableBot ? runtimeToolsForBot(durableBot.tools) : null;
+  // Perfil leve serverless: lido das preferências em tempo de execução
+  // (vale p/ manual, agenda, delegação e inbox; ligar/desligar vale no
+  // próximo passo). Falha de leitura degrada com log para o perfil
+  // normal do bot — as ferramentas continuam limitadas pelo perfil do
+  // bot e pelos gates; o leve é teto de custo/escopo, não a fronteira
+  // de segurança.
+  let lightProfile: LightBotProfile = defaultLightBotProfile();
+  if (durableBot) {
+    try {
+      const ownerRows = await db
+        .select({ preferences: users.preferences })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      lightProfile = lightBotProfileFromPreferences(
+        ownerRows[0]?.preferences,
+        durableBot.botId
+      );
+    } catch (e) {
+      console.error("[runModelStep] leitura do perfil leve falhou (segue perfil normal)", e);
+    }
+  }
+  const lightActive = Boolean(durableBot && lightProfile.enabled);
+  const botAllowedTools = durableBot
+    ? runtimeToolsForBot(durableBot.tools, { light: lightActive })
+    : null;
+  // Teto de passos do perfil leve: para ANTES de chamar o modelo de
+  // novo (cota gratuita), com código nomeado — o DoD decide o desfecho.
+  if (lightActive) {
+    const cpBefore = asCp(execution.checkpoint);
+    if (lightBotStepBudgetExceeded(lightProfile, cpBefore.lightBotSteps)) {
+      return {
+        error: "LIGHT_BOT_STEP_BUDGET_EXCEEDED" as const,
+        code: "LIGHT_BOT_STEP_BUDGET_EXCEEDED",
+        detail: `Perfil leve: teto de ${lightProfile.maxSteps} passos de modelo por execução atingido. Aumente o teto (máx. 12) ou desligue o perfil leve para continuar.`,
+      };
+    }
+  }
 
   // Identidade canônica compartilhada com chat/MCP; falha de DB cai em Nix default.
   const agent = await loadAgentIdentity(userId);
@@ -292,7 +337,7 @@ export async function runModelStep(
         execution.missionId,
         specialist,
         durableBot
-          ? { name: durableBot.name, context: buildDurableBotPrompt(durableBot), allowedTools: botAllowedTools ?? [] }
+          ? { name: durableBot.name, context: buildDurableBotPrompt(durableBot, { lightProfile }), allowedTools: botAllowedTools ?? [] }
           : null
       ),
     },
@@ -391,6 +436,14 @@ export async function runModelStep(
 
   const nextCp: CheckpointShape = {
     ...cp,
+    ...(lightActive
+      ? {
+          lightBotSteps:
+            (typeof cp.lightBotSteps === "number" && cp.lightBotSteps > 0
+              ? Math.floor(cp.lightBotSteps)
+              : 0) + 1,
+        }
+      : {}),
     step: "model_step",
     stepIndex,
     taskId: execution.currentTaskId,

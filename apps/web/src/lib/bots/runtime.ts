@@ -1,5 +1,10 @@
 import type { BotRecord } from "./context";
 import { botAllowsComputer, normalizeBotToolIds } from "./constants";
+import {
+  LIGHT_BOT_EXCLUDED,
+  lightBotToolIds,
+  type LightBotProfile,
+} from "./lightBot";
 import { buildBotFilesBlock, type BotFileContextEntry } from "./botFiles";
 import { buildBotSkillsBlock, normalizeBotSkillSlugs, type EnabledBotSkill } from "./skills";
 import type { ToolName } from "@/lib/runtime/tools/types";
@@ -66,12 +71,19 @@ function parseKnowledge(raw: unknown): Array<{ title: string; content: string }>
   );
 }
 
-export function runtimeToolsForBot(botTools: unknown): ToolName[] {
+export function runtimeToolsForBot(
+  botTools: unknown,
+  opts: { light?: boolean } = {}
+): ToolName[] {
+  // Perfil leve serverless: interseção com a allowlist leve ANTES do
+  // mapeamento — computador/processo/arquivos/conectores somem mesmo
+  // ligados no perfil do bot, e nada é adicionado que ele não tinha.
+  const ids = opts.light ? lightBotToolIds(botTools) : parseBotTools(botTools);
   const tools = new Set<ToolName>();
-  for (const id of parseBotTools(botTools)) {
+  for (const id of ids) {
     for (const tool of TOOL_MAP[id] ?? []) tools.add(tool);
   }
-  if (botAllowsComputer(botTools)) tools.add("computer");
+  if (!opts.light && botAllowsComputer(botTools)) tools.add("computer");
   return [...tools];
 }
 
@@ -215,13 +227,20 @@ export function parseBotMissionContext(raw: unknown): DurableBotContext {
   }
 }
 
-export function buildDurableBotPrompt(bot: DurableBotProfile): string {
-  const tools = runtimeToolsForBot(bot.tools);
+export function buildDurableBotPrompt(
+  bot: DurableBotProfile,
+  opts: { lightProfile?: LightBotProfile | null } = {}
+): string {
+  const light = opts.lightProfile?.enabled ? opts.lightProfile : null;
+  const tools = runtimeToolsForBot(bot.tools, { light: Boolean(light) });
   const blocks = [
     `IDENTIDADE DO BOT: Você é ${bot.name}, um trabalhador digital especializado independente da Nix. Não se apresente como Nix.`,
     bot.description ? `PROPÓSITO: ${bot.description}` : "",
     `INSTRUÇÕES DO BOT:\n${bot.instructions || "Siga o objetivo desta missão com precisão e comunique limitações honestamente."}`,
     `FERRAMENTAS AUTORIZADAS NESTA MISSÃO: ${tools.length ? tools.join(", ") : "nenhuma"}. A lista é um teto, não uma autorização adicional.`,
+    light
+      ? `PERFIL LEVE SERVERLESS ATIVO: sem ${LIGHT_BOT_EXCLUDED.join(", ")}. Teto de ${light.maxSteps} passos de modelo nesta execução — planeje para concluir dentro do teto e, se o objetivo exigir ferramenta fora do perfil, registre o bloqueio honestamente em vez de simular.`
+      : "",
     bot.memoryEnabled ? "Use o contexto/evidências desta missão como memória operacional." : "Não use contexto ou histórico de outras missões; considere apenas esta missão e os dados nela fornecidos.",
     bot.memories?.length
       ? [
