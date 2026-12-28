@@ -214,10 +214,7 @@ describe("POST release gateOutcome", () => {
 describe("POST takeover/release sem sessão (PR-4)", () => {
   it("takeover sessão caída reabre e assume nela", async () => {
     h.cas = { ok: false, controller: "agent", reason: "SESSION_NOT_FOUND" };
-    h.ensureSession.mockResolvedValue({ id: "sessao-nova" });
     // Segunda chamada do CAS (após reabrir) sucede.
-    const orig = h.cas;
-    let calls = 0;
     h.ensureSession.mockImplementation(async () => {
       h.cas = { ok: true, controller: "human" };
       return { id: "sessao-nova" };
@@ -226,7 +223,6 @@ describe("POST takeover/release sem sessão (PR-4)", () => {
     expect(res.status).toBe(200);
     expect(h.ensureSession).toHaveBeenCalledTimes(1);
     expect(h.takeCalls).toBe(2);
-    void orig; void calls;
   });
 
   it("takeover sem sessão e sem reabrir → 409 nomeado, sem evento fantasma", async () => {
