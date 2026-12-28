@@ -63,7 +63,7 @@ import { isHumanInControl } from "./buildRunner";
 import { attemptAssistedLogin } from "./assistedLogin";
 import { classifyDomLogin, isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import {
-  cookieBannerAcceptLabel,
+  interstitialNextClick,
   formatPageSnapshotDiff,
   isPasswordElement,
   matchPageElement,
@@ -71,7 +71,7 @@ import {
   type PageSnapshot,
 } from "@/lib/computer/pageRead";
 import { checkDestructiveAction, destructiveAuditLine } from "./destructiveAction";
-import { detectHumanChallenge } from "./agentLoopState";
+import { detectHumanChallenge, objectiveRequiresAccount } from "./agentLoopState";
 import { emitObservation } from "@/lib/events/appendConversationEvent";
 import { isLoginScreen } from "@/lib/computer/urlGuard";
 import { gatePlatformLabel } from "@/lib/computer/sessionPhase";
@@ -1384,18 +1384,33 @@ export async function runComputerAgentStep(opts: {
     let afterSnapshot = sessionLostDuringAction ? null : await collectSnapshot();
     // Banner de cookies: dispensa clicando aceitar (nunca fica mudo no
     // quadro); se o clique falhar, nomeia no detalhe para o próximo passo.
-    const cookieAccept = cookieBannerAcceptLabel(afterSnapshot);
-    if (cookieAccept !== null) {
-      let dismissed = false;
-      if (cookieAccept && sessionRef.current.clickElement) {
-        const outcome = await sessionRef.current.clickElement({ label: cookieAccept }).catch(() => null);
-        dismissed = Boolean(outcome?.clicked);
-        if (dismissed) afterSnapshot = (await collectSnapshot()) ?? afterSnapshot;
+    // Intersticial determinístico (Shopee 2026-12-28): idioma →
+    // cookies → Entre até login real, sem loop do modelo até timeout.
+    // Teto 4 cliques; formulário real (senha) nunca clica; Entre só
+    // quando o objetivo exige conta. Falha nomeia e para o avanço.
+    for (let hop = 0; hop < 4 && afterSnapshot && sessionRef.current.clickElement; hop++) {
+      const next = interstitialNextClick(afterSnapshot, {
+        wantsAccount: objectiveRequiresAccount(`${parsed.objective ?? ""} ${parsed.currentStep ?? ""} ${parsed.nextAction ?? ""}`),
+      });
+      if (!next) break;
+      const outcome = await sessionRef.current.clickElement({ label: next.label }).catch(() => null);
+      if (!outcome?.clicked) {
+        const note = `intersticial ${next.kind} visível mas clique em "${next.label}" não executou`;
+        elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
+        break;
       }
-      const note = dismissed
-        ? "banner de cookies dispensado"
-        : "banner de cookies visível na página (aceitar cookies para dispensar)";
+      const note = next.kind === "language" ? "seletor de idioma dispensado (Português (BR))"
+        : next.kind === "cookies" ? "banner de cookies dispensado"
+        : `clicou "${next.label}" rumo ao login`;
       elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
+      afterSnapshot = (await collectSnapshot()) ?? afterSnapshot;
+      if (next.kind === "enter") {
+        const url = afterSnapshot?.url ?? result?.pageUrl ?? null;
+        const hasPassword = afterSnapshot?.elements.some((el) => (el.inputType ?? "").toLowerCase() === "password");
+        if (result && url) result = { ...result, pageUrl: url, pageTitle: afterSnapshot?.title ?? result.pageTitle,
+          isLogin: Boolean(result.isLogin || hasPassword || isLoginScreen(url, afterSnapshot?.title)) };
+        break;
+      }
     }
     const challenge = detectHumanChallenge({
       text: afterSnapshot?.text ?? pageSnapshotText,

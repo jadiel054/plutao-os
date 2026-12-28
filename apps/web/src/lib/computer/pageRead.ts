@@ -245,10 +245,37 @@ export function cookieBannerAcceptLabel(
   const accept = snapshot.elements.find((el) => {
     const label = normalizeLabel(safeElementLabel(el));
     return (
-      /aceitar( todos| cookies)?$|accept( all| cookies)?$|concordo|entendi|ok, entendi/.test(label) &&
+      /aceitar( todos)?( os)?( cookies)?$|accept( all)?( cookies)?$|concordo|entendi|ok, entendi/.test(label) &&
       (mentionsCookies || /cookie/.test(label))
     );
   });
   if (accept) return safeElementLabel(accept);
   return mentionsCookies ? "" : null;
+}
+
+/**
+ * Próximo clique determinístico de intersticial (Shopee 2026-12-28):
+ * idioma → cookies → Entre (só objetivo de conta). Sem depender do
+ * modelo repetir read até timeout; formulário real não clica nada.
+ */
+export function interstitialNextClick(
+  snapshot: Pick<PageSnapshot, "text" | "elements"> | null | undefined,
+  opts: { wantsAccount: boolean }
+): { label: string; kind: "language" | "cookies" | "enter" } | null {
+  if (!snapshot) return null;
+  const labels = snapshot.elements.map((el) => safeElementLabel(el));
+  const norm = labels.map(normalizeLabel);
+  const hasPassword = snapshot.elements.some(isPasswordElement);
+  if (hasPassword) return null;
+  const langIdx = norm.findIndex((l) => l === "portugues (br)");
+  if (langIdx >= 0 && norm.some((l) => l === "english")) {
+    return { label: labels[langIdx]!, kind: "language" };
+  }
+  const cookie = cookieBannerAcceptLabel(snapshot);
+  if (cookie) return { label: cookie, kind: "cookies" };
+  if (opts.wantsAccount) {
+    const enterIdx = norm.findIndex((l) => ["entre", "entrar", "acesse", "acesse sua conta", "login"].includes(l));
+    if (enterIdx >= 0) return { label: labels[enterIdx]!, kind: "enter" };
+  }
+  return null;
 }

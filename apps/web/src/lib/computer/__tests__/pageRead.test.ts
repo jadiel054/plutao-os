@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   cookieBannerAcceptLabel,
+  interstitialNextClick,
   diffPageSnapshots,
   formatPageSnapshot,
   formatPageSnapshotDiff,
@@ -160,5 +161,23 @@ describe("cookieBannerAcceptLabel", () => {
     expect(
       cookieBannerAcceptLabel({ text: "Olá! Acesse sua conta", elements: [] })
     ).toBeNull();
+  });
+});
+
+describe("interstitialNextClick Shopee 2026-12-28", () => {
+  const el=(index:number,label:string,inputType?:string)=>({index,tag:inputType?"input":"button",role:"button",label,inputType:inputType??null,labelSource:"text" as const});
+  it("idioma primeiro, cookies Aceitar todos os cookies, depois Entre", () => {
+    const snap={text:"Selecione seu idioma Aceitar todos os cookies",elements:[el(1,"Português (BR)"),el(2,"English"),el(3,"Aceitar todos os cookies"),el(4,"Entre")]};
+    expect(interstitialNextClick(snap,{wantsAccount:true})).toEqual({label:"Português (BR)",kind:"language"});
+    expect(cookieBannerAcceptLabel(snap)).toBe("Aceitar todos os cookies");
+    const semIdioma={text:snap.text,elements:snap.elements.slice(2)};
+    expect(interstitialNextClick(semIdioma,{wantsAccount:true})?.kind).toBe("cookies");
+    const home={text:"Shopee",elements:[el(4,"Entre")]};
+    expect(interstitialNextClick(home,{wantsAccount:true})).toEqual({label:"Entre",kind:"enter"});
+    expect(interstitialNextClick(home,{wantsAccount:false})).toBeNull();
+  });
+  it("formulário real de login não clica nada", () => {
+    const login={text:"Entre",elements:[el(1,"Email","email"),el(2,"Senha","password"),el(3,"Entre")]};
+    expect(interstitialNextClick(login,{wantsAccount:true})).toBeNull();
   });
 });
