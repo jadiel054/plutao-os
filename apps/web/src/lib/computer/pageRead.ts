@@ -266,14 +266,16 @@ export function interstitialNextClick(
   const labels = snapshot.elements.map((el) => safeElementLabel(el));
   const norm = labels.map(normalizeLabel);
   const hasPassword = snapshot.elements.some(isPasswordElement);
-  if (hasPassword) return null;
+  // Overlay sobre o formulário real (Shopee pós-#376): idioma/cookies
+  // dispensam mesmo com senha na tela, antes do card seguro; só o
+  // clique "Entre" é barrado em formulário real.
   const langIdx = norm.findIndex((l) => l === "portugues (br)");
   if (langIdx >= 0 && norm.some((l) => l === "english")) {
     return { label: labels[langIdx]!, kind: "language" };
   }
   const cookie = cookieBannerAcceptLabel(snapshot);
   if (cookie) return { label: cookie, kind: "cookies" };
-  if (opts.wantsAccount) {
+  if (opts.wantsAccount && !hasPassword) {
     const enterIdx = norm.findIndex((l) => ["entre", "entrar", "acesse", "acesse sua conta", "login"].includes(l));
     if (enterIdx >= 0) return { label: labels[enterIdx]!, kind: "enter" };
   }

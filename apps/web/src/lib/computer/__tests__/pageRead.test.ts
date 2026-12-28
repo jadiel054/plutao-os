@@ -180,4 +180,12 @@ describe("interstitialNextClick Shopee 2026-12-28", () => {
     const login={text:"Entre",elements:[el(1,"Email","email"),el(2,"Senha","password"),el(3,"Entre")]};
     expect(interstitialNextClick(login,{wantsAccount:true})).toBeNull();
   });
+  it("idioma/cookies sobre formulário real dispensam antes do card", () => {
+    const login={text:"Selecione seu idioma Usamos cookies Aceitar todos os cookies",elements:[el(1,"Português (BR)"),el(2,"English"),el(3,"Aceitar todos os cookies"),el(4,"Email","email"),el(5,"Senha","password"),el(6,"ENTRAR")]};
+    expect(interstitialNextClick(login,{wantsAccount:true})).toEqual({label:"Português (BR)",kind:"language"});
+    const semIdioma={text:login.text,elements:login.elements.slice(2)};
+    expect(interstitialNextClick(semIdioma,{wantsAccount:true})?.kind).toBe("cookies");
+    const limpo={text:"Entrar",elements:login.elements.slice(3)};
+    expect(interstitialNextClick(limpo,{wantsAccount:true})).toBeNull();
+  });
 });
