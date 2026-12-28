@@ -290,11 +290,11 @@ describe("runComputerAgentStep — pausa e fail-safe do controle", () => {
     });
   });
 
-  it("sem sessão disponível → SESSION_UNAVAILABLE com mensagem honesta", async () => {
+  it("cota esgotada → QUOTA_EXHAUSTED tipado, nunca SESSION_UNAVAILABLE genérico", async () => {
     h.ensureSession.mockResolvedValue(null);
     h.reserve.mockResolvedValue({ ok: false, reason: "QUOTA_EXHAUSTED" });
     const result = await runComputerAgentStep({ ...BASE, input: JSON.stringify({ kind: "navigate", url: "https://portal.test" }) });
-    expect(result).toMatchObject({ ok: false, error: "SESSION_UNAVAILABLE" });
+    expect(result).toMatchObject({ ok: false, error: "QUOTA_EXHAUSTED" });
   });
 
   it("ação ok → ACTION_OK e checkpoint salvo com objetivo/próximo passo", async () => {
@@ -592,6 +592,42 @@ describe("sessão cai/sem sessão — card só com sessão viva (Shopee 2026-12-
     expect(result).toMatchObject({ ok: false, error: "SESSION_UNAVAILABLE" });
     expect(h.requestHumanIntervention).not.toHaveBeenCalled();
     expect(h.executeAction).not.toHaveBeenCalled();
+  });
+
+  it("SESSION_LIMIT chega tipado, sem retentativas inúteis nem 'sessão caiu'", async () => {
+    h.ensureSession.mockResolvedValue(null);
+    h.reserve.mockResolvedValue({
+      ok: false,
+      reason: "SESSION_LIMIT",
+      detail: "O computador está aberto em outra conversa sob o seu controle.",
+    });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({
+        kind: "navigate",
+        url: "https://shopee.com.br/buyer/login",
+        objective: "entrar na Shopee",
+        explicitNewRequest: true,
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, error: "SESSION_LIMIT" });
+    expect((result as { message?: string }).message).toContain("outra conversa");
+    expect((result as { message?: string }).message).not.toContain("caiu");
+    // Uma aquisição só: limite não muda em 800/1600ms.
+    expect(h.reserve.mock.calls.length).toBe(1);
+    expect(h.requestHumanIntervention).not.toHaveBeenCalled();
+  });
+
+  it("QUOTA_EXHAUSTED chega tipado com recuperação em pt-BR", async () => {
+    h.ensureSession.mockResolvedValue(null);
+    h.reserve.mockResolvedValue({ ok: false, reason: "QUOTA_EXHAUSTED" });
+    const result = await runComputerAgentStep({
+      ...BASE,
+      input: JSON.stringify({ kind: "navigate", url: "https://example.com/", objective: "ler" }),
+    });
+    expect(result).toMatchObject({ ok: false, error: "QUOTA_EXHAUSTED" });
+    expect((result as { message?: string }).message).toContain("cota gratuita");
+    expect(h.reserve.mock.calls.length).toBe(1);
   });
 
   it("sem login conhecido sem sessão → SESSION_UNAVAILABLE honesta, nenhum gate inventado", async () => {

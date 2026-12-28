@@ -169,7 +169,7 @@ describe("Execução cross-instance — dois gerenciadores, um store (Neon lógi
     const first = await a.reserve(base);
     expect(first.ok).toBe(true);
     const racing = await b.reserve({ conversationId: "conv-2", userId: "user-2" });
-    expect(racing).toEqual({ ok: false, reason: "SESSION_LIMIT" });
+    expect(racing).toMatchObject({ ok: false, reason: "SESSION_LIMIT", elsewhere: { blockedBy: "other_user", canTransfer: false } });
     expect(store.describe()).toEqual({ mode: "memory", degraded: false });
   });
 

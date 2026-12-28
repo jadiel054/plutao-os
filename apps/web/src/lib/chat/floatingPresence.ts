@@ -247,6 +247,8 @@ export function deriveBrowserCardView(input: {
   gatePlatform?: string | null;
   runStatus?: string | null;
   lastGateClosed?: { outcome: string; at: string } | null;
+  /** Sessão genérica viva em outra conversa (vaga única ocupada). */
+  elsewhere?: boolean;
 }): BrowserCardView {
   const { sessionStatus, controller, hasFrame, browserToolExecuting } = input;
   const presence = deriveComputerPresence({
@@ -267,6 +269,16 @@ export function deriveBrowserCardView(input: {
   });
 
   if (!presence.live && !browserToolExecuting) {
+    // Ocupado em outra conversa é estado visível e nomeado — nunca
+    // some como se estivesse desligado (reteste pós-#378).
+    if (input.elsewhere) {
+      return {
+        visible: true,
+        statusLabel: "Aberto em outra conversa",
+        hasFrame: false,
+        framePlaceholder: "Encerre a sessão anterior pelo painel para ligar aqui.",
+      };
+    }
     return { visible: false, statusLabel: "", hasFrame: false, framePlaceholder: "" };
   }
 

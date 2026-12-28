@@ -597,8 +597,21 @@ export async function attemptBuildStepModel(opts: {
     messages: ModelMessage[]
   ) => Promise<ModelStepResult>;
   fallbackConfigs?: (primary: ModelConfig) => ModelConfig[];
+  /** Vazio sem tool = falha da rota: avança p/ contingência (loop browser). */
+  emptyIsFailure?: boolean;
 }): Promise<BuildStepModelAttempt> {
-  const complete = opts.complete ?? chatCompletion;
+  const rawComplete = opts.complete ?? chatCompletion;
+  const complete = async (config: ModelConfig, messages: ModelMessage[]) => {
+    const value = await rawComplete(config, messages);
+    if (opts.emptyIsFailure && !value.toolProposal && !value.content?.trim()) {
+      const error = new Error("EMPTY_MODEL_STEP: modelo devolveu passo vazio sem ferramenta") as Error & {
+        code?: string;
+      };
+      error.code = "EMPTY_MODEL_STEP";
+      throw error;
+    }
+    return value;
+  };
   const fallbacks =
     opts.autoFallback === false
       ? []
@@ -612,6 +625,7 @@ export async function attemptBuildStepModel(opts: {
     })),
     shouldFallback: (err) =>
       shouldAttemptModelFallback(err) ||
+      (err as { code?: string } | null)?.code === "EMPTY_MODEL_STEP" ||
       /tool choice is none|called a tool/i.test(
         err instanceof Error ? err.message : String(err ?? "")
       ),
@@ -767,6 +781,9 @@ export async function runChatBuildFlow(opts: {
   let pausedForHuman = false;
   let waitingGate: { gateId: string; provider: string; capability: string } | null = null;
   let nudgedEmptyResponse = false;
+  let emptyModelRetryUsed = false;
+  /** Último erro nomeado de ferramenta (desfecho nomeia ele, não o sintoma). */
+  let lastNamedToolFailure: string | null = null;
   let modelFailed = false;
   let modelRetriesUsed = 0;
   // Máquina de estados do loop (browser): parada dura em login/humano,
@@ -1008,6 +1025,30 @@ export async function runChatBuildFlow(opts: {
           loopState = "esperando_humano";
         }
       }
+      // Falha determinística passa pela MESMA classificação das tools
+      // do modelo (fluxo completo 2026-12-28): limite/ocupado bloqueia
+      // nomeando a causa, sem depender do modelo propor de novo nem
+      // virar "resposta vazia" no desfecho.
+      if (!result.ok && !stoppedByUser && !redirectedByUser) {
+        const message = (result as { message?: string }).message;
+        lastNamedToolFailure = message?.trim() || result.error;
+        const recovery = classifyRecovery({
+          error: result.error,
+          message,
+          snapshotText: loopEvidence.snapshotText,
+          pageUrl: loopEvidence.pageUrl,
+          pageTitle: loopEvidence.pageTitle,
+          repeatCount: 1,
+          maxRepeats: 3,
+        });
+        if (recovery.action === "blocked") {
+          blockedReason = recovery.reason;
+          loopState = "bloqueado_nomeado";
+        } else if (recovery.action === "waiting_human") {
+          waitingHuman = true;
+          loopState = "esperando_humano";
+        }
+      }
       toolContextMessages.push({
         role: "user",
         content: result.ok
@@ -1136,6 +1177,38 @@ export async function runChatBuildFlow(opts: {
     // nem a ferramenta proposta são aproveitadas.
     if (await checkStoppedByUser()) break;
 
+    // Vazio sem tool no loop browser = falha da rota (fluxo completo
+    // 2026-12-28): retry no modelo PRINCIPAL (não no barato do passo)
+    // e, persistindo vazio, a cadeia de contingência — vazio nunca é
+    // "sucesso" que mascara o erro real da ferramenta.
+    if (
+      browserMode &&
+      !step.toolProposal &&
+      !step.content?.trim() &&
+      !emptyModelRetryUsed &&
+      activeModelConfig
+    ) {
+      emptyModelRetryUsed = true;
+      const retry = await attemptBuildStepModel({
+        config: activeModelConfig,
+        messages: [
+          ...modelMessages,
+          {
+            role: "user" as const,
+            content:
+              "Sua saída anterior veio vazia. Execute agora o próximo passo com a tool \"computer\" (JSON puro) a partir da tela já lida, ou declare o bloqueio concreto que encontrou.",
+          },
+        ],
+        autoFallback: opts.autoModelFallback,
+        emptyIsFailure: true,
+      }).catch(() => null);
+      if (retry?.ok) {
+        step = retry.value;
+        if (retry.usedConfig) activeModelConfig = retry.usedConfig;
+      }
+      if (await checkStoppedByUser()) break;
+    }
+
     if (!step.toolProposal) {
       // Resposta vazia sem tool (modelo mudo): uma segunda chance com
       // empurrão explícito antes de declarar falha — era o fim silencioso
@@ -1187,6 +1260,7 @@ export async function runChatBuildFlow(opts: {
           evidence: loopEvidence,
           nudges: loopNudges,
           maxNudges: 3,
+          lastToolFailure: lastNamedToolFailure,
         });
         if (evaluation.decision === "continue") {
           loopNudges++;
@@ -1368,6 +1442,8 @@ export async function runChatBuildFlow(opts: {
     // mesma falha repetida vira bloqueio nomeado (anti-loop-infinito);
     // controle humano/login espera você, sem insistência cega.
     if (browserMode && !result.ok) {
+      lastNamedToolFailure =
+        (result as { message?: string }).message?.trim() || result.error;
       const fingerprint = failureFingerprint(result.error, step.toolProposal.name);
       const repeats = (failureCounts.get(fingerprint) ?? 0) + 1;
       failureCounts.set(fingerprint, repeats);

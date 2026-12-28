@@ -143,6 +143,24 @@ export type FencedCloseOutcome =
 
 export type AttachOutcome = "ok" | "BUSY" | "NOT_FOUND";
 
+/**
+ * Transferência da vaga genérica (fluxo completo 2026-12-28): fechar a
+ * sessão anterior SÓ nas condições seguras, numa escrita atômica.
+ * `force` = ação explícita do dono ("encerrar anterior e ligar aqui",
+ * com confirmação na tela): dispensa ociosidade e espera de login, mas
+ * NUNCA dispensa ownership, controle do agente ou ausência de ação
+ * humana em voo — controle humano/outro usuário jamais são roubados.
+ */
+export type CloseGenericForTransferInput = {
+  sessionId: string;
+  userId: string;
+  /** Conversa que vai receber a vaga; a anterior precisa ser outra. */
+  excludeConversationId: string;
+  /** Ociosa = canal expirado e sem sinal desde este instante (ms). */
+  idleBefore: number;
+  force?: boolean;
+};
+
 export type StoreDescribe = { mode: "memory" | "neon"; degraded: boolean };
 
 export type RenewPatch = {
@@ -224,6 +242,16 @@ export type SessionStore = {
    * Fonte de recuperação entre instâncias para a sala do bot no Escritório.
    */
   findLiveByBot(userId: string, botId: string): Promise<SessionRecord | null>;
+  /** Sessão genérica viva da instalação (bot_id NULL), se houver. */
+  findLiveGeneric(): Promise<SessionRecord | null>;
+  /**
+   * Fecha a sessão genérica anterior para transferir a vaga, somente se
+   * TODAS as guardas seguirem verdadeiras na escrita (CAS): mesmo dono,
+   * outra conversa, controller do agente, sem ação humana em voo e —
+   * sem `force` — canal expirado/ocioso e sem espera de login pendente
+   * na conversa anterior. `false` = nada foi fechado.
+   */
+  closeGenericForTransfer(input: CloseGenericForTransferInput): Promise<boolean>;
   /**
    * Sessões do usuário (vivas e histórico), mais recentes primeiro.
    * Usado pelo workspace de Navegador — nunca expõe canal nem segredo.
@@ -282,6 +310,9 @@ export class MemorySessionStore implements SessionStore {
    * (boolean) continua aceita por compatibilidade e é normalizada para
    * `{archived, generation: 0}`.
    */
+  private hasPendingLoginGate:
+    | ((conversationId: string) => boolean | Promise<boolean>)
+    | null;
   private botLifecycle:
     | ((input: { userId: string; botId: string }) => BotLifecycle | null | Promise<BotLifecycle | null>)
     | null;
@@ -296,9 +327,12 @@ export class MemorySessionStore implements SessionStore {
       }) => BotLifecycle | null | Promise<BotLifecycle | null>;
       /** Forma antiga (rodada 6) — mantida por compatibilidade; vira generation 0. */
       isBotArchived?: (input: { userId: string; botId: string }) => boolean | Promise<boolean>;
+      /** Espera de login pendente por conversa (testes; no Neon é JOIN gates/runs). */
+      hasPendingLoginGate?: (conversationId: string) => boolean | Promise<boolean>;
     } = {}
   ) {
     this.now = options.now ?? Date.now;
+    this.hasPendingLoginGate = options.hasPendingLoginGate ?? null;
     if (options.botLifecycle) {
       this.botLifecycle = options.botLifecycle;
     } else if (options.isBotArchived) {
@@ -441,6 +475,43 @@ export class MemorySessionStore implements SessionStore {
       }
     }
     return null;
+  }
+
+  async findLiveGeneric(): Promise<SessionRecord | null> {
+    this.sweep();
+    for (const row of this.rows.values()) {
+      if (row.closedAt === null && isLiveStatus(row.status) && row.botId === null) {
+        return { ...row };
+      }
+    }
+    return null;
+  }
+
+  async closeGenericForTransfer(input: CloseGenericForTransferInput): Promise<boolean> {
+    this.sweep();
+    const row = this.rows.get(input.sessionId);
+    if (!isLiveRecord(row)) return false;
+    if (row.botId !== null || row.userId !== input.userId) return false;
+    if (row.conversationId === input.excludeConversationId) return false;
+    if (row.controller !== "agent") return false;
+    const now = this.now();
+    if (row.humanActionUntil !== null && row.humanActionUntil > now) return false;
+    if (!input.force) {
+      const channelLive = row.channelExpiresAt !== null && row.channelExpiresAt > now;
+      if (channelLive) return false;
+      if (row.lastSeenAt > input.idleBefore) return false;
+      if (this.hasPendingLoginGate && (await this.hasPendingLoginGate(row.conversationId))) {
+        return false;
+      }
+      // A leitura do gate yielda: re-deriva a linha antes de fechar
+      // (controle/ação humana podem ter mudado durante o await).
+      const current = this.rows.get(input.sessionId);
+      if (!isLiveRecord(current) || current.controller !== "agent") return false;
+      if (current.humanActionUntil !== null && current.humanActionUntil > this.now()) return false;
+      if (current.channelExpiresAt !== null && current.channelExpiresAt > this.now()) return false;
+    }
+    await this.close(input.sessionId, "closed", "sessão anterior encerrada para liberar o computador");
+    return true;
   }
 
   async listByUser(userId: string, limit = 20): Promise<UserSessionSummary[]> {
@@ -858,6 +929,63 @@ export class NeonSessionStore implements SessionStore {
     return row ? toRecord(row) : null;
   }
 
+  async findLiveGeneric(): Promise<SessionRecord | null> {
+    await this.assertTable();
+    await this.sweepExpired();
+    const result = (await this.db().execute(sql`
+      SELECT * FROM computer_sessions
+      WHERE bot_id IS NULL AND closed_at IS NULL
+        AND status IN ('creating', 'ready', 'reconnecting')
+      ORDER BY created_at DESC LIMIT 1
+    `)) as unknown as { rows: Row[] };
+    const row = result.rows?.[0];
+    return row ? toRecord(row) : null;
+  }
+
+  /**
+   * Fechamento p/ transferência em UM statement: todas as guardas são
+   * predicados do UPDATE (sem janela TOCTOU entre ler e fechar).
+   * Espera de login pendente = gate pending de login do run da conversa
+   * anterior ainda não expirado. Contabilização igual ao close().
+   */
+  async closeGenericForTransfer(input: CloseGenericForTransferInput): Promise<boolean> {
+    await this.assertTable();
+    const idleGuard = input.force
+      ? sql``
+      : sql`AND (channel_expires_at IS NULL OR channel_expires_at <= now())
+            AND last_seen_at <= ${new Date(input.idleBefore)}
+            AND NOT EXISTS (
+              SELECT 1 FROM gates g
+              JOIN runs r ON r.id = g.run_id
+              WHERE r.conversation_id::text = computer_sessions.conversation_id
+                AND g.status = 'pending'
+                AND g.kind IN ('login_password', 'login_code', 'manual_login')
+                AND (g.expires_at IS NULL OR g.expires_at > now())
+            )`;
+    const result = (await this.db().execute(sql`
+      UPDATE computer_sessions
+      SET status = 'closed', closed_at = now(), human_action_until = NULL,
+          human_action_token = NULL,
+          channel_instance = NULL, channel_expires_at = NULL,
+          units_used = GREATEST(
+            units_used,
+            CEIL(EXTRACT(EPOCH FROM (now() - created_at)) / ${UNIT_MS / 1000})::int
+          ),
+          error = 'sessão anterior encerrada para liberar o computador'
+      WHERE id = ${input.sessionId}
+        AND user_id = ${input.userId}
+        AND bot_id IS NULL
+        AND conversation_id <> ${input.excludeConversationId}
+        AND controller = 'agent'
+        AND (human_action_until IS NULL OR human_action_until <= now())
+        AND closed_at IS NULL
+        AND status IN ('creating', 'ready', 'reconnecting')
+        ${idleGuard}
+      RETURNING id
+    `)) as unknown as { rows: Row[] };
+    return Number(result.rows?.length ?? 0) > 0;
+  }
+
   async listByUser(userId: string, limit = 20): Promise<UserSessionSummary[]> {
     await this.assertTable();
     await this.sweepExpired();
@@ -1253,6 +1381,20 @@ export class ResilientSessionStore implements SessionStore {
     return this.run(
       (store) => store.findLiveByBot(userId, botId),
       (fallback) => fallback.findLiveByBot(userId, botId)
+    );
+  }
+
+  findLiveGeneric() {
+    return this.run(
+      (store) => store.findLiveGeneric(),
+      (fallback) => fallback.findLiveGeneric()
+    );
+  }
+
+  closeGenericForTransfer(input: CloseGenericForTransferInput) {
+    return this.run(
+      (store) => store.closeGenericForTransfer(input),
+      (fallback) => fallback.closeGenericForTransfer(input)
     );
   }
 

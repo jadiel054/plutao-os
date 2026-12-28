@@ -40,9 +40,15 @@ export type BrowserSessionPresence = {
   gatePlatform?: string | null;
   runStatus?: string | null;
   lastGateClosed?: { outcome: string; at: string } | null;
+  /** Sessão genérica em outra conversa (null = vaga livre/desta). */
+  elsewhere?: {
+    conversationId: string | null;
+    blockedBy: "other_user" | "human" | "active" | null;
+    canTransfer: boolean;
+  } | null;
 };
 
-const EMPTY: BrowserSessionPresence = { loaded: false, status: null, controller: null, frameSrc: "", frameAt: null, gateLoaded: false, gatePending: false, waitingLogin: false, gateKind: null, gatePlatform: null, runStatus: null, lastGateClosed: null };
+const EMPTY: BrowserSessionPresence = { loaded: false, status: null, controller: null, frameSrc: "", frameAt: null, gateLoaded: false, gatePending: false, waitingLogin: false, gateKind: null, gatePlatform: null, runStatus: null, lastGateClosed: null, elsewhere: null };
 const FRAME_MIN_INTERVAL_MS = 1500;
 
 /**
@@ -117,7 +123,11 @@ export function useBrowserSessionPresence(
         );
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as {
-          session?: { status?: string | null; controller?: string | null };
+          session?: {
+            status?: string | null;
+            controller?: string | null;
+            elsewhere?: BrowserSessionPresence["elsewhere"];
+          };
           controller?: string | null;
         };
         const status = data.session?.status ?? null;
@@ -128,9 +138,11 @@ export function useBrowserSessionPresence(
             : null;
         statusRef.current = status;
         setPresence((prev) => ({
+          ...prev,
           loaded: true,
           status,
           controller,
+          elsewhere: data.session?.elsewhere ?? null,
           // Quadro só vale para sessão viva; encerrada limpa a prévia.
           frameSrc: status === "ready" || status === "reconnecting" ? prev.frameSrc : "",
           frameAt: status === "ready" || status === "reconnecting" ? prev.frameAt : null,
@@ -216,6 +228,7 @@ export function BrowserSessionCard({ session, browserToolExecuting, onOpen }: Ca
     gatePlatform: session.gatePlatform,
     runStatus: session.runStatus,
     lastGateClosed: session.lastGateClosed,
+    elsewhere: Boolean(session.elsewhere),
   });
   if (!view.visible) return null;
 

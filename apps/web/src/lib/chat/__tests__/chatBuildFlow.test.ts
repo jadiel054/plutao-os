@@ -319,6 +319,26 @@ describe("attemptBuildStepModel — contingência por passo (restos 349)", () =>
     if (attempt.ok) expect(attempt.usedConfig).toBe(groq);
   });
 
+  it("vazio sem tool é falha da rota: contingência responde (emptyIsFailure)", async () => {
+    const tried: string[] = [];
+    const attempt = await attemptBuildStepModel({
+      config: primary,
+      messages: [{ role: "user", content: "continue" }],
+      fallbackConfigs: () => [groq],
+      emptyIsFailure: true,
+      complete: async (config) => {
+        tried.push(config.model);
+        if (config === primary) {
+          return { provider: "openai", model: config.model, content: "", toolProposal: null, latencyMs: 1 };
+        }
+        return okStep(config.model);
+      },
+    });
+    expect(attempt.ok).toBe(true);
+    expect(tried).toEqual(["modelo-primario", "openai/gpt-oss-20b"]);
+    if (attempt.ok) expect(attempt.usedConfig).toBe(groq);
+  });
+
   it("contingência desligada não tenta outra rota; cadeia esgotada falha nomeada uma vez", async () => {
     let calls = 0;
     const off = await attemptBuildStepModel({

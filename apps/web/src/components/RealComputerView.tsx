@@ -75,6 +75,13 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
   const [busy, setBusy] = useState(false);
   const [frameTimedOut, setFrameTimedOut] = useState(false);
   const [confirmingClose, setConfirmingClose] = useState(false);
+  /** Sessão genérica viva em outra conversa (vaga única ocupada). */
+  const [elsewhere, setElsewhere] = useState<{
+    conversationId: string | null;
+    blockedBy: "other_user" | "human" | "active" | null;
+    canTransfer: boolean;
+  } | null>(null);
+  const [confirmingTransfer, setConfirmingTransfer] = useState(false);
   // Controle local após assumir/devolver aqui (a fonte durável confirma
   // no próximo poll do pai; sem isto a tela ficava só leitura na sala).
   const [localController, setLocalController] = useState<"agent" | "human" | null>(null);
@@ -248,6 +255,11 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
           error?: string | null;
           unitsUsed?: number;
           activeElsewhere?: boolean;
+          elsewhere?: {
+            conversationId: string | null;
+            blockedBy: "other_user" | "human" | "active" | null;
+            canTransfer: boolean;
+          } | null;
           leaseExpiresAt?: number | null;
           channelOwner?: string | null;
           pageUrl?: string | null;
@@ -283,6 +295,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
         setLeaseExpiresAt(leaseRef.current);
       }
       setPersistDegraded(Boolean(data.session?.persist?.degraded));
+      setElsewhere(data.session?.elsewhere ?? null);
       // Com quadro na tela, "outra janela" é ruído contraditório.
       setChannelBusy(data.session?.channelOwner === "elsewhere" && !frameSrcRef.current);
       if (
@@ -296,33 +309,52 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
     }
   }, [startStream, stopStream]);
 
-  const startSession = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}/session`, {
-        method: "POST",
-      });
-      const data = (await res.json()) as {
-        session?: { status?: ComputerViewStatus; error?: string | null };
-        message?: string;
-        error?: string;
-      };
-      if (!res.ok) {
+  const startSession = useCallback(
+    async (action?: "close_previous_and_start") => {
+      setBusy(true);
+      setError(null);
+      setConfirmingTransfer(false);
+      try {
+        const res = await fetch(`/api/computer/${encodeURIComponent(conversationId)}/session`, {
+          method: "POST",
+          ...(action
+            ? {
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action }),
+              }
+            : {}),
+        });
+        const data = (await res.json()) as {
+          session?: {
+            status?: ComputerViewStatus;
+            error?: string | null;
+            elsewhere?: typeof elsewhere;
+          };
+          elsewhere?: typeof elsewhere;
+          message?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          // 409 com ação disponível não é "erro" mudo: o painel mostra
+          // onde o computador está e o botão de encerrar e ligar aqui.
+          setElsewhere(data.elsewhere ?? data.session?.elsewhere ?? null);
+          setStatus(data.elsewhere || data.session?.elsewhere ? "offline" : "error");
+          setError(data.message || data.error || "não foi possível conectar ao navegador remoto");
+          return;
+        }
+        setElsewhere(null);
+        statusRef.current = data.session?.status ?? "creating";
+        setStatus(statusRef.current);
+        startStream(conversationId);
+      } catch {
         setStatus("error");
-        setError(data.message || data.error || "não foi possível conectar ao navegador remoto");
-        return;
+        setError("falha de rede ao criar a sessão");
+      } finally {
+        setBusy(false);
       }
-      statusRef.current = data.session?.status ?? "creating";
-      setStatus(statusRef.current);
-      startStream(conversationId);
-    } catch {
-      setStatus("error");
-      setError("falha de rede ao criar a sessão");
-    } finally {
-      setBusy(false);
-    }
-  }, [conversationId, startStream]);
+    },
+    [conversationId, startStream]
+  );
 
   const closeSession = useCallback(async () => {
     setConfirmingClose(false);
@@ -438,7 +470,7 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
     <div className="rounded-xl border border-[var(--border)]/80 bg-[var(--base)]/40 p-2.5 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-          Tela do computador · {!loaded && !knownLive && !presence.waitingLogin ? "verificando…" : presence.waitingLogin ? presence.label : `${presence.computerLabel} · ${presence.controllerLabel}`}
+          Tela do computador · {!loaded && !knownLive && !presence.waitingLogin ? "verificando…" : presence.waitingLogin ? presence.label : elsewhere && !active ? "aberto em outra conversa" : `${presence.computerLabel} · ${presence.controllerLabel}`}
         </p>
         {leaseMsLeft !== null && active ? (
           <span className="text-[11px] text-[var(--text-muted)]">
@@ -470,7 +502,17 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
         <p className="text-[11px] text-[var(--text-muted)]">{browserStateLostHint}</p>
       ) : null}
 
-      {error && !frameSrc && !knownLive ? (
+      {elsewhere && !active ? (
+        <p className="text-[11px] text-[var(--text-muted)]">
+          {elsewhere.blockedBy === "human"
+            ? "O computador está aberto em outra conversa sob o seu controle. Devolva o controle ou encerre lá para ligar aqui — eu não encerro sem você."
+            : elsewhere.blockedBy === "other_user"
+              ? "O computador está ocupado por outra sessão agora. Tente de novo em instantes."
+              : "O computador está aberto em outra conversa. Você pode encerrar a anterior e ligar aqui — páginas e logins da sessão anterior não são preservados."}
+        </p>
+      ) : null}
+
+      {error && !frameSrc && !knownLive && !elsewhere ? (
         <p className="text-[11px] text-[var(--danger, #b91c1c)]">
           {plainComputerError(error) ?? error}
         </p>
@@ -515,14 +557,46 @@ export function RealComputerView({ conversationId, controller, knownStatus, hide
 
       <div className="flex flex-wrap items-center gap-1.5">
         {(loaded || knownStatus != null) && !active && displayStatus !== "creating" && displayStatus !== "reconnecting" ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void startSession()}
-            className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
-          >
-            Ligar computador
-          </button>
+          elsewhere && elsewhere.blockedBy !== "other_user" && elsewhere.blockedBy !== "human" ? (
+            confirmingTransfer ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void startSession("close_previous_and_start")}
+                  className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Confirmar: encerrar anterior e ligar aqui
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmingTransfer(false)}
+                  className="min-h-11 px-4 py-2 rounded-lg border border-[var(--border)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmingTransfer(true)}
+                className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                Encerrar anterior e ligar aqui
+              </button>
+            )
+          ) : elsewhere ? null : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void startSession()}
+              className="min-h-11 px-4 py-2 rounded-lg bg-[var(--selo)] text-[var(--base)] text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+            >
+              Ligar computador
+            </button>
+          )
         ) : null}
         {displayStatus === "reconnecting" ? (
           <button

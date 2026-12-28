@@ -599,7 +599,9 @@ export function AgentComputerPanel({ conversationId, missionId, executing }: Pro
                     : presence.label === "verificando o estado…"
                       ? "verificando…"
                       : !browserLive
-                        ? "sem sessão ativa"
+                        ? browserPresence.elsewhere
+                          ? "aberto em outra conversa"
+                          : "sem sessão ativa"
                         : presence.humanInControl
                           ? "você no controle"
                           : "agente no controle"}
