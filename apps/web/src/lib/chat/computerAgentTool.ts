@@ -761,6 +761,10 @@ export async function runComputerAgentStep(opts: {
     // indisponível — mesma verdade da sala e do chat principal.
     await new Promise((resolve) => setTimeout(resolve, 800));
     session = await acquireSession();
+    if (!session) {
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      session = await acquireSession();
+    }
   }
   if (!session) {
     await ephemeralRef.current?.close().catch(() => undefined);
@@ -771,85 +775,10 @@ export async function runComputerAgentStep(opts: {
     // intacta: ML nunca oferece método/cofre, e sem sessão nenhuma
     // tela foi verificada para coletar credencial). Não-ML idem:
     // card nomeado + orientação manual nesta conversa.
-    const loginTarget = sessionLostLoginTarget(
-      parsed,
-      (await getLatestCheckpoint(opts.conversationId).catch(() => null))?.pageUrl
-    );
-    if (loginTarget) {
-      if (opts.flowStartedAtMs !== undefined) {
-        let stopped = false;
-        try {
-          stopped = await conversationStoppedAfter(
-            opts.conversationId,
-            opts.flowStartedAtMs
-          );
-        } catch {
-          return toolFailure(
-            tool,
-            "RUN_STATE_UNAVAILABLE",
-            "Não consegui confirmar se você pediu para parar — nenhuma espera foi criada; tente de novo."
-          );
-        }
-        if (stopped) return toolFailure(tool, "STOPPED_BY_USER", RUN_STOPPED_MESSAGE);
-      }
-      const platform = gatePlatformLabel(loginTarget.targetUrl);
-      const where = loginPlatformPhrase(platform);
-      const reason =
-        `A sessão do navegador caiu antes de abrir o login${where}. ` +
-        "Login manual direto no navegador, sem guardar nem automatizar nada.";
-      const instruction =
-        `Card de login manual${where} nesta conversa: assuma o navegador pelo card ao lado, ` +
-        "entre você mesmo DIRETO no navegador e devolva o controle que eu continuo a tarefa. " +
-        "Nada é guardado; NUNCA cole senha ou token no chat.";
-      try {
-        await requestHumanIntervention(opts.conversationId, {
-          kind: "login",
-          gateKind: "manual_login",
-          pageUrl: loginTarget.targetUrl,
-          userId: opts.userId,
-          botId,
-          reason,
-          instruction,
-          checkpoint: mergeCheckpoint(
-            await getLatestCheckpoint(opts.conversationId).catch(() => null),
-            {
-              ...parsed,
-              currentStep: "aguardando login manual do usuário (sessão do navegador caiu)",
-              nextAction: "continuar a tarefa após o login manual e a devolução do controle",
-            },
-            loginTarget.targetUrl,
-            null,
-            null
-          ),
-        });
-      } catch (err) {
-        if (err instanceof RunFencedError) {
-          return toolFailure(
-            tool,
-            err.kind === "stopped" ? "STOPPED_BY_USER" : "STEER_REDIRECTED",
-            err.message
-          );
-        }
-        return toolFailure(
-          tool,
-          "SESSION_UNAVAILABLE",
-          "A sessão do navegador caiu e não consegui registrar a espera de login agora — peça para continuar que eu tento de novo a partir daqui."
-        );
-      }
-      return {
-        ok: true,
-        tool,
-        input: "",
-        output: JSON.stringify({
-          status: "WAITING_HUMAN_LOGIN",
-          pageUrl: loginTarget.targetUrl,
-          manualLogin: true,
-          sessionLost: true,
-          detail: `${reason} ${instruction}`,
-        }),
-        durationMs: 0,
-      } satisfies ToolResult;
-    }
+    // Card de login SÓ com sessão viva em tela real de login
+    // (prova Shopee 2026-12-28: gate manual sem navegador mandava
+    // assumir um navegador inexistente). Sem sessão após retries,
+    // falha nomeada e nenhum gate — o próximo pedido reabre.
     return toolFailure(
       tool,
       "SESSION_UNAVAILABLE",
