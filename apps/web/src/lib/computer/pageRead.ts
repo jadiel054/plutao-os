@@ -254,6 +254,73 @@ export function cookieBannerAcceptLabel(
 }
 
 /**
+ * Rótulos curtos de intersticial conhecido (normalizados). A coleta no
+ * navegador usa esta lista para enxergar opção de modal mesmo quando
+ * ela é `div` clicável sem role/tag semântica (Shopee 2026-12-28:
+ * seletor de idioma sobre o Entrar não era coletado, então o clique
+ * determinístico nunca existia). Lista fechada e curta de propósito:
+ * não despeja a página inteira no modelo.
+ */
+export const INTERSTITIAL_CANDIDATE_LABELS = [
+  "portugues (br)",
+  "english",
+  "aceitar todos os cookies",
+  "aceitar cookies",
+  "aceitar todos",
+  "accept all cookies",
+  "accept cookies",
+  "accept all",
+  "concordo",
+  "entendi",
+] as const;
+
+export type InterstitialKind = "language" | "cookies" | "enter";
+
+/**
+ * Overlay de intersticial PRESENTE na tela (texto ou elementos), mesmo
+ * quando nenhum clique coletado o dispensa. É o que permite nomear
+ * "seletor continua sobre a tela" em vez de afirmar dispensa sem
+ * evidência — e pegar modal tardio antes do card de login nascer.
+ */
+export function interstitialOverlayPresent(
+  snapshot: Pick<PageSnapshot, "text" | "elements"> | null | undefined
+): { language: boolean; cookies: boolean } {
+  if (!snapshot) return { language: false, cookies: false };
+  const text = normalizeLabel(snapshot.text ?? "");
+  const norm = snapshot.elements.map((el) => normalizeLabel(safeElementLabel(el)));
+  const language =
+    /selecione seu idioma|select your language|escolha seu idioma|choose your language/.test(text) ||
+    (norm.includes("portugues (br)") && norm.includes("english"));
+  const cookies = cookieBannerAcceptLabel(snapshot) !== null;
+  return { language, cookies };
+}
+
+/**
+ * Pós-condição do clique de dispensa: só é "dispensado" se o snapshot
+ * DEPOIS prova que o overlay sumiu (idioma/cookies) ou que a tela
+ * avançou rumo ao login (Entre: senha visível, URL mudou ou o próprio
+ * botão saiu). Clique sem efeito devolve false — nunca vira nota de
+ * dispensa (Shopee pós-#379: clique anotado, overlay intacto).
+ */
+export function interstitialClickEffective(
+  kind: InterstitialKind,
+  before: Pick<PageSnapshot, "url" | "text" | "elements"> | null | undefined,
+  after: Pick<PageSnapshot, "url" | "text" | "elements"> | null | undefined
+): boolean {
+  if (!after) return false;
+  const overlay = interstitialOverlayPresent(after);
+  if (kind === "language") return !overlay.language;
+  if (kind === "cookies") return !overlay.cookies;
+  const hasPassword = after.elements.some(isPasswordElement);
+  if (hasPassword) return true;
+  if (before?.url && after.url && before.url !== after.url) return true;
+  const norm = after.elements.map((el) => normalizeLabel(safeElementLabel(el)));
+  return !norm.some((l) =>
+    ["entre", "entrar", "acesse", "acesse sua conta", "login"].includes(l)
+  );
+}
+
+/**
  * Próximo clique determinístico de intersticial (Shopee 2026-12-28):
  * idioma → cookies → Entre (só objetivo de conta). Sem depender do
  * modelo repetir read até timeout; formulário real não clica nada.
@@ -261,7 +328,7 @@ export function cookieBannerAcceptLabel(
 export function interstitialNextClick(
   snapshot: Pick<PageSnapshot, "text" | "elements"> | null | undefined,
   opts: { wantsAccount: boolean }
-): { label: string; kind: "language" | "cookies" | "enter" } | null {
+): { label: string; kind: InterstitialKind } | null {
   if (!snapshot) return null;
   const labels = snapshot.elements.map((el) => safeElementLabel(el));
   const norm = labels.map(normalizeLabel);

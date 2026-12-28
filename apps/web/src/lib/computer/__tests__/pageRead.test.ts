@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   cookieBannerAcceptLabel,
+  INTERSTITIAL_CANDIDATE_LABELS,
+  interstitialClickEffective,
   interstitialNextClick,
+  interstitialOverlayPresent,
   diffPageSnapshots,
   formatPageSnapshot,
   formatPageSnapshotDiff,
@@ -187,5 +190,69 @@ describe("interstitialNextClick Shopee 2026-12-28", () => {
     expect(interstitialNextClick(semIdioma,{wantsAccount:true})?.kind).toBe("cookies");
     const limpo={text:"Entrar",elements:login.elements.slice(3)};
     expect(interstitialNextClick(limpo,{wantsAccount:true})).toBeNull();
+  });
+});
+
+describe("overlay presente e pós-condição de dispensa (Shopee pós-#379)", () => {
+  const div = (index: number, label: string) => ({
+    index, tag: "div", role: "div", label, labelSource: "text" as const,
+  });
+  const loginEls = [
+    { index: 90, tag: "input", role: "input", label: "Email", inputType: "email", labelSource: "text" as const },
+    { index: 91, tag: "input", role: "input", label: "Senha", inputType: "password", labelSource: "text" as const },
+  ];
+  it("div clicável além do teto de 80 é alvo de dispensa", () => {
+    const snap = {
+      url: "https://shopee.com.br/buyer/login",
+      text: "Selecione seu idioma Português (BR) English Entrar",
+      elements: [div(85, "Português (BR)"), div(86, "English"), ...loginEls],
+    };
+    expect(interstitialNextClick(snap, { wantsAccount: true }))
+      .toEqual({ label: "Português (BR)", kind: "language" });
+    expect(interstitialOverlayPresent(snap)).toEqual({ language: true, cookies: false });
+  });
+  it("clique sem efeito NÃO é dispensa; overlay sumido é", () => {
+    const before = {
+      url: "https://shopee.com.br/buyer/login",
+      text: "Selecione seu idioma Português (BR) English",
+      elements: [div(0, "Português (BR)"), div(1, "English"), ...loginEls],
+    };
+    expect(interstitialClickEffective("language", before, before)).toBe(false);
+    const after = { url: before.url, text: "Entrar", elements: loginEls };
+    expect(interstitialClickEffective("language", before, after)).toBe(true);
+    expect(interstitialOverlayPresent(after)).toEqual({ language: false, cookies: false });
+  });
+  it("cookies: aceitar sumido confirma; banner intacto não", () => {
+    const before = {
+      url: "https://shopee.com.br/buyer/login",
+      text: "Usamos cookies Aceitar todos os cookies",
+      elements: [div(0, "Aceitar todos os cookies"), ...loginEls],
+    };
+    expect(interstitialClickEffective("cookies", before, before)).toBe(false);
+    const after = { url: before.url, text: "Entrar", elements: loginEls };
+    expect(interstitialClickEffective("cookies", before, after)).toBe(true);
+  });
+  it("Entre: avança com senha/URL nova; parado na home não confirma", () => {
+    const home = {
+      url: "https://shopee.com.br/",
+      text: "Shopee Entre",
+      elements: [{ index: 0, tag: "a", role: "link", label: "Entre", labelSource: "text" as const }],
+    };
+    expect(interstitialClickEffective("enter", home, home)).toBe(false);
+    const login = { url: "https://shopee.com.br/buyer/login", text: "Entrar", elements: loginEls };
+    expect(interstitialClickEffective("enter", home, login)).toBe(true);
+  });
+  it("overlay no texto sem clique coletado é detectado para nomear", () => {
+    const snap = {
+      url: "https://shopee.com.br/buyer/login",
+      text: "Selecione seu idioma Entrar",
+      elements: loginEls,
+    };
+    expect(interstitialNextClick(snap, { wantsAccount: true })).toBeNull();
+    expect(interstitialOverlayPresent(snap).language).toBe(true);
+  });
+  it("lista de candidatos da coleta cobre idioma e cookies", () => {
+    expect(INTERSTITIAL_CANDIDATE_LABELS).toContain("portugues (br)");
+    expect(INTERSTITIAL_CANDIDATE_LABELS).toContain("aceitar todos os cookies");
   });
 });

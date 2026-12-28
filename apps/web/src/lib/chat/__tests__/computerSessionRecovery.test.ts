@@ -252,3 +252,101 @@ describe("runComputerAgentStep — recuperação de sessão caída", () => {
     expect(fresh.executeAction).not.toHaveBeenCalled();
   });
 });
+
+describe("intersticial Shopee — pós-condição e modal tardio (pós-#379)", () => {
+  const LOGIN_URL = "https://shopee.com.br/buyer/login";
+  const div = (index: number, label: string) => ({
+    index, tag: "div", role: "div", label, labelSource: "text" as const,
+  });
+  const loginEls = [
+    { index: 90, tag: "input", role: "input", label: "Email", inputType: "email", labelSource: "text" as const },
+    { index: 91, tag: "input", role: "input", label: "Senha", inputType: "password", labelSource: "text" as const },
+  ];
+  const withLanguage = {
+    url: LOGIN_URL, title: "Entrar | Shopee",
+    text: "Selecione seu idioma Português (BR) English Entrar",
+    elements: [div(0, "Português (BR)"), div(1, "English"), ...loginEls],
+  };
+  const cleanLogin = {
+    url: LOGIN_URL, title: "Entrar | Shopee", text: "Entrar", elements: loginEls,
+  };
+
+  function shopeeSession(snapshots: Array<typeof withLanguage | typeof cleanLogin>) {
+    let reads = 0;
+    const clickElement = vi.fn(async (target: { label?: string }) => ({
+      clicked: true, label: target.label, via: "mouse" as const,
+    }));
+    const session = fakeSession("s-shopee", {
+      executeAction: vi.fn(async () => ({
+        pageUrl: LOGIN_URL, pageTitle: "Entrar | Shopee", isLogin: true,
+      })),
+      readPage: vi.fn(async () => snapshots[Math.min(reads++, snapshots.length - 1)]!),
+      clickElement,
+    });
+    h.ensureSession.mockResolvedValue(session);
+    return { clickElement };
+  }
+  const input = JSON.stringify({
+    kind: "navigate", url: LOGIN_URL,
+    objective: "abrir a Shopee e entrar na minha conta",
+  });
+
+  it("idioma dispensado com evidência → card limpo, sem atenção de overlay", async () => {
+    const { clickElement } = shopeeSession([withLanguage, cleanLogin]);
+    const result = await runComputerAgentStep({ ...BASE, input });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const output = JSON.parse(result.output) as { status: string; detail: string };
+      expect(output.status).toBe("WAITING_HUMAN_LOGIN");
+      expect(output.detail).not.toContain("Overlay não dispensado");
+    }
+    expect(clickElement).toHaveBeenCalledWith({ label: "Português (BR)" });
+    const [, request] = h.requestHumanIntervention.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(String(request.reason)).not.toContain("continua sobre a tela");
+  });
+
+  it("clique sem efeito retenta uma vez e NOMEIA a falha no card", async () => {
+    const { clickElement } = shopeeSession([withLanguage]);
+    const result = await runComputerAgentStep({ ...BASE, input });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const output = JSON.parse(result.output) as { status: string; detail: string };
+      expect(output.status).toBe("WAITING_HUMAN_LOGIN");
+      expect(output.detail).toContain("Overlay não dispensado");
+      expect(output.detail).toContain("seletor de idioma continua sobre a tela");
+    }
+    expect(clickElement).toHaveBeenCalledTimes(2);
+    const [, request] = h.requestHumanIntervention.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(String(request.reason)).toContain("continua sobre a tela");
+  });
+
+  it("modal tardio é pego na re-checagem antes do card", async () => {
+    const { clickElement } = shopeeSession([cleanLogin, withLanguage, cleanLogin]);
+    const result = await runComputerAgentStep({ ...BASE, input });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const output = JSON.parse(result.output) as { detail: string };
+      expect(output.detail).not.toContain("Overlay não dispensado");
+    }
+    expect(clickElement).toHaveBeenCalledWith({ label: "Português (BR)" });
+  });
+
+  it("overlay no texto sem clique coletado nomeia em vez de afirmar dispensa", async () => {
+    const noClick = { ...cleanLogin, text: "Selecione seu idioma Entrar" };
+    const { clickElement } = shopeeSession([noClick]);
+    const result = await runComputerAgentStep({ ...BASE, input });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const output = JSON.parse(result.output) as { detail: string };
+      expect(output.detail).toContain("nenhum clique coletado o dispensa");
+    }
+    expect(clickElement).not.toHaveBeenCalled();
+  });
+
+  it("formulário limpo não clica nada", async () => {
+    const { clickElement } = shopeeSession([cleanLogin]);
+    const result = await runComputerAgentStep({ ...BASE, input });
+    expect(result.ok).toBe(true);
+    expect(clickElement).not.toHaveBeenCalled();
+  });
+});
