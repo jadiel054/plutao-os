@@ -17,7 +17,7 @@
  *     nenhum chamador possa esquecer de informá-lo.
  */
 
-import { and, desc, eq, gt, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import { createDb, writeGates, type WriteGateRow } from "@plutao/db";
 import { computeGatePayloadHash } from "./gatePayload";
 import { sanitizeError } from "@/lib/security/sanitize";
@@ -108,6 +108,31 @@ export async function listPendingGates(userId: string, missionId?: string | null
     .where(and(...conditions))
     .orderBy(desc(writeGates.createdAt))
     .limit(20);
+}
+
+/**
+ * Histórico de decisões do dono: gates de escrita já fora de `pending`,
+ * desfecho mais recente primeiro. Só campos da projeção de auditoria —
+ * payload e resultado bruto nunca saem daqui.
+ */
+export async function listDecidedWriteGates(userId: string, limit = 30) {
+  const db = createDb();
+  return db
+    .select({
+      id: writeGates.id,
+      provider: writeGates.provider,
+      summary: writeGates.summary,
+      status: writeGates.status,
+      decision: writeGates.decision,
+      error: writeGates.error,
+      decidedAt: writeGates.decidedAt,
+      executedAt: writeGates.executedAt,
+      updatedAt: writeGates.updatedAt,
+    })
+    .from(writeGates)
+    .where(and(eq(writeGates.userId, userId), ne(writeGates.status, "pending")))
+    .orderBy(desc(writeGates.updatedAt))
+    .limit(limit);
 }
 
 export async function listWriteGatesForExecution(executionId: string, userId: string) {
