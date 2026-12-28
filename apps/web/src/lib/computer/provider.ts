@@ -197,6 +197,8 @@ export type ComputerSession = {
     clicked: boolean;
     label?: string;
     error?: string;
+    /** Mouse real (CDP) ou reserva sintética; efeito é pós-condição do loop. */
+    via?: "mouse" | "synthetic";
   }>;
   /**
    * Digita num campo da leitura (índice ou rótulo). Campo de senha é

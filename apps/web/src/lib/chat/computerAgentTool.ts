@@ -63,7 +63,9 @@ import { isHumanInControl } from "./buildRunner";
 import { attemptAssistedLogin } from "./assistedLogin";
 import { classifyDomLogin, isAutomatedLoginForbiddenHost } from "@/lib/computer/loginDetect";
 import {
+  interstitialClickEffective,
   interstitialNextClick,
+  interstitialOverlayPresent,
   formatPageSnapshotDiff,
   isPasswordElement,
   matchPageElement,
@@ -1352,41 +1354,96 @@ export async function runComputerAgentStep(opts: {
     }
     const sessionId = snap.sessionId;
     let afterSnapshot = sessionLostDuringAction ? null : await collectSnapshot();
-    // Banner de cookies: dispensa clicando aceitar (nunca fica mudo no
-    // quadro); se o clique falhar, nomeia no detalhe para o próximo passo.
     // Intersticial determinístico (Shopee 2026-12-28): idioma →
     // cookies → Entre até login real, sem loop do modelo até timeout.
-    // Teto 4 cliques; formulário real (senha) nunca clica; Entre só
-    // quando o objetivo exige conta. Falha nomeia e para o avanço.
-    for (let hop = 0; hop < 6 && afterSnapshot && sessionRef.current.clickElement; hop++) {
-      const next = interstitialNextClick(afterSnapshot, {
-        wantsAccount: objectiveRequiresAccount(`${parsed.objective ?? ""} ${parsed.currentStep ?? ""} ${parsed.nextAction ?? ""}`),
-      });
-      if (!next) break;
-      let outcome = await sessionRef.current.clickElement({ label: next.label }).catch(() => null);
-      if (!outcome?.clicked && isSessionLostError(outcome?.error ?? "")) {
-        // Conexão caiu dispensando overlay: reabre e retenta o clique
-        // idempotente de dispensa uma vez, sem repetir ação do site.
-        if (await reacquireSession()) {
-          outcome = await sessionRef.current.clickElement?.({ label: next.label }).catch(() => null) ?? null;
+    // Pós-condição obrigatória: "dispensado" só com o overlay sumido
+    // no snapshot seguinte; clique sem efeito retenta uma vez e,
+    // persistindo, NOMEIA a falha (nunca afirma dispensa que não
+    // houve — Shopee pós-#379). Overlay presente sem clique coletado
+    // também nomeia. Formulário real: idioma/cookies dispensam,
+    // Entre nunca clica com senha na tela.
+    let overlayFailure: string | null = null;
+    const overlayFailedKinds = new Set<string>();
+    const dismissInterstitials = async (
+      snapshot: PageSnapshot | null
+    ): Promise<PageSnapshot | null> => {
+      let current = snapshot;
+      const attempts = new Map<string, number>();
+      for (let hop = 0; hop < 8 && current && sessionRef.current.clickElement; hop++) {
+        const next = interstitialNextClick(current, {
+          wantsAccount: objectiveRequiresAccount(`${parsed.objective ?? ""} ${parsed.currentStep ?? ""} ${parsed.nextAction ?? ""}`),
+        });
+        if (!next) {
+          const overlay = interstitialOverlayPresent(current);
+          if (overlay.language || overlay.cookies) {
+            const which = overlay.language ? "seletor de idioma" : "banner de cookies";
+            overlayFailure = `${which} continua sobre a tela e nenhum clique coletado o dispensa`;
+            const note = `${overlayFailure} — dispensa não confirmada`;
+            elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
+          }
+          break;
         }
-      }
-      if (!outcome?.clicked) {
-        const note = `intersticial ${next.kind} visível mas clique em "${next.label}" não executou`;
+        // Falha já nomeada neste passo: re-checagem tardia não
+        // repete clique que já provou não ter efeito.
+        if (overlayFailedKinds.has(next.kind)) break;
+        const before = current;
+        let outcome = await sessionRef.current.clickElement({ label: next.label }).catch(() => null);
+        if (!outcome?.clicked && isSessionLostError(outcome?.error ?? "")) {
+          // Conexão caiu dispensando overlay: reabre e retenta o clique
+          // idempotente de dispensa uma vez, sem repetir ação do site.
+          if (await reacquireSession()) {
+            outcome = await sessionRef.current.clickElement?.({ label: next.label }).catch(() => null) ?? null;
+          }
+        }
+        if (!outcome?.clicked) {
+          const note = `intersticial ${next.kind} visível mas clique em "${next.label}" não executou`;
+          overlayFailure = note;
+          overlayFailedKinds.add(next.kind);
+          elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
+          break;
+        }
+        current = (await collectSnapshot()) ?? current;
+        if (!interstitialClickEffective(next.kind, before, current)) {
+          const tried = (attempts.get(next.kind) ?? 0) + 1;
+          attempts.set(next.kind, tried);
+          if (tried < 2) continue;
+          const which =
+            next.kind === "language" ? "seletor de idioma"
+            : next.kind === "cookies" ? "banner de cookies"
+            : `botão "${next.label}"`;
+          overlayFailure = `${which} continua sobre a tela após clique em "${next.label}"`;
+          overlayFailedKinds.add(next.kind);
+          const note = `${overlayFailure} — dispensa não confirmada`;
+          elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
+          break;
+        }
+        const note = next.kind === "language" ? "seletor de idioma dispensado (Português (BR))"
+          : next.kind === "cookies" ? "banner de cookies dispensado"
+          : `clicou "${next.label}" rumo ao login`;
         elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
-        break;
+        // Não para no "Entre": idioma/cookies podem surgir sobre o
+        // formulário real e dispensam antes do card seguro.
+        const url = current?.url ?? result?.pageUrl ?? null;
+        const hasPassword = current?.elements.some((el) => (el.inputType ?? "").toLowerCase() === "password");
+        if (result && url) result = { ...result, pageUrl: url, pageTitle: current?.title ?? result.pageTitle,
+          isLogin: Boolean(result.isLogin || hasPassword || isLoginScreen(url, current?.title)) };
       }
-      const note = next.kind === "language" ? "seletor de idioma dispensado (Português (BR))"
-        : next.kind === "cookies" ? "banner de cookies dispensado"
-        : `clicou "${next.label}" rumo ao login`;
-      elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
-      afterSnapshot = (await collectSnapshot()) ?? afterSnapshot;
-      // Não para no "Entre": idioma/cookies podem surgir sobre o
-      // formulário real e dispensam antes do card seguro.
-      const url = afterSnapshot?.url ?? result?.pageUrl ?? null;
-      const hasPassword = afterSnapshot?.elements.some((el) => (el.inputType ?? "").toLowerCase() === "password");
-      if (result && url) result = { ...result, pageUrl: url, pageTitle: afterSnapshot?.title ?? result.pageTitle,
-        isLogin: Boolean(result.isLogin || hasPassword || isLoginScreen(url, afterSnapshot?.title)) };
+      return current;
+    };
+    afterSnapshot = await dismissInterstitials(afterSnapshot);
+    // Modal tardio: antes do card de login nascer, espera curta e
+    // re-checa overlay que renderizou depois do snapshot imediato.
+    if (result?.isLogin && sessionRef.current.readPage && !sessionLostDuringAction) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const late = await collectSnapshot();
+      if (late) {
+        const overlay = interstitialOverlayPresent(late);
+        afterSnapshot = overlay.language || overlay.cookies
+          ? await dismissInterstitials(late)
+          : late;
+        const url = afterSnapshot?.url ?? result.pageUrl ?? null;
+        if (url) result = { ...result, pageUrl: url, pageTitle: afterSnapshot?.title ?? result.pageTitle };
+      }
     }
     const challenge = detectHumanChallenge({
       text: afterSnapshot?.text ?? pageSnapshotText,
@@ -1522,9 +1579,12 @@ export async function runComputerAgentStep(opts: {
         botId,
         stepId,
         run: { id: run.id, epoch: run.epoch },
-        reason: manualOnly
+        reason: (manualOnly
           ? `Parei numa tela de login${where}. Login manual direto no navegador, sem guardar nada.`
-          : `Parei numa tela de login${where}. ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`,
+          : `Parei numa tela de login${where}. ${attempt?.detail ?? "Card seguro na conversa para guardar o login."}`)
+          + (overlayFailure
+            ? ` Atenção: ${overlayFailure} — ao assumir, dispense-o na tela antes de entrar.`
+            : ""),
         instruction: manualOnly
           ? "Card de login manual nesta conversa: assuma o controle, entre você mesmo DIRETO no navegador e devolva o controle. Nada é guardado; NUNCA cole senha ou token no chat."
           : "Use o card seguro nesta conversa (email/senha ou email/código) ou assuma o controle e faça o login DIRETO no navegador isolado. NUNCA cole senha ou token no chat.",
@@ -1546,9 +1606,10 @@ export async function runComputerAgentStep(opts: {
           status: "WAITING_HUMAN_LOGIN",
           pageUrl: result.pageUrl,
           ...(manualOnly ? { manualLogin: true } : {}),
-          detail: manualOnly
+          detail: (manualOnly
             ? "Tela de login manual detectada. Card de login manual na conversa atual; nada é guardado e eu retomo a tarefa após a devolução."
-            : "Tela de login detectada e conta guardada consultada. Card seguro na conversa atual pergunta o método; após salvar, o login é feito e eu retomo a tarefa daqui.",
+            : "Tela de login detectada e conta guardada consultada. Card seguro na conversa atual pergunta o método; após salvar, o login é feito e eu retomo a tarefa daqui.")
+            + (overlayFailure ? ` Overlay não dispensado: ${overlayFailure}.` : ""),
           ...(pageSnapshotText ? { page: pageSnapshotText } : {}),
         }),
         durationMs: 0,

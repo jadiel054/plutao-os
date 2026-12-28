@@ -3279,7 +3279,11 @@ function ChatPageInner() {
             ) : null}
 
             <div ref={messagesEndRef} />
-            {showJumpToLatest && (
+            {/* Durante controle humano o botão flutuante some: ele
+                cobria parte do frame interativo e interceptava o
+                clique na tela do navegador (Shopee 2026-12-28).
+                Mesmo componente nas três superfícies. */}
+            {showJumpToLatest && browserPresence.controller !== "human" && (
               <button type="button" onClick={() => scrollToBottom()} className="plutao-stagger-in sticky bottom-2 left-1/2 z-10 mx-auto flex min-h-11 items-center rounded-full border border-[var(--selo)]/50 bg-[var(--surface-elevated)] px-4 text-xs font-semibold text-[var(--selo)] shadow-lg backdrop-blur-md">
                 {newMessagesBelow > 0 ? (
                   <>↓ <AnimatedCount value={newMessagesBelow} /> {newMessagesBelow === 1 ? "mensagem nova" : "mensagens novas"}</>

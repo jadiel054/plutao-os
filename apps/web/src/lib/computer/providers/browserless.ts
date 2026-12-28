@@ -24,6 +24,7 @@ import { normalizeEnvValue } from "../env";
 import { isForbiddenNavigateUrl, egressDecisionForUrl, isLoginScreen } from "../urlGuard";
 import { classifyDomLogin, type DomLoginSignals } from "../loginDetect";
 import {
+  INTERSTITIAL_CANDIDATE_LABELS,
   PAGE_READ_MAX_ELEMENTS,
   PAGE_READ_MAX_TEXT,
   matchPageElement,
@@ -177,6 +178,130 @@ function cdpUrl(config: BrowserlessConfig): string {
   const suffix = config.endpoint.includes("?") ? "&" : "?";
   const timeout = Math.max(config.maxSessionMs, 10_000);
   return `${config.endpoint}${suffix}token=${encodeURIComponent(config.token)}&timeout=${timeout}`;
+}
+
+type CollectedElement = {
+  index: number;
+  tag: string;
+  role: string;
+  label: string;
+  href: string | null;
+  inputType: string | null;
+  placeholder: string | null;
+  labelSource: "aria" | "placeholder" | "title" | "name" | "text" | null;
+};
+
+/**
+ * Coleta ÚNICA de elementos, executada DENTRO da página (serializada
+ * pelo Playwright — autocontida, sem closure/import). Leitura, clique
+ * e digitação usam a mesma ordem: o índice da leitura aponta para o
+ * mesmo nó no clique.
+ *
+ * Além dos semânticos (a/button/input/[role]), enxerga candidato de
+ * intersticial conhecido mesmo como `div` clicável sem role — o
+ * seletor de idioma da Shopee sobre o Entrar (2026-12-28) não era
+ * coletado e o clique determinístico nunca existia. Candidato exige
+ * texto curto EXATO da lista fechada, nó folha (sem filho com o mesmo
+ * texto) e visível; entra ANTES do teto, então modal em portal no fim
+ * do DOM não cai fora dos 80. `pickIndex` devolve o nó (clique);
+ * sem ele, devolve os dados (leitura).
+ */
+function collectNodesInPage(args: {
+  maxElements: number;
+  candidateLabels: string[];
+  pickIndex?: number;
+}): CollectedElement[] | Element | null {
+  const visible = (el: Element) => {
+    const r = (el as HTMLElement).getBoundingClientRect();
+    const st = getComputedStyle(el as HTMLElement);
+    return r.width > 0 && r.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+  };
+  const normalize = (value: string) =>
+    value
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+  const labelOf = (el: Element) => {
+    const h = el as HTMLElement;
+    const input = el as HTMLInputElement;
+    const tag = el.tagName.toLowerCase();
+    // Valor de campo NUNCA vira rótulo do snapshot/modelo. Em
+    // input/textarea/select só metadados descrevem o campo; o
+    // `value` de botão submit é o texto do botão, não dado digitado.
+    if (tag === "input" && ["submit", "button", "reset"].includes(input.type)) {
+      return (h.getAttribute("aria-label") || input.value || h.getAttribute("title") || "")
+        .trim().slice(0, 120);
+    }
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      return (
+        h.getAttribute("aria-label") ||
+        input.placeholder ||
+        h.getAttribute("title") ||
+        input.name ||
+        ""
+      ).trim().slice(0, 120);
+    }
+    return (
+      h.getAttribute("aria-label") ||
+      (h.innerText || "").trim().split("\n")[0] ||
+      h.getAttribute("title") ||
+      ""
+    ).trim().slice(0, 120);
+  };
+  const semantic = [...document.querySelectorAll(
+    'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="tab"],[role="menuitem"]'
+  )].filter(visible);
+  const semanticSet = new Set(semantic);
+  const wanted = new Set(args.candidateLabels);
+  const candidates = [...document.querySelectorAll("div,span,li,p")]
+    .filter((el) => {
+      if (semanticSet.has(el) || !visible(el)) return false;
+      const text = normalize((el as HTMLElement).innerText || "");
+      if (!wanted.has(text)) return false;
+      // Nó folha: pai e filho com o mesmo texto duplicariam o alvo;
+      // fica o mais interno (é onde o handler costuma estar).
+      return ![...el.children].some(
+        (child) => normalize((child as HTMLElement).innerText || "") === text
+      );
+    })
+    .slice(0, 12);
+  // Overlay primeiro: opção de modal é o próximo passo, não o 81º link.
+  const nodes = [...candidates, ...semantic].slice(0, args.maxElements);
+  if (typeof args.pickIndex === "number") {
+    const node = nodes[args.pickIndex] as HTMLElement | undefined;
+    if (node) node.scrollIntoView({ block: "center" });
+    return node ?? null;
+  }
+  return nodes.map((el, index) => {
+    const h = el as HTMLElement;
+    const input = el as HTMLInputElement;
+    const tag = el.tagName.toLowerCase();
+    const role =
+      h.getAttribute("role") ||
+      (tag === "a" ? "link" : tag === "button" ? "button" : tag);
+    return {
+      index,
+      tag,
+      role,
+      label: labelOf(el) || "(sem rótulo)",
+      href: tag === "a" ? (el as HTMLAnchorElement).href : null,
+      inputType: tag === "input" ? input.type : null,
+      placeholder: input.placeholder || null,
+      labelSource: h.getAttribute("aria-label")
+        ? ("aria" as const)
+        : tag === "input" || tag === "textarea" || tag === "select"
+          ? input.placeholder
+            ? ("placeholder" as const)
+            : h.getAttribute("title")
+              ? ("title" as const)
+              : input.name
+                ? ("name" as const)
+                : null
+          : ("text" as const),
+    };
+  });
 }
 
 class BrowserlessSession implements ComputerSession {
@@ -865,75 +990,15 @@ class BrowserlessSession implements ComputerSession {
    * elementos, então o índice da leitura aponta para o mesmo nó).
    * Roda dentro da página via evaluate; devolve só dados, sem HTML cru.
    */
-  private async collectInteractive(): Promise<
-    Array<{ index: number; tag: string; role: string; label: string; href: string | null; inputType: string | null; placeholder: string | null; labelSource: "aria" | "placeholder" | "title" | "name" | "text" | null }>
-  > {
+  private async collectInteractive(): Promise<CollectedElement[]> {
     if (!this.page) return [];
-    return this.page.evaluate((maxElements) => {
-      const visible = (el: Element) => {
-        const r = (el as HTMLElement).getBoundingClientRect();
-        const st = getComputedStyle(el as HTMLElement);
-        return r.width > 0 && r.height > 0 && st.display !== "none" && st.visibility !== "hidden";
-      };
-      const labelOf = (el: Element) => {
-        const h = el as HTMLElement;
-        const input = el as HTMLInputElement;
-        const tag = el.tagName.toLowerCase();
-        // Valor de campo NUNCA vira rótulo do snapshot/modelo. Em
-        // input/textarea/select só metadados descrevem o campo; o
-        // `value` de botão submit é o texto do botão, não dado digitado.
-        if (tag === "input" && ["submit", "button", "reset"].includes(input.type)) {
-          return (h.getAttribute("aria-label") || input.value || h.getAttribute("title") || "")
-            .trim().slice(0, 120);
-        }
-        if (tag === "input" || tag === "textarea" || tag === "select") {
-          return (
-            h.getAttribute("aria-label") ||
-            input.placeholder ||
-            h.getAttribute("title") ||
-            input.name ||
-            ""
-          ).trim().slice(0, 120);
-        }
-        return (
-          h.getAttribute("aria-label") ||
-          (h.innerText || "").trim().split("\n")[0] ||
-          h.getAttribute("title") ||
-          ""
-        ).trim().slice(0, 120);
-      };
-      const nodes = [...document.querySelectorAll(
-        'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="tab"],[role="menuitem"]'
-      )].filter(visible);
-      return nodes.slice(0, maxElements).map((el, index) => {
-        const h = el as HTMLElement;
-        const input = el as HTMLInputElement;
-        const tag = el.tagName.toLowerCase();
-        const role =
-          h.getAttribute("role") ||
-          (tag === "a" ? "link" : tag === "button" ? "button" : tag);
-        return {
-          index,
-          tag,
-          role,
-          label: labelOf(el) || "(sem rótulo)",
-          href: tag === "a" ? (el as HTMLAnchorElement).href : null,
-          inputType: tag === "input" ? input.type : null,
-          placeholder: input.placeholder || null,
-          labelSource: h.getAttribute("aria-label")
-            ? ("aria" as const)
-            : tag === "input" || tag === "textarea" || tag === "select"
-              ? input.placeholder
-                ? ("placeholder" as const)
-                : h.getAttribute("title")
-                  ? ("title" as const)
-                  : input.name
-                    ? ("name" as const)
-                    : null
-              : ("text" as const),
-        };
-      });
-    }, PAGE_READ_MAX_ELEMENTS).catch(() => []);
+    const result = await this.page
+      .evaluate(collectNodesInPage, {
+        maxElements: PAGE_READ_MAX_ELEMENTS,
+        candidateLabels: [...INTERSTITIAL_CANDIDATE_LABELS],
+      })
+      .catch(() => []);
+    return Array.isArray(result) ? result : [];
   }
 
   /** Lê a tela: texto visível + elementos numerados (conhecer o site). */
@@ -962,38 +1027,68 @@ class BrowserlessSession implements ComputerSession {
     const matched = matchPageElement(elements, target);
     if (!matched) return null;
     // Reconsulta na mesma ordem e pega o nó pelo índice casado.
-    const handle = await this.page.evaluateHandle((idx) => {
-      const visible = (el: Element) => {
-        const r = (el as HTMLElement).getBoundingClientRect();
-        const st = getComputedStyle(el as HTMLElement);
-        return r.width > 0 && r.height > 0 && st.display !== "none" && st.visibility !== "hidden";
-      };
-      const nodes = [...document.querySelectorAll(
-        'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="tab"],[role="menuitem"]'
-      )].filter(visible);
-      const node = nodes[idx] as HTMLElement | undefined;
-      if (node) node.scrollIntoView({ block: "center" });
-      return node ?? null;
-    }, matched.index).catch(() => null);
+    const handle = await this.page
+      .evaluateHandle(collectNodesInPage, {
+        maxElements: PAGE_READ_MAX_ELEMENTS,
+        candidateLabels: [...INTERSTITIAL_CANDIDATE_LABELS],
+        pickIndex: matched.index,
+      })
+      .catch(() => null);
+    if (!handle) return null;
+    const isNull = await handle.evaluate((node) => node === null).catch(() => true);
+    if (isNull) {
+      await handle.dispose().catch(() => undefined);
+      return null;
+    }
     return { matched, handle };
   }
 
-  async clickElement(target: { index?: number; label?: string }): Promise<{ clicked: boolean; label?: string; error?: string }> {
+  async clickElement(target: { index?: number; label?: string }): Promise<{ clicked: boolean; label?: string; error?: string; via?: "mouse" | "synthetic" }> {
     const resolved = await this.resolveElementHandle(target);
     if (!resolved?.handle) return { clicked: false, error: "elemento não encontrado nesta tela — leia a página de novo (kind read) e escolha pelo índice/rótulo atual" };
-    const clicked = await resolved.handle.evaluate((node) => {
-      if (!node) return false;
-      (node as HTMLElement).click();
-      return true;
-    }).catch(() => false);
+    // Mouse REAL (CDP) no centro do nó: `.click()` sintético não
+    // dispara handler de pointerdown e modal React ignorava a
+    // dispensa (Shopee 2026-12-28). Sintético só como reserva sem
+    // caixa/CDP; quem confirma o efeito é a pós-condição no loop.
+    let via: "mouse" | "synthetic" | null = null;
+    const box = await resolved.handle
+      .asElement()
+      ?.boundingBox()
+      .catch(() => null);
+    if (box && this.cdp && box.width > 0 && box.height > 0) {
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      try {
+        await this.cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved", x, y, button: "left", buttons: 0,
+        });
+        await this.cdp.send("Input.dispatchMouseEvent", {
+          type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1,
+        });
+        await this.cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1,
+        });
+        via = "mouse";
+      } catch {
+        via = null;
+      }
+    }
+    if (!via) {
+      const clicked = await resolved.handle.evaluate((node) => {
+        if (!node) return false;
+        (node as HTMLElement).click();
+        return true;
+      }).catch(() => false);
+      if (clicked) via = "synthetic";
+    }
     await resolved.handle.dispose().catch(() => undefined);
-    if (clicked) {
+    if (via) {
       await this.page?.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => undefined);
       await this.settlePageTitle().catch(() => undefined);
       this.renewLease();
     }
-    return clicked
-      ? { clicked: true, label: resolved.matched.label }
+    return via
+      ? { clicked: true, label: resolved.matched.label, via }
       : { clicked: false, label: resolved.matched.label, error: "clique não executou neste elemento" };
   }
 
