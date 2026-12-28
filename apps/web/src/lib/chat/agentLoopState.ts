@@ -62,10 +62,12 @@ export function detectHumanChallenge(input: {
   pageTitle?: string | null;
 }): string | null {
   const hay = `${input.pageTitle ?? ""} ${input.pageUrl ?? ""} ${input.text ?? ""}`.toLowerCase();
-  if (/captcha|recaptcha|hcaptcha|não sou um robô|nao sou um robo|i'?m not a robot|verifica[cç][aã]o de seguran[cç]a|security check|are you human|confirme que voc[eê] [eé] humano/.test(hay)) {
+  // Evidência visível exigida: palavra solta "captcha" no texto da
+  // página (rodapé/script/home Shopee 2026-12-28) NÃO é desafio.
+  if (/não (sou|é) um robô|nao (sou|e) um robo|i'?m not a robot|are you human|confirme que voc[eê] [eé] humano|complete (o|a) (captcha|verifica)|resolva (o|a) (captcha|verifica)|digite os caracteres|selecione (todas|as imagens)|verifica[cç][aã]o de seguran[cç]a (necess[aá]ria|obrigat[oó]ria)|security check (required|needed)|\/captcha\//.test(hay)) {
     return "captcha/verificação humana na página";
   }
-  if (/c[óo]digo de verifica[cç][aã]o|verification code|two[- ]factor|2fa|autentica[cç][aã]o em duas etapas|c[óo]digo enviado|one[- ]time code/.test(hay)) {
+  if (/(digite|insira|informe|enter|type).{0,40}(c[óo]digo de verifica[cç][aã]o|verification code|one[- ]time code)|autentica[cç][aã]o em duas etapas|c[óo]digo enviado (para|por|via)/.test(hay)) {
     return "código de verificação (2FA) pedido pela página";
   }
   return null;
@@ -213,6 +215,18 @@ export function stillOnLoginSurface(evidence: LoopEvidence): boolean {
   );
 }
 
+/** Intersticial dispensável (idioma/cookies): continuar, nunca gate. */
+export function isDismissibleInterstitial(evidence: LoopEvidence): boolean {
+  const snap = (evidence.snapshotText ?? "").toLowerCase();
+  return /portugu[eê]s \(br\)/.test(snap) && /english/.test(snap);
+}
+/** Formulário real de login (senha/código/URL), não só botão Entre na home. */
+export function isRealLoginForm(evidence: LoopEvidence): boolean {
+  const url = evidence.pageUrl ?? "";
+  try { if (/\/(?:login|signin|sign-in|auth|entrar)(?:\/|$)/.test(new URL(url).pathname.toLowerCase())) return true; } catch {}
+  return /campo de senha|campo de c[óo]digo/i.test(evidence.snapshotText ?? "");
+}
+
 /**
  * Avaliador de objetivo/DoD: texto final do modelo só conclui se houver
  * evidência observada compatível com o critério. Anúncio de próximo passo
@@ -265,6 +279,9 @@ export function evaluateBrowserObjective(input: {
   // fingir login que não aconteceu — continuar até clicar na
   // entrada e a ferramenta parar no gate (manual no ML, seguro nas
   // demais). Com gate aberto, a espera é nomeada, não conclusão.
+  if (objectiveRequiresAccount(input.objective) && isDismissibleInterstitial(ev)) {
+    return continueOrBlock("tela com seletor de idioma/cookies ainda aberta — dispensar (Português (BR)/aceitar) e clicar em Entre até o formulário real de login; nenhum card/captcha sem evidência visível.");
+  }
   if (objectiveRequiresAccount(input.objective) && stillOnLoginSurface(ev)) {
     if (ev.gateOpened) {
       return {
@@ -300,7 +317,7 @@ export function loopContinueInstruction(evaluation: ObjectiveEvaluation): string
   return (
     `O objetivo continua aberto: ${evaluation.reason} ` +
     "Execute AGORA o próximo passo com a tool \"computer\" (JSON puro), usando os elementos numerados do snapshot mais recente. " +
-    "Se a tela tiver botão/link de login (\"Entrar\", \"Entre\", \"Acesse\", \"Acesse sua conta\" ou link cujo destino é a tela de login) e o objetivo exigir conta, clique nele; se cair numa tela de login, a ferramenta para no card de login (manual onde a plataforma proíbe automatizar). " +
+    "Se houver seletor de idioma/cookies, dispense primeiro (Português (BR), aceitar). Captcha/card só com evidência visível de desafio/formulário real — palavra solta na página não para o fluxo. Se a tela tiver botão/link de login (\"Entrar\", \"Entre\", \"Acesse\", \"Acesse sua conta\" ou link cujo destino é a tela de login) e o objetivo exigir conta, clique nele; se cair numa tela de login, a ferramenta para no card de login (manual onde a plataforma proíbe automatizar). " +
     "Não responda anunciando o que vai fazer — faça, ou declare o bloqueio concreto que encontrou."
   );
 }
