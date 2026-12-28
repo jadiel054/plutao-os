@@ -29,7 +29,8 @@ export type AppearancePrefs = {
   language?: Language;
   fontScale?: FontScale;
   /** Cor de destaque (allowlist) — aplicada em `--selo`. */
-  accent?: AccentPreference;
+  /** null = limpar o destaque (padrão do tema). */
+  accent?: AccentPreference | null;
   /** Paleta pré-instalada (allowlist) — tokens completos via data-palette. */
   palette?: PaletteId;
 };
@@ -59,7 +60,8 @@ export function mergeAppearance(
   if (partial.density !== undefined && isDensity(partial.density)) next.density = partial.density;
   if (partial.language !== undefined && isLanguage(partial.language)) next.language = partial.language;
   if (partial.fontScale !== undefined && isFontScale(partial.fontScale)) next.fontScale = partial.fontScale;
-  if (partial.accent !== undefined && isAccent(partial.accent)) next.accent = partial.accent;
+  if (partial.accent === null) delete next.accent;
+  else if (partial.accent !== undefined && isAccent(partial.accent)) next.accent = partial.accent;
   if (partial.palette !== undefined && isPaletteId(partial.palette)) next.palette = partial.palette;
   return next;
 }
