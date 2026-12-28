@@ -214,6 +214,16 @@ export async function POST(
     if (error instanceof PersistenceUnavailableError) return persistenceUnavailable();
     throw error;
   }
+  if (!cas.ok && cas.reason === "SESSION_NOT_FOUND" && body.action === "takeover") {
+    // Sessão caiu depois do card: reabrir uma vez e assumir nela —
+    // "assumir" nunca aponta para navegador inexistente.
+    const reopened = await computerSessions
+      .ensureSession(conversationId, user.id)
+      .catch(() => null);
+    if (reopened) {
+      cas = await computerSessions.takeHumanControl(conversationId, user.id);
+    }
+  }
   if (!cas.ok && cas.reason === "SESSION_NOT_FOUND") {
     // PR-4: sem sessão real não há controle para assumir/devolver —
     // sucesso fantasma por evento acabou; recusa nomeada.

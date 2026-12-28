@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   resumeAfterHumanReturn: vi.fn(),
   emitted: [] as Array<{ state: string; detail?: string }>,
   cas: { ok: true, controller: "human" } as { ok: boolean; controller: string; reason?: string },
+  ensureSession: vi.fn(async () => null as unknown),
+  takeCalls: 0,
   pageUrl: "https://dashboard.kiwify.com.br/produtos",
 }));
 
@@ -58,7 +60,11 @@ vi.mock("@/lib/computer/sessionManager", () => ({
   computerSessions: {
     activeFor: () => null,
     durableControllerState: async () => "agent",
-    takeHumanControl: async () => h.cas,
+    ensureSession: h.ensureSession,
+    takeHumanControl: async () => {
+      h.takeCalls += 1;
+      return h.cas;
+    },
     releaseToAgent: async () => (h.cas.ok ? { ok: true, controller: "agent" } : h.cas),
     attachForAction: async () => ({
       refreshPageInfo: async () => ({ pageUrl: h.pageUrl, pageTitle: "Kiwify" }),
@@ -133,6 +139,9 @@ beforeEach(() => {
   h.resumeAfterHumanReturn.mockReset();
   h.resumeAfterHumanReturn.mockResolvedValue({ resumed: true, reason: "resumed" });
   h.cas = { ok: true, controller: "human" };
+  h.ensureSession.mockReset();
+  h.ensureSession.mockResolvedValue(null);
+  h.takeCalls = 0;
   h.pageUrl = "https://dashboard.kiwify.com.br/produtos";
 });
 
@@ -203,7 +212,20 @@ describe("POST release gateOutcome", () => {
 });
 
 describe("POST takeover/release sem sessão (PR-4)", () => {
-  it("takeover sem sessão → 409 nomeado, sem evento fantasma", async () => {
+  it("takeover sessão caída reabre e assume nela", async () => {
+    h.cas = { ok: false, controller: "agent", reason: "SESSION_NOT_FOUND" };
+    // Segunda chamada do CAS (após reabrir) sucede.
+    h.ensureSession.mockImplementation(async () => {
+      h.cas = { ok: true, controller: "human" };
+      return { id: "sessao-nova" };
+    });
+    const res = await POST(postReq({ action: "takeover" }), params);
+    expect(res.status).toBe(200);
+    expect(h.ensureSession).toHaveBeenCalledTimes(1);
+    expect(h.takeCalls).toBe(2);
+  });
+
+  it("takeover sem sessão e sem reabrir → 409 nomeado, sem evento fantasma", async () => {
     h.cas = { ok: false, controller: "agent", reason: "SESSION_NOT_FOUND" };
     const res = await POST(postReq({ action: "takeover" }), params);
     expect(res.status).toBe(409);

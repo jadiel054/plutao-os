@@ -554,13 +554,13 @@ describe("gate de segurança — mouse/key do agente e parada dura", () => {
   });
 });
 
-describe("sessão cai/sem sessão com login conhecido — gate manual nomeado (restos 347)", () => {
+describe("sessão cai/sem sessão — card só com sessão viva (Shopee 2026-12-28)", () => {
   function noSession() {
     h.ensureSession.mockResolvedValue(null);
     h.reserve.mockResolvedValue({ ok: false, reason: "SESSION_UNAVAILABLE" });
   }
 
-  it("ML (host proibido) sem sessão → WAITING_HUMAN_LOGIN + run/gate manual_login nomeado, nada automatizado", async () => {
+  it("ML sem sessão após retries → SESSION_UNAVAILABLE, nenhum card/gate falso", async () => {
     noSession();
     const result = await runComputerAgentStep({
       ...BASE,
@@ -571,54 +571,26 @@ describe("sessão cai/sem sessão com login conhecido — gate manual nomeado (r
         explicitNewRequest: true,
       }),
     });
-    expect(result.ok).toBe(true);
-    const out = JSON.parse(result.ok ? result.output : "") as Record<string, unknown>;
-    expect(out).toMatchObject({
-      status: "WAITING_HUMAN_LOGIN",
-      manualLogin: true,
-      sessionLost: true,
-    });
-    expect(String(out.detail)).toContain("Mercado Livre");
-    expect(String(out.detail)).toContain("sem guardar nem automatizar");
-    expect(String(out.detail)).not.toContain("checkpoint");
-    // requestHumanIntervention = run+gate persistido (recordGateOpened).
-    expect(h.requestHumanIntervention).toHaveBeenCalledTimes(1);
-    const [conv, request] = h.requestHumanIntervention.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(conv).toBe("conv-1");
-    expect(request.gateKind).toBe("manual_login");
-    expect(request.pageUrl).toBe("https://www.mercadolivre.com.br/login");
-    expect(String(request.reason)).toContain("Mercado Livre");
-    expect(String(request.instruction)).toContain("assuma o navegador pelo card ao lado");
-    expect(String(request.instruction)).toContain("Nada é guardado");
+    expect(result).toMatchObject({ ok: false, error: "SESSION_UNAVAILABLE" });
+    expect(h.requestHumanIntervention).not.toHaveBeenCalled();
     expect(h.executeAction).not.toHaveBeenCalled();
+    // Reabertura tentada mais de uma vez antes de declarar caída.
+    expect(h.ensureSession.mock.calls.length).toBeGreaterThan(1);
   });
 
-  it("não-ML (Kiwify) com intenção de login sem sessão → idem card manual nomeado 'da Kiwify'", async () => {
+  it("Shopee/Kiwify com intenção de login sem sessão → idem, sem card sem navegador", async () => {
     noSession();
     const result = await runComputerAgentStep({
       ...BASE,
       input: JSON.stringify({
         kind: "navigate",
-        url: "https://dashboard.kiwify.com.br/produtos",
-        objective: "entrar na Kiwify e ver produtos",
+        url: "https://shopee.com.br/buyer/login",
+        objective: "entrar na Shopee",
         explicitNewRequest: true,
       }),
     });
-    expect(result.ok).toBe(true);
-    const out = JSON.parse(result.ok ? result.output : "") as Record<string, unknown>;
-    expect(out).toMatchObject({ status: "WAITING_HUMAN_LOGIN", manualLogin: true });
-    expect(String(out.detail)).toContain("da Kiwify");
-    expect(String(out.detail)).not.toContain("dashboard");
-    const [, request] = h.requestHumanIntervention.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(request.gateKind).toBe("manual_login");
-    expect(String(request.reason)).toContain("da Kiwify");
-    expect(String(request.reason)).not.toContain("dashboard");
+    expect(result).toMatchObject({ ok: false, error: "SESSION_UNAVAILABLE" });
+    expect(h.requestHumanIntervention).not.toHaveBeenCalled();
     expect(h.executeAction).not.toHaveBeenCalled();
   });
 
