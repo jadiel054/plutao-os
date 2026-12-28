@@ -170,7 +170,8 @@ export type ChatPreferences = {
 export type AppearancePreferences = {
   fontScale?: FontScalePreference;
   theme?: ThemePreference;
-  accent?: AccentPreference;
+  /** null = limpar o destaque (voltar ao padrão do tema). */
+  accent?: AccentPreference | null;
   /** Paleta pré-instalada (allowlist em palettes.ts). */
   palette?: import("./palettes").PaletteId;
 };
@@ -405,7 +406,11 @@ export function sanitizeAppearance(input: unknown): SanitizeResult<AppearancePre
     out.theme = a.theme;
   }
   if ("accent" in a) {
-    if (!isAccent(a.accent)) return { ok: false, error: "appearance.accent inválido" };
+    // null limpa o destaque (undo/aplicar "padrão do tema"); qualquer
+    // outro valor fora da allowlist continua inválido.
+    if (a.accent !== null && !isAccent(a.accent)) {
+      return { ok: false, error: "appearance.accent inválido" };
+    }
     out.accent = a.accent;
   }
   if ("palette" in a) {
