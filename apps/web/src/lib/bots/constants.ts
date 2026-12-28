@@ -158,6 +158,17 @@ export const BOT_LIMITS = {
 
 export const BOT_AVATAR_FALLBACK = "◆";
 
+/**
+ * Perfil leve serverless (fatia bot leve): teto de passos de modelo
+ * por execução. A quota do provedor gratuito não é publicada/
+ * garantida, então o teto é nosso — pequeno de propósito para caber
+ * na cota grátis junto da agenda 07/13/19 (máx. 3 rodadas/dia).
+ * Constantes aqui (client-safe) para a UI não importar a lib do
+ * perfil, que conhece o catálogo de ferramentas do domínio.
+ */
+export const LIGHT_BOT_DEFAULT_MAX_STEPS = 8;
+export const LIGHT_BOT_MAX_STEPS = 12;
+
 /** Rótulo humano de uma ferramenta; ids desconhecidos caem no próprio id. */
 export function botToolLabel(id: string): string {
   return BOT_TOOL_CATALOG.find((tool) => tool.id === id)?.label ?? id;

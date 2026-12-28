@@ -21,8 +21,13 @@ import {
   sanitizeBotSchedulesMap,
   type BotSchedulesMap,
 } from "@/lib/bots/botSchedule";
+import {
+  sanitizeLightBotProfilesMap,
+  type LightBotProfilesMap,
+} from "@/lib/bots/lightBot";
 
 export type { BotSchedulesMap };
+export type { LightBotProfilesMap };
 
 export type { EffortLevel };
 
@@ -490,6 +495,12 @@ export function normalizeStoredPreferences(raw: unknown): Loose {
     out.botSchedules = sanitizeBotSchedulesMap(stored.botSchedules);
   }
 
+  if ("botLightProfiles" in stored) {
+    // Perfil leve serverless: mesma regra da agenda — entrada
+    // corrompida some na leitura, nunca quebra preferências/worker.
+    out.botLightProfiles = sanitizeLightBotProfilesMap(stored.botLightProfiles);
+  }
+
   return out;
 }
 
@@ -511,6 +522,8 @@ export type PreferencePatch = {
   agentMemory?: AgentMemoryEntry[];
   /** Agenda por bot (Frente B): merge por botId, nunca apaga outros bots. */
   botSchedules?: BotSchedulesMap;
+  /** Perfil leve serverless: merge por botId, nunca apaga outros bots. */
+  botLightProfiles?: LightBotProfilesMap;
 };
 
 export type AgentMemoryEntry = {
@@ -573,6 +586,13 @@ export function mergePreferencePatch(current: unknown, patch: PreferencePatch): 
   if (patch.botSchedules) {
     const previous = sanitizeBotSchedulesMap(base.botSchedules);
     next.botSchedules = { ...previous, ...sanitizeBotSchedulesMap(patch.botSchedules) };
+  }
+  if (patch.botLightProfiles) {
+    const previous = sanitizeLightBotProfilesMap(base.botLightProfiles);
+    next.botLightProfiles = {
+      ...previous,
+      ...sanitizeLightBotProfilesMap(patch.botLightProfiles),
+    };
   }
   if (patch.agentMemory) {
     next.agentMemory = patch.agentMemory
