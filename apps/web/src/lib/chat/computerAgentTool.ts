@@ -1388,12 +1388,19 @@ export async function runComputerAgentStep(opts: {
     // cookies → Entre até login real, sem loop do modelo até timeout.
     // Teto 4 cliques; formulário real (senha) nunca clica; Entre só
     // quando o objetivo exige conta. Falha nomeia e para o avanço.
-    for (let hop = 0; hop < 4 && afterSnapshot && sessionRef.current.clickElement; hop++) {
+    for (let hop = 0; hop < 6 && afterSnapshot && sessionRef.current.clickElement; hop++) {
       const next = interstitialNextClick(afterSnapshot, {
         wantsAccount: objectiveRequiresAccount(`${parsed.objective ?? ""} ${parsed.currentStep ?? ""} ${parsed.nextAction ?? ""}`),
       });
       if (!next) break;
-      const outcome = await sessionRef.current.clickElement({ label: next.label }).catch(() => null);
+      let outcome = await sessionRef.current.clickElement({ label: next.label }).catch(() => null);
+      if (!outcome?.clicked && isSessionLostError(outcome?.error ?? "")) {
+        // Conexão caiu dispensando overlay: reabre e retenta o clique
+        // idempotente de dispensa uma vez, sem repetir ação do site.
+        if (await reacquireSession()) {
+          outcome = await sessionRef.current.clickElement?.({ label: next.label }).catch(() => null) ?? null;
+        }
+      }
       if (!outcome?.clicked) {
         const note = `intersticial ${next.kind} visível mas clique em "${next.label}" não executou`;
         elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
@@ -1404,13 +1411,12 @@ export async function runComputerAgentStep(opts: {
         : `clicou "${next.label}" rumo ao login`;
       elementDetail = elementDetail ? `${elementDetail}; ${note}` : note;
       afterSnapshot = (await collectSnapshot()) ?? afterSnapshot;
-      if (next.kind === "enter") {
-        const url = afterSnapshot?.url ?? result?.pageUrl ?? null;
-        const hasPassword = afterSnapshot?.elements.some((el) => (el.inputType ?? "").toLowerCase() === "password");
-        if (result && url) result = { ...result, pageUrl: url, pageTitle: afterSnapshot?.title ?? result.pageTitle,
-          isLogin: Boolean(result.isLogin || hasPassword || isLoginScreen(url, afterSnapshot?.title)) };
-        break;
-      }
+      // Não para no "Entre": idioma/cookies podem surgir sobre o
+      // formulário real e dispensam antes do card seguro.
+      const url = afterSnapshot?.url ?? result?.pageUrl ?? null;
+      const hasPassword = afterSnapshot?.elements.some((el) => (el.inputType ?? "").toLowerCase() === "password");
+      if (result && url) result = { ...result, pageUrl: url, pageTitle: afterSnapshot?.title ?? result.pageTitle,
+        isLogin: Boolean(result.isLogin || hasPassword || isLoginScreen(url, afterSnapshot?.title)) };
     }
     const challenge = detectHumanChallenge({
       text: afterSnapshot?.text ?? pageSnapshotText,
