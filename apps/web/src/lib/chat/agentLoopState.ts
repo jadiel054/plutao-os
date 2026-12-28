@@ -104,6 +104,17 @@ export function classifyRecovery(input: {
   if (/human_in_control|controle humano|waiting_human|wainting_human_login|waiting_human_login/.test(hay)) {
     return { action: "waiting_human", reason: "controle humano ativo ou login aguardando você" };
   }
+  // Motivo tipado da reserva (fluxo completo 2026-12-28): limite/cota/
+  // provedor/persistência são bloqueio nomeado imediato — nunca
+  // "tente uma alternativa" nem resposta vazia mascarando a causa.
+  if (/session_limit|quota_exhausted|provider_unconfigured|persistence_unavailable|reservation_cancelled|bot_archived/.test(hay)) {
+    return {
+      action: "blocked",
+      reason:
+        input.message?.trim() ||
+        "não consegui abrir o computador agora (sessão ocupada, cota ou provedor) — o objetivo ficou salvo para retomar",
+    };
+  }
   if (/session_unavailable|session_not_found/.test(hay)) {
     return {
       action: "blocked",
@@ -239,6 +250,8 @@ export function evaluateBrowserObjective(input: {
   evidence: LoopEvidence;
   /** Empurrões já dados neste objetivo. */
   nudges?: number;
+  /** Último erro nomeado de ferramenta: o desfecho nomeia ele, nunca só o sintoma. */
+  lastToolFailure?: string | null;
   maxNudges?: number;
 }): ObjectiveEvaluation {
   const maxNudges = input.maxNudges ?? 3;
@@ -262,7 +275,13 @@ export function evaluateBrowserObjective(input: {
       : { state: "executando", decision: "continue", criterion, reason };
 
   if (!input.finalText.trim()) {
-    return continueOrBlock("resposta vazia sem executar o objetivo.");
+    // Vazio do modelo não mascara erro de ferramenta já nomeado: a
+    // causa final é o erro real (ex.: computador ocupado), não o vazio.
+    return continueOrBlock(
+      input.lastToolFailure?.trim()
+        ? `${input.lastToolFailure.trim()}`
+        : "resposta vazia sem executar o objetivo."
+    );
   }
   if (announcesFutureStep(input.finalText)) {
     return continueOrBlock("anunciou o próximo passo em vez de executar.");

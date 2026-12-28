@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RealComputerView } from "@/components/RealComputerView";
 
 (globalThis as unknown as { React: typeof React }).React = React;
@@ -132,5 +132,84 @@ describe("RealComputerView — um controle por superfície (bateria D)", () => {
     await waitFor(() => expect(screen.getByText(/conectado/)).toBeTruthy());
     expect(screen.queryByTestId("computer-takeover")).toBeNull();
     expect(screen.queryByText("Encerrar sessão")).toBeNull();
+  });
+});
+
+describe("RealComputerView — computador em outra conversa (fluxo completo 2026-12-28)", () => {
+  it("nomeia outra conversa e oferece encerrar anterior e ligar aqui com confirmação", async () => {
+    const calls: Array<{ method?: string; body: unknown }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        calls.push({
+          method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        if (init?.method === "POST") {
+          return {
+            ok: true,
+            json: async () => ({
+              controller: "agent",
+              session: { status: "creating", controller: "agent", elsewhere: null },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            controller: "agent",
+            session: {
+              status: "offline",
+              controller: "agent",
+              activeElsewhere: true,
+              elsewhere: { conversationId: "conv-velha", blockedBy: "active", canTransfer: false },
+            },
+          }),
+        };
+      })
+    );
+    const { container } = render(
+      <RealComputerView conversationId="conv-nova" controller="agent" knownStatus="offline" />
+    );
+    const view = within(container);
+    expect((await view.findAllByText(/aberto em outra conversa/)).length).toBeGreaterThan(0);
+    expect(view.queryByText("Ligar computador")).toBeNull();
+    expect(view.queryByText(/desligado/)).toBeNull();
+    fireEvent.click(view.getByText("Encerrar anterior e ligar aqui"));
+    fireEvent.click(await view.findByText(/Confirmar: encerrar anterior e ligar aqui/));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "POST" &&
+            (c.body as { action?: string } | null)?.action === "close_previous_and_start"
+        )
+      ).toBe(true)
+    );
+  });
+
+  it("controle humano em outra conversa: sem botão de encerrar, instrução nomeada", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          controller: "agent",
+          session: {
+            status: "offline",
+            controller: "agent",
+            activeElsewhere: true,
+            elsewhere: { conversationId: "conv-velha", blockedBy: "human", canTransfer: false },
+          },
+        }),
+      }))
+    );
+    const { container } = render(
+      <RealComputerView conversationId="conv-nova" controller="agent" knownStatus="offline" />
+    );
+    const view = within(container);
+    expect(await view.findByText(/sob o seu controle/)).toBeTruthy();
+    expect(view.queryByText("Encerrar anterior e ligar aqui")).toBeNull();
+    expect(view.queryByText("Ligar computador")).toBeNull();
   });
 });

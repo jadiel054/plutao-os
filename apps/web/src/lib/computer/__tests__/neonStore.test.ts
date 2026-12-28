@@ -27,6 +27,8 @@ type MockState = {
   now: () => number;
   /** Linhas de `agents` para o gate condicional (0041) e getBotLifecycle (0042). */
   agents: Map<string, { user_id: string; is_archived: boolean; status: string; lifecycle_generation: number }>;
+  /** Conversas com gate de login pendente (JOIN gates/runs da transferência). */
+  loginGateConversations?: Set<string>;
 };
 
 const LIVE = ["creating", "ready", "reconnecting"];
@@ -211,6 +213,48 @@ function makeNeonHttpMock(state: MockState): Db {
         .filter((row) => row.conversation_id === conversationId && isLiveRow(row))
         .sort((a, b) => dateParam(b.created_at).getTime() - dateParam(a.created_at).getTime());
       return { rows: live, rowCount: live.length };
+    }
+
+    if (text.startsWith("SELECT * FROM computer_sessions WHERE bot_id IS NULL")) {
+      const live = [...rows.values()]
+        .filter((row) => row.bot_id === null && isLiveRow(row))
+        .sort((a, b) => dateParam(b.created_at).getTime() - dateParam(a.created_at).getTime());
+      return { rows: live, rowCount: live.length };
+    }
+
+    if (text.includes("sessão anterior encerrada para liberar o computador")) {
+      // Fechamento p/ transferência: guardas no WHERE do UPDATE.
+      // params: [unitSecs, id, userId, excludeConversationId, idleBefore?]
+      const [, id, userId, excludeConversationId, idleBefore] = params as [
+        number, string, string, string, Date?,
+      ];
+      const row = rows.get(id);
+      const force = !text.includes("NOT EXISTS");
+      const matched =
+        row !== undefined &&
+        isLiveRow(row) &&
+        row.bot_id === null &&
+        row.user_id === userId &&
+        row.conversation_id !== excludeConversationId &&
+        row.controller === "agent" &&
+        (row.human_action_until === null ||
+          dateParam(row.human_action_until).getTime() <= state.now()) &&
+        (force ||
+          ((row.channel_expires_at === null ||
+            dateParam(row.channel_expires_at).getTime() <= state.now()) &&
+            idleBefore !== undefined &&
+            dateParam(row.last_seen_at).getTime() <= idleBefore.getTime() &&
+            !(state.loginGateConversations?.has(String(row.conversation_id)) ?? false)));
+      if (matched) {
+        row.status = "closed";
+        row.closed_at = new Date(state.now());
+        row.human_action_until = null;
+        row.channel_instance = null;
+        row.channel_expires_at = null;
+        row.units_used = Math.max(Number(row.units_used ?? 0), unitsWallClock(row));
+        row.error = "sessão anterior encerrada para liberar o computador";
+      }
+      return { rows: matched ? [{ id }] : [], rowCount: matched ? 1 : 0, command: "UPDATE" };
     }
 
     if (text.startsWith("SELECT COALESCE(SUM(units_used), 0) AS used")) {
@@ -597,7 +641,7 @@ describe("Cross-instance com formato Neon HTTP real — reserva e takeover entre
     const b = new ComputerSessionManager({ providerFactory: fakeProviderFactory({ created: 0 }), store, channelInstance: "inst-B" });
 
     expect(await a.reserve({ conversationId: "conv-1", userId: "user-1" })).toMatchObject({ ok: true });
-    expect(await b.reserve({ conversationId: "conv-2", userId: "user-2" })).toEqual({ ok: false, reason: "SESSION_LIMIT" });
+    expect(await b.reserve({ conversationId: "conv-2", userId: "user-2" })).toMatchObject({ ok: false, reason: "SESSION_LIMIT", elsewhere: { blockedBy: "other_user", canTransfer: false } });
 
     expect((await b.takeHumanControl("conv-1", "user-1")).ok).toBe(true);
     expect(await a.isHumanInControlDurable("conv-1", "user-1")).toBe(true);
@@ -781,5 +825,64 @@ describe("Lock renovável de ação humana — agente NUNCA recebe o controle co
     }
     const result = await b.releaseToAgent("conv-1", "user-1");
     expect(result).toMatchObject({ ok: true, controller: "agent" });
+  });
+});
+
+describe("transferência da vaga genérica no Neon (fluxo completo 2026-12-28)", () => {
+  it("findLiveGeneric + fechamento atômico com guardas (ociosa fecha; humano/login não)", async () => {
+    const state = makeState();
+    const store = new NeonSessionStore(() => makeNeonHttpMock(state));
+    seedRow(state, {
+      controller: "agent",
+      last_seen_at: new Date(state.now() - 10 * 60_000),
+      channel_expires_at: null,
+    });
+    expect((await store.findLiveGeneric())?.id).toBe("s-seed");
+    // Espera de login pendente bloqueia a automática…
+    state.loginGateConversations = new Set(["conv-1"]);
+    expect(
+      await store.closeGenericForTransfer({
+        sessionId: "s-seed",
+        userId: "user-1",
+        excludeConversationId: "conv-2",
+        idleBefore: state.now() - 15_000,
+      })
+    ).toBe(false);
+    // …mas a ação explícita do dono (force) fecha.
+    expect(
+      await store.closeGenericForTransfer({
+        sessionId: "s-seed",
+        userId: "user-1",
+        excludeConversationId: "conv-2",
+        idleBefore: state.now(),
+        force: true,
+      })
+    ).toBe(true);
+    expect(await store.findLiveGeneric()).toBeNull();
+  });
+
+  it("controle humano e outro usuário nunca fecham, nem com force", async () => {
+    const state = makeState();
+    const store = new NeonSessionStore(() => makeNeonHttpMock(state));
+    seedRow(state, { controller: "human", last_seen_at: new Date(state.now() - 600_000) });
+    expect(
+      await store.closeGenericForTransfer({
+        sessionId: "s-seed",
+        userId: "user-1",
+        excludeConversationId: "conv-2",
+        idleBefore: state.now(),
+        force: true,
+      })
+    ).toBe(false);
+    expect(
+      await store.closeGenericForTransfer({
+        sessionId: "s-seed",
+        userId: "user-2",
+        excludeConversationId: "conv-2",
+        idleBefore: state.now(),
+        force: true,
+      })
+    ).toBe(false);
+    expect((await store.findLiveGeneric())?.id).toBe("s-seed");
   });
 });

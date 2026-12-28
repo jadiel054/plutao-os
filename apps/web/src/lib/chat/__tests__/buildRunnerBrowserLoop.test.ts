@@ -162,6 +162,61 @@ describe("loop browser — regressão da prova Kiwify (2026-12-19)", () => {
     );
   });
 
+  it("falha determinística SESSION_LIMIT bloqueia nomeada, zero chamadas ao modelo", async () => {
+    computerStepMock.mockResolvedValueOnce({
+      ok: false,
+      tool: "computer",
+      input: "",
+      error: "SESSION_LIMIT",
+      message: "O computador está aberto em outra conversa sob o seu controle.",
+      durationMs: 0,
+    });
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra a Shopee e entre na minha conta",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+      targetUrl: "https://shopee.com.br/",
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+    expect(flow.status).toBe("blocked");
+    expect(flow.loopState).toBe("bloqueado_nomeado");
+    expect(flow.finalText).toContain("outra conversa");
+    expect(flow.finalText).not.toContain("resposta vazia");
+  });
+
+  it("modelo vazio após passo ok: retry no principal responde com evidência", async () => {
+    computerStepMock.mockResolvedValueOnce(
+      computerOk({
+        status: "ACTION_OK",
+        pageUrl: "https://example.com/",
+        pageTitle: "Example Domain",
+        page: "[0] link \"More information\"",
+      })
+    );
+    chatCompletionMock
+      .mockResolvedValueOnce({ content: "", toolProposal: null })
+      .mockResolvedValueOnce({
+        content: "A página é “Example Domain” (https://example.com/).",
+        toolProposal: null,
+      });
+    const flow = await runChatBuildFlow({
+      userId: "u1",
+      conversationId: "c1",
+      userText: "abra https://example.com e me diga o título",
+      history: [],
+      modelConfig: MODEL,
+      mode: "browser",
+    });
+    if (!flow.executed) throw new Error("esperava fluxo executado");
+    expect(chatCompletionMock.mock.calls.length).toBe(2);
+    expect(flow.status).toBe("completed");
+    expect(flow.finalText).toContain("Example Domain");
+  });
+
   it("conclusão com evidência observada encerra como completed", async () => {
     computerStepMock.mockResolvedValueOnce(
       computerOk({

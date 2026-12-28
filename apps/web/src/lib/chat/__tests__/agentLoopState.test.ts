@@ -215,3 +215,35 @@ describe("Shopee parada prematura 2026-12-28", () => {
     expect(ev.decision).toBe("waiting_login");
   });
 });
+
+describe("motivo tipado e vazio sem máscara (fluxo completo 2026-12-28)", () => {
+  it("SESSION_LIMIT/QUOTA classificam blocked nomeando a mensagem real", () => {
+    expect(
+      classifyRecovery({
+        error: "SESSION_LIMIT",
+        message: "O computador está aberto em outra conversa.",
+      })
+    ).toEqual({
+      action: "blocked",
+      reason: "O computador está aberto em outra conversa.",
+    });
+    expect(classifyRecovery({ error: "QUOTA_EXHAUSTED" }).action).toBe("blocked");
+    expect(classifyRecovery({ error: "ELEMENT_NOT_FOUND" }).action).toBe(
+      "retry_alternative"
+    );
+  });
+
+  it("vazio do modelo com erro de tool nomeia o erro, nunca 'resposta vazia'", () => {
+    const ev = evaluateBrowserObjective({
+      objective: "abra a Shopee e entre",
+      finalText: "",
+      evidence: { successfulSteps: 0 },
+      nudges: 3,
+      maxNudges: 3,
+      lastToolFailure: "O computador está aberto em outra conversa.",
+    });
+    expect(ev.decision).toBe("blocked");
+    expect(ev.reason).toContain("outra conversa");
+    expect(ev.reason).not.toContain("resposta vazia");
+  });
+});

@@ -110,6 +110,7 @@ export async function GET(
         unitsBudget: view.unitsBudget,
         error: view.error,
         activeElsewhere: view.activeElsewhere,
+        elsewhere: view.elsewhere ?? null,
         channelOwner: view.channelOwner,
         persist: view.persist,
         limits: view.limits,
@@ -130,7 +131,7 @@ export async function GET(
 }
 
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ conversationId: string }> }
 ) {
   const user = await getAuthOrGuestUser().catch(() => null);
@@ -161,6 +162,45 @@ export async function POST(
     }
   }
 
+  // Ação explícita do dono (confirmação na tela): encerra a sessão
+  // genérica anterior do próprio usuário e liga aqui. Controle
+  // humano/outro usuário nunca são encerrados por esta rota.
+  const body = (await req.json().catch(() => null)) as { action?: string } | null;
+  if (!botId && body?.action === "close_previous_and_start") {
+    let closed = false;
+    try {
+      closed = await computerSessions.closePreviousGeneric(user.id, conversationId);
+    } catch (error) {
+      if (error instanceof PersistenceUnavailableError) {
+        return NextResponse.json(
+          {
+            error: "PERSISTENCE_UNAVAILABLE",
+            message: "Control plane durável indisponível — o encerramento não foi confirmado. Tente novamente.",
+          },
+          { status: 503, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      throw error;
+    }
+    if (!closed) {
+      const view = await computerSessions.durableView(conversationId, user.id).catch(() => null);
+      if (view?.elsewhere) {
+        return NextResponse.json(
+          {
+            error: "SESSION_LIMIT",
+            message:
+              view.elsewhere.blockedBy === "human"
+                ? "O computador está aberto em outra conversa sob o seu controle — devolva ou encerre lá antes de ligar aqui."
+                : "O computador está ocupado por outra sessão agora — tente de novo em instantes.",
+            session: { ...view },
+            elsewhere: view.elsewhere,
+          },
+          { status: 409, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+    }
+  }
+
   const result = await computerSessions.reserve({ conversationId, userId: user.id, botId });
   if (!result.ok) {
     const code: { code: SessionErrorCode; message: string } =
@@ -174,7 +214,7 @@ export async function POST(
       result.reason === "SESSION_LIMIT"
         ? botId
           ? "Este bot já tem uma sessão de computador ativa. Encerre-a para iniciar outra."
-          : RESERVE_MESSAGES.SESSION_LIMIT.message
+          : (result.detail ?? RESERVE_MESSAGES.SESSION_LIMIT.message)
         : code.message;
     const status =
       result.reason === "SESSION_LIMIT" ||
@@ -184,11 +224,18 @@ export async function POST(
         : result.reason === "QUOTA_EXHAUSTED"
           ? 402
           : 503;
+    const durable = await computerSessions
+      .durableView(conversationId, user.id)
+      .catch(() => null);
     return NextResponse.json(
       {
         error: code.code,
         message,
-        session: computerSessions.view(conversationId, user.id),
+        session: durable ?? computerSessions.view(conversationId, user.id),
+        elsewhere: result.elsewhere ?? durable?.elsewhere ?? null,
+        ...(result.reason === "SESSION_LIMIT" && !botId
+          ? { action: "close_previous_and_start" }
+          : {}),
       },
       { status, headers: { "Cache-Control": "no-store" } }
     );

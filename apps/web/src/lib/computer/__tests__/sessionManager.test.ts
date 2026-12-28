@@ -388,7 +388,7 @@ describe("Computador do Plutão — gerenciador de sessões (fase 3+4)", () => {
       const mgr = makeManager(COUNTERS_FREE);
       await mgr.reserve({ conversationId: "conv-1", userId: "user-1" });
       const second = await mgr.reserve({ conversationId: "conv-2", userId: "user-2" });
-      expect(second).toEqual({ ok: false, reason: "SESSION_LIMIT" });
+      expect(second).toMatchObject({ ok: false, reason: "SESSION_LIMIT", elsewhere: { blockedBy: "other_user", canTransfer: false } });
       expect(COUNTERS_FREE.created).toBe(1);
     });
 
@@ -414,7 +414,7 @@ describe("Computador do Plutão — gerenciador de sessões (fase 3+4)", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(mgr.isReserving()).toBe(true);
       const racing = await mgr.reserve({ conversationId: "conv-2", userId: "user-2" });
-      expect(racing).toEqual({ ok: false, reason: "SESSION_LIMIT" });
+      expect(racing).toMatchObject({ ok: false, reason: "SESSION_LIMIT", elsewhere: { blockedBy: "other_user", canTransfer: false } });
       releaseOpen!();
       expect((await first).ok).toBe(true);
     });
@@ -505,7 +505,7 @@ describe("Computador do Plutão — gerenciador de sessões (fase 3+4)", () => {
       session.createdAt = NOW - 1000 * 30_000;
 
       const second = await mgr.reserve({ conversationId: "conv-2", userId: "user-1" });
-      expect(second).toEqual({ ok: false, reason: "SESSION_LIMIT" });
+      expect(second).toMatchObject({ ok: false, reason: "SESSION_LIMIT", elsewhere: { blockedBy: "active", canTransfer: false } });
       await mgr.closeConversation("conv-1", "user-1");
       // Orçamento consumido: novas reservas bloqueadas MESMO sem sessão ativa.
       const afterClose = await mgr.reserve({ conversationId: "conv-2", userId: "user-1" });

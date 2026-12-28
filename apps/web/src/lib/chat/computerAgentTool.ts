@@ -743,11 +743,28 @@ export async function runComputerAgentStep(opts: {
       .catch(() => null));
   const ensure = async () =>
     computerSessions.ensureSession(sessionConversationId, opts.userId).catch(() => null);
+  // Motivo da reserva TIPADO até o fim (fluxo completo 2026-12-28):
+  // limite/cota/sem provedor não viram "sessão caiu" genérico nem
+  // gastam retentativas contra um limite que não muda em segundos.
+  type ReserveFailure = { reason: string; detail?: string };
+  const reserveFailureRef: { current: ReserveFailure | null } = { current: null };
+  const NON_TRANSIENT_RESERVE = new Set([
+    "SESSION_LIMIT",
+    "QUOTA_EXHAUSTED",
+    "PROVIDER_UNCONFIGURED",
+    "PERSISTENCE_UNAVAILABLE",
+    "RESERVATION_CANCELLED",
+    "BOT_ARCHIVED",
+  ]);
   const reserve = async () =>
     computerSessions
       .reserve({ conversationId: sessionConversationId, userId: opts.userId, botId })
       .then(
-        (r) => (r.ok ? r.session : null),
+        (r) => {
+          if (r.ok) return r.session;
+          reserveFailureRef.current = { reason: r.reason, detail: r.detail };
+          return null;
+        },
         () => null
       );
   const acquireSession = async () =>
@@ -755,13 +772,14 @@ export async function runComputerAgentStep(opts: {
       ? ((await attach()) ?? (await ensure()) ?? (await reserve()))
       : ((await ensure()) ?? (await attach()) ?? (await reserve()));
   let session = await acquireSession();
-  if (!session) {
+  if (!session && !(reserveFailureRef.current && NON_TRANSIENT_RESERVE.has(reserveFailureRef.current.reason))) {
     // Recuperação real (bateria C, sala): sessão que caiu entre o
-    // passo anterior e este é reaberta uma vez antes de declarar
+    // passo anterior e este é reaberta antes de declarar
     // indisponível — mesma verdade da sala e do chat principal.
+    // Só falha transitória de canal retenta; limite/cota falham já.
     await new Promise((resolve) => setTimeout(resolve, 800));
     session = await acquireSession();
-    if (!session) {
+    if (!session && !(reserveFailureRef.current && NON_TRANSIENT_RESERVE.has(reserveFailureRef.current.reason))) {
       await new Promise((resolve) => setTimeout(resolve, 1600));
       session = await acquireSession();
     }
@@ -777,8 +795,31 @@ export async function runComputerAgentStep(opts: {
     // card nomeado + orientação manual nesta conversa.
     // Card de login SÓ com sessão viva em tela real de login
     // (prova Shopee 2026-12-28: gate manual sem navegador mandava
-    // assumir um navegador inexistente). Sem sessão após retries,
-    // falha nomeada e nenhum gate — o próximo pedido reabre.
+    // assumir um navegador inexistente). Sem sessão, falha nomeada
+    // com o motivo REAL da reserva e nenhum gate inventado.
+    if (reserveFailureRef.current && NON_TRANSIENT_RESERVE.has(reserveFailureRef.current.reason)) {
+      const messages: Record<string, string> = {
+        SESSION_LIMIT:
+          reserveFailureRef.current.detail ??
+          "O computador está aberto em outra conversa e não posso encerrá-la sozinho agora — encerre a anterior pelo painel para ligar aqui.",
+        QUOTA_EXHAUSTED:
+          "A cota gratuita do navegador acabou neste mês — novas sessões estão bloqueadas e nenhuma cobrança será feita.",
+        PROVIDER_UNCONFIGURED:
+          "O navegador hospedado não está configurado no servidor agora — nada foi executado.",
+        PERSISTENCE_UNAVAILABLE:
+          "Não consegui confirmar o estado do computador agora, então nada foi executado. Tente de novo em instantes.",
+        RESERVATION_CANCELLED:
+          "A reserva do computador foi encerrada durante a inicialização — peça para continuar que eu tento de novo.",
+        BOT_ARCHIVED:
+          "Este bot está arquivado: o computador permanece desligado até a restauração.",
+      };
+      return toolFailure(
+        tool,
+        reserveFailureRef.current.reason,
+        messages[reserveFailureRef.current.reason] ??
+          "Não consegui abrir o computador agora — peça para continuar que eu tento de novo."
+      );
+    }
     return toolFailure(
       tool,
       "SESSION_UNAVAILABLE",

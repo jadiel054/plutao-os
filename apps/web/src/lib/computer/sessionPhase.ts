@@ -101,6 +101,21 @@ export function plainComputerError(raw: string | null | undefined): string | nul
   if (/PERSISTENCE_UNAVAILABLE|persistência|durável indisponível/i.test(text)) {
     return "Não consegui confirmar o estado do computador agora, então nada foi executado. Tente de novo em instantes.";
   }
+  if (/SESSION_LIMIT/i.test(text)) {
+    return "O computador está aberto em outra conversa — encerre a anterior para ligar aqui.";
+  }
+  if (/QUOTA_EXHAUSTED/i.test(text)) {
+    return "A cota gratuita do navegador acabou neste mês — novas sessões estão bloqueadas e nenhuma cobrança será feita.";
+  }
+  if (/PROVIDER_UNCONFIGURED/i.test(text)) {
+    return "O navegador hospedado não está configurado no servidor agora.";
+  }
+  if (/RESERVATION_CANCELLED/i.test(text)) {
+    return "A reserva do computador foi encerrada durante a inicialização — tente de novo.";
+  }
+  if (/BOT_ARCHIVED/i.test(text)) {
+    return "Este bot está arquivado: o computador permanece desligado até a restauração.";
+  }
   if (/SESSION_(UNAVAILABLE|NOT_FOUND|CLOSED|EXPIRED)/i.test(text)) {
     return "A sessão do navegador caiu e não consegui reconectar neste passo. Ligue o computador de novo ou peça para continuar que eu reabro e retomo o objetivo.";
   }

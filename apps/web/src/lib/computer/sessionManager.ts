@@ -100,6 +100,24 @@ export type SessionManagerOptions = {
   humanActionTtlMs?: number;
 };
 
+/**
+ * Sessão genérica viva em OUTRA conversa (a vaga única da instalação).
+ * Metadados seguros: conversa dona só para o próprio dono; outro
+ * usuário vê apenas "ocupado", sem conversa, sem sessão, sem canal.
+ */
+export type ElsewhereSession = {
+  conversationId: string | null;
+  since: number | null;
+  controller: ComputerController | null;
+  leaseExpiresAt: number | null;
+  /** Ociosa do próprio dono: a transferência automática pode fechar. */
+  canTransfer: boolean;
+  blockedBy: "other_user" | "human" | "active" | null;
+};
+
+/** Ociosidade mínima p/ transferir a vaga sozinho (canal já expirado). */
+export const GENERIC_TRANSFER_IDLE_MS = 15_000;
+
 export type SessionView = {
   sessionId: string | null;
   conversationId: string | null;
@@ -117,6 +135,8 @@ export type SessionView = {
   error: string | null;
   /** True quando existe sessão ativa em OUTRA conversa/instância. */
   activeElsewhere: boolean;
+  /** Sessão genérica em outra conversa (null = vaga livre/desta conversa). */
+  elsewhere?: ElsewhereSession | null;
   /** Onde está o canal vivo do Chromium. */
   channelOwner: "here" | "elsewhere" | "free" | null;
   /**
@@ -282,7 +302,7 @@ export class ComputerSessionManager {
     botId?: string | null;
   }): Promise<
     | { ok: true; session: ComputerSession }
-    | { ok: false; reason: ReserveReason; detail?: string }
+    | { ok: false; reason: ReserveReason; detail?: string; elsewhere?: ElsewhereSession | null }
   > {
     const provider = this.getProvider();
     if (!provider.isConfigured()) return { ok: false, reason: "PROVIDER_UNCONFIGURED" };
@@ -290,23 +310,45 @@ export class ComputerSessionManager {
 
     const sessionId = `cmp-${randomUUID()}`;
     let gate: Awaited<ReturnType<SessionStore["tryReserve"]>>;
-    try {
-      gate = await this.store.tryReserve({
-        sessionId,
-        conversationId: opts.conversationId,
-        userId: opts.userId,
-        provider: provider.kind,
-        leaseExpiresAt: this.now() + limits.maxSessionMs,
-        monthlyBudgetUnits: limits.monthlyBudgetUnits,
-        botId: opts.botId ?? null,
-      });
-    } catch (error) {
-      if (error instanceof PersistenceUnavailableError) {
-        return { ok: false, reason: "PERSISTENCE_UNAVAILABLE" };
+    // Fluxo completo (2026-12-28): vaga genérica ocupada por resíduo
+    // ocioso do PRÓPRIO usuário em outra conversa transfere sozinha —
+    // nunca é beco. Controle humano, espera de login, uso recente ou
+    // outro usuário recusam nomeados (SESSION_LIMIT + elsewhere).
+    for (let attempt = 0; ; attempt++) {
+      try {
+        gate = await this.store.tryReserve({
+          sessionId,
+          conversationId: opts.conversationId,
+          userId: opts.userId,
+          provider: provider.kind,
+          leaseExpiresAt: this.now() + limits.maxSessionMs,
+          monthlyBudgetUnits: limits.monthlyBudgetUnits,
+          botId: opts.botId ?? null,
+        });
+      } catch (error) {
+        if (error instanceof PersistenceUnavailableError) {
+          return { ok: false, reason: "PERSISTENCE_UNAVAILABLE" };
+        }
+        throw error;
       }
-      throw error;
+      if (gate.ok) break;
+      if (gate.reason !== "SESSION_LIMIT" || (opts.botId ?? null) !== null) {
+        return { ok: false, reason: gate.reason };
+      }
+      if (attempt === 0 && (await this.tryTransferGeneric(opts))) continue;
+      const elsewhere = await this.elsewhereInfo(opts.userId, opts.conversationId).catch(() => null);
+      return {
+        ok: false,
+        reason: "SESSION_LIMIT",
+        elsewhere,
+        detail:
+          elsewhere?.blockedBy === "human"
+            ? "O computador está aberto em outra conversa sob o seu controle — não encerro sem você devolver ou encerrar lá."
+            : elsewhere?.blockedBy === "other_user"
+              ? "O computador está ocupado por outra sessão agora — tente de novo em instantes."
+              : "O computador está aberto em outra conversa (uso recente ou espera de login) — encerre a anterior pelo painel para ligar aqui.",
+      };
     }
-    if (!gate.ok) return { ok: false, reason: gate.reason };
 
     let attach: "ok" | "BUSY" | "NOT_FOUND";
     try {
@@ -383,6 +425,98 @@ export class ComputerSessionManager {
     // válida (mesmo browser nomeado); quem serve o quadro é ele.
     await this.heartbeat(session).catch(() => undefined);
     return { ok: true, session };
+  }
+
+  /** Info segura da sessão genérica em outra conversa (null = vaga livre). */
+  async elsewhereInfo(
+    userId: string,
+    excludeConversationId: string
+  ): Promise<ElsewhereSession | null> {
+    const record = await this.store.findLiveGeneric();
+    if (!record || record.conversationId === excludeConversationId) return null;
+    return this.elsewhereFromRecord(record, userId);
+  }
+
+  private elsewhereFromRecord(record: SessionRecord, userId: string): ElsewhereSession {
+    if (record.userId !== userId) {
+      return {
+        conversationId: null, since: null, controller: null,
+        leaseExpiresAt: null, canTransfer: false, blockedBy: "other_user",
+      };
+    }
+    const now = this.now();
+    const channelLive = record.channelExpiresAt !== null && record.channelExpiresAt > now;
+    const humanAction =
+      record.humanActionUntil !== null && record.humanActionUntil > now;
+    const idle =
+      record.controller === "agent" &&
+      !humanAction &&
+      !channelLive &&
+      record.lastSeenAt <= now - GENERIC_TRANSFER_IDLE_MS;
+    return {
+      conversationId: record.conversationId,
+      since: record.createdAt,
+      controller: record.controller,
+      leaseExpiresAt: record.leaseExpiresAt,
+      canTransfer: idle,
+      blockedBy: idle ? null : record.controller === "human" || humanAction ? "human" : "active",
+    };
+  }
+
+  /**
+   * Transferência automática: fecha a anterior ociosa do próprio dono
+   * (escrita atômica com guardas no store) e limpa o canal local se
+   * esta instância o detinha. False = protegida (humano/login/ativa/
+   * outro usuário) — quem chama recusa nomeado, sem roubar nada.
+   */
+  private async tryTransferGeneric(opts: {
+    conversationId: string;
+    userId: string;
+  }): Promise<boolean> {
+    const record = await this.store.findLiveGeneric().catch(() => null);
+    if (!record || record.conversationId === opts.conversationId) return false;
+    if (!this.elsewhereFromRecord(record, opts.userId).canTransfer) return false;
+    const closed = await this.store
+      .closeGenericForTransfer({
+        sessionId: record.id,
+        userId: opts.userId,
+        excludeConversationId: opts.conversationId,
+        idleBefore: this.now() - GENERIC_TRANSFER_IDLE_MS,
+      })
+      .catch(() => false);
+    if (!closed) return false;
+    await this.discardLocalPhysical(record.id);
+    return true;
+  }
+
+  /**
+   * Ação explícita do dono ("Encerrar anterior e ligar aqui", com
+   * confirmação na tela): fecha a genérica anterior do próprio
+   * usuário mesmo com espera de login/uso recente. Controle humano
+   * ou outro usuário continuam intocáveis.
+   */
+  async closePreviousGeneric(userId: string, excludeConversationId: string): Promise<boolean> {
+    const record = await this.store.findLiveGeneric();
+    if (!record || record.conversationId === excludeConversationId) return false;
+    const closed = await this.store.closeGenericForTransfer({
+      sessionId: record.id,
+      userId,
+      excludeConversationId,
+      idleBefore: this.now(),
+      force: true,
+    });
+    if (!closed) return false;
+    await this.discardLocalPhysical(record.id);
+    return true;
+  }
+
+  /** Fecha o navegador físico local de uma sessão já encerrada no durável. */
+  private async discardLocalPhysical(sessionId: string): Promise<void> {
+    this.evictEphemeralInput(sessionId);
+    const local = this.localSessions.get(sessionId);
+    if (!local) return;
+    this.localSessions.delete(sessionId);
+    await local.session.close().catch(() => undefined);
   }
 
   /**
@@ -636,6 +770,13 @@ export class ComputerSessionManager {
   ): Promise<boolean> {
     const snap = session.snapshot();
     const record = await this.store.get(snap.sessionId);
+    // Lease durável vencido = sessão morta, mesmo com snapshot local
+    // "ready" de um re-attach que nasceu com prazo novo: o teto é o da
+    // reserva original, reconectar não ressuscita nem estica.
+    if (isLiveRecord(record) && record.leaseExpiresAt + 5_000 <= this.now()) {
+      await this.closeLocal(session, "expired");
+      return false;
+    }
     if (!isLiveRecord(record)) {
       // Registro não-vivo: confirmação durável do fechamento local é
       // strict (falha propaga, estado local só cai após o commit).
@@ -685,7 +826,9 @@ export class ComputerSessionManager {
     await this.store.renew(snap.sessionId, {
       status: snap.status,
       lastSeenAt: Math.max(snap.lastSeenAt, this.now()),
-      leaseExpiresAt: snap.leaseExpiresAt,
+      // Teto original da reserva: heartbeat/re-attach nunca empurram
+      // o lease durável para além dele (sessão ociosa morre no prazo).
+      leaseExpiresAt: Math.min(snap.leaseExpiresAt, record.leaseExpiresAt),
       unitsUsed: this.unitsFromSnapshot(snap),
       // Sessão pronta limpa erro velho de canal morto (CDP perdida);
       // erro nomeado de re-attach continua visível até resolver.
@@ -883,7 +1026,7 @@ export class ComputerSessionManager {
           status: "offline", controller: "agent", createdAt: null,
           leaseExpiresAt: null, lastSeenAt: null, unitsUsed: 0,
           unitsBudget: toBudget(limits.monthlyBudgetUnits), error: unconfigured,
-          activeElsewhere: false, channelOwner: null, ...NO_PAGE, persist, limits,
+          activeElsewhere: false, elsewhere: null, channelOwner: null, ...NO_PAGE, persist, limits,
         };
       }
       return {
@@ -904,6 +1047,7 @@ export class ComputerSessionManager {
             ? unconfigured
             : (record?.error ?? snap.error ?? unconfigured),
         activeElsewhere: false,
+        elsewhere: null,
         channelOwner: this.channelOwnerOf(record),
         // Página só é conhecida quando o canal vivo é DESTA instância;
         // snapshot local velho não inventa a página atual do dono.
@@ -931,6 +1075,7 @@ export class ComputerSessionManager {
             ? unconfigured
             : (record.error ?? unconfigured),
         activeElsewhere: false,
+        elsewhere: null,
         channelOwner: this.channelOwnerOf(record),
         ...NO_PAGE,
         persist,
@@ -954,6 +1099,7 @@ export class ComputerSessionManager {
       unitsBudget: toBudget(limits.monthlyBudgetUnits),
       error: unconfigured,
       activeElsewhere: false,
+      elsewhere: null,
       channelOwner: null,
       ...NO_PAGE,
       persist,
@@ -1378,6 +1524,26 @@ export class ComputerSessionManager {
         unitsBudget: toBudget(limits.monthlyBudgetUnits),
         error: unconfigured,
         activeElsewhere: this.localSessions.size > 0 || this.creating > 0,
+        elsewhere: (() => {
+          const other = [...this.localSessions.values()].find(
+            (e) => e.conversationId !== conversationId
+          );
+          if (!other || !userId) return null;
+          return other.userId === userId
+            ? {
+                conversationId: other.conversationId,
+                since: other.session.snapshot().createdAt,
+                controller: other.session.snapshot().controller,
+                leaseExpiresAt: other.session.snapshot().leaseExpiresAt,
+                canTransfer: false,
+                blockedBy: "active" as const,
+              }
+            : {
+                conversationId: null, since: null, controller: null,
+                leaseExpiresAt: null, canTransfer: false,
+                blockedBy: "other_user" as const,
+              };
+        })(),
         channelOwner: this.localSessions.size > 0 ? "here" : null,
         ...NO_PAGE,
         persist,
@@ -1399,6 +1565,7 @@ export class ComputerSessionManager {
       unitsBudget: toBudget(limits.monthlyBudgetUnits),
       error: snap.error ?? unconfigured,
       activeElsewhere: false,
+      elsewhere: null,
       channelOwner: "here",
       ...pageFromSnapshot(snap),
       persist,
@@ -1423,12 +1590,19 @@ export class ComputerSessionManager {
       // snapshot local "ready" (card AO VIVO × interior desligado e
       // "Sessão pronta" após encerrar nasciam desta divergência).
       if (record && !isLiveRecord(record)) {
+        // Encerrada aqui pode ser transferência: a vaga pode já estar
+        // viva em outra conversa — a view nomeia, não diz só offline.
+        const elsewhere =
+          conversationId && userId
+            ? await this.elsewhereInfo(userId, conversationId).catch(() => null)
+            : null;
         return {
           sessionId: null, conversationId: null, botId: null, provider: null,
           status: "offline", controller: "agent", createdAt: null,
           leaseExpiresAt: null, lastSeenAt: null, unitsUsed: 0,
           unitsBudget: toBudget(limits.monthlyBudgetUnits), error: unconfigured,
-          activeElsewhere: false, channelOwner: null, ...NO_PAGE, persist, limits,
+          activeElsewhere: Boolean(elsewhere), elsewhere,
+          channelOwner: null, ...NO_PAGE, persist, limits,
         };
       }
       return {
@@ -1449,6 +1623,7 @@ export class ComputerSessionManager {
             ? unconfigured
             : (record?.error ?? snap.error ?? unconfigured),
         activeElsewhere: false,
+        elsewhere: null,
         channelOwner: this.channelOwnerOf(record),
         // Página só é conhecida quando o canal vivo é DESTA instância;
         // snapshot local velho não inventa a página atual do dono.
@@ -1476,12 +1651,23 @@ export class ComputerSessionManager {
             ? unconfigured
             : (record.error ?? unconfigured),
         activeElsewhere: false,
+        elsewhere: null,
         channelOwner: this.channelOwnerOf(record),
         ...NO_PAGE,
         persist,
         limits,
       };
     }
+    // Sem sessão DESTA conversa: a vaga genérica pode estar viva em
+    // outra conversa — dizer "desligado/sem sessão" era a mentira que
+    // prendia o usuário (reteste pós-#378). A view nomeia onde está.
+    const elsewhere =
+      conversationId && userId
+        ? await this.elsewhereInfo(userId, conversationId).catch(() => null)
+        : null;
+    const occupiedByOther =
+      Boolean(record && userId && record.userId !== userId) ||
+      elsewhere?.blockedBy === "other_user";
     return {
       sessionId: null,
       conversationId: null,
@@ -1495,7 +1681,16 @@ export class ComputerSessionManager {
       unitsUsed: 0,
       unitsBudget: toBudget(limits.monthlyBudgetUnits),
       error: unconfigured,
-      activeElsewhere: Boolean(record),
+      activeElsewhere: Boolean(elsewhere) || occupiedByOther,
+      elsewhere:
+        elsewhere ??
+        (occupiedByOther
+          ? {
+              conversationId: null, since: null, controller: null,
+              leaseExpiresAt: null, canTransfer: false,
+              blockedBy: "other_user" as const,
+            }
+          : null),
       channelOwner: null,
       ...NO_PAGE,
       persist,
